@@ -17,6 +17,8 @@
 (require 'chat-llm)
 (require 'chat-stream)
 (require 'chat-tool-forge-ai)
+(require 'chat-tool-caller)
+(require 'chat-log)
 
 ;; ------------------------------------------------------------------
 ;; Chat Buffer Management
@@ -98,47 +100,99 @@
           ;; Get AI response
           (chat-ui--get-response))))))
 
+(defun chat-ui--prepare-messages-with-tools (messages)
+  "Prepare message list with tool calling system prompt."
+  (if (not chat-tool-caller-enabled)
+      messages
+    (let ((system-prompt (chat-tool-caller-build-system-prompt
+n                          "You are a helpful AI assistant.")))
+      (cons (make-chat-message
+             :id "system-tools"
+             :role :system
+             :content system-prompt
+             :timestamp (current-time))
+            messages))))
+
 (defun chat-ui--get-response ()
-  "Get AI response for current session with streaming display."
+  "Get AI response for current session."
   (message "Getting response from AI...")
+  (chat-log "=== Starting chat-ui--get-response ===")
   (let* ((session chat--current-session)
          (model (chat-session-model-id session))
          (messages (chat-session-messages session))
-         ;; Create message structure
          (msg-id (format "msg-%s" (random 10000)))
-         (content-start (point-marker)))
+         (buffer (current-buffer)))
     
-    ;; Insert initial assistant message header
+    (chat-log "Session: %s, Model: %s, Messages count: %d"
+             (chat-session-id session) model (length messages))
+    
+    ;; Insert assistant header
     (save-excursion
       (goto-char chat-ui--messages-end)
       (insert (propertize "Assistant:\n" 'face 'font-lock-function-name-face))
-      (setq content-start (point-marker))
-      (insert "\n\n")
       (set-marker chat-ui--messages-end (point)))
     
-    ;; Start streaming request
-    (let ((accumulated-content ""))
-      (chat-stream-request
-       model messages
-       (lambda (chunk)
-         ;; Called for each content chunk
-         (setq accumulated-content (concat accumulated-content chunk))
-         (save-excursion
-           (goto-char content-start)
-           (delete-region content-start chat-ui--messages-end)
-           (insert accumulated-content)
-           (insert "\n\n")
-           (set-marker chat-ui--messages-end (point)))
-         (redisplay t))
-       '(:temperature 0.7))
+    ;; Prepare messages with tool calling support
+    (let ((messages-with-tools (chat-ui--prepare-messages-with-tools messages)))
       
-      ;; Save to session when done
-      (let ((ai-msg (make-chat-message
-                    :id msg-id
-                    :role :assistant
-                    :content accumulated-content
-                    :timestamp (current-time))))
-        (chat-session-add-message session ai-msg)))))
+      (chat-log "Starting async request using idle timer")
+      
+      ;; Use idle timer instead of make-thread (avoids thread variable visibility issues)
+      (run-with-idle-timer
+       0.1 nil
+       (lambda (sess model-id msgs msg-id ui-buffer)
+         (chat-log "[Async] Started request")
+         (condition-case err
+             (let* ((result (chat-llm-request model-id msgs '(:temperature 0.7)))
+                    (content (plist-get result :content))
+                    (raw-request (plist-get result :raw-request))
+                    (raw-response (plist-get result :raw-response)))
+               (chat-log "[Async] Got response: %s..." 
+                        (substring content 0 (min 50 (length content))))
+               ;; Process tool calls if any
+               (chat-tool-caller-process-response
+                content
+                (lambda (user-content tool-results)
+                  ;; Schedule UI update on main thread
+                  (run-at-time 
+                   0 nil
+                   (lambda (resp tool-res req-json resp-json)
+                     (chat-log "[UI] Updating buffer")
+                     (when (buffer-live-p ui-buffer)
+                       (with-current-buffer ui-buffer
+                         ;; Insert response (tool calls removed)
+                         (save-excursion
+                           (goto-char chat-ui--messages-end)
+                           (insert resp)
+                           (when tool-res
+                             (insert (format "\n[Tools used: %s]" tool-res)))
+                           (insert "\n\n")
+                           (set-marker chat-ui--messages-end (point)))
+                         ;; Save to session with raw data
+                         (let ((ai-msg (make-chat-message
+                                       :id msg-id
+                                       :role :assistant
+                                       :content resp
+                                       :timestamp (current-time)
+                                       :raw-request req-json
+                                       :raw-response resp-json)))
+                           (chat-session-add-message sess ai-msg))
+                         (chat-log "[UI] Response saved to session"))))
+                   user-content tool-results raw-request raw-response))))
+           (error
+            (chat-log "[Async] ERROR: %s" (error-message-string err))
+            (run-at-time 
+             0 nil
+             (lambda (e)
+               (when (buffer-live-p ui-buffer)
+                 (with-current-buffer ui-buffer
+                   (save-excursion
+                     (goto-char chat-ui--messages-end)
+                     (insert (format "[Error: %s]" e))
+                     (insert "\n\n")
+                     (set-marker chat-ui--messages-end (point))))))
+             (error-message-string err)))))
+       session model messages-with-tools msg-id buffer))))
 
 ;; ------------------------------------------------------------------
 ;; Interactive Commands
@@ -195,6 +249,80 @@
   (interactive)
   ;; Implementation for history navigation
   (message "History navigation not yet implemented"))
+
+;; ------------------------------------------------------------------
+;; View Raw Messages
+;; ------------------------------------------------------------------
+
+(defun chat-ui--get-message-at-point ()
+  "Get the message struct at point."
+  (when (boundp 'chat--current-session)
+    (let* ((pos (point))
+           (session chat--current-session)
+           (messages (chat-session-messages session))
+           (current-pos (point-min))
+           found-msg)
+      (save-excursion
+        (goto-char (point-min))
+        (while (and (not found-msg) (< (point) (point-max)))
+          (when (get-text-property (point) 'chat-message-id)
+            (let ((msg-id (get-text-property (point) 'chat-message-id)))
+              (setq found-msg (cl-find-if (lambda (m) (equal (chat-message-id m) msg-id))
+                                          messages))))
+          (forward-line 1)))
+      found-msg)))
+
+;;;###autoload
+(defun chat-view-raw-message ()
+  "View raw API request/response for message at point."
+  (interactive)
+  (if (and (boundp 'chat--current-session) chat--current-session)
+      (let* ((session chat--current-session)
+             (messages (chat-session-messages session))
+             ;; Find the last assistant message with raw data
+             (msg (cl-find-if (lambda (m)
+                               (and (eq (chat-message-role m) :assistant)
+                                    (or (chat-message-raw-request m)
+                                        (chat-message-raw-response m))))
+                             (reverse messages))))
+        (if msg
+            (chat-ui--display-raw-exchange msg)
+          (message "No raw message data found in current session")))
+    (message "No active chat session")))
+
+(defun chat-ui--display-raw-exchange (msg)
+  "Display raw request/response for MSG in a buffer."
+  (let* ((msg-id (chat-message-id msg))
+         (raw-request (chat-message-raw-request msg))
+         (raw-response (chat-message-raw-response msg))
+         (buf (get-buffer-create (format "*chat-raw:%s*" msg-id))))
+    (with-current-buffer buf
+      (erase-buffer)
+      (insert "========================================\n")
+      (insert (format "Message ID: %s\n" msg-id))
+      (insert "========================================\n\n")
+      
+      (when raw-request
+        (insert "--- REQUEST ---\n")
+        (insert raw-request)
+        (insert "\n\n"))
+      
+      (when raw-response
+        (insert "--- RESPONSE ---\n")
+        (insert raw-response)
+        (insert "\n")))
+    
+    (with-current-buffer buf
+      (json-pretty-print-buffer)
+      (goto-char (point-min))
+      (view-mode)
+      (pop-to-buffer buf))))
+
+;;;###autoload
+(defun chat-view-last-raw-exchange ()
+  "View raw API exchange for the last assistant message."
+  (interactive)
+  (call-interactively 'chat-view-raw-message))
 
 (provide 'chat-ui)
 ;;; chat-ui.el ends here

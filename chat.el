@@ -39,6 +39,8 @@
 ;; ------------------------------------------------------------------
 
 ;; Load core modules if not already loaded
+(unless (featurep 'chat-log)
+  (load "chat-log.el" nil t))
 (unless (featurep 'chat-session)
   (load "chat-session.el" nil t))
 (unless (featurep 'chat-files)
@@ -47,6 +49,8 @@
   (load "chat-llm.el" nil t))
 (unless (featurep 'chat-llm-kimi)
   (load "chat-llm-kimi.el" nil t))
+(unless (featurep 'chat-llm-kimi-code)
+  (load "chat-llm-kimi-code.el" nil t))
 (unless (featurep 'chat-llm-openai)
   (load "chat-llm-openai.el" nil t))
 
@@ -59,6 +63,8 @@
   (load "chat-tool-forge.el" nil t))
 (unless (featurep 'chat-tool-forge-ai)
   (load "chat-tool-forge-ai.el" nil t))
+(unless (featurep 'chat-tool-caller)
+  (load "chat-tool-caller.el" nil t))
 (chat-tool-forge-load-all)
 
 ;; Load local configuration if exists
@@ -178,7 +184,7 @@ SESSION is a chat-session struct."
 
 (defvar chat-mode-map
   (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") 'chat-send-message)
+    (define-key map (kbd "RET") 'chat-ui-send-message)
     (define-key map (kbd "C-c C-n") 'chat-new-session)
     (define-key map (kbd "C-c C-l") 'chat-list-sessions)
     map)
@@ -189,17 +195,6 @@ SESSION is a chat-session struct."
   :group 'chat
   (setq buffer-read-only nil)
   (erase-buffer))
-
-;; ------------------------------------------------------------------
-;; Chat Operations
-;; ------------------------------------------------------------------
-
-(defun chat-send-message ()
-  "Send message in current chat buffer.
-
-This is a placeholder implementation."
-  (interactive)
-  (message "Message sending not yet implemented in MVP"))
 
 (defun chat--refresh-buffer ()
   "Refresh current chat buffer with session content."

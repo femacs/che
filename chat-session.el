@@ -62,7 +62,9 @@
   branch-ids            ; List of branch message IDs
   metadata              ; Additional metadata
   tool-calls            ; Tool call requests
-  tool-results)         ; Tool execution results
+  tool-results          ; Tool execution results
+  raw-request           ; Raw API request JSON (for user messages)
+  raw-response)         ; Raw API response JSON (for assistant messages)
 
 ;; ------------------------------------------------------------------
 ;; Session Lifecycle
@@ -95,7 +97,7 @@ Returns the newly created chat-session struct."
                    :name name
                    :created-at now
                    :updated-at now
-                   :model-id (or model-id 'gpt-4o)
+                   :model-id (or model-id (bound-and-true-p chat-default-model) 'kimi)
                    :messages nil
                    :prompt-stack nil
                    :metadata nil)))
