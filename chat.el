@@ -47,10 +47,19 @@
   (load "chat-llm.el" nil t))
 (unless (featurep 'chat-llm-kimi)
   (load "chat-llm-kimi.el" nil t))
+(unless (featurep 'chat-llm-openai)
+  (load "chat-llm-openai.el" nil t))
 
 ;; Load UI
 (unless (featurep 'chat-ui)
   (load "chat-ui.el" nil t))
+
+;; Load tool forge
+(unless (featurep 'chat-tool-forge)
+  (load "chat-tool-forge.el" nil t))
+(unless (featurep 'chat-tool-forge-ai)
+  (load "chat-tool-forge-ai.el" nil t))
+(chat-tool-forge-load-all)
 
 ;; Load local configuration if exists
 (let ((local-config (expand-file-name "chat-config.local.el"

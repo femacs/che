@@ -15,6 +15,8 @@
 
 (require 'chat-session)
 (require 'chat-llm)
+(require 'chat-stream)
+(require 'chat-tool-forge-ai)
 
 ;; ------------------------------------------------------------------
 ;; Chat Buffer Management
@@ -78,80 +80,108 @@
       ;; Clear input
       (delete-region input-start input-end)
       (goto-char input-start)
-      ;; Add user message
-      (let ((user-msg (make-chat-message
-                      :id (format "msg-%s" (random 10000))
-                      :role :user
-                      :content (string-trim content)
-                      :timestamp (current-time))))
-        (chat-session-add-message chat--current-session user-msg)
-        ;; Insert in buffer
-        (save-excursion
-          (goto-char chat-ui--messages-end)
-          (chat-ui--insert-message user-msg)
-          (set-marker chat-ui--messages-end (point)))
-        ;; Get AI response
-        (chat-ui--get-response)))))
+      ;; Check for tool creation request
+      (if (chat-tool-forge-ai--tool-request-p content)
+          (chat-ui--handle-tool-creation content)
+        ;; Normal message flow
+        (let ((user-msg (make-chat-message
+                        :id (format "msg-%s" (random 10000))
+                        :role :user
+                        :content (string-trim content)
+                        :timestamp (current-time))))
+          (chat-session-add-message chat--current-session user-msg)
+          ;; Insert in buffer
+          (save-excursion
+            (goto-char chat-ui--messages-end)
+            (chat-ui--insert-message user-msg)
+            (set-marker chat-ui--messages-end (point)))
+          ;; Get AI response
+          (chat-ui--get-response))))))
 
 (defun chat-ui--get-response ()
-  "Get AI response for current session."
+  "Get AI response for current session with streaming display."
   (message "Getting response from AI...")
   (let* ((session chat--current-session)
          (model (chat-session-model-id session))
          (messages (chat-session-messages session))
-         ;; Insert thinking indicator
-         (thinking-msg (make-chat-message
-                       :id (format "msg-%s" (random 10000))
-                       :role :assistant
-                       :content "[thinking...]"
-                       :timestamp (current-time))))
-    ;; Insert thinking placeholder
+         ;; Create message structure
+         (msg-id (format "msg-%s" (random 10000)))
+         (content-start (point-marker)))
+    
+    ;; Insert initial assistant message header
     (save-excursion
       (goto-char chat-ui--messages-end)
-      (chat-ui--insert-message thinking-msg)
+      (insert (propertize "Assistant:\n" 'face 'font-lock-function-name-face))
+      (setq content-start (point-marker))
+      (insert "\n\n")
       (set-marker chat-ui--messages-end (point)))
-    ;; Make async API call
-    (chat-ui--request-async model messages
-     (lambda (content)
-       ;; Replace thinking with actual response
-       (let ((ai-msg (make-chat-message
-                     :id (format "msg-%s" (random 10000))
-                     :role :assistant
-                     :content content
-                     :timestamp (current-time))))
-         (chat-session-add-message session ai-msg)
+    
+    ;; Start streaming request
+    (let ((accumulated-content ""))
+      (chat-stream-request
+       model messages
+       (lambda (chunk)
+         ;; Called for each content chunk
+         (setq accumulated-content (concat accumulated-content chunk))
          (save-excursion
-           (goto-char chat-ui--messages-end)
-           (forward-line -3)  ;; Move back to replace [thinking...]
-           (delete-region (point) chat-ui--messages-end)
-           (chat-ui--insert-message ai-msg)
-           (set-marker chat-ui--messages-end (point)))))
-     (lambda (error)
-       (let ((err-msg (make-chat-message
-                      :id (format "msg-%s" (random 10000))
-                      :role :assistant
-                      :content (format "[Error: %s]" error)
-                      :timestamp (current-time))))
-         (save-excursion
-           (goto-char chat-ui--messages-end)
-           (forward-line -3)
-           (delete-region (point) chat-ui--messages-end)
-           (chat-ui--insert-message err-msg)
-           (set-marker chat-ui--messages-end (point))))))))
-
-(defun chat-ui--request-async (model messages success-callback error-callback)
-  "Make async request to MODEL with MESSAGES.
-SUCCESS-CALLBACK receives response content.
-ERROR-CALLBACK receives error message."
-  (condition-case err
-      (let ((content (chat-llm-request model messages)))
-        (funcall success-callback content))
-    (error
-     (funcall error-callback (error-message-string err)))))
+           (goto-char content-start)
+           (delete-region content-start chat-ui--messages-end)
+           (insert accumulated-content)
+           (insert "\n\n")
+           (set-marker chat-ui--messages-end (point)))
+         (redisplay t))
+       '(:temperature 0.7))
+      
+      ;; Save to session when done
+      (let ((ai-msg (make-chat-message
+                    :id msg-id
+                    :role :assistant
+                    :content accumulated-content
+                    :timestamp (current-time))))
+        (chat-session-add-message session ai-msg)))))
 
 ;; ------------------------------------------------------------------
 ;; Interactive Commands
 ;; ------------------------------------------------------------------
+
+(defun chat-ui--handle-tool-creation (content)
+  "Handle tool creation request from CONTENT."
+  ;; Show thinking message
+  (save-excursion
+    (goto-char chat-ui--messages-end)
+    (insert (propertize "System:\n" 'face 'font-lock-comment-face))
+    (insert "🔨 Creating tool from your request...\n\n")
+    (set-marker chat-ui--messages-end (point)))
+  ;; Generate tool asynchronously
+  (run-with-timer
+   0.1 nil
+   (lambda ()
+     (let ((tool (chat-tool-forge-ai-create-and-register
+                  (chat-tool-forge-ai--extract-description content))))
+       (if tool
+           (progn
+             ;; Success message
+             (save-excursion
+               (goto-char chat-ui--messages-end)
+               (insert (propertize "System:\n" 'face 'font-lock-comment-face))
+               (insert (format "✅ Tool '%s' (%s) created and registered!\n\n"
+                              (chat-forged-tool-name tool)
+                              (chat-forged-tool-id tool)))
+               (set-marker chat-ui--messages-end (point)))
+             ;; Add to session messages
+             (chat-session-add-message
+              chat--current-session
+              (make-chat-message
+               :id (format "msg-%s" (random 10000))
+               :role :system
+               :content (format "Created tool: %s" (chat-forged-tool-name tool))
+               :timestamp (current-time))))
+         ;; Failure message
+         (save-excursion
+           (goto-char chat-ui--messages-end)
+           (insert (propertize "System:\n" 'face 'font-lock-comment-face))
+           (insert "❌ Failed to create tool. Please try again with a clearer description.\n\n")
+           (set-marker chat-ui--messages-end (point))))))))
 
 (defun chat-ui-clear-input ()
   "Clear current input."
