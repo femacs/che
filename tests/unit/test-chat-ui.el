@@ -100,5 +100,108 @@
         (should (string-match-p "tool-ok"
                                 (chat-message-content followup)))))))
 
+(ert-deftest chat-ui-get-response-sync-uses-async-request-path ()
+  "Test that non streaming UI requests go through the async LLM API."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Async Session" 'kimi))
+          (chat-ui--messages-end nil)
+          requested)
+     (chat-session-add-message
+      session
+      (make-chat-message
+       :id "user-1"
+       :role :user
+       :content "Hello"
+       :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (lambda (_model messages success _error _options)
+                    (setq requested messages)
+                    (funcall success
+                             '(:content "Async answer"
+                               :raw-request "{\"request\":true}"
+                               :raw-response "{\"response\":true}"))
+                    'request-handle)))
+         (chat-ui--get-response-sync)
+         (should requested)
+         (should (equal chat-ui--active-request-handle 'request-handle))
+         (let ((saved (car (last (chat-session-messages session)))))
+           (should (string= (chat-message-content saved) "Async answer"))))))))
+
+(ert-deftest chat-ui-cancel-response-cancels-non-stream-request ()
+  "Test cancelling also stops an active async request handle."
+  (let ((chat-ui--active-request-handle 'request-handle)
+        cancelled)
+    (cl-letf (((symbol-function 'chat-llm-cancel-request)
+               (lambda (handle)
+                 (setq cancelled handle)
+                 t)))
+      (chat-ui-cancel-response)
+      (should (eq cancelled 'request-handle))
+      (should-not chat-ui--active-request-handle))))
+
+(ert-deftest chat-ui-send-message-blocks-while-request-is-active ()
+  "Test sending a new message is blocked while another response is active."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Busy Session" 'kimi))
+          (chat-ui--active-request-handle 'request-handle)
+          sent)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "Hello while busy")
+       (cl-letf (((symbol-function 'chat-ui--get-response)
+                  (lambda ()
+                    (setq sent t))))
+         (chat-ui-send-message)
+         (should-not sent)
+         (should-not (chat-session-messages session)))))))
+
+(ert-deftest chat-ui-resolve-tool-loop-async-requests-followup-answer ()
+  "Test async tool loop requests the next model turn correctly."
+  (let* ((initial-messages
+          (list (make-chat-message
+                 :id "user-1"
+                 :role :user
+                 :content "执行一个简单命令然后告诉我结果"
+                 :timestamp (current-time))))
+         (processed '(:content ""
+                     :tool-calls ((:name "shell_execute"
+                                   :arguments (("command" . "echo tool-ok"))))
+                     :tool-results ("tool-ok\n")))
+         captured-options
+         final-result)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (lambda (_model _messages success _error options)
+                 (setq captured-options options)
+                 (funcall success
+                          '(:content "命令结果是 tool-ok"
+                            :raw-request "{\"step\":2}"
+                            :raw-response "{\"answer\":true}"))
+                 'request-handle))
+              ((symbol-function 'chat-tool-caller-process-response-data)
+               (lambda (_content)
+                 '(:content "命令结果是 tool-ok"))))
+      (chat-ui--resolve-tool-loop-async
+       'kimi-code
+       initial-messages
+       processed
+       "{\"step\":1}"
+       nil
+       (lambda (resolved)
+         (setq final-result resolved))
+       (lambda (_err)
+         (should nil)))
+      (should (equal captured-options '(:temperature 0.7)))
+      (should (equal (plist-get (plist-get final-result :processed) :tool-results)
+                     '("tool-ok\n")))
+      (should (string= (plist-get (plist-get final-result :processed) :content)
+                       "命令结果是 tool-ok")))))
+
 (provide 'test-chat-ui)
 ;;; test-chat-ui.el ends here

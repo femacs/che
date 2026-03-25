@@ -31,6 +31,15 @@
 (defvar chat-ui--messages-end nil
   "Marker for end of messages area.")
 
+(defvar chat-ui--active-request-handle nil
+  "Currently active non streaming request handle.")
+
+(defun chat-ui--response-active-p ()
+  "Return non nil when a response is already in progress."
+  (or chat-ui--active-request-handle
+      (and chat-ui--active-stream-process
+           (process-live-p chat-ui--active-stream-process))))
+
 (defun chat-ui-setup-buffer (session)
   "Setup chat buffer for SESSION."
   (let ((inhibit-read-only t))
@@ -77,29 +86,31 @@
   "Send message from input area."
   (interactive)
   (when chat--current-session
-    (let* ((input-start (marker-position chat-ui--input-overlay))
-           (input-end (point-max))
-           (content (buffer-substring-no-properties input-start input-end)))
-      ;; Clear input
-      (delete-region input-start input-end)
-      (goto-char input-start)
-      ;; Check for tool creation request
-      (if (chat-tool-forge-ai--tool-request-p content)
-          (chat-ui--handle-tool-creation content)
-        ;; Normal message flow
-        (let ((user-msg (make-chat-message
-                        :id (format "msg-%s" (random 10000))
-                        :role :user
-                        :content (string-trim content)
-                        :timestamp (current-time))))
-          (chat-session-add-message chat--current-session user-msg)
-          ;; Insert in buffer
-          (save-excursion
-            (goto-char chat-ui--messages-end)
-            (chat-ui--insert-message user-msg)
-            (set-marker chat-ui--messages-end (point)))
-          ;; Get AI response
-          (chat-ui--get-response))))))
+    (if (chat-ui--response-active-p)
+        (message "A response is already in progress. Cancel it before sending another message.")
+      (let* ((input-start (marker-position chat-ui--input-overlay))
+             (input-end (point-max))
+             (content (buffer-substring-no-properties input-start input-end)))
+        ;; Clear input
+        (delete-region input-start input-end)
+        (goto-char input-start)
+        ;; Check for tool creation request
+        (if (chat-tool-forge-ai--tool-request-p content)
+            (chat-ui--handle-tool-creation content)
+          ;; Normal message flow
+          (let ((user-msg (make-chat-message
+                          :id (format "msg-%s" (random 10000))
+                          :role :user
+                          :content (string-trim content)
+                          :timestamp (current-time))))
+            (chat-session-add-message chat--current-session user-msg)
+            ;; Insert in buffer
+            (save-excursion
+              (goto-char chat-ui--messages-end)
+              (chat-ui--insert-message user-msg)
+              (set-marker chat-ui--messages-end (point)))
+            ;; Get AI response
+            (chat-ui--get-response)))))))
 
 (defun chat-ui--prepare-messages-with-tools (messages)
   "Prepare message list with tool calling system prompt."
@@ -198,6 +209,52 @@
               :raw-request (plist-get resolved :raw-request)
               :raw-response (plist-get resolved :raw-response))))))
 
+(defun chat-ui--resolve-tool-loop-async (model messages processed raw-request raw-response
+                                               callback error-callback &optional depth)
+  "Resolve tool use asynchronously before calling CALLBACK."
+  (let ((step (or depth 0)))
+    (if (or (null (plist-get processed :tool-calls))
+            (>= step chat-ui-tool-loop-max-steps))
+        (funcall callback
+                 (list :processed processed
+                       :raw-request raw-request
+                       :raw-response raw-response))
+      (let* ((followup-message
+              (make-chat-message
+               :id (format "tool-step-%s" (random 10000))
+               :role :system
+               :content (chat-ui--tool-followup-message
+                         (plist-get processed :tool-calls)
+                         (plist-get processed :tool-results))
+               :timestamp (current-time)))
+             (next-messages (append messages (list followup-message))))
+        (setq chat-ui--active-request-handle
+              (chat-llm-request-async
+               model
+               next-messages
+               (lambda (next-result)
+                 (let ((next-processed
+                        (chat-tool-caller-process-response-data
+                         (plist-get next-result :content))))
+                   (chat-ui--resolve-tool-loop-async
+                    model
+                    next-messages
+                    next-processed
+                    (plist-get next-result :raw-request)
+                    (plist-get next-result :raw-response)
+                    (lambda (resolved)
+                      (funcall callback
+                               (list :processed
+                                     (chat-ui--merge-processed-results
+                                      processed
+                                      (plist-get resolved :processed))
+                                     :raw-request (plist-get resolved :raw-request)
+                                     :raw-response (plist-get resolved :raw-response))))
+                    error-callback
+                    (1+ step))))
+               error-callback
+               '(:temperature 0.7)))))))
+
 (defun chat-ui--finalize-response (session msg-id ui-buffer content-start processed
                                            &optional raw-request raw-response)
   "Render PROCESSED response and persist it for SESSION."
@@ -234,6 +291,51 @@
       :raw-response raw-response))
     (chat-log "[UI] Response saved to session")))
 
+(defun chat-ui--render-error (ui-buffer error-message)
+  "Render ERROR-MESSAGE in UI-BUFFER."
+  (setq chat-ui--active-request-handle nil)
+  (when (buffer-live-p ui-buffer)
+    (with-current-buffer ui-buffer
+      (save-excursion
+        (goto-char chat-ui--messages-end)
+        (insert (format "[Error: %s]" error-message))
+        (insert "\n\n")
+        (set-marker chat-ui--messages-end (point))))))
+
+(defun chat-ui--handle-response-success (session msg-id ui-buffer content-start model messages result)
+  "Handle successful RESULT for SESSION in UI-BUFFER."
+  (let ((processed (chat-tool-caller-process-response-data
+                    (plist-get result :content))))
+    (chat-ui--resolve-tool-loop-async
+     model
+     messages
+     processed
+     (plist-get result :raw-request)
+     (plist-get result :raw-response)
+     (lambda (resolved)
+       (setq chat-ui--active-request-handle nil)
+       (chat-ui--finalize-response
+        session
+        msg-id
+        ui-buffer
+        content-start
+        (plist-get resolved :processed)
+        (plist-get resolved :raw-request)
+        (plist-get resolved :raw-response)))
+     (lambda (err)
+       (chat-ui--render-error ui-buffer err)))))
+
+(defun chat-ui--render-stream-start-error (ui-buffer)
+  "Render a stream startup error in UI-BUFFER."
+  (setq chat-ui--active-stream-process nil)
+  (message "Error: Failed to start stream process")
+  (when (buffer-live-p ui-buffer)
+    (with-current-buffer ui-buffer
+      (save-excursion
+        (goto-char chat-ui--messages-end)
+        (insert "[Error: Failed to start stream]\n\n")
+        (set-marker chat-ui--messages-end (point))))))
+
 (defun chat-ui--get-response ()
   "Get AI response for current session.
 Uses streaming if `chat-ui-use-streaming' is non-nil."
@@ -242,7 +344,7 @@ Uses streaming if `chat-ui-use-streaming' is non-nil."
     (chat-ui--get-response-sync)))
 
 (defun chat-ui--get-response-sync ()
-  "Get AI response synchronously (non-streaming)."
+  "Get AI response through the asynchronous non streaming path."
   (message "Getting response from AI...")
   (chat-log "=== Starting chat-ui--get-response ===")
   (let* ((session chat--current-session)
@@ -265,52 +367,24 @@ Uses streaming if `chat-ui-use-streaming' is non-nil."
     ;; Prepare messages with context management and tool calling
     (let* ((messages-with-tools (chat-ui--prepare-messages-with-tools messages))
            (messages-final (chat-context-prepare-messages messages-with-tools)))
-      
-      (chat-log "Starting async request using idle timer")
       (chat-log "Context: %d messages after filtering" (length messages-final))
-      
-      ;; Use idle timer instead of make-thread (avoids thread variable visibility issues)
-      (run-with-idle-timer
-       0.1 nil
-       (lambda (sess model-id msgs msg-id ui-buffer)
-         (chat-log "[Async] Started request")
-         (condition-case err
-             (let* ((result (chat-llm-request model-id msgs '(:temperature 0.7)))
-                    (content (plist-get result :content))
-                    (raw-request (plist-get result :raw-request))
-                    (raw-response (plist-get result :raw-response))
-                    (processed (chat-tool-caller-process-response-data content))
-                    (resolved (chat-ui--resolve-tool-loop
-                               model-id
-                               msgs
-                               processed
-                               raw-request
-                               raw-response)))
-               (chat-log "[Async] Got response: %s..." 
-                        (substring content 0 (min 50 (length content))))
-               (run-at-time 
-                0 nil
-                (lambda (response-data req-json resp-json)
-                  (chat-log "[UI] Updating buffer")
-                  (chat-ui--finalize-response
-                   sess msg-id ui-buffer assistant-start response-data req-json resp-json))
-                (plist-get resolved :processed)
-                (plist-get resolved :raw-request)
-                (plist-get resolved :raw-response)))
-           (error
-            (chat-log "[Async] ERROR: %s" (error-message-string err))
-            (run-at-time 
-             0 nil
-             (lambda (e)
-               (when (buffer-live-p ui-buffer)
-                 (with-current-buffer ui-buffer
-                   (save-excursion
-                     (goto-char chat-ui--messages-end)
-                     (insert (format "[Error: %s]" e))
-                     (insert "\n\n")
-                     (set-marker chat-ui--messages-end (point))))))
-             (error-message-string err)))))
-       session model messages-final msg-id buffer))))
+      (setq chat-ui--active-request-handle
+            (chat-llm-request-async
+             model
+             messages-final
+             (lambda (result)
+               (chat-ui--handle-response-success
+                session
+                msg-id
+                buffer
+                assistant-start
+                model
+                messages-final
+                result))
+             (lambda (err)
+               (chat-log "[Async] ERROR: %s" err)
+               (chat-ui--render-error buffer err))
+             '(:temperature 0.7))))))
 
 ;; ------------------------------------------------------------------
 ;; Interactive Commands
@@ -454,6 +528,18 @@ Uses streaming if `chat-ui-use-streaming' is non-nil."
 (defvar chat-ui--active-stream-process nil
   "Currently active stream process for cancellation.")
 
+(defun chat-ui--stream-process-p (process)
+  "Return non-nil when PROCESS is a valid stream process."
+  (processp process))
+
+(defun chat-ui--set-stream-process-sentinel (process sentinel)
+  "Install SENTINEL on PROCESS."
+  (set-process-sentinel process sentinel))
+
+(defun chat-ui--stream-request (model messages callback options)
+  "Start a streaming request for MODEL with MESSAGES."
+  (chat-stream-request model messages callback options))
+
 (defun chat-ui--get-response-streaming ()
   "Get AI response with streaming display."
   (message "Getting response from AI...")
@@ -462,7 +548,7 @@ Uses streaming if `chat-ui-use-streaming' is non-nil."
          (model (chat-session-model-id session))
          (messages (chat-session-messages session))
          (msg-id (format "msg-%s" (random 10000)))
-         (buffer (current-buffer))
+         (ui-buffer (current-buffer))
          (content-acc "")
          assistant-start)
     (save-excursion
@@ -472,94 +558,87 @@ Uses streaming if `chat-ui-use-streaming' is non-nil."
       (setq assistant-start (copy-marker (point))))
     (let* ((messages-with-tools (chat-ui--prepare-messages-with-tools messages))
            (messages-final (chat-context-prepare-messages messages-with-tools))
-           (raw-request (json-encode
-                         (chat-llm--build-request model messages-final
-                                                  '(:temperature 0.7 :stream t)))))
+           (request-json
+            (json-encode
+             (chat-llm--build-request model messages-final
+                                      '(:temperature 0.7 :stream t)))))
       (chat-log "[STREAM] Context: %d messages" (length messages-final))
-      (let ((sess session)
-            (model-id model)
-            (msgs messages-final)
-            (id msg-id)
-            (ui-buffer buffer)
-            (request-json raw-request))
-        (run-with-idle-timer
-         0.1 nil
-         (lambda ()
-           (chat-log "[STREAM] Starting request to %s with %d messages"
-                     model-id (length msgs))
-           (condition-case err
-               (progn
-                 (setq chat-ui--active-stream-process
-                       (chat-stream-request
-                        model-id msgs
-                        (lambda (chunk)
-                          (when (and chunk (> (length chunk) 0))
-                            (chat-log "[STREAM-UI] Got chunk: %d bytes" (length chunk))
-                            (when (buffer-live-p ui-buffer)
-                              (with-current-buffer ui-buffer
-                                (setq content-acc (concat content-acc chunk))
-                                (save-excursion
-                                  (goto-char chat-ui--messages-end)
-                                  (insert chunk)
-                                  (set-marker chat-ui--messages-end (point)))
-                                (redisplay t)))))
-                        '(:temperature 0.7 :stream t)))
-                 (if (processp chat-ui--active-stream-process)
-                     (progn
-                       (chat-log "[STREAM] Process created successfully: %S"
-                                 chat-ui--active-stream-process)
-                       (set-process-sentinel
-                        chat-ui--active-stream-process
-                        (lambda (proc event)
-                          (chat-log "[STREAM] Sentinel event: %s" event)
-                          (when (string-match-p "finished\\|closed" event)
-                            (setq chat-ui--active-stream-process nil)
-                            (run-with-idle-timer
-                             0 nil
-                             (lambda ()
-                               (let* ((processed
-                                       (chat-tool-caller-process-response-data content-acc))
-                                      (resolved
-                                       (chat-ui--resolve-tool-loop
-                                        model-id
-                                        msgs
-                                        processed
-                                        request-json
-                                        nil)))
-                                 (chat-ui--finalize-response
-                                  sess
-                                  id
-                                  ui-buffer
-                                  assistant-start
-                                  (plist-get resolved :processed)
-                                  (plist-get resolved :raw-request)
-                                  (plist-get resolved :raw-response))
-                                 (when (buffer-live-p (process-buffer proc))
-                                   (kill-buffer (process-buffer proc)))
-                                 (chat-log "[STREAM] Response complete"))))))))
-                   (chat-log "[STREAM] ERROR: Process creation returned nil")
-                   (message "Error: Failed to start stream process")
-                   (when (buffer-live-p ui-buffer)
-                     (with-current-buffer ui-buffer
-                       (save-excursion
-                         (goto-char chat-ui--messages-end)
-                         (insert "[Error: Failed to start stream]\n\n")
-                         (set-marker chat-ui--messages-end (point)))))))
-             (error
-              (chat-log "[STREAM] Exception in stream setup: %s"
-                        (error-message-string err))
-              (message "Stream error: %s" (error-message-string err))
-              (when (buffer-live-p ui-buffer)
-                (with-current-buffer ui-buffer
-                  (save-excursion
-                    (goto-char chat-ui--messages-end)
-                    (insert (format "[Error: %s]\n\n" (error-message-string err)))
-                    (set-marker chat-ui--messages-end (point)))))))))))))
+      (chat-log "[STREAM] Starting request to %s with %d messages"
+                model
+                (length messages-final))
+      (let ((stream-process
+             (condition-case err
+                 (funcall
+                  (symbol-function 'chat-ui--stream-request)
+                  model
+                  messages-final
+                  (lambda (chunk)
+                    (when (and chunk (> (length chunk) 0))
+                      (chat-log "[STREAM-UI] Got chunk: %d bytes" (length chunk))
+                      (when (buffer-live-p ui-buffer)
+                        (with-current-buffer ui-buffer
+                          (setq content-acc (concat content-acc chunk))
+                          (save-excursion
+                            (goto-char chat-ui--messages-end)
+                            (insert chunk)
+                            (set-marker chat-ui--messages-end (point)))
+                          (redisplay t)))))
+                  '(:temperature 0.7 :stream t))
+               (error
+                (let ((err-message (error-message-string err)))
+                  (chat-log "[STREAM] Exception in stream setup: %s" err-message)
+                  (message "Stream error: %s" err-message)
+                  (when (buffer-live-p ui-buffer)
+                    (with-current-buffer ui-buffer
+                      (save-excursion
+                        (goto-char chat-ui--messages-end)
+                        (insert (format "[Error: %s]\n\n" err-message))
+                        (set-marker chat-ui--messages-end (point)))))
+                  nil)))))
+        (setq chat-ui--active-stream-process stream-process)
+        (if (funcall (symbol-function 'chat-ui--stream-process-p) stream-process)
+            (progn
+              (chat-log "[STREAM] Process created successfully: %S" stream-process)
+              (funcall
+               (symbol-function 'chat-ui--set-stream-process-sentinel)
+               stream-process
+               (lambda (proc event)
+                 (chat-log "[STREAM] Sentinel event: %s" event)
+                 (when (string-match-p "finished\\|closed\\|exited" event)
+                   (setq chat-ui--active-stream-process nil)
+                   (let ((processed
+                          (chat-tool-caller-process-response-data content-acc)))
+                     (chat-ui--resolve-tool-loop-async
+                      model
+                      messages-final
+                      processed
+                      request-json
+                      nil
+                      (lambda (resolved)
+                        (setq chat-ui--active-request-handle nil)
+                        (chat-ui--finalize-response
+                         session
+                         msg-id
+                         ui-buffer
+                         assistant-start
+                         (plist-get resolved :processed)
+                         (plist-get resolved :raw-request)
+                         (plist-get resolved :raw-response))
+                        (when (buffer-live-p (process-buffer proc))
+                          (kill-buffer (process-buffer proc)))
+                        (chat-log "[STREAM] Response complete"))
+                      (lambda (err-message)
+                        (chat-ui--render-error ui-buffer err-message)))))))
+          (chat-log "[STREAM] ERROR: Process creation returned nil")
+          (chat-ui--render-stream-start-error ui-buffer)))))))
 
 ;;;###autoload
 (defun chat-ui-cancel-response ()
-  "Cancel the current streaming response."
+  "Cancel the current streaming or non streaming response."
   (interactive)
+  (when chat-ui--active-request-handle
+    (chat-llm-cancel-request chat-ui--active-request-handle)
+    (setq chat-ui--active-request-handle nil))
   (when (and chat-ui--active-stream-process
              (process-live-p chat-ui--active-stream-process))
     (delete-process chat-ui--active-stream-process)

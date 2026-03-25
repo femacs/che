@@ -99,5 +99,119 @@
     (should (plist-get request :messages))
     (should (= (length (plist-get request :messages)) 1))))
 
+(ert-deftest chat-llm-build-request-uses-provider-request-hook ()
+  "Test request builder hooks override the default payload shape."
+  (chat-llm-register-provider 'hook-test
+                              :model "ignored"
+                              :request-fn (lambda (_messages _options)
+                                            '((custom . t))))
+  (should (equal (chat-llm--build-request 'hook-test nil nil)
+                 '((custom . t)))))
+
+(ert-deftest chat-llm-build-request-uses-provider-build-request-hook ()
+  "Test `:build-request-fn' is also honored."
+  (chat-llm-register-provider 'build-hook-test
+                              :model "ignored"
+                              :build-request-fn (lambda (_messages _options)
+                                                  '((builder . t))))
+  (should (equal (chat-llm--build-request 'build-hook-test nil nil)
+                 '((builder . t)))))
+
+(ert-deftest chat-llm-request-async-calls-success-callback ()
+  "Test async requests pass parsed response to the success callback."
+  (let (captured-result)
+    (chat-llm-register-provider 'async-test
+                                :base-url "https://async.example.com"
+                                :api-key "token"
+                                :response-fn (lambda (_json-data) "async ok"))
+    (cl-letf (((symbol-function 'chat-llm--post-async)
+               (lambda (_url _headers _body success _error &optional _timeout)
+                 (funcall success "{\"choices\":[{\"message\":{\"content\":\"ignored\"}}]}" 200)
+                 'fake-handle)))
+      (let ((handle (chat-llm-request-async
+                     'async-test
+                     (list (make-chat-message :role :user :content "Hi"))
+                     (lambda (result)
+                       (setq captured-result result))
+                     (lambda (_err)
+                       (should nil)))))
+        (should (eq handle 'fake-handle))
+        (should (equal (plist-get captured-result :content) "async ok"))
+        (should (stringp (plist-get captured-result :raw-request)))
+        (should (stringp (plist-get captured-result :raw-response)))))))
+
+(ert-deftest chat-llm-request-async-calls-error-callback ()
+  "Test async requests surface transport errors."
+  (let (captured-error)
+    (chat-llm-register-provider 'async-error-test
+                                :base-url "https://async.example.com"
+                                :api-key "token")
+    (cl-letf (((symbol-function 'chat-llm--post-async)
+               (lambda (_url _headers _body _success error &optional _timeout)
+                 (funcall error "network failed")
+                 'fake-handle)))
+      (chat-llm-request-async
+       'async-error-test
+       (list (make-chat-message :role :user :content "Hi"))
+       (lambda (_result)
+         (should nil))
+       (lambda (err)
+         (setq captured-error err)))
+      (should (string= captured-error "network failed")))))
+
+(ert-deftest chat-llm-post-async-installs-timeout-timer ()
+  "Test async transport installs a timeout timer for request handles."
+  (let (captured-timeout handle)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (_url _callback _cbargs _silent _inhibit)
+                 (setq handle (generate-new-buffer " *chat-llm-timeout*"))
+                 handle))
+              ((symbol-function 'run-at-time)
+               (lambda (secs _repeat function &rest args)
+                 (setq captured-timeout secs)
+                 (list :timer function args))))
+      (setq handle
+            (chat-llm--post-async "https://example.com"
+                                  nil
+                                  "{}"
+                                  (lambda (_body _status))
+                                  (lambda (_err))
+                                  7))
+      (should (bufferp handle))
+      (should (= captured-timeout 7)))))
+
+(ert-deftest chat-llm-stream-falls-back-to-async-request ()
+  "Test streaming API at least emits one content callback and a terminator."
+  (let (chunks)
+    (chat-llm-register-provider 'stream-fallback-test
+                                :base-url "https://async.example.com"
+                                :api-key "token")
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (lambda (_provider _messages success _error &optional _options)
+                 (funcall success
+                          '(:content "stream-body"
+                            :raw-request "{\"request\":true}"
+                            :raw-response "{\"response\":true}"))
+                 'stream-handle)))
+      (should (eq (chat-llm-stream
+                   'stream-fallback-test
+                   (list (make-chat-message :role :user :content "Hi"))
+                   (lambda (chunk)
+                     (push chunk chunks)))
+                  'stream-handle))
+      (should (equal (nreverse chunks) '("stream-body" nil))))))
+
+(ert-deftest chat-llm-cancel-request-cancels-timeout-timer ()
+  "Test cancelling a request also cancels its timeout timer."
+  (let ((handle (generate-new-buffer " *chat-llm-cancel*"))
+        cancelled)
+    (with-current-buffer handle
+      (setq-local chat-llm--timeout-timer 'fake-timer))
+    (cl-letf (((symbol-function 'cancel-timer)
+               (lambda (timer)
+                 (setq cancelled timer))))
+      (should (chat-llm-cancel-request handle))
+      (should (eq cancelled 'fake-timer)))))
+
 (provide 'test-chat-llm)
 ;;; test-chat-llm.el ends here
