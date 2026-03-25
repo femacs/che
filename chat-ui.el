@@ -91,27 +91,30 @@
         (message "A response is already in progress. Cancel it before sending another message.")
       (let* ((input-start (marker-position chat-ui--input-overlay))
              (input-end (point-max))
-             (content (buffer-substring-no-properties input-start input-end)))
-        ;; Clear input
-        (delete-region input-start input-end)
-        (goto-char input-start)
-        ;; Check for tool creation request
-        (if (chat-tool-forge-ai--tool-request-p content)
-            (chat-ui--handle-tool-creation content)
-          ;; Normal message flow
-          (let ((user-msg (make-chat-message
-                          :id (format "msg-%s" (random 10000))
-                          :role :user
-                          :content (string-trim content)
-                          :timestamp (current-time))))
-            (chat-session-add-message chat--current-session user-msg)
-            ;; Insert in buffer
-            (save-excursion
-              (goto-char chat-ui--messages-end)
-              (chat-ui--insert-message user-msg)
-              (set-marker chat-ui--messages-end (point)))
-            ;; Get AI response
-            (chat-ui--get-response)))))))
+             (content (string-trim (buffer-substring-no-properties input-start input-end))))
+        ;; Check for empty message
+        (if (string-empty-p content)
+            (message "Cannot send empty message")
+          ;; Clear input
+          (delete-region input-start input-end)
+          (goto-char input-start)
+          ;; Check for tool creation request
+          (if (chat-tool-forge-ai--tool-request-p content)
+              (chat-ui--handle-tool-creation content)
+            ;; Normal message flow
+            (let ((user-msg (make-chat-message
+                            :id (format "msg-%s" (random 10000))
+                            :role :user
+                            :content content
+                            :timestamp (current-time))))
+              (chat-session-add-message chat--current-session user-msg)
+              ;; Insert in buffer
+              (save-excursion
+                (goto-char chat-ui--messages-end)
+                (chat-ui--insert-message user-msg)
+                (set-marker chat-ui--messages-end (point)))
+              ;; Get AI response
+              (chat-ui--get-response))))))))
 
 (defun chat-ui--prepare-messages-with-tools (messages)
   "Prepare message list with tool calling system prompt."
@@ -184,13 +187,16 @@
               :raw-response raw-response)
       (let* ((followup-message
               (make-chat-message
-               :id (format "tool-step-%s" (random 10000))
+               :id (format "tool-step-%s-%s" (random 10000) step)
                :role :system
                :content (chat-ui--tool-followup-message
                          (plist-get processed :tool-calls)
                          (plist-get processed :tool-results))
                :timestamp (current-time)))
-             (next-messages (append messages (list followup-message)))
+             ;; Avoid duplicate messages by checking ID
+             (next-messages (if (chat-ui--message-exists-p followup-message messages)
+                                messages
+                              (append messages (list followup-message))))
              (next-result (chat-llm-request model next-messages '(:temperature 0.7)))
              (next-processed
               (chat-tool-caller-process-response-data
@@ -210,6 +216,12 @@
               :raw-request (plist-get resolved :raw-request)
               :raw-response (plist-get resolved :raw-response))))))
 
+(defun chat-ui--message-exists-p (message messages)
+  "Check if MESSAGE (by ID) already exists in MESSAGES list."
+  (let ((msg-id (chat-message-id message)))
+    (cl-some (lambda (m) (equal (chat-message-id m) msg-id))
+             messages)))
+
 (defun chat-ui--resolve-tool-loop-async (model messages processed raw-request raw-response
                                                callback error-callback &optional depth)
   "Resolve tool use asynchronously before calling CALLBACK."
@@ -222,13 +234,16 @@
                        :raw-response raw-response))
       (let* ((followup-message
               (make-chat-message
-               :id (format "tool-step-%s" (random 10000))
+               :id (format "tool-step-%s-%s" (random 10000) step)
                :role :system
                :content (chat-ui--tool-followup-message
                          (plist-get processed :tool-calls)
                          (plist-get processed :tool-results))
                :timestamp (current-time)))
-             (next-messages (append messages (list followup-message))))
+             ;; Avoid duplicate messages by checking ID
+             (next-messages (if (chat-ui--message-exists-p followup-message messages)
+                                messages
+                              (append messages (list followup-message)))))
         (setq chat-ui--active-request-handle
               (chat-llm-request-async
                model
