@@ -16,6 +16,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'subr-x)
 
 ;; ------------------------------------------------------------------
 ;; Variables
@@ -41,30 +42,39 @@
   "Parse a single SSE LINE.
 
 Returns the data payload if this is a data line, nil otherwise.
-Handles format: data: {...}"
-  (when (string-prefix-p "data: " line)
+Handles format: data: {...} or data:{...} (with or without space)"
+  (cond
+   ;; Standard format: "data: {...}"
+   ((string-prefix-p "data: " line)
     (let ((data (substring line 6)))
-      ;; Return nil for [DONE] signal
       (unless (string= data "[DONE]")
-        data))))
+        data)))
+   ;; Non-standard format: "data:{...}" (no space)
+   ((string-prefix-p "data:" line)
+    (let ((data (substring line 5)))
+      (unless (string= data "[DONE]")
+        data)))))
 
 (defun chat-stream--extract-content (json-string provider)
   "Extract content from JSON-STRING based on PROVIDER format."
   (condition-case nil
       (let* ((json-object-type 'alist)
-             (json-array-type 'vector)
+             (json-array-type 'list)
+             (json-key-type 'string)
              (data (json-read-from-string json-string)))
         (pcase provider
-          ('kimi (chat-stream--extract-kimi-content data))
-          (_ (chat-stream--extract-kimi-content data))))  ; Default to Kimi format
+          ((or 'kimi 'kimi-code) (chat-stream--extract-openai-content data))
+          (_ (chat-stream--extract-openai-content data))))
     (error nil)))
 
-(defun chat-stream--extract-kimi-content (data)
-  "Extract content from Kimi format DATA."
-  (let* ((choices (cdr (assoc 'choices data)))
-         (first-choice (aref choices 0))
-         (delta (cdr (assoc 'delta first-choice)))
-         (content (cdr (assoc 'content delta))))
+(defun chat-stream--extract-openai-content (data)
+  "Extract stream content from OpenAI-compatible DATA."
+  (let* ((choices (cdr (assoc "choices" data)))
+         (first-choice (car-safe choices))
+         (delta (and (listp first-choice)
+                     (cdr (assoc "delta" first-choice))))
+         (content (and (listp delta)
+                       (cdr (assoc "content" delta)))))
     content))
 
 ;; ------------------------------------------------------------------
@@ -110,6 +120,11 @@ Handles format: data: {...}"
 CALLBACK is called with each content chunk as it arrives.
 OPTIONS is an optional plist of request parameters.
 Returns the process object."
+  ;; Check dependencies
+  (unless (fboundp 'chat-llm-get-provider)
+    (error "chat-llm-get-provider not defined - check chat-llm.el is loaded"))
+  (unless (fboundp 'chat-llm--build-request)
+    (error "chat-llm--build-request not defined - check chat-llm.el is loaded"))
   (let* ((config (chat-llm-get-provider provider))
          (base-url (plist-get config :base-url))
          (api-key (chat-llm--get-api-key provider))
@@ -117,13 +132,25 @@ Returns the process object."
          ;; Build request body
          (opts (plist-put (copy-tree options) :stream t))
          (body (chat-llm--build-request provider messages opts))
+         ;; Get User-Agent from provider config
+         (user-agent (let ((headers-fn (plist-get config :headers)))
+                       (if (functionp headers-fn)
+                           (cdr (assoc "User-Agent" (funcall headers-fn)))
+                         "chat.el/1.0")))
+         ;; Encode body for curl (handle multibyte characters)
+         (body-str (json-encode body))
+         (body-encoded (if (multibyte-string-p body-str)
+                           (encode-coding-string body-str 'utf-8)
+                         body-str))
          ;; Create curl command
-         (curl-args (list "-s" "-N"  ; Silent, no buffer
-                         "-X" "POST"
-                         "-H" "Content-Type: application/json"
-                         "-H" (format "Authorization: Bearer %s" api-key)
-                         "-d" (json-encode body)
-                         url))
+         (curl-args (let ((base-args (list "-s" "-N"  ; Silent, no buffer
+                                           "-X" "POST"
+                                           "-H" "Content-Type: application/json"
+                                           "-H" (format "Authorization: Bearer %s" api-key)
+                                           "-d" body-encoded))
+                          (ua-args (when user-agent
+                                     (list "-A" user-agent))))
+                      (append base-args ua-args (list url))))
          ;; Buffer for accumulating partial lines
          (buffer (generate-new-buffer " *chat-stream*"))
          (content-buffer "")
@@ -133,30 +160,64 @@ Returns the process object."
     (with-current-buffer buffer
       (setq-local chat-stream--partial-line ""))
     
-    ;; Start curl process
-    (setq process (make-process
-                  :name "chat-stream"
-                  :buffer buffer
-                  :command (cons "curl" curl-args)
-                  :filter (lambda (proc string)
-                           (chat-stream--handle-output proc string provider callback))
-                  :sentinel (lambda (proc event)
-                             (when (string-match-p "finished" event)
-                               (kill-buffer buffer)))))
+    ;; Check curl is available
+    (unless (executable-find "curl")
+      (error "curl executable not found in PATH"))
     
+    ;; Log request body for debugging
+    (chat-log "[REQUEST] URL: %s" url)
+    (chat-log "[REQUEST] Body: %s" (json-encode body))
+    (chat-log "[REQUEST] Messages: %S" messages)
+    
+    ;; Start curl process
+    (chat-log "[STREAM] Starting curl with args: %S" curl-args)
+    (condition-case err
+        (setq process (make-process
+                      :name "chat-stream"
+                      :buffer buffer
+                      :command (cons "curl" curl-args)
+                      :filter (lambda (proc string)
+                               (chat-stream--handle-output proc string provider callback))
+                      :sentinel (lambda (proc event)
+                                 (chat-log "[STREAM] Process event: %s" event)
+                                 (when (string-match-p "finished\|exited" event)
+                                   (kill-buffer buffer)))
+                      :stderr (get-buffer-create "*chat-stream-err*")))
+      (error
+       (chat-log "[STREAM] make-process FAILED: %s" (error-message-string err))
+       (kill-buffer buffer)
+       (signal (car err) (cdr err))))
+    
+    (chat-log "[STREAM] Process started: %S" process)
     process))
 
 (defun chat-stream--handle-output (proc string provider callback)
   "Handle output STRING from process PROC."
-  (let ((lines (split-string string "\n")))
-    (dolist (line lines)
-      ;; Accumulate partial lines
-      (when (> (length line) 0)
-        (let ((data (chat-stream--parse-sse-line line)))
-          (when data
-            (let ((content (chat-stream--extract-content data provider)))
-              (when content
-                (funcall callback content)))))))))
+  (chat-log "[STREAM] Received %d bytes" (length string))
+  (condition-case err
+      (let ((decoded-str (decode-coding-string string 'utf-8)))
+        (with-current-buffer (process-buffer proc)
+          (let* ((combined (concat (or chat-stream--partial-line "") decoded-str))
+                 (complete-lines (split-string combined "\n"))
+                 (has-trailing-newline (string-suffix-p "\n" combined)))
+            (setq chat-stream--partial-line
+                  (if has-trailing-newline
+                      ""
+                    (car (last complete-lines))))
+            (unless has-trailing-newline
+              (setq complete-lines (butlast complete-lines)))
+            (dolist (line complete-lines)
+              (let ((data (chat-stream--parse-sse-line (string-trim-right line "\r"))))
+                (when data
+                  (let ((content (chat-stream--extract-content data provider)))
+                    (when content
+                      (condition-case callback-error
+                          (funcall callback content)
+                        (error
+                         (chat-log "[STREAM] Callback error: %s"
+                                   (error-message-string callback-error))))))))))))
+    (error
+     (chat-log "[STREAM] Error in handle-output: %s" (error-message-string err)))))
 
 (provide 'chat-stream)
 ;;; chat-stream.el ends here
