@@ -28,6 +28,24 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
+
+;; Prefer newer source files over stale byte-compiled artifacts.
+(setq load-prefer-newer t)
+
+;; Add runtime module directories to `load-path`.
+(defconst chat-root-directory
+  (file-name-directory (or load-file-name buffer-file-name))
+  "Repository root directory for the current chat.el checkout.")
+
+(let* ((chat-root chat-root-directory)
+       (module-dirs '("lisp/core"
+                      "lisp/llm"
+                      "lisp/tools"
+                      "lisp/ui"
+                      "lisp/code")))
+  (dolist (dir module-dirs)
+    (add-to-list 'load-path (expand-file-name dir chat-root))))
 
 ;; ------------------------------------------------------------------
 ;; Version
@@ -44,49 +62,46 @@
 ;; Dependencies Loading
 ;; ------------------------------------------------------------------
 
-;; Load core modules if not already loaded
-(unless (featurep 'chat-log)
-  (load "chat-log.el" nil t))
-(unless (featurep 'chat-session)
-  (load "chat-session.el" nil t))
-(unless (featurep 'chat-files)
-  (load "chat-files.el" nil t))
-(unless (featurep 'chat-llm)
-  (load "chat-llm.el" nil t))
-(unless (featurep 'chat-llm-kimi)
-  (load "chat-llm-kimi.el" nil t))
-(unless (featurep 'chat-llm-kimi-code)
-  (load "chat-llm-kimi-code.el" nil t))
-(unless (featurep 'chat-llm-openai)
-  (load "chat-llm-openai.el" nil t))
+;; Load core modules.
+(require 'chat-log)
+(require 'chat-session)
+(require 'chat-stream)
+(require 'chat-context)
+(require 'chat-files)
+(require 'chat-approval)
 
-;; Load UI
-(unless (featurep 'chat-ui)
-  (load "chat-ui.el" nil t))
+;; Load LLM providers.
+(require 'chat-llm)
+(require 'chat-llm-kimi)
+(require 'chat-llm-kimi-code)
+(require 'chat-llm-openai)
+(require 'chat-llm-compatible-providers)
+(require 'chat-llm-claude)
+(require 'chat-llm-gemini)
 
-;; Load tool forge
-(unless (featurep 'chat-approval)
-  (load "chat-approval.el" nil t))
-(unless (featurep 'chat-tool-forge)
-  (load "chat-tool-forge.el" nil t))
-(unless (featurep 'chat-tool-forge-ai)
-  (load "chat-tool-forge-ai.el" nil t))
-(unless (featurep 'chat-tool-caller)
-  (load "chat-tool-caller.el" nil t))
+;; Load tool modules.
+(require 'chat-tool-forge)
+(require 'chat-tool-forge-ai)
+(require 'chat-tool-caller)
 (chat-tool-forge-load-all)
 (chat-files-register-built-in-tools)
-(unless (featurep 'chat-tool-shell)
-  (load "chat-tool-shell.el" nil t))
+(require 'chat-tool-shell)
 
-;; Load context management
-(unless (featurep 'chat-context)
-  (load "chat-context.el" nil t))
+;; Load UI after tooling has been registered.
+(require 'chat-ui)
 
-;; Load local configuration if exists
-(let ((local-config (expand-file-name "chat-config.local.el"
-                                      (file-name-directory load-file-name))))
-  (when (file-exists-p local-config)
-    (load local-config nil t)))
+;; Load code mode (optional)
+(when (locate-library "chat-code")
+  (require 'chat-context-code)
+  (require 'chat-edit)
+  (require 'chat-code-preview)
+  (require 'chat-code-intel)
+  (require 'chat-code-lsp)
+  (require 'chat-code-refactor)
+  (require 'chat-code-test)
+  (require 'chat-code-git)
+  (require 'chat-code-perf)
+  (require 'chat-code))
 
 ;; ------------------------------------------------------------------
 ;; Customization
@@ -97,7 +112,7 @@
   :group 'applications
   :prefix "chat-")
 
-(defcustom chat-default-model 'gpt-4o
+(defcustom chat-default-model 'kimi
   "Default LLM model to use for new sessions."
   :type 'symbol
   :group 'chat)
@@ -106,6 +121,26 @@
   "Whether to automatically save sessions after each message."
   :type 'boolean
   :group 'chat)
+
+(defun chat--config-file-candidates (&optional root-directory)
+  "Return config file candidates for ROOT-DIRECTORY.
+Later files override earlier ones."
+  (list (expand-file-name "~/.chat.el")
+        (expand-file-name "~/.chat/config.el")
+        (expand-file-name "chat-config.local.el"
+                          (or root-directory chat-root-directory))))
+
+(defun chat-load-config-files (&optional root-directory)
+  "Load chat config files for ROOT-DIRECTORY.
+Returns the list of files that were loaded."
+  (let (loaded-files)
+    (dolist (file (chat--config-file-candidates root-directory))
+      (when (file-exists-p file)
+        (load file nil t)
+        (push file loaded-files)))
+    (nreverse loaded-files)))
+
+(chat-load-config-files chat-root-directory)
 
 ;; ------------------------------------------------------------------
 ;; Main Entry Points
