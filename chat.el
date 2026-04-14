@@ -126,11 +126,17 @@
 
 (defcustom chat-commands-help
   "Chat Commands:
+  /cancel               - Cancel current AI request
   /new                  - Create new session
   /list                 - List all sessions
   /save                 - Save current session
   /clear                - Clear conversation
   /model <name>         - Switch model
+
+Quick Shell (Hybrid Mode):
+  !<cmd>                - Execute shell command directly
+  !cd <dir>             - Change working directory
+  ?<question>           - Ask AI directly (not saved to history)
 
 Wiki Commands:
   /wiki-ingest <path>   - Ingest source document
