@@ -33,6 +33,7 @@
 (require 'chat-session)
 (require 'chat-llm)
 (require 'chat-files)
+(require 'chat-reading)
 (require 'chat-context)
 (require 'chat-context-code)
 (require 'chat-edit)
@@ -104,6 +105,11 @@
 (defcustom chat-code-auto-apply-threshold 10
   "Automatically apply changes smaller than this many lines.
 Set to 0 to never auto-apply."
+  :type 'integer
+  :group 'chat-code)
+
+(defcustom chat-code-reading-near-point-radius 5
+  "Number of surrounding lines to capture around point for reading workflow commands."
   :type 'integer
   :group 'chat-code)
 
@@ -1250,8 +1256,12 @@ Optional PROJECT-ROOT overrides the detected project root."
     ;; Navigation
     (define-key map (kbd "C-c C-f") 'chat-code-focus-file)
     (define-key map (kbd "C-c C-r") 'chat-code-refresh-context)
+    (define-key map (kbd "C-c C-q") 'chat-code-quote-region)
+    (define-key map (kbd "C-c C-SPC") 'chat-code-ask-region)
     (define-key map (kbd "C-c C-s") 'chat-code-show-current-request-status)
     (define-key map (kbd "C-c C-p") 'chat-code-toggle-request-panel)
+    (define-key map (kbd "C-c C-e") 'chat-code-edit-last-user-message)
+    (define-key map (kbd "C-c C-g") 'chat-code-regenerate-last-response)
     ;; Cancel
     (define-key map (kbd "C-g") 'chat-code-cancel)
     map)
@@ -1267,8 +1277,12 @@ Key bindings:
   C-c C-v    - View preview
   C-c C-f    - Focus on file
   C-c C-r    - Refresh context
+  C-c C-q    - Quote active region into input
+  C-c C-SPC  - Ask about active region
   C-c C-s    - Show request status
   C-c C-p    - Toggle request panel
+  C-c C-e    - Edit and resend last user message
+  C-c C-g    - Regenerate last assistant response
   C-g        - Cancel current operation
 
 In this mode, all operations use a single buffer design.
@@ -1304,6 +1318,50 @@ using C-x b or C-c C-v."
             (chat-session-add-message (chat-code--base-session) user-msg)
             (chat-code--display-user-message content)
             (chat-code--process-message)))))))
+
+(defun chat-code-quote-region ()
+  "Quote the active region into the current code-mode input area."
+  (interactive)
+  (unless (region-active-p)
+    (user-error "No active region to quote"))
+  (chat-code--quote-capture (chat-code--capture-region)))
+
+(defun chat-code-ask-region (question)
+  "Ask QUESTION about the active region in code mode."
+  (interactive "sQuestion: ")
+  (unless (region-active-p)
+    (user-error "No active region to ask about"))
+  (chat-code--ask-capture (chat-code--capture-region) question))
+
+(defun chat-code-quote-defun ()
+  "Quote the defun at point into the current code-mode input area."
+  (interactive)
+  (chat-code--quote-capture (chat-code--capture-defun)))
+
+(defun chat-code-ask-defun (question)
+  "Ask QUESTION about the defun at point in code mode."
+  (interactive "sQuestion: ")
+  (chat-code--ask-capture (chat-code--capture-defun) question))
+
+(defun chat-code-quote-near-point ()
+  "Quote nearby context around point into the current code-mode input area."
+  (interactive)
+  (chat-code--quote-capture (chat-code--capture-near-point)))
+
+(defun chat-code-ask-near-point (question)
+  "Ask QUESTION about nearby context around point in code mode."
+  (interactive "sQuestion: ")
+  (chat-code--ask-capture (chat-code--capture-near-point) question))
+
+(defun chat-code-quote-current-file ()
+  "Quote the current file into the current code-mode input area."
+  (interactive)
+  (chat-code--quote-capture (chat-code--capture-current-file)))
+
+(defun chat-code-ask-current-file (question)
+  "Ask QUESTION about the current file in code mode."
+  (interactive "sQuestion: ")
+  (chat-code--ask-capture (chat-code--capture-current-file) question))
 
 (defun chat-code--process-message ()
   "Process the latest user message."
@@ -1827,6 +1885,50 @@ Returns a chat-edit struct or nil."
   (when (region-active-p)
     (buffer-substring-no-properties (region-beginning) (region-end))))
 
+(defun chat-code--selection-line-range ()
+  "Return the current region line range as a cons."
+  (when (region-active-p)
+    (cons (line-number-at-pos (region-beginning))
+          (line-number-at-pos (region-end)))))
+
+(defun chat-code--prepare-reading-session ()
+  "Return a code session suitable for reading workflow commands."
+  (or (and (boundp 'chat-code--current-session)
+           chat-code--current-session)
+      (chat-code-session-create
+       (format "Code: %s"
+               (file-name-nondirectory
+                (or (buffer-file-name)
+                    default-directory)))
+       (or (ignore-errors (chat-code--detect-project-root))
+           default-directory)
+       (buffer-file-name))))
+
+(defun chat-code--quote-capture (capture)
+  "Insert CAPTURE into the current code-mode input area."
+  (let ((prompt (chat-code--quoted-capture-prompt capture))
+        (session (chat-code--prepare-reading-session)))
+    (chat-code--open-session session)
+    (with-current-buffer (chat-code--buffer-name session)
+      (delete-region (marker-position chat-code--input-marker) (point-max))
+      (goto-char (marker-position chat-code--input-marker))
+      (insert prompt))))
+
+(defun chat-code--ask-capture (capture question)
+  "Send QUESTION about CAPTURE in code mode."
+  (let ((prompt (chat-code--quoted-capture-prompt capture question))
+        (session (chat-code--prepare-reading-session)))
+    (chat-code--open-session session)
+    (with-current-buffer (chat-code--buffer-name session)
+      (delete-region (marker-position chat-code--input-marker) (point-max))
+      (goto-char (marker-position chat-code--input-marker))
+      (insert prompt)
+      (chat-code-send-message))))
+
+(defun chat-code--quoted-capture-prompt (capture &optional question)
+  "Build a structured quoted prompt for CAPTURE and QUESTION."
+  (chat-reading-format-question capture question))
+
 (defun chat-code--get-function-at-point ()
   "Get function at point as string."
   (save-excursion
@@ -1834,6 +1936,22 @@ Returns a chat-edit struct or nil."
       (let ((start (point)))
         (end-of-defun)
         (buffer-substring-no-properties start (point))))))
+
+(defun chat-code--capture-region ()
+  "Capture the active region for reading workflow commands."
+  (chat-reading-capture-region))
+
+(defun chat-code--capture-defun ()
+  "Capture the defun at point for reading workflow commands."
+  (chat-reading-capture-defun))
+
+(defun chat-code--capture-near-point ()
+  "Capture nearby context around point for reading workflow commands."
+  (chat-reading-capture-near-point chat-code-reading-near-point-radius))
+
+(defun chat-code--capture-current-file ()
+  "Capture the current file for reading workflow commands."
+  (chat-reading-capture-current-file))
 
 (defun chat-code--get-context-around-point ()
   "Get context around point (100 chars before and after)."

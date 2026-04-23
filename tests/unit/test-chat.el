@@ -96,6 +96,417 @@
   (should (fboundp 'chat-list-sessions))
   (should (commandp 'chat-list-sessions)))
 
+(ert-deftest chat-show-help-command-is-bound ()
+  (should (commandp 'chat-show-help))
+  (should (eq (lookup-key chat-mode-map (kbd "C-c C-h")) 'chat-show-help)))
+
+(ert-deftest chat-reading-commands-are-bound ()
+  (should (commandp 'chat-quote-region))
+  (should (commandp 'chat-ask-region))
+  (should (commandp 'chat-quote-defun))
+  (should (commandp 'chat-ask-defun))
+  (should (commandp 'chat-quote-near-point))
+  (should (commandp 'chat-ask-near-point))
+  (should (commandp 'chat-quote-current-file))
+  (should (commandp 'chat-ask-current-file)))
+
+(ert-deftest chat-show-help-renders-reading-workflow-section ()
+  (chat-show-help)
+  (with-current-buffer "*Chat Help*"
+    (should (string-match-p "Reading Workflow:" (buffer-string)))
+    (should (string-match-p "chat-quote-region" (buffer-string)))
+    (should (string-match-p "chat-ask-current-file" (buffer-string)))))
+
+(ert-deftest chat-show-help-enables-view-mode ()
+  (chat-show-help)
+  (with-current-buffer "*Chat Help*"
+    (should view-mode)))
+
+(ert-deftest chat-buffer-name-uses-session-name ()
+  (let ((session (make-chat-session :name "Demo Session")))
+    (should (string= (chat--buffer-name session) "*chat:Demo Session*"))))
+
+(ert-deftest chat-reading-session-name-prefers-file-name ()
+  (should (string= (chat--reading-session-name "/tmp/demo.el") "Read: demo.el")))
+
+(ert-deftest chat-reading-session-name-falls-back-to-directory-name ()
+  (let ((default-directory "/tmp/worktree/"))
+    (should (string= (chat--reading-session-name nil) "Read: worktree"))))
+
+(ert-deftest chat-reading-session-name-falls-back-to-root-directory-marker ()
+  (let ((default-directory "/"))
+    (should (string= (chat--reading-session-name nil) "Read: /"))))
+
+(ert-deftest chat-resolve-last-session-returns-nil-when-missing ()
+  (let ((chat--last-session-id "missing"))
+    (should-not (chat--resolve-last-session))))
+
+(ert-deftest chat-resolve-last-session-loads-existing-session ()
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Existing" 'kimi))
+          (chat--last-session-id (chat-session-id session)))
+     (let ((resolved (chat--resolve-last-session)))
+       (should (string= (chat-session-id resolved) (chat-session-id session)))
+       (should (string= (chat-session-name resolved) "Existing"))))))
+
+(ert-deftest chat-ensure-reading-session-prefers-current-chat-session ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil))
+     (with-temp-buffer
+       (chat-mode)
+       (let ((session (chat-session-create "Current" 'kimi)))
+         (setq-local chat--current-session session)
+         (should (eq (chat--ensure-reading-session "/tmp/demo.el") session)))))))
+
+(ert-deftest chat-ensure-reading-session-creates-new-session-when-none ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil))
+     (with-temp-buffer
+       (let ((session (chat--ensure-reading-session "/tmp/demo.el")))
+         (should (string= (chat-session-name session) "Read: demo.el"))
+         (should (eq (chat-session-model-id session) chat-default-model)))))))
+
+(ert-deftest chat-ensure-reading-session-reuses-last-session ()
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Existing" 'kimi)))
+     (setq chat--last-session-id (chat-session-id session))
+     (with-temp-buffer
+       (let ((resolved (chat--ensure-reading-session "/tmp/other.el")))
+         (should (string= (chat-session-id resolved)
+                          (chat-session-id session))))))))
+
+(ert-deftest chat-ensure-reading-session-prefers-current-session-over-last-session ()
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (last-session (chat-session-create "Last" 'kimi)))
+     (setq chat--last-session-id (chat-session-id last-session))
+     (with-temp-buffer
+       (chat-mode)
+       (let ((current-session (chat-session-create "Current" 'kimi)))
+         (setq-local chat--current-session current-session)
+         (should (eq (chat--ensure-reading-session "/tmp/demo.el")
+                     current-session)))))))
+
+(ert-deftest chat-quote-region-opens-chat-and-inserts-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (goto-char (point-min))
+             (search-forward "message")
+             (set-mark (line-beginning-position))
+             (goto-char (line-end-position))
+             (activate-mark)
+             (chat-quote-region)
+             (with-current-buffer "*chat:Read: demo.el*"
+               (let ((quoted (buffer-substring-no-properties
+                              (marker-position chat-ui--input-overlay)
+                              (point-max))))
+                 (should (string-match-p "Question about this code:" quoted))
+                 (should (string-match-p "Kind: region" quoted))
+                 (should (string-match-p "message" quoted)))))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-ask-current-file-sends-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir))
+         sent-content)
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (cl-letf (((symbol-function 'chat-ui-send-message)
+                        (lambda ()
+                          (setq sent-content
+                                (buffer-substring-no-properties
+                                 (marker-position chat-ui--input-overlay)
+                                 (point-max))))))
+               (chat-ask-current-file "What matters here?"))
+             (should (string-match-p "Question about this code:" sent-content))
+             (should (string-match-p "Kind: current-file" sent-content))
+             (should (string-match-p "What matters here\\?" sent-content))
+             (should (string-match-p "defun demo" sent-content)))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-quote-region-propagates-missing-region-error ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "(message \"hi\")\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (should-error (chat-quote-region) :type 'user-error)
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-ask-current-file-propagates-oversized-file-error ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat-reading-current-file-max-lines 2)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "line1\nline2\nline3\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (should-error (chat-ask-current-file "Too big?") :type 'user-error)
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-quote-current-file-propagates-non-file-buffer-error ()
+  (with-temp-buffer
+    (should-error (chat-quote-current-file) :type 'user-error)))
+
+(ert-deftest chat-quote-defun-opens-chat-and-inserts-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "(defun alpha ()\n  (message \"a\"))\n\n(defun beta ()\n  (message \"b\"))\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (goto-char (point-min))
+             (search-forward "message \"b\"")
+             (chat-quote-defun)
+             (with-current-buffer "*chat:Read: demo.el*"
+               (let ((quoted (buffer-substring-no-properties
+                              (marker-position chat-ui--input-overlay)
+                              (point-max))))
+                 (should (string-match-p "Kind: defun" quoted))
+                 (should (string-match-p "defun beta" quoted))
+                 (should-not (string-match-p "defun alpha" quoted)))))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-ask-defun-sends-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir))
+         sent-content)
+     (with-temp-file source-file
+       (insert "(defun alpha ()\n  (message \"a\"))\n\n(defun beta ()\n  (message \"b\"))\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (goto-char (point-min))
+             (search-forward "message \"b\"")
+             (cl-letf (((symbol-function 'chat-ui-send-message)
+                        (lambda ()
+                          (setq sent-content
+                                (buffer-substring-no-properties
+                                 (marker-position chat-ui--input-overlay)
+                                 (point-max))))))
+               (chat-ask-defun "Why beta?"))
+             (should (string-match-p "Kind: defun" sent-content))
+             (should (string-match-p "Why beta\\?" sent-content))
+             (should (string-match-p "defun beta" sent-content)))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-quote-near-point-opens-chat-and-inserts-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "line1\nline2\nline3\nline4\nline5\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (goto-char (point-min))
+             (forward-line 2)
+             (chat-quote-near-point)
+             (with-current-buffer "*chat:Read: demo.el*"
+               (let ((quoted (buffer-substring-no-properties
+                              (marker-position chat-ui--input-overlay)
+                              (point-max))))
+                 (should (string-match-p "Kind: near-point" quoted))
+                 (should (string-match-p "line3" quoted)))))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-ask-near-point-sends-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir))
+         sent-content)
+     (with-temp-file source-file
+       (insert "line1\nline2\nline3\nline4\nline5\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (goto-char (point-min))
+             (forward-line 2)
+             (cl-letf (((symbol-function 'chat-ui-send-message)
+                        (lambda ()
+                          (setq sent-content
+                                (buffer-substring-no-properties
+                                 (marker-position chat-ui--input-overlay)
+                                 (point-max))))))
+               (chat-ask-near-point "What is nearby?"))
+             (should (string-match-p "Kind: near-point" sent-content))
+             (should (string-match-p "What is nearby\\?" sent-content)))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-quote-current-file-opens-chat-and-inserts-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (chat-quote-current-file)
+             (with-current-buffer "*chat:Read: demo.el*"
+               (let ((quoted (buffer-substring-no-properties
+                              (marker-position chat-ui--input-overlay)
+                              (point-max))))
+                 (should (string-match-p "Kind: current-file" quoted))
+                 (should (string-match-p "defun demo" quoted)))))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-quote-current-file-replaces-existing-input-in-reused-session ()
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (existing (chat-session-create "Existing" 'kimi))
+          (chat--last-session-id (chat-session-id existing))
+          (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (chat--open-session existing)
+     (with-current-buffer "*chat:Existing*"
+       (goto-char (marker-position chat-ui--input-overlay))
+       (insert "stale input"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (chat-quote-current-file)
+             (with-current-buffer "*chat:Existing*"
+               (let ((quoted (buffer-substring-no-properties
+                              (marker-position chat-ui--input-overlay)
+                              (point-max))))
+                 (should-not (string-match-p "stale input" quoted))
+                 (should (string-match-p "Kind: current-file" quoted)))))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-ask-region-sends-structured-reference ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir))
+         sent-content)
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (goto-char (point-min))
+             (search-forward "message")
+             (set-mark (line-beginning-position))
+             (goto-char (line-end-position))
+             (activate-mark)
+             (cl-letf (((symbol-function 'chat-ui-send-message)
+                        (lambda ()
+                          (setq sent-content
+                                (buffer-substring-no-properties
+                                 (marker-position chat-ui--input-overlay)
+                                 (point-max))))))
+               (chat-ask-region "Why is this here?"))
+             (should (string-match-p "Kind: region" sent-content))
+             (should (string-match-p "Why is this here\\?" sent-content)))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-ask-current-file-replaces-existing-input-before-send ()
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (existing (chat-session-create "Existing" 'kimi))
+          (chat--last-session-id (chat-session-id existing))
+          (source-file (expand-file-name "demo.el" temp-dir))
+          sent-content)
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (chat--open-session existing)
+     (with-current-buffer "*chat:Existing*"
+       (goto-char (marker-position chat-ui--input-overlay))
+       (insert "stale input"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (cl-letf (((symbol-function 'chat-ui-send-message)
+                        (lambda ()
+                          (setq sent-content
+                                (buffer-substring-no-properties
+                                 (marker-position chat-ui--input-overlay)
+                                 (point-max))))))
+               (chat-ask-current-file "What matters here?"))
+             (should-not (string-match-p "stale input" sent-content))
+             (should (string-match-p "What matters here\\?" sent-content)))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-reading-command-reuses-existing-session-buffer ()
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (existing (chat-session-create "Existing" 'kimi))
+          (chat--last-session-id (chat-session-id existing))
+          (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (chat--open-session existing)
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (chat-quote-current-file)
+             (should (get-buffer "*chat:Existing*"))
+             (with-current-buffer "*chat:Existing*"
+               (let ((quoted (buffer-substring-no-properties
+                              (marker-position chat-ui--input-overlay)
+                              (point-max))))
+             (should (string-match-p "Kind: current-file" quoted)))))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-reading-command-updates-last-session-id ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "(defun demo ()\n  (message \"hi\"))\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (progn
+             (chat-quote-current-file)
+             (with-current-buffer "*chat:Read: demo.el*"
+               (should (string=
+                        chat--last-session-id
+                        (chat-session-id chat--current-session)))))
+         (kill-buffer (current-buffer)))))))
+
+(ert-deftest chat-quote-current-file-propagates-oversized-file-error ()
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory temp-dir)
+         (chat--last-session-id nil)
+         (chat-reading-current-file-max-lines 1)
+         (source-file (expand-file-name "demo.el" temp-dir)))
+     (with-temp-file source-file
+       (insert "line1\nline2\n"))
+     (with-current-buffer (find-file-noselect source-file)
+       (unwind-protect
+           (should-error (chat-quote-current-file) :type 'user-error)
+         (kill-buffer (current-buffer)))))))
+
 ;; ------------------------------------------------------------------
 ;; Utility Functions
 ;; ------------------------------------------------------------------

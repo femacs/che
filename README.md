@@ -140,10 +140,19 @@ Layout rules:
 | `M-x chat` | Open or resume the current chat buffer |
 | `M-x chat-new-session` | Create a new session |
 | `M-x chat-list-sessions` | Switch to an existing session |
+| `M-x chat-show-help` | Open the native chat help buffer |
 | `M-x chat-view-raw-message` | Inspect the last raw API exchange |
 | `M-x chat-view-last-raw-exchange` | Open the latest assistant request and response |
 | `M-x chat-ui-cancel-response` | Cancel the active response |
 | `M-x chat-show-current-request-status` | Show the active request diagnostics buffer |
+| `M-x chat-quote-region` | Quote the active region into a chat session |
+| `M-x chat-quote-defun` | Quote the defun at point into a chat session |
+| `M-x chat-quote-near-point` | Quote nearby context around point into a chat session |
+| `M-x chat-quote-current-file` | Quote the current file into a chat session |
+| `M-x chat-ask-region` | Ask AI about the active region in a chat session |
+| `M-x chat-ask-defun` | Ask AI about the defun at point in a chat session |
+| `M-x chat-ask-near-point` | Ask AI about nearby context in a chat session |
+| `M-x chat-ask-current-file` | Ask AI about the current file in a chat session |
 
 ## Tool Model
 
@@ -151,6 +160,7 @@ Built in tools currently focus on coding assistance:
 
 - `files_read`
 - `files_read_lines`
+- `open_file`
 - `files_list`
 - `files_grep`
 - `files_write`
@@ -199,6 +209,14 @@ Refactoring, git assistance, indexing extras, and performance helpers are still 
 | `M-x chat-code-start` | Start code mode for current project |
 | `M-x chat-code-for-file` | Focus on specific file |
 | `M-x chat-code-for-selection` | Use current selection as context |
+| `M-x chat-code-quote-region` | Quote the active region into the code-mode input |
+| `M-x chat-code-quote-defun` | Quote the defun at point into the code-mode input |
+| `M-x chat-code-quote-near-point` | Quote nearby context around point into the code-mode input |
+| `M-x chat-code-quote-current-file` | Quote the current file into the code-mode input |
+| `M-x chat-code-ask-region` | Ask AI about the active region immediately |
+| `M-x chat-code-ask-defun` | Ask AI about the defun at point immediately |
+| `M-x chat-code-ask-near-point` | Ask AI about nearby context immediately |
+| `M-x chat-code-ask-current-file` | Ask AI about the current file immediately |
 
 ### Inline Editing Commands
 
@@ -303,9 +321,21 @@ emacs -Q -batch -l tests/run-tests.el -f ert-run-tests-batch-and-exit
 
 Current baseline:
 
-- 183 tests discovered
-- 181 passing
-- 2 skipped provider integration tests
+- 272 regression tests discovered
+- 272 passing
+- 0 skipped in the canonical batch suite
+
+Run provider integration tests separately:
+
+```bash
+emacs -Q -batch -l tests/run-integration-tests.el -f ert-run-tests-batch-and-exit
+```
+
+Integration test notes:
+
+- requires real provider credentials
+- currently includes the Kimi online request checks
+- should be run explicitly instead of being mixed into the canonical regression suite
 
 ## Documentation Map
 
