@@ -10,6 +10,7 @@
 (require 'cl-lib)
 (require 'test-helper)
 (require 'chat-code)
+(require 'chat-request-diagnostics)
 
 (ert-deftest chat-code-setup-buffer-creates-input-markers ()
   "Test code mode buffer setup creates stable message and input markers."
@@ -77,6 +78,67 @@
          (chat-code-send-message))
        (should-not sent)
        (should-not (chat-session-messages (chat-code-session-base-session session)))))))
+
+(ert-deftest chat-code-regenerate-last-response-replays-last-user-turn ()
+  "Test code mode regenerates by dropping the trailing assistant turn."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-code-session-create "Replay Session" temp-dir))
+          (base-session (chat-code-session-base-session session))
+          replayed)
+     (chat-session-add-message
+      base-session
+      (make-chat-message :id "u1" :role :user :content "Fix bug" :timestamp (current-time)))
+     (chat-session-add-message
+      base-session
+      (make-chat-message :id "a1" :role :assistant :content "Old fix" :timestamp (current-time)))
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session session)
+       (chat-code--setup-buffer session)
+       (cl-letf (((symbol-function 'chat-code--send-to-llm)
+                  (lambda ()
+                    (setq replayed t))))
+         (chat-code-regenerate-last-response))
+       (should replayed)
+       (should (equal (mapcar #'chat-message-id (chat-session-messages base-session))
+                      '("u1")))
+       (goto-char (point-min))
+       (should (search-forward "Fix bug" nil t))
+       (should-not (search-forward "Old fix" nil t))))))
+
+(ert-deftest chat-code-edit-last-user-message-restores-input-and-truncates-history ()
+  "Test code mode restores the last user turn into the input area."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-code-session-create "Edit Session" temp-dir))
+          (base-session (chat-code-session-base-session session)))
+     (chat-session-add-message
+      base-session
+      (make-chat-message :id "u1" :role :user :content "First" :timestamp (current-time)))
+     (chat-session-add-message
+      base-session
+      (make-chat-message :id "a1" :role :assistant :content "Answer 1" :timestamp (current-time)))
+     (chat-session-add-message
+      base-session
+      (make-chat-message :id "u2" :role :user :content "Refine this" :timestamp (current-time)))
+     (chat-session-add-message
+      base-session
+      (make-chat-message :id "a2" :role :assistant :content "Answer 2" :timestamp (current-time)))
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session session)
+       (chat-code--setup-buffer session)
+       (chat-code-edit-last-user-message)
+       (should (equal (mapcar #'chat-message-id (chat-session-messages base-session))
+                      '("u1" "a1")))
+       (should (string= (buffer-substring-no-properties
+                         (marker-position chat-code--input-marker)
+                         (point-max))
+                        "Refine this"))
+       (goto-char (point-min))
+       (should (search-forward "Answer 1" nil t))
+       (should-not (search-forward "Answer 2" nil t))))))
 
 (ert-deftest chat-code-send-streaming-uses-current-stream-api ()
   "Test code mode streaming uses the current chat-stream API shape."
@@ -172,6 +234,8 @@
          (should (string-match-p "Obey project instruction files" (chat-message-content system-message)))
          (should (string-match-p "Programming best practices:" (chat-message-content system-message)))
          (should (string-match-p "trust the implementation" (chat-message-content system-message)))
+         (should (string-match-p "Editing protocol:" (chat-message-content system-message)))
+         (should (string-match-p "Prefer apply_patch for existing-file edits" (chat-message-content system-message)))
          (should (string-match-p "Operational guardrails" (chat-message-content system-message)))
          (should (string-match-p "Active project root" (chat-message-content system-message)))
          (should (string-match-p "If the user asked to create or change files" (chat-message-content system-message))))
@@ -290,7 +354,7 @@
        (chat-code--setup-buffer session)
        (let ((content-start (chat-code--show-assistant-indicator)))
          (cl-letf (((symbol-function 'chat-approval-request-tool-call)
-                    (lambda (_tool _call &optional _session) t))
+                    (lambda (_tool _call &optional _session _observer) t))
                    ((symbol-function 'chat-llm-request-async)
                     (lambda (_model _messages success _error _options)
                       (with-temp-buffer
@@ -327,8 +391,7 @@
           content-start))
        (goto-char (point-min))
        (should-not (search-forward "{\"function_call\"" nil t))
-       (should (search-forward "Tool loop stopped after reaching the safety limit." nil t))
-       (should (search-forward "Tools used: shell_execute: /tmp/project" nil t))))))
+       (should (search-forward "Tool loop stopped after reaching the safety limit." nil t))))))
 
 (ert-deftest chat-code-handle-llm-error-updates-status ()
   "Test code mode sets failed status on request errors."
@@ -356,6 +419,139 @@
          (chat-code-cancel))
        (should (eq chat-code--status-state 'cancelled))
        (should (string= chat-code--status-detail "Cancelled by user"))))))
+
+(ert-deftest chat-code-send-non-streaming-attaches-request-diagnostics ()
+  "Test code mode passes a request id into non-streaming requests."
+  (chat-test-with-temp-dir
+   (let ((session (chat-code-session-create "Diag Session" temp-dir nil))
+         captured-options)
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session session)
+       (chat-code--setup-buffer session)
+       (setq-local chat-code--current-request-id "req-code")
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (lambda (_model _messages _success _error options)
+                    (setq captured-options options)
+                    'request-handle)))
+         (chat-code--send-non-streaming 'kimi '(message-a) (point-min)))
+       (should (equal (plist-get captured-options :request-id) "req-code"))))))
+
+(ert-deftest chat-code-show-current-request-status-opens-diagnostics-buffer ()
+  "Test the code-mode status command displays the current request diagnostics."
+  (let ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+        shown-buffer)
+    (puthash "req-code"
+             (make-chat-request-trace
+              :id "req-code"
+              :mode 'code
+              :provider 'kimi-code
+              :model 'kimi-code
+              :phase 'waiting
+              :started-at (current-time)
+              :updated-at (current-time))
+             chat-request-diagnostics--traces)
+    (with-temp-buffer
+      (chat-code-mode)
+      (setq-local chat-code--current-request-id "req-code")
+      (cl-letf (((symbol-function 'pop-to-buffer)
+                 (lambda (buffer &rest _args)
+                   (setq shown-buffer buffer)
+                   buffer)))
+        (chat-code-show-current-request-status)
+        (should (bufferp shown-buffer))
+        (with-current-buffer shown-buffer
+          (should (search-forward "Request: req-code" nil t)))))))
+
+(ert-deftest chat-code-toggle-request-panel-opens-panel-buffer ()
+  "Test code mode can toggle the structured request panel."
+  (let ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+        shown-buffer)
+    (puthash "req-code"
+             (make-chat-request-trace
+              :id "req-code"
+              :mode 'code
+              :provider 'kimi-code
+              :model 'kimi-code
+              :phase 'waiting
+              :started-at (current-time)
+              :updated-at (current-time))
+             chat-request-diagnostics--traces)
+    (with-temp-buffer
+      (chat-code-mode)
+      (setq-local chat-code--current-request-id "req-code")
+      (cl-letf (((symbol-function 'display-buffer-in-side-window)
+                 (lambda (buffer _alist)
+                   (setq shown-buffer buffer)
+                   buffer)))
+        (chat-code-toggle-request-panel)
+        (should (bufferp shown-buffer))
+        (with-current-buffer shown-buffer
+          (should (search-forward "Request: req-code" nil t)))))))
+
+(ert-deftest chat-code-render-response-state-announces-approval-shortcuts ()
+  "Test code mode surfaces approval shortcuts in minibuffer feedback."
+  (with-temp-buffer
+    (chat-code-mode)
+    (let ((chat-code--messages-end (point-max-marker))
+          (chat-code--input-marker (point-max-marker)))
+      (should
+       (string-match-p
+        "Approval pending"
+        (chat-code--maybe-announce-approval-shortcuts
+         '((:type approval-pending
+            :index 1
+            :tool "shell_execute"
+            :actions ("C-c C-a once"
+                      "C-c C-s session"
+                      "C-c C-t tool"
+                      "C-c C-c command"
+                      "C-c C-d deny"))))))
+      (should-not
+       (chat-code--maybe-announce-approval-shortcuts
+       '((:type approval-pending
+           :index 1
+           :tool "shell_execute"
+           :actions ("C-c C-a once"
+                     "C-c C-s session"
+                     "C-c C-t tool"
+                     "C-c C-c command"
+                     "C-c C-d deny"))))))))
+
+(ert-deftest chat-code-header-and-mode-line-show-pending-approval ()
+  "Test code mode header and mode line reflect pending approvals."
+  (with-temp-buffer
+    (chat-code-mode)
+    (setq-local chat-code--status-state 'running)
+    (setq-local chat-code--status-detail "Waiting for model")
+    (setq-local chat-code--request-tool-events
+                '((:type approval-pending
+                   :index 1
+                   :tool "shell_execute"
+                   :actions ("C-c C-a once"
+                             "C-c C-s session"
+                             "C-c C-t tool"
+                             "C-c C-c command"
+                             "C-c C-d deny"))))
+    (let ((header (chat-code--header-line))
+          (mode (chat-code--mode-line-status)))
+      (should (string-match-p "Approval Pending" header))
+      (should (string-match-p "shell_execute" header))
+      (should (string-match-p "APPROVAL" mode)))))
+
+(ert-deftest chat-code-header-and-mode-line-ignore-nonblocking-events ()
+  "Test code mode status surfaces ignore non-blocking tool events."
+  (with-temp-buffer
+    (chat-code-mode)
+    (setq-local chat-code--status-state 'running)
+    (setq-local chat-code--status-detail "Waiting for model")
+    (setq-local chat-code--request-tool-events
+                '((:type thinking :summary "Scanning")
+                  (:type tool-call :index 1 :tool "files_find")))
+    (let ((header (chat-code--header-line))
+          (mode (chat-code--mode-line-status)))
+      (should-not (string-match-p "Approval Pending" header))
+      (should-not (string-match-p "APPROVAL" mode)))))
 
 (ert-deftest chat-code-tool-loop-default-is-production-sized ()
   "Test code mode tool loop default is production sized."

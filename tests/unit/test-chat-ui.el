@@ -17,6 +17,7 @@
 (require 'cl-lib)
 (require 'test-helper)
 (require 'chat-ui)
+(require 'chat-request-diagnostics)
 
 (ert-deftest chat-ui-setup-buffer-creates-correct-structure ()
   "Test that chat-ui-setup-buffer creates proper buffer structure."
@@ -54,13 +55,21 @@
           (current-buffer)
           content-start
           '(:content ""
+            :tool-events ((:type tool-call
+                           :index 1
+                           :tool "demo"
+                           :arguments (("input" . "hello")))
+                          (:type tool-result
+                           :index 1
+                           :tool "demo"
+                           :result-summary "done"))
             :tool-calls ((:name "demo" :arguments (("input" . "hello"))))
             :tool-results ("done"))
           "{\"request\":true}"
           "{\"response\":true}")
          (should-not (search-backward "function_call" nil t))
          (goto-char (point-min))
-         (should (search-forward "[Tools used: done]" nil t))
+         (should-not (search-forward "Steps:" nil t))
          (let ((saved (car (last (chat-session-messages session)))))
            (should (string= (chat-message-content saved) "done"))
            (should (equal (chat-message-tool-results saved) '("done")))
@@ -162,6 +171,66 @@
          (should-not sent)
          (should-not (chat-session-messages session)))))))
 
+(ert-deftest chat-ui-regenerate-last-response-replays-last-user-turn ()
+  "Test regenerating removes the trailing assistant message and replays."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Replay Session" 'kimi))
+          replayed)
+     (chat-session-add-message
+      session
+      (make-chat-message :id "u1" :role :user :content "Question" :timestamp (current-time)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "a1" :role :assistant :content "Old answer" :timestamp (current-time)))
+     (with-temp-buffer
+       (setq chat-ui--active-request-handle nil)
+       (setq chat-ui--active-stream-process nil)
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (cl-letf (((symbol-function 'chat-ui--get-response)
+                  (lambda ()
+                    (setq replayed t))))
+         (chat-ui-regenerate-last-response))
+       (should replayed)
+       (should (equal (mapcar #'chat-message-id (chat-session-messages session))
+                      '("u1")))
+       (goto-char (point-min))
+       (should (search-forward "Question" nil t))
+       (should-not (search-forward "Old answer" nil t))))))
+
+(ert-deftest chat-ui-edit-last-user-message-restores-input-and-truncates-history ()
+  "Test editing the last user message removes later turns and restores input."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Edit Session" 'kimi)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "u1" :role :user :content "First" :timestamp (current-time)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "a1" :role :assistant :content "Answer 1" :timestamp (current-time)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "u2" :role :user :content "Second draft" :timestamp (current-time)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "a2" :role :assistant :content "Answer 2" :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-ui-edit-last-user-message)
+       (should (equal (mapcar #'chat-message-id (chat-session-messages session))
+                      '("u1" "a1")))
+       (should (string= (buffer-substring-no-properties
+                         (marker-position chat-ui--input-overlay)
+                         (point-max))
+                        "Second draft"))
+       (goto-char (point-min))
+       (should (search-forward "Answer 1" nil t))
+       (should-not (search-forward "Second draft\n\nAssistant" nil t))
+       (should-not (search-forward "Answer 2" nil t))))))
+
 (ert-deftest chat-ui-resolve-tool-loop-async-requests-followup-answer ()
   "Test async tool loop requests the next model turn correctly."
   (let* ((initial-messages
@@ -207,6 +276,161 @@
   "Test non-nil handles count as successful stream startup."
   (should (chat-ui--stream-started-p 'stream-handle))
   (should-not (chat-ui--stream-started-p nil)))
+
+(ert-deftest chat-ui-format-tool-events-renders-structured-lines ()
+  "Test tool events are rendered as readable step lines."
+  (let ((text (chat-ui--format-tool-events
+               '((:type thinking :summary "Scanning repository")
+                 (:type tool-call :index 1 :tool "files_find" :arguments (("directory" . "/tmp/project")))
+                 (:type approval :index 1 :tool "shell_execute" :decision allow-session)
+                 (:type tool-result :index 1 :tool "files_find" :result-summary "3 matches")
+                 (:type tool-error :index 2 :tool "files_find" :result-summary "Access denied")))))
+    (should (string-match-p "Thinking: Scanning repository" text))
+    (should (string-match-p "Tool Call 1: files_find" text))
+    (should (string-match-p "Approval 1: allow-session" text))
+    (should (string-match-p "Tool Result 1: 3 matches" text))
+    (should (string-match-p "Tool Error 2: Access denied" text))))
+
+(ert-deftest chat-ui-get-response-sync-attaches-request-diagnostics ()
+  "Test chat UI passes a request id into the async request path."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Diag Session" 'kimi))
+          (chat-ui--messages-end nil)
+          captured-options)
+     (chat-session-add-message
+      session
+      (make-chat-message
+       :id "user-1"
+       :role :user
+       :content "Hello"
+       :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (lambda (_model _messages success _error options)
+                    (setq captured-options options)
+                    (funcall success
+                             '(:content "Async answer"
+                               :raw-request "{\"request\":true}"
+                               :raw-response "{\"response\":true}"))
+                    'request-handle)))
+         (chat-ui--get-response-sync)
+         (should (plist-get captured-options :request-id))
+         (should-not chat-ui--current-request-id))))))
+
+(ert-deftest chat-show-current-request-status-opens-diagnostics-buffer ()
+  "Test the status command displays the current request diagnostics."
+  (let ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+        shown-buffer)
+    (puthash "req-ui"
+             (make-chat-request-trace
+              :id "req-ui"
+              :mode 'chat
+              :provider 'kimi
+              :model 'kimi
+              :phase 'waiting
+              :started-at (current-time)
+              :updated-at (current-time))
+             chat-request-diagnostics--traces)
+    (with-temp-buffer
+      (setq-local chat-ui--current-request-id "req-ui")
+      (cl-letf (((symbol-function 'pop-to-buffer)
+                 (lambda (buffer &rest _args)
+                   (setq shown-buffer buffer)
+                   buffer)))
+        (chat-show-current-request-status)
+        (should (bufferp shown-buffer))
+        (with-current-buffer shown-buffer
+          (should (search-forward "Request: req-ui" nil t)))))))
+
+(ert-deftest chat-ui-toggle-request-panel-opens-panel-buffer ()
+  "Test chat UI can toggle the structured request panel."
+  (let ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+        shown-buffer)
+    (puthash "req-ui"
+             (make-chat-request-trace
+              :id "req-ui"
+              :mode 'chat
+              :provider 'kimi
+              :model 'kimi
+              :phase 'waiting
+              :started-at (current-time)
+              :updated-at (current-time))
+             chat-request-diagnostics--traces)
+    (with-temp-buffer
+      (setq-local chat-ui--current-request-id "req-ui")
+      (cl-letf (((symbol-function 'display-buffer-in-side-window)
+                 (lambda (buffer _alist)
+                   (setq shown-buffer buffer)
+                   buffer)))
+        (chat-ui-toggle-request-panel)
+        (should (bufferp shown-buffer))
+        (with-current-buffer shown-buffer
+          (should (search-forward "Request: req-ui" nil t)))))))
+
+(ert-deftest chat-ui-render-response-state-announces-approval-shortcuts ()
+  "Test chat UI surfaces approval shortcuts in minibuffer feedback."
+  (with-temp-buffer
+    (let ((chat-ui--messages-end (point-max-marker)))
+      (should
+       (string-match-p
+        "Approval pending"
+        (chat-ui--maybe-announce-approval-shortcuts
+         '((:type approval-pending
+            :index 1
+            :tool "shell_execute"
+            :actions ("C-c C-a once"
+                      "C-c C-s session"
+                      "C-c C-t tool"
+                      "C-c C-c command"
+                      "C-c C-d deny"))))))
+      (should-not
+       (chat-ui--maybe-announce-approval-shortcuts
+       '((:type approval-pending
+           :index 1
+           :tool "shell_execute"
+           :actions ("C-c C-a once"
+                     "C-c C-s session"
+                     "C-c C-t tool"
+                     "C-c C-c command"
+                     "C-c C-d deny"))))))))
+
+(ert-deftest chat-ui-status-line-shows-pending-approval ()
+  "Test chat UI status line reflects pending approvals."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Status Session" 'kimi)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq-local chat-ui--request-tool-events
+                   '((:type approval-pending
+                      :index 1
+                      :tool "shell_execute"
+                      :actions ("C-c C-a once"
+                                "C-c C-s session"
+                                "C-c C-t tool"
+                                "C-c C-c command"
+                                "C-c C-d deny"))))
+       (should (string-match-p "Approval Pending"
+                               (chat-ui--status-line session)))
+       (should (string-match-p "shell_execute"
+                               (chat-ui--status-line session)))))))
+
+(ert-deftest chat-ui-status-line-ignores-nonblocking-events ()
+  "Test chat UI status line stays quiet for non-blocking tool events."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Status Session" 'kimi)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq-local chat-ui--request-tool-events
+                   '((:type thinking :summary "Scanning")
+                     (:type tool-call :index 1 :tool "files_find")))
+       (should (string= (chat-ui--status-line session) "Model: kimi"))))))
 
 (provide 'test-chat-ui)
 ;;; test-chat-ui.el ends here

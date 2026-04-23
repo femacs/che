@@ -75,8 +75,11 @@
      "- `files_grep` searches one known file path. Do not use it on directories."
      "- `files_read` reads a file body. Prefer `files_read_lines` when you already know the line range."
      "- `files_read_lines` reads a specific line range and is better for large files."
-     "- `files_write` writes a full file body and is best for new files or full rewrites."
-     "- `files_patch` and `apply_patch` are better for updating existing files with targeted edits."
+     "- `files_write` writes a full file body and is best for new files or deliberate whole-file rewrites."
+     "- `files_replace` is for exact or regex search/replace when you can identify the current text precisely."
+     "- `files_replace` should usually include `expected_count` or `line_hint` when the target may be ambiguous."
+     "- `apply_patch` is for targeted multi-hunk edits to existing files using structured patch text."
+     "- `files_patch` is a legacy structured search/replace tool. Prefer `apply_patch` for complex existing-file edits."
      "- `shell_execute` is only for lightweight readonly inspection when file tools are not enough."
      "- If a write tool needs approval, wait for approval instead of printing the intended file body in chat.")
    "\n"))
@@ -97,17 +100,28 @@
          "You may then either answer normally or call one more tool.\n"
          "Some tools may require user approval before execution.\n"
          "Read files before editing them.\n"
-         "Prefer apply_patch or files_patch for existing files and use files_write mainly for new files.\n"
+         "Use `files_write` for new files or whole-file rewrites.\n"
+         "Use `files_replace` for exact text replacements with strong match constraints.\n"
+         "Use `apply_patch` for precise existing-file edits across one or more hunks.\n"
          "Use files_find for recursive directory text search and use files_grep for one known file.\n"
          "After editing, inspect the result or diff before declaring success.\n"
          (chat-tool-caller--tool-usage-guidance)
          "\n"
          "Use this exact shape:\n"
          "{\"function_call\": {\"name\": \"TOOL_NAME\", \"arguments\": {\"param\": \"value\"}}}\n"
+         "For `apply_patch`, pass a single string argument named `patch` using this envelope:\n"
+         "*** Begin Patch\n"
+         "*** Update File: path/to/file\n"
+         "@@\n"
+         "-old line\n"
+         "+new line\n"
+         "*** End Patch\n"
          "Rules:\n"
          "- Use exactly one tool name from the list below.\n"
          "- Use the exact argument names shown for that tool.\n"
          "- Do not rename keys.\n"
+         "- Do not print raw file contents in chat when a write tool should be used.\n"
+         "- If editing an existing file, prefer `apply_patch` or `files_replace` over `files_write`.\n"
          "- If no tool is needed, answer normally.\n"
          "Available tools:\n"
          (mapconcat #'chat-tool-caller--format-tool-line tools "\n"))))))
@@ -281,6 +295,49 @@
    (t
     (string-trim-right (pp-to-string result)))))
 
+(defun chat-tool-caller--compact-text (text &optional max-chars)
+  "Normalize TEXT and keep at most MAX-CHARS characters."
+  (let* ((limit (or max-chars 120))
+         (normalized (replace-regexp-in-string
+                      "[ \t\n\r]+"
+                      " "
+                      (string-trim (or text "")))))
+    (if (> (length normalized) limit)
+        (concat (substring normalized 0 limit) "...")
+      normalized)))
+
+(defun chat-tool-caller--notify (observer event)
+  "Send EVENT to OBSERVER."
+  (when observer
+    (funcall observer event)))
+
+(defun chat-tool-caller--tool-arguments-summary (arguments)
+  "Return a compact summary for ARGUMENTS."
+  (chat-tool-caller--compact-text (format "%S" arguments)))
+
+(defun chat-tool-caller--tool-result-summary (result)
+  "Return a compact summary for RESULT."
+  (chat-tool-caller--compact-text (chat-tool-caller--stringify-result result)))
+
+(defun chat-tool-caller--event-command-context (arguments)
+  "Return event plist additions for shell command ARGUMENTS."
+  (when-let ((command (cdr (assoc "command" arguments))))
+    (list :command command)))
+
+(defun chat-tool-caller--file-tool-p (tool-id)
+  "Return non-nil when TOOL-ID is a file tool."
+  (memq tool-id '(files_read files_read_lines files_grep files_find files_list
+                  files_write files_replace files_patch apply_patch)))
+
+(defun chat-tool-caller--access-denied-hint (tool-id error-message)
+  "Return ERROR-MESSAGE with a code-mode hint when useful."
+  (if (and (chat-tool-caller--file-tool-p tool-id)
+           (string-match-p "path outside allowed directories" error-message)
+           (null (chat-tool-caller--code-project-root)))
+      (concat error-message
+              ". Start code mode from the project root or switch this conversation to code mode before searching the repository")
+    error-message))
+
 (defun chat-tool-caller--shell-whitelist-approve-p (call)
   "Check if shell command in CALL is whitelisted for auto-approval."
   (let ((arguments (plist-get call :arguments))
@@ -311,42 +368,88 @@
   (or (chat-tool-caller--code-project-root)
       default-directory))
 
-(defun chat-tool-caller-execute (call &optional session)
+(defun chat-tool-caller-execute (call &optional session observer)
   "Execute one parsed tool CALL.
 Optional SESSION is the current chat session for approval context.
 If SESSION is nil, uses `chat--current-session' if bound."
   (let* ((name (plist-get call :name))
          (arguments (plist-get call :arguments))
          (tool-id (intern name))
-         (tool (chat-tool-forge-get tool-id))
+         (tool (or (chat-tool-forge-get tool-id)
+                   (when (and (eq tool-id 'shell_execute)
+                              (require 'chat-tool-shell nil t))
+                     (chat-tool-forge-get tool-id))))
          (actual-session (or session
                              (when (boundp 'chat--current-session)
                                chat--current-session))))
     (condition-case err
         (let ((chat-files-allowed-directories (chat-tool-caller--allowed-directories))
               (default-directory (file-name-as-directory
-                                  (chat-tool-caller--execution-directory))))
+                                  (chat-files--resolved-path
+                                   (chat-tool-caller--execution-directory)))))
+          (chat-tool-caller--notify
+           observer
+           (list :type 'tool-call
+                 :tool name
+                 :arguments arguments))
           (if tool
               ;; Check shell whitelist first for shell_execute
               (if (and (eq tool-id 'shell_execute)
                        (chat-tool-caller--shell-whitelist-approve-p call))
                   ;; Whitelisted shell command: execute without approval
-                  (chat-tool-caller--stringify-result
-                   (chat-tool-forge-execute
-                    tool-id
-                    (chat-tool-caller--arguments-to-argv tool arguments)))
+                  (let ((result
+                         (chat-tool-caller--stringify-result
+                          (chat-tool-forge-execute
+                           tool-id
+                           (chat-tool-caller--arguments-to-argv tool arguments)))))
+                    (chat-tool-caller--notify
+                     observer
+                     (append
+                      (list :type 'approval
+                            :tool name
+                            :decision 'whitelisted-command
+                            :approved t)
+                      (chat-tool-caller--event-command-context arguments)))
+                    (chat-tool-caller--notify
+                     observer
+                     (list :type 'tool-result
+                           :tool name
+                           :result-summary (chat-tool-caller--tool-result-summary result)))
+                    result)
                 ;; Normal approval flow
-                (if (chat-approval-request-tool-call tool call actual-session)
-                    (chat-tool-caller--stringify-result
-                     (chat-tool-forge-execute
-                      tool-id
-                      (chat-tool-caller--arguments-to-argv tool arguments)))
-                  (format "Approval denied for tool '%s'" name)))
+                (if (chat-approval-request-tool-call tool call actual-session observer)
+                    (let ((result
+                           (chat-tool-caller--stringify-result
+                            (chat-tool-forge-execute
+                             tool-id
+                             (chat-tool-caller--arguments-to-argv tool arguments)))))
+                      (chat-tool-caller--notify
+                       observer
+                       (list :type 'tool-result
+                             :tool name
+                             :result-summary (chat-tool-caller--tool-result-summary result)))
+                      result)
+                  (let ((result (format "Approval denied for tool '%s'" name)))
+                    (chat-tool-caller--notify
+                     observer
+                     (list :type 'tool-error
+                           :tool name
+                           :result-summary result))
+                    result)))
             (format "Error: Tool '%s' not found" name)))
       (error
-       (format "Error executing tool '%s': %s"
-               name
-               (error-message-string err))))))
+       (let ((result
+              (format "Error executing tool '%s': %s"
+                      name
+                      (chat-tool-caller--access-denied-hint
+                       tool-id
+                       (error-message-string err)))))
+         (chat-tool-caller--notify
+          observer
+          (list :type 'tool-error
+                :tool name
+                :result-summary (chat-tool-caller--compact-text result)))
+         result)))))
 
 (defun chat-tool-caller-extract-content (content)
   "Extract user-facing text from CONTENT."
@@ -379,15 +482,31 @@ If SESSION is nil, uses `chat--current-session' if bound."
                         t)))
         (string-trim-right result))))))
 
-(defun chat-tool-caller-process-response-data (content &optional session)
+(defun chat-tool-caller-process-response-data (content &optional session observer)
   "Process CONTENT for SESSION and return a result plist."
   (let* ((calls (chat-tool-caller-parse content))
-         (tool-results (mapcar (lambda (call)
-                                 (chat-tool-caller-execute call session))
-                               calls)))
+         tool-results
+         tool-events)
+    (when (and observer
+               (not (string-empty-p (string-trim (chat-tool-caller-extract-content content)))))
+      (funcall observer
+               (list :type 'thinking
+                     :summary (chat-tool-caller--compact-text
+                               (chat-tool-caller-extract-content content)))))
+    (cl-loop for call in calls
+             for index from 1
+             do (push (chat-tool-caller-execute
+                       call
+                       session
+                       (lambda (event)
+                         (let ((indexed (copy-tree event)))
+                           (setq indexed (plist-put indexed :index index))
+                           (push indexed tool-events))))
+                      tool-results))
     (list :content (string-trim-right (chat-tool-caller-extract-content content))
           :tool-calls calls
-          :tool-results tool-results)))
+          :tool-results (nreverse tool-results)
+          :tool-events (nreverse tool-events))))
 
 (defun chat-tool-caller-process-response (content callback)
   "Process CONTENT then call CALLBACK."
