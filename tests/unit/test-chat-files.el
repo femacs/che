@@ -465,6 +465,19 @@
         (should-error (chat-files-insert-at target-file :end "hello")))))
      (should-not (file-exists-p target-file)))))
 
+(ert-deftest chat-files-insert-at-rejects-invalid-position-with-stable-family ()
+  "Test insert-at rejects unsupported positions without leaking internals."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "insert.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "hello\n"))
+     (should
+      (string-match-p
+       "Edit failed: insert position must be :beginning, :end, or a positive integer"
+       (error-message-string
+        (should-error (chat-files-insert-at test-file 0 "oops"))))))))
+
 (ert-deftest chat-files-replace-modifies-content ()
   "Test replacing text in file."
   (chat-test-with-temp-dir
@@ -534,6 +547,40 @@
                         (buffer-string))
                       "foobar\n")))))
 
+(ert-deftest chat-files-replace-rejects-nonstring-search-text ()
+  "Test replace rejects non-string search values with a stable error."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "nonstring-search.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "foobar\n"))
+     (should
+      (string-match-p
+       "Replace failed: search text must be a string"
+       (error-message-string
+        (should-error (chat-files-replace test-file nil "x")))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "foobar\n")))))
+
+(ert-deftest chat-files-replace-rejects-nonstring-replacement-text ()
+  "Test replace rejects non-string replacement values with a stable error."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "nonstring-replace.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "foobar\n"))
+     (should
+      (string-match-p
+       "Replace failed: replacement text must be a string"
+       (error-message-string
+        (should-error (chat-files-replace test-file "foo" nil)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "foobar\n")))))
+
 (ert-deftest chat-files-replace-rejects-directory-path ()
   "Test replace rejects directory targets with a stable error."
   (chat-test-with-temp-dir
@@ -587,6 +634,24 @@
                         (buffer-string))
                       "repeat\ndone\n")))))
 
+(ert-deftest chat-files-replace-rejects-nonpositive-line-hint ()
+  "Test line_hint must be a positive line number."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "line-hint-invalid.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "repeat\n"))
+     (should
+      (string-match-p
+       "Replace failed: line_hint must be a positive integer"
+       (error-message-string
+        (should-error
+         (chat-files-replace test-file "repeat" "done" nil nil nil 0)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "repeat\n")))))
+
 (ert-deftest chat-files-replace-line-hint-participates-in-count-validation ()
   "Test expected_count validation applies after line-hint filtering."
   (chat-test-with-temp-dir
@@ -594,7 +659,11 @@
           (chat-files-allowed-directories (list temp-dir)))
      (with-temp-file test-file
        (insert "repeat\nrepeat\n"))
-     (should-error (chat-files-replace test-file "repeat" "done" nil 1 nil 3))
+     (should
+      (string-match-p
+       "Replace failed: no matches for \"repeat\" on line 3"
+       (error-message-string
+        (should-error (chat-files-replace test-file "repeat" "done" nil 1 nil 3)))))
      (should (string= (with-temp-buffer
                         (insert-file-contents test-file)
                         (buffer-string))
@@ -607,8 +676,30 @@
           (chat-files-allowed-directories (list temp-dir)))
      (with-temp-file test-file
        (insert "repeat repeat\nother\n"))
-     (should-error
-      (chat-files-replace test-file "repeat" "done" nil nil nil 1))
+     (should
+      (string-match-p
+       "Replace failed: 2 matches for \"repeat\" on line 1; refine the search or use expected_count/all"
+       (error-message-string
+        (should-error
+         (chat-files-replace test-file "repeat" "done" nil nil nil 1)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "repeat repeat\nother\n")))))
+
+(ert-deftest chat-files-replace-line-hint-reports-line-scoped-count-mismatches ()
+  "Test expected_count mismatches preserve line-hint scope in the error."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "line-hint-count-mismatch.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "repeat repeat\nother\n"))
+     (should
+      (string-match-p
+       "Replace failed: expected 1 matches for \"repeat\" on line 1 but found 2"
+       (error-message-string
+        (should-error
+         (chat-files-replace test-file "repeat" "done" nil 1 nil 1)))))
      (should (string= (with-temp-buffer
                         (insert-file-contents test-file)
                         (buffer-string))
@@ -630,6 +721,41 @@
                         (buffer-string))
                       "done\ndone\n")))))
 
+(ert-deftest chat-files-replace-rejects-no-op-edit ()
+  "Test replace refuses edits that would not change file content."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "replace-noop.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "repeat\n"))
+     (should
+      (string-match-p
+       "Replace failed: replacement would not change file content"
+       (error-message-string
+        (should-error (chat-files-replace test-file "repeat" "repeat")))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "repeat\n")))))
+
+(ert-deftest chat-files-replace-regexp-rejects-no-op-edit ()
+  "Test regexp replace also refuses no-op edits."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "replace-regexp-noop.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "foo1\n"))
+     (should
+      (string-match-p
+       "Replace failed: replacement would not change file content"
+       (error-message-string
+        (should-error
+         (chat-files-replace test-file "foo\\([0-9]\\)" "foo\\1" nil nil t)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "foo1\n")))))
+
 (ert-deftest chat-files-replace-expected-count-succeeds-for-exact-match-set ()
   "Test expected_count can authorize a multi-match replace."
   (chat-test-with-temp-dir
@@ -643,6 +769,52 @@
                         (insert-file-contents test-file)
                         (buffer-string))
                       "done\ndone\n")))))
+
+(ert-deftest chat-files-replace-rejects-nonpositive-expected-count ()
+  "Test expected_count must be a positive integer."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "replace-count-invalid.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "repeat\nrepeat\n"))
+     (should
+      (string-match-p
+       "Replace failed: expected_count must be a positive integer"
+       (error-message-string
+        (should-error
+         (chat-files-replace test-file "repeat" "done" nil 0)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "repeat\nrepeat\n")))))
+
+(ert-deftest chat-files-replace-rejects-all-with-expected-count ()
+  "Test replace rejects combining all with expected_count."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "replace-selector-conflict.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "repeat\nrepeat\n"))
+     (should
+      (string-match-p
+       "Replace failed: all and expected_count cannot be combined"
+       (error-message-string
+        (should-error
+         (chat-files-replace test-file "repeat" "done" t 2))))))))
+
+(ert-deftest chat-files-replace-expected-count-and-line-hint-select-single-line-scope ()
+  "Test expected_count still works after line_hint narrows the match set."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "replace-line-count.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "repeat\nrepeat\n"))
+     (let ((result (chat-files-replace test-file "repeat" "done" nil 1 nil 2)))
+       (should (= (plist-get result :replacements-made) 1)))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "repeat\ndone\n")))))
 
 (ert-deftest chat-files-replace-regexp-all-respects-line-hint ()
   "Test regexp replace-all still narrows through line-hint."
@@ -688,6 +860,140 @@
                         (insert-file-contents test-file)
                         (buffer-string))
                       "alpha\nbeta\n")))))
+
+(ert-deftest chat-files-patch-preserves-line-scoped-replace-errors ()
+  "Test search patches keep line-hint failure details stable."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-line-hint-error.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "alpha\nbeta\n"))
+     (should
+      (string-match-p
+       "Replace failed: no matches for \"alpha\" on line 2"
+       (error-message-string
+        (should-error
+         (chat-files-patch
+          test-file
+          '((:search "alpha" :replace "ALPHA" :line 2)))))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "alpha\nbeta\n")))))
+
+(ert-deftest chat-files-patch-preserves-invalid-selector-errors ()
+  "Test search patches keep selector validation errors stable."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-selector-error.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "alpha\nbeta\n"))
+     (should
+      (string-match-p
+       "Replace failed: expected_count must be a positive integer"
+       (error-message-string
+        (should-error
+         (chat-files-patch
+          test-file
+          '((:search "alpha" :replace "ALPHA" :count 0)))))))
+     (should
+      (string-match-p
+       "Replace failed: line_hint must be a positive integer"
+       (error-message-string
+        (should-error
+         (chat-files-patch
+          test-file
+          '((:search "alpha" :replace "ALPHA" :line 0)))))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "alpha\nbeta\n")))))
+
+(ert-deftest chat-files-patch-rejects-no-op-edit-atomically ()
+  "Test no-op search patches fail without touching the file."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-noop.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "alpha\nbeta\n"))
+     (should
+      (string-match-p
+       "Replace failed: replacement would not change file content"
+       (error-message-string
+        (should-error
+         (chat-files-patch
+          test-file
+          '((:search "alpha" :replace "alpha")))))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "alpha\nbeta\n")))))
+
+(ert-deftest chat-files-patch-rejects-net-no-op-sequences ()
+  "Test multi-step search patches fail when they net to no file change."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-net-noop.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "alpha\nbeta\n"))
+     (should
+      (string-match-p
+       "Patch failed: patch sequence would not change file content"
+       (error-message-string
+        (should-error
+         (chat-files-patch
+          test-file
+          '((:search "alpha" :replace "ALPHA")
+            (:search "ALPHA" :replace "alpha")))))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "alpha\nbeta\n")))))
+
+(ert-deftest chat-files-patch-rejects-missing-search-text-with-stable-family ()
+  "Test patch rejects malformed entries with a patch-specific error."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-missing-search.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "alpha\n"))
+     (should
+      (string-match-p
+       "Patch failed: patch entry is missing search text"
+       (error-message-string
+        (should-error (chat-files-patch test-file '((:replace "beta"))))))))))
+
+(ert-deftest chat-files-patch-regexp-line-hint-failure-keeps-replace-family ()
+  "Test patch line-hint failures reuse replace diagnostics."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-line-scope.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "hello\nworld\n"))
+     (should
+      (string-match-p
+       "Replace failed: no matches for \\\"hello\\\" on line 2"
+       (error-message-string
+        (should-error
+         (chat-files-patch
+          test-file
+          '((:search "hello" :replace "hullo" :line 2))))))))))
+
+(ert-deftest chat-files-patch-rejects-conflicting-selector-combination ()
+  "Test patch rejects entries that combine all with count."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-selector-conflict.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "hello\nhello\n"))
+     (should
+      (string-match-p
+       "Replace failed: all and expected_count cannot be combined"
+       (error-message-string
+        (should-error
+         (chat-files-patch
+          test-file
+          '((:search "hello" :replace "hullo" :all t :count 2))))))))))
 
 (ert-deftest chat-files-patch-returns-diff-preview ()
   "Test patch operations return a unified diff preview."
@@ -755,6 +1061,23 @@
                         (insert-file-contents test-file)
                         (buffer-string))
                       "foobar\n")))))
+
+(ert-deftest chat-files-patch-rejects-empty-patch-list ()
+  "Test patch rejects an empty patch list with a stable patch-family error."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "patch-empty-list.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert "alpha\n"))
+     (should
+      (string-match-p
+       "Patch failed: patch sequence would not change file content"
+       (error-message-string
+        (should-error (chat-files-patch test-file nil)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "alpha\n")))))
 
 (ert-deftest chat-files-patch-rejects-directory-path ()
   "Test search patching rejects directory targets with a stable error."
@@ -896,6 +1219,29 @@
                         (buffer-string))
                       "alpha\ngamma")))))
 
+(ert-deftest chat-files-apply-patch-can-delete-file-content-to-empty-file ()
+  "Test update patches can rewrite a file to truly empty bytes."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "@@ -1 +0,0 @@"
+                         "-hello"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file test-file
+       (insert "hello\n"))
+     (chat-files-apply-patch patch-text)
+     (should (= (nth 7 (file-attributes test-file)) 0))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "")))))
+
 (ert-deftest chat-files-apply-patch-add-file-supports-end-of-file-marker ()
   "Test add-file patches can omit the trailing newline."
   (chat-test-with-temp-dir
@@ -955,6 +1301,26 @@
                         (buffer-string))
                       "hello\n")))))
 
+(ert-deftest chat-files-apply-patch-add-file-can-create-empty-file ()
+  "Test add-file patches can create an empty file without stray bytes."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "empty.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Add File: empty.txt"
+                         "*** End Patch")
+                       "\n")))
+     (chat-files-apply-patch patch-text)
+     (should (file-exists-p test-file))
+     (should (= (nth 7 (file-attributes test-file)) 0))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "")))))
+
 (ert-deftest chat-files-apply-patch-rejects-invalid-add-file-line ()
   "Test add-file patches reject payload lines without a plus prefix."
   (chat-test-with-temp-dir
@@ -970,6 +1336,26 @@
                        "\n")))
      (should-error (chat-files-apply-patch patch-text))
      (should-not (file-exists-p test-file)))))
+
+(ert-deftest chat-files-apply-patch-add-file-creates-parent-directories ()
+  "Test add-file patches can create nested parent directories."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "nested/path/demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Add File: nested/path/demo.txt"
+                         "+hello"
+                         "*** End Patch")
+                       "\n")))
+     (chat-files-apply-patch patch-text)
+     (should (file-exists-p test-file))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "hello\n")))))
 
 (ert-deftest chat-files-apply-patch-moves-updated-file ()
   "Test move-to patches rename files and keep updated content."
@@ -1028,6 +1414,68 @@
                         (buffer-string))
                       "already here\n")))))
 
+(ert-deftest chat-files-apply-patch-add-existing-file-is-atomic ()
+  "Test add-file refuses existing targets without touching them."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (target-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Add File: demo.txt"
+                         "+replacement"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file target-file
+       (insert "original\n"))
+     (should
+      (string-match-p
+       "apply_patch verification failed: file already exists"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents target-file)
+                        (buffer-string))
+                      "original\n")))))
+
+(ert-deftest chat-files-apply-patch-delete-missing-file-fails-cleanly ()
+  "Test delete-file refuses missing targets with a stable error."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Delete File: missing.txt"
+                         "*** End Patch")
+                       "\n")))
+     (should
+      (string-match-p
+       "apply_patch verification failed: file does not exist"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text))))))))
+
+(ert-deftest chat-files-apply-patch-move-missing-source-fails-cleanly ()
+  "Test move-only updates refuse missing source files with a stable error."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (target-file (expand-file-name "moved.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "*** Move to: moved.txt"
+                         "*** End Patch")
+                       "\n")))
+     (should
+      (string-match-p
+       "apply_patch verification failed: file does not exist"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text)))))
+     (should-not (file-exists-p target-file)))))
+
 (ert-deftest chat-files-apply-patch-supports-move-only-update ()
   "Test update patches can rename a file without content hunks."
   (chat-test-with-temp-dir
@@ -1046,6 +1494,30 @@
        (insert "hello\n"))
      (chat-files-apply-patch patch-text)
      (should-not (file-exists-p source-file))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents target-file)
+                        (buffer-string))
+                      "hello\n")))))
+
+(ert-deftest chat-files-apply-patch-move-creates-parent-directories ()
+  "Test move-only updates can create nested target directories."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (source-file (expand-file-name "demo.txt" temp-dir))
+          (target-file (expand-file-name "nested/path/moved.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "*** Move to: nested/path/moved.txt"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file source-file
+       (insert "hello\n"))
+     (chat-files-apply-patch patch-text)
+     (should-not (file-exists-p source-file))
+     (should (file-exists-p target-file))
      (should (string= (with-temp-buffer
                         (insert-file-contents target-file)
                         (buffer-string))
@@ -1229,6 +1701,71 @@
                         (buffer-string))
                       "hello\n")))))
 
+(ert-deftest chat-files-apply-patch-rejects-missing-end-envelope ()
+  "Test apply_patch requires the closing patch envelope."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "@@"
+                         "-hello"
+                         "+hullo")
+                       "\n")))
+     (with-temp-file test-file
+       (insert "hello\n"))
+     (should
+      (string-match-p
+       "apply_patch verification failed: missing \\*\\*\\* End Patch"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "hello\n")))))
+
+(ert-deftest chat-files-apply-patch-rejects-empty-patch-text ()
+  "Test apply_patch rejects an empty patch body with the begin-envelope error."
+  (chat-test-with-temp-dir
+   (let ((chat-files-allowed-directories (list temp-dir))
+         (default-directory temp-dir))
+     (should
+      (string-match-p
+       "apply_patch verification failed: missing \\*\\*\\* Begin Patch"
+       (error-message-string
+        (should-error (chat-files-apply-patch ""))))))))
+
+(ert-deftest chat-files-apply-patch-rejects-whitespace-only-patch-text ()
+  "Test apply_patch rejects whitespace-only patch text with the begin-envelope error."
+  (chat-test-with-temp-dir
+   (let ((chat-files-allowed-directories (list temp-dir))
+         (default-directory temp-dir))
+     (should
+      (string-match-p
+       "apply_patch verification failed: missing \\*\\*\\* Begin Patch"
+       (error-message-string
+        (should-error (chat-files-apply-patch "   \n\t"))))))))
+
+(ert-deftest chat-files-apply-patch-rejects-move-line-outside-update-block ()
+  "Test move directives outside update blocks fail cleanly."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Move to: moved.txt"
+                         "*** End Patch")
+                       "\n")))
+     (should
+      (string-match-p
+       "apply_patch verification failed: unexpected line"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text))))))))
+
 (ert-deftest chat-files-apply-patch-rejects-update-without-hunks ()
   "Test update patches require at least one hunk or a move."
   (chat-test-with-temp-dir
@@ -1250,6 +1787,87 @@
                         (insert-file-contents test-file)
                         (buffer-string))
                       "hello\n")))))
+
+(ert-deftest chat-files-apply-patch-prefixes-hunk-application-failures ()
+  "Test hunk application failures use the apply_patch verification prefix."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "@@ -1 +1 @@"
+                         "-missing"
+                         "+hullo"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file test-file
+       (insert "hello\n"))
+     (should
+      (string-match-p
+       "apply_patch verification failed: Patch hunk could not be applied"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "hello\n")))))
+
+(ert-deftest chat-files-apply-patch-prefixes-ambiguous-hunk-failures ()
+  "Test ambiguous hunk failures use the verification prefix."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "@@"
+                         "-alpha"
+                         "+ALPHA"
+                         " keep"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file test-file
+       (insert "alpha\nkeep\nalpha\nkeep\n"))
+     (should
+      (string-match-p
+       "apply_patch verification failed: Patch hunk is ambiguous"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "alpha\nkeep\nalpha\nkeep\n")))))
+
+(ert-deftest chat-files-apply-patch-pure-insert-invalid-location-uses-apply-family ()
+  "Test invalid pure-insert locations use the standard apply failure family."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "@@ -10,0 +10 @@"
+                         "+inserted"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file test-file
+       (insert "alpha\n"))
+     (should
+      (string-match-p
+       "apply_patch verification failed: Patch hunk could not be applied"
+       (error-message-string
+        (should-error (chat-files-apply-patch patch-text)))))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "alpha\n")))))
 
 (ert-deftest chat-files-apply-patch-supports-pure-insert-hunk-at-file-start ()
   "Test unified hunks can insert lines into an empty prefix."
@@ -1443,6 +2061,30 @@
                         (buffer-string))
                       "pre\nintro\nalpha\nkeep\nomega\nmiddle\nALPHA\nkeep\nomega\n")))))
 
+(ert-deftest chat-files-apply-patch-falls-back-to-unique-match-when-header-start-drifts ()
+  "Test a wrong preferred hunk start can still use one unique source match."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (test-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "@@ -20,2 +20,2 @@"
+                         "-alpha"
+                         "+ALPHA"
+                         " keep"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file test-file
+       (insert "prefix\nalpha\nkeep\nsuffix\n"))
+     (chat-files-apply-patch patch-text)
+     (should (string= (with-temp-buffer
+                        (insert-file-contents test-file)
+                        (buffer-string))
+                      "prefix\nALPHA\nkeep\nsuffix\n")))))
+
 (ert-deftest chat-files-apply-patch-is-atomic-across-multiple-updates ()
   "Test apply patch does not leave partial edits behind on failure."
   (chat-test-with-temp-dir
@@ -1503,6 +2145,200 @@
                         (insert-file-contents existing-file)
                         (buffer-string))
                       "demo\n")))))
+
+(ert-deftest chat-files-apply-patch-failure-does-not-create-nested-add-paths ()
+  "Test failed patches do not leave nested add directories behind."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (existing-file (expand-file-name "demo.txt" temp-dir))
+          (new-file (expand-file-name "nested/path/new.txt" temp-dir))
+          (new-dir (file-name-directory new-file))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Add File: nested/path/new.txt"
+                         "+hello"
+                         "*** Update File: demo.txt"
+                         "@@"
+                         "-missing"
+                         "+X"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file existing-file
+       (insert "demo\n"))
+     (should-error (chat-files-apply-patch patch-text))
+     (should-not (file-exists-p new-file))
+     (should-not (file-directory-p new-dir))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents existing-file)
+                        (buffer-string))
+                      "demo\n")))))
+
+(ert-deftest chat-files-apply-patch-allows-delete-then-add-same-path ()
+  "Test delete and add can replace one file within one patch."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (target-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Delete File: demo.txt"
+                         "*** Add File: demo.txt"
+                         "+new content"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file target-file
+       (insert "old content\n"))
+     (chat-files-apply-patch patch-text)
+     (should (string= (with-temp-buffer
+                        (insert-file-contents target-file)
+                        (buffer-string))
+                      "new content\n")))))
+
+(ert-deftest chat-files-apply-patch-allows-add-then-update-same-path ()
+  "Test add and update can build a file in multiple operations."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (target-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Add File: demo.txt"
+                         "+hello"
+                         "*** Update File: demo.txt"
+                         "@@ -1 +1 @@"
+                         "-hello"
+                         "+hello world"
+                         "*** End Patch")
+                       "\n")))
+     (chat-files-apply-patch patch-text)
+     (should (string= (with-temp-buffer
+                        (insert-file-contents target-file)
+                        (buffer-string))
+                      "hello world\n")))))
+
+(ert-deftest chat-files-apply-patch-allows-move-then-update-new-path ()
+  "Test a later operation can update the path created by an earlier move."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (source-file (expand-file-name "demo.txt" temp-dir))
+          (target-file (expand-file-name "moved.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "*** Move to: moved.txt"
+                         "*** Update File: moved.txt"
+                         "@@ -1 +1 @@"
+                         "-hello"
+                         "+hello world"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file source-file
+       (insert "hello\n"))
+     (chat-files-apply-patch patch-text)
+     (should-not (file-exists-p source-file))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents target-file)
+                        (buffer-string))
+                      "hello world\n")))))
+
+(ert-deftest chat-files-apply-patch-allows-move-then-add-old-path ()
+  "Test a moved source path can be recreated later in the same patch."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (source-file (expand-file-name "demo.txt" temp-dir))
+          (target-file (expand-file-name "moved.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "*** Move to: moved.txt"
+                         "*** Add File: demo.txt"
+                         "+replacement"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file source-file
+       (insert "hello\n"))
+     (chat-files-apply-patch patch-text)
+     (should (string= (with-temp-buffer
+                        (insert-file-contents source-file)
+                        (buffer-string))
+                      "replacement\n"))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents target-file)
+                        (buffer-string))
+                      "hello\n")))))
+
+(ert-deftest chat-files-apply-patch-allows-add-then-delete-same-path ()
+  "Test add then delete leaves no file behind."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (target-file (expand-file-name "demo.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Add File: demo.txt"
+                         "+hello"
+                         "*** Delete File: demo.txt"
+                         "*** End Patch")
+                       "\n")))
+     (chat-files-apply-patch patch-text)
+     (should-not (file-exists-p target-file)))))
+
+(ert-deftest chat-files-apply-patch-allows-move-then-delete-new-path ()
+  "Test a moved path can be deleted later in the same patch."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (source-file (expand-file-name "demo.txt" temp-dir))
+          (target-file (expand-file-name "moved.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "*** Move to: moved.txt"
+                         "*** Delete File: moved.txt"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file source-file
+       (insert "hello\n"))
+     (chat-files-apply-patch patch-text)
+     (should-not (file-exists-p source-file))
+     (should-not (file-exists-p target-file)))))
+
+(ert-deftest chat-files-apply-patch-allows-chained-moves-across-intermediate-paths ()
+  "Test multiple move operations can reuse intermediate paths."
+  (chat-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (source-file (expand-file-name "demo.txt" temp-dir))
+          (middle-file (expand-file-name "middle.txt" temp-dir))
+          (target-file (expand-file-name "final.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir))
+          (patch-text (mapconcat
+                       #'identity
+                       '("*** Begin Patch"
+                         "*** Update File: demo.txt"
+                         "*** Move to: middle.txt"
+                         "*** Update File: middle.txt"
+                         "*** Move to: final.txt"
+                         "*** End Patch")
+                       "\n")))
+     (with-temp-file source-file
+       (insert "hello\n"))
+     (chat-files-apply-patch patch-text)
+     (should-not (file-exists-p source-file))
+     (should-not (file-exists-p middle-file))
+     (should (string= (with-temp-buffer
+                        (insert-file-contents target-file)
+                        (buffer-string))
+                      "hello\n")))))
 
 (ert-deftest chat-files-apply-patch-rejects-directory-update-path ()
   "Test update patches reject directory targets with a stable error."

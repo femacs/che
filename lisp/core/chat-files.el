@@ -493,6 +493,8 @@ When REGEXP is non-nil, treat SEARCH as a regular expression."
   "Validate SEARCH before replace operations.
 When REGEXP is non-nil, SEARCH must be a valid regexp that cannot match
 the empty string."
+  (unless (stringp search)
+    (error "Replace failed: search text must be a string"))
   (when (string-empty-p search)
     (error "Replace failed: empty search text is not allowed"))
   (when regexp
@@ -502,9 +504,49 @@ the empty string."
       (invalid-regexp
        (error "Replace failed: invalid regexp %S" search)))))
 
+(defun chat-files--replace-scope-label (line-hint)
+  "Return a human-readable scope label for LINE-HINT."
+  (if line-hint
+      (format " on line %d" line-hint)
+    ""))
+
+(defun chat-files--validate-replace-selectors (all expected-count line-hint)
+  "Validate ALL, EXPECTED-COUNT and LINE-HINT selector values."
+  (when (and expected-count
+             (not (and (integerp expected-count)
+                       (> expected-count 0))))
+    (error "Replace failed: expected_count must be a positive integer"))
+  (when (and line-hint
+             (not (and (integerp line-hint)
+                       (> line-hint 0))))
+    (error "Replace failed: line_hint must be a positive integer"))
+  (when (and expected-count all)
+    (error "Replace failed: all and expected_count cannot be combined")))
+
+(defun chat-files--signal-edit-error (format-string &rest args)
+  "Signal a stable direct-edit error using FORMAT-STRING and ARGS."
+  (error "Edit failed: %s" (apply #'format format-string args)))
+
+(defun chat-files--normalize-edit-error (err)
+  "Re-signal ERR inside the stable direct-edit error family."
+  (let ((message (error-message-string err)))
+    (if (string-prefix-p "Edit failed:" message)
+        (signal (car err) (cdr err))
+      (chat-files--signal-edit-error "%s" message))))
+
+(defmacro chat-files--with-edit-errors (&rest body)
+  "Run BODY and normalize unexpected direct-edit failures."
+  `(condition-case err
+       (progn ,@body)
+     (error
+      (chat-files--normalize-edit-error err))))
+
 (defun chat-files--replace-content (content search replace &optional all expected-count regexp line-hint)
   "Return updated CONTENT after replacing SEARCH with REPLACE."
   (chat-files--validate-replace-pattern search regexp)
+  (unless (stringp replace)
+    (error "Replace failed: replacement text must be a string"))
+  (chat-files--validate-replace-selectors all expected-count line-hint)
   (let* ((matches (chat-files--collect-replace-matches content search regexp))
          (filtered (if line-hint
                        (seq-filter (lambda (match)
@@ -512,19 +554,20 @@ the empty string."
                                    matches)
                      matches))
          (match-count (length filtered))
+         (scope-label (chat-files--replace-scope-label line-hint))
          (selected (cond
                     ((zerop match-count)
-                     (error "Replace failed: no matches for %S" search))
+                     (error "Replace failed: no matches for %S%s" search scope-label))
                     (expected-count
                      (unless (= match-count expected-count)
-                       (error "Replace failed: expected %d matches for %S but found %d"
-                              expected-count search match-count))
+                       (error "Replace failed: expected %d matches for %S%s but found %d"
+                              expected-count search scope-label match-count))
                      filtered)
                     (all
                      filtered)
                     ((> match-count 1)
-                     (error "Replace failed: %d matches for %S; refine the search or use expected_count/all"
-                            match-count search))
+                     (error "Replace failed: %d matches for %S%s; refine the search or use expected_count/all"
+                            match-count search scope-label))
                     (t
                      (list (car filtered))))))
     (with-temp-buffer
@@ -539,9 +582,12 @@ the empty string."
                          (plist-get match :end))
           (goto-char (plist-get match :start))
           (insert replace)))
-      (list :content (buffer-string)
-            :replacements-made (length selected)
-            :match-count match-count))))
+      (let ((updated-content (buffer-string)))
+        (when (string= updated-content content)
+          (error "Replace failed: replacement would not change file content"))
+        (list :content updated-content
+              :replacements-made (length selected)
+              :match-count match-count)))))
 
 (defun chat-files--with-diff (path original-content new-content operation &optional extra)
   "Build a result plist for PATH from ORIGINAL-CONTENT to NEW-CONTENT."
@@ -559,43 +605,49 @@ SEARCH is matched literally unless REGEXP is non-nil.
 When ALL is non-nil, replace all matches.
 When EXPECTED-COUNT is non-nil, require exactly that many matches.
 When LINE-HINT is non-nil, only consider matches on that line."
-  (let* ((safe-path (chat-files--safe-path-p path))
-         (original-content (chat-files--read-edit-target-content safe-path))
-         (result (chat-files--replace-content
-                  original-content search replace all expected-count regexp line-hint))
-         (new-content (plist-get result :content)))
-    (with-temp-file safe-path
-      (insert new-content))
-    (chat-files--with-diff
-     safe-path
-     original-content
-     new-content
-     'replace
-     (list :replacements-made (plist-get result :replacements-made)
-           :search search
-           :replace replace))))
+  (chat-files--with-edit-errors
+    (let* ((safe-path (chat-files--safe-path-p path))
+           (original-content (chat-files--read-edit-target-content safe-path))
+           (result (chat-files--replace-content
+                    original-content search replace all expected-count regexp line-hint))
+           (new-content (plist-get result :content)))
+      (with-temp-file safe-path
+        (insert new-content))
+      (chat-files--with-diff
+       safe-path
+       original-content
+       new-content
+       'replace
+       (list :replacements-made (plist-get result :replacements-made)
+             :search search
+             :replace replace)))))
 
 ;;;###autoload
 (defun chat-files-insert-at (path position text)
   "Insert TEXT at POSITION in file at PATH.
 POSITION can be :beginning, :end, a line number, or a character position."
-  (let ((safe-path (chat-files--safe-path-p path)))
-    (with-temp-buffer
-      (insert (chat-files--read-edit-target-content safe-path))
-      (cond
-       ((eq position :beginning)
-        (goto-char (point-min)))
-       ((eq position :end)
-        (goto-char (point-max)))
-       ((integerp position)
-        (goto-char (point-min))
-        (forward-line (1- position))))
-      (insert text)
-      (write-region (point-min) (point-max) safe-path))
-    (list :path safe-path
-          :operation 'insert
-          :position position
-          :bytes-inserted (length text))))
+  (chat-files--with-edit-errors
+    (let ((safe-path (chat-files--safe-path-p path)))
+      (with-temp-buffer
+        (insert (chat-files--read-edit-target-content safe-path))
+        (cond
+         ((eq position :beginning)
+          (goto-char (point-min)))
+         ((eq position :end)
+          (goto-char (point-max)))
+         ((and (integerp position)
+               (> position 0))
+          (goto-char (point-min))
+          (forward-line (1- position)))
+         (t
+          (chat-files--signal-edit-error
+           "insert position must be :beginning, :end, or a positive integer")))
+        (insert text)
+        (write-region (point-min) (point-max) safe-path))
+      (list :path safe-path
+            :operation 'insert
+            :position position
+            :bytes-inserted (length text)))))
 
 ;;;###autoload
 (defun chat-files-patch (path patches)
@@ -609,30 +661,33 @@ PATCHES is a list of plists with:
   :all - optional replace-all flag.
 
 All patches are applied atomically."
-  (let* ((safe-path (chat-files--safe-path-p path))
-         (original-content (chat-files--read-edit-target-content safe-path))
-         (content original-content))
-    (dolist (patch patches)
-      (let* ((normalized-patch (chat-files--normalize-patch patch))
-             (search (plist-get normalized-patch :search))
-             (replace (or (plist-get normalized-patch :replace) ""))
-             (line (plist-get normalized-patch :line))
-             (count (plist-get normalized-patch :count))
-             (regexp (plist-get normalized-patch :regexp))
-             (all (plist-get normalized-patch :all)))
-        (unless search
-          (error "Patch is missing search text"))
-        (setq content
-              (plist-get
-               (chat-files--replace-content
-                content search replace all count regexp line)
-               :content))))
-    (with-temp-file safe-path
-      (insert content))
-    (append
-     (chat-files--with-diff safe-path original-content content 'patch)
-     (list :patches-applied (length patches)
-           :status 'success))))
+  (chat-files--with-edit-errors
+    (let* ((safe-path (chat-files--safe-path-p path))
+           (original-content (chat-files--read-edit-target-content safe-path))
+           (content original-content))
+      (dolist (patch patches)
+        (let* ((normalized-patch (chat-files--normalize-patch patch))
+               (search (plist-get normalized-patch :search))
+               (replace (or (plist-get normalized-patch :replace) ""))
+               (line (plist-get normalized-patch :line))
+               (count (plist-get normalized-patch :count))
+               (regexp (plist-get normalized-patch :regexp))
+               (all (plist-get normalized-patch :all)))
+          (unless search
+            (error "Patch failed: patch entry is missing search text"))
+          (setq content
+                (plist-get
+                 (chat-files--replace-content
+                  content search replace all count regexp line)
+                 :content))))
+      (when (string= content original-content)
+        (error "Patch failed: patch sequence would not change file content"))
+      (with-temp-file safe-path
+        (insert content))
+      (append
+       (chat-files--with-diff safe-path original-content content 'patch)
+       (list :patches-applied (length patches)
+             :status 'success)))))
 
 (defun chat-files--split-content-lines (content)
   "Return CONTENT as a plist with line data."
@@ -645,15 +700,20 @@ All patches are applied atomically."
 
 (defun chat-files--join-content-lines (state)
   "Join line STATE back into a string."
-  (let ((body (string-join (plist-get state :lines) "\n")))
-    (if (plist-get state :ends-with-newline)
-        (concat body "\n")
-      body)))
+  (let ((lines (plist-get state :lines)))
+    (if (null lines)
+        ""
+      (let ((body (string-join lines "\n")))
+        (if (plist-get state :ends-with-newline)
+            (concat body "\n")
+          body)))))
 
 (defun chat-files--patch-operation-content (operation)
   "Return OPERATION content with patch newline semantics."
   (chat-files--join-content-lines
-   (list :lines (split-string (plist-get operation :content) "\n")
+   (list :lines (if (string-empty-p (plist-get operation :content))
+                    nil
+                  (split-string (plist-get operation :content) "\n"))
          :ends-with-newline (plist-get operation :ends-with-newline))))
 
 (defun chat-files--no-newline-marker-p (line)
@@ -795,7 +855,7 @@ All patches are applied atomically."
           (append (cl-subseq lines 0 preferred-start)
                   new-lines
                   (cl-subseq lines preferred-start))
-        (error "Patch hunk has no matchable source context")))
+        (error "Patch hunk could not be applied")))
      ((null start)
       (error "Patch hunk could not be applied"))
      ((eq start :ambiguous)
@@ -809,6 +869,7 @@ All patches are applied atomically."
   "Parse PATCH-TEXT in structured apply_patch format."
   (let* ((lines (split-string patch-text "\n"))
          (index 0)
+         (saw-end-patch nil)
          operations)
     (unless (equal (nth index lines) "*** Begin Patch")
       (error "apply_patch verification failed: missing *** Begin Patch"))
@@ -817,6 +878,7 @@ All patches are applied atomically."
       (let ((line (nth index lines)))
         (cond
          ((equal line "*** End Patch")
+          (setq saw-end-patch t)
           (setq index (length lines)))
          ((string-prefix-p "*** Add File: " line)
           (let ((path (string-remove-prefix "*** Add File: " line))
@@ -901,7 +963,19 @@ All patches are applied atomically."
           (setq index (1+ index)))
          (t
           (error "apply_patch verification failed: unexpected line %S" line)))))
+    (unless saw-end-patch
+      (error "apply_patch verification failed: missing *** End Patch"))
     (nreverse operations)))
+
+(defun chat-files--with-apply-patch-errors (fn)
+  "Run FN and normalize patch application errors."
+  (condition-case err
+      (funcall fn)
+    (error
+     (let ((message (error-message-string err)))
+       (if (string-prefix-p "apply_patch verification failed:" message)
+           (signal (car err) (cdr err))
+         (error "apply_patch verification failed: %s" message))))))
 
 (defun chat-files--diff-strings (path original-content new-content)
   "Return a unified diff for PATH from ORIGINAL-CONTENT to NEW-CONTENT."
@@ -1142,18 +1216,20 @@ All patches are applied atomically."
   "Apply PATCHES to PATH-OR-PATCH or parse structured patch text."
   (if patches
       (chat-files-patch path-or-patch patches)
-    (let* ((operations (chat-files--parse-apply-patch path-or-patch))
-           (states (make-hash-table :test 'equal))
-           results)
-      (dolist (operation operations)
-        (push (chat-files--plan-apply-patch-operation operation states) results))
-      (chat-files--commit-planned-file-states states)
-      (list :operations (nreverse results)
-            :status 'success
-            :diff (mapconcat (lambda (result)
-                               (plist-get result :diff))
-                             (nreverse results)
-                             "\n")))))
+    (chat-files--with-apply-patch-errors
+     (lambda ()
+       (let* ((operations (chat-files--parse-apply-patch path-or-patch))
+              (states (make-hash-table :test 'equal))
+              results)
+         (dolist (operation operations)
+           (push (chat-files--plan-apply-patch-operation operation states) results))
+         (chat-files--commit-planned-file-states states)
+         (list :operations (nreverse results)
+               :status 'success
+               :diff (mapconcat (lambda (result)
+                                  (plist-get result :diff))
+                                (nreverse results)
+                                "\n")))))))
 
 (defun chat-files--normalize-patch (patch)
   "Normalize PATCH from plist or JSON alist into a plist."
