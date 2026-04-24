@@ -141,10 +141,11 @@ NUM-LINES is how many lines to read (default nil = to end).
 
 Returns a plist with :lines (list of strings), :start, :end, :total-lines."
   (let* ((safe-path (chat-files--safe-path-p path))
-         (start (or start-line 1)))
+         (requested-start (or start-line 1)))
     (with-temp-buffer
       (insert-file-contents safe-path)
       (let* ((total (count-lines (point-min) (point-max)))
+             (start (max 1 (min requested-start (1+ total))))
              (end (if num-lines
                       (min (+ start num-lines -1) total)
                     total))
@@ -451,8 +452,9 @@ If APPEND is non-nil, append to existing content.
 ENCODING specifies the file encoding (default utf-8)."
   (let ((safe-path (chat-files--safe-path-p path))
         (coding-system (or encoding 'utf-8)))
+    (make-directory (file-name-directory safe-path) t)
     (with-temp-buffer
-      (when append
+      (when (and append (file-exists-p safe-path))
         (insert-file-contents safe-path))
       (goto-char (point-max))
       (insert content)
@@ -510,10 +512,15 @@ When REGEXP is non-nil, treat SEARCH as a regular expression."
     (with-temp-buffer
       (insert content)
       (dolist (match (reverse selected))
-        (delete-region (plist-get match :start)
-                       (plist-get match :end))
         (goto-char (plist-get match :start))
-        (insert replace))
+        (if regexp
+            (progn
+              (re-search-forward search (plist-get match :end) t)
+              (replace-match replace nil nil))
+          (delete-region (plist-get match :start)
+                         (plist-get match :end))
+          (goto-char (plist-get match :start))
+          (insert replace)))
       (list :content (buffer-string)
             :replacements-made (length selected)
             :match-count match-count))))
@@ -629,6 +636,17 @@ All patches are applied atomically."
         (concat body "\n")
       body)))
 
+(defun chat-files--patch-operation-content (operation)
+  "Return OPERATION content with patch newline semantics."
+  (chat-files--join-content-lines
+   (list :lines (split-string (plist-get operation :content) "\n")
+         :ends-with-newline (plist-get operation :ends-with-newline))))
+
+(defun chat-files--no-newline-marker-p (line)
+  "Return non-nil when LINE is a patch no-newline marker."
+  (or (equal line "*** End of File")
+      (equal line "\\ No newline at end of file")))
+
 (defun chat-files--subsequence-match-positions (haystack needle)
   "Return all positions where NEEDLE appears in HAYSTACK."
   (let ((haystack-length (length haystack))
@@ -681,6 +699,60 @@ All patches are applied atomically."
                 new-lines
                 (cl-subseq lines (+ start (length old-lines)))))))))
 
+(defun chat-files--parse-hunk-header (header)
+  "Parse unified diff HUNK HEADER."
+  (when (string-match
+         "^@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? +\\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@"
+         header)
+    (list :old-start (string-to-number (match-string 1 header))
+          :old-count (if (match-string 2 header)
+                         (string-to-number (match-string 2 header))
+                       1)
+          :new-start (string-to-number (match-string 3 header))
+          :new-count (if (match-string 4 header)
+                         (string-to-number (match-string 4 header))
+                       1))))
+
+(defun chat-files--choose-hunk-position (positions preferred-start)
+  "Choose from POSITIONS using PREFERRED-START when possible."
+  (cond
+   ((null positions)
+    nil)
+   ((null preferred-start)
+    (if (= (length positions) 1)
+        (car positions)
+      :ambiguous))
+   ((member preferred-start positions)
+    preferred-start)
+   ((= (length positions) 1)
+    (car positions))
+   (t
+    :ambiguous)))
+
+(defun chat-files--apply-hunk-to-lines-at-position (lines hunk-lines preferred-start)
+  "Apply HUNK-LINES to LINES using PREFERRED-START when possible."
+  (let* ((old-lines (chat-files--patch-hunk-old-lines hunk-lines))
+         (new-lines (chat-files--patch-hunk-new-lines hunk-lines))
+         (positions (chat-files--subsequence-match-positions lines old-lines))
+         (start (chat-files--choose-hunk-position positions preferred-start)))
+    (cond
+     ((null old-lines)
+      (if (and (integerp preferred-start)
+               (>= preferred-start 0)
+               (<= preferred-start (length lines)))
+          (append (cl-subseq lines 0 preferred-start)
+                  new-lines
+                  (cl-subseq lines preferred-start))
+        (error "Patch hunk has no matchable source context")))
+     ((null start)
+      (error "Patch hunk could not be applied"))
+     ((eq start :ambiguous)
+      (error "Patch hunk is ambiguous"))
+     (t
+      (append (cl-subseq lines 0 start)
+              new-lines
+              (cl-subseq lines (+ start (length old-lines))))))))
+
 (defun chat-files--parse-apply-patch (patch-text)
   "Parse PATCH-TEXT in structured apply_patch format."
   (let* ((lines (split-string patch-text "\n"))
@@ -696,18 +768,26 @@ All patches are applied atomically."
           (setq index (length lines)))
          ((string-prefix-p "*** Add File: " line)
           (let ((path (string-remove-prefix "*** Add File: " line))
-                file-lines)
+                file-lines
+                ends-with-newline)
             (setq index (1+ index))
+            (setq ends-with-newline t)
             (while (and (< index (length lines))
-                        (not (string-prefix-p "*** " (nth index lines))))
+                        (not (string-prefix-p "*** " (nth index lines)))
+                        (not (chat-files--no-newline-marker-p (nth index lines))))
               (let ((payload (nth index lines)))
                 (unless (string-prefix-p "+" payload)
                   (error "apply_patch verification failed: invalid add line"))
                 (push (substring payload 1) file-lines))
               (setq index (1+ index)))
+            (when (and (< index (length lines))
+                       (chat-files--no-newline-marker-p (nth index lines)))
+              (setq ends-with-newline nil)
+              (setq index (1+ index)))
             (push (list :type 'add
                         :path path
-                        :content (string-join (nreverse file-lines) "\n"))
+                        :content (string-join (nreverse file-lines) "\n")
+                        :ends-with-newline ends-with-newline)
                   operations)))
          ((string-prefix-p "*** Delete File: " line)
           (push (list :type 'delete
@@ -717,7 +797,9 @@ All patches are applied atomically."
          ((string-prefix-p "*** Update File: " line)
           (let ((path (string-remove-prefix "*** Update File: " line))
                 move-to
-                hunks)
+                hunks
+                ends-with-newline-specified
+                ends-with-newline)
             (setq index (1+ index))
             (when (and (< index (length lines))
                        (string-prefix-p "*** Move to: " (nth index lines)))
@@ -730,15 +812,24 @@ All patches are applied atomically."
                 (setq index (1+ index))
                 (while (and (< index (length lines))
                             (not (string-prefix-p "@@" (nth index lines)))
-                            (not (string-prefix-p "*** " (nth index lines))))
+                            (not (string-prefix-p "*** " (nth index lines)))
+                            (not (chat-files--no-newline-marker-p (nth index lines))))
                   (push (nth index lines) hunk-lines)
                   (setq index (1+ index)))
+                (when (and (< index (length lines))
+                           (chat-files--no-newline-marker-p (nth index lines)))
+                  (setq ends-with-newline-specified t)
+                  (setq ends-with-newline nil)
+                  (setq index (1+ index)))
                 (push (list :header header
+                            :header-data (chat-files--parse-hunk-header header)
                             :lines (nreverse hunk-lines))
                       hunks)))
             (push (list :type 'update
                         :path path
                         :move-to move-to
+                        :ends-with-newline-specified ends-with-newline-specified
+                        :ends-with-newline ends-with-newline
                         :hunks (nreverse hunks))
                   operations)))
          ((string-empty-p line)
@@ -783,12 +874,31 @@ All patches are applied atomically."
 (defun chat-files--apply-update-operation (content operation)
   "Apply update OPERATION to CONTENT."
   (let* ((state (chat-files--split-content-lines content))
-         (lines (plist-get state :lines)))
+         (lines (plist-get state :lines))
+         (line-delta 0))
     (dolist (hunk (plist-get operation :hunks))
-      (setq lines (chat-files--apply-hunk-to-lines lines (plist-get hunk :lines))))
+      (let* ((header-data (plist-get hunk :header-data))
+             (old-count (and header-data (plist-get header-data :old-count)))
+             (preferred-start (and header-data
+                                   (+ (if (= old-count 0)
+                                          (plist-get header-data :old-start)
+                                        (1- (plist-get header-data :old-start)))
+                                      line-delta))))
+        (setq lines
+              (chat-files--apply-hunk-to-lines-at-position
+               lines
+               (plist-get hunk :lines)
+               preferred-start))
+        (when header-data
+          (setq line-delta
+                (+ line-delta
+                   (- (plist-get header-data :new-count)
+                      (plist-get header-data :old-count)))))))
     (chat-files--join-content-lines
      (list :lines lines
-           :ends-with-newline (plist-get state :ends-with-newline)))))
+           :ends-with-newline (if (plist-get operation :ends-with-newline-specified)
+                                  (plist-get operation :ends-with-newline)
+                                (plist-get state :ends-with-newline))))))
 
 (defun chat-files--commit-apply-patch-operation (operation)
   "Execute parsed apply_patch OPERATION."
@@ -796,7 +906,7 @@ All patches are applied atomically."
     ('add
      (let* ((target-path (chat-files--safe-path-p
                           (expand-file-name (plist-get operation :path) default-directory)))
-            (content (concat (plist-get operation :content) "\n")))
+            (content (chat-files--patch-operation-content operation)))
        (when (file-exists-p target-path)
          (error "apply_patch verification failed: file already exists: %s" target-path))
        (make-directory (file-name-directory target-path) t)
@@ -840,14 +950,99 @@ All patches are applied atomically."
     (_
      (error "apply_patch verification failed: unsupported operation"))))
 
+(defun chat-files--planned-file-state (path states)
+  "Return the planned file state for PATH from STATES."
+  (or (gethash path states)
+      (let ((state (if (file-exists-p path)
+                       (list :exists t
+                             :content (with-temp-buffer
+                                        (insert-file-contents path)
+                                        (buffer-string)))
+                     (list :exists nil :content nil))))
+        (puthash path state states)
+        state)))
+
+(defun chat-files--planned-file-exists-p (path states)
+  "Return non-nil when PATH exists in the planned STATES."
+  (plist-get (chat-files--planned-file-state path states) :exists))
+
+(defun chat-files--planned-file-content (path states)
+  "Return the planned file content for PATH from STATES."
+  (plist-get (chat-files--planned-file-state path states) :content))
+
+(defun chat-files--planned-set-file-state (path exists content states)
+  "Store planned EXISTS and CONTENT for PATH in STATES."
+  (puthash path (list :exists exists :content content) states))
+
+(defun chat-files--plan-apply-patch-operation (operation states)
+  "Plan parsed apply_patch OPERATION against STATES."
+  (pcase (plist-get operation :type)
+    ('add
+     (let* ((target-path (chat-files--safe-path-p
+                          (expand-file-name (plist-get operation :path) default-directory)))
+            (content (chat-files--patch-operation-content operation)))
+       (when (chat-files--planned-file-exists-p target-path states)
+         (error "apply_patch verification failed: file already exists: %s" target-path))
+       (chat-files--planned-set-file-state target-path t content states)
+       (list :path target-path
+             :operation 'add
+             :diff (chat-files--diff-strings target-path nil content))))
+    ('delete
+     (let* ((target-path (chat-files--safe-path-p
+                          (expand-file-name (plist-get operation :path) default-directory)))
+            (original-content (chat-files--planned-file-content target-path states)))
+       (unless (chat-files--planned-file-exists-p target-path states)
+         (error "apply_patch verification failed: file does not exist: %s" target-path))
+       (chat-files--planned-set-file-state target-path nil nil states)
+       (list :path target-path
+             :operation 'delete
+             :diff (chat-files--diff-strings target-path original-content nil))))
+    ('update
+     (let* ((source-path (chat-files--safe-path-p
+                          (expand-file-name (plist-get operation :path) default-directory)))
+            (source-content (chat-files--planned-file-content source-path states))
+            (target-path (if-let ((move-to (plist-get operation :move-to)))
+                             (chat-files--safe-path-p
+                              (expand-file-name move-to default-directory))
+                           source-path)))
+       (unless (chat-files--planned-file-exists-p source-path states)
+         (error "apply_patch verification failed: file does not exist: %s" source-path))
+       (let ((updated-content (chat-files--apply-update-operation source-content operation)))
+         (when (and (not (equal target-path source-path))
+                    (chat-files--planned-file-exists-p target-path states))
+           (error "apply_patch verification failed: move target exists: %s" target-path))
+         (unless (equal target-path source-path)
+           (chat-files--planned-set-file-state source-path nil nil states))
+         (chat-files--planned-set-file-state target-path t updated-content states)
+         (list :path target-path
+               :operation (if (equal target-path source-path) 'update 'move)
+               :diff (chat-files--diff-strings target-path source-content updated-content)))))
+    (_
+     (error "apply_patch verification failed: unsupported operation"))))
+
+(defun chat-files--commit-planned-file-states (states)
+  "Commit planned file STATES to disk."
+  (maphash
+   (lambda (path state)
+     (if (plist-get state :exists)
+         (progn
+           (make-directory (file-name-directory path) t)
+           (with-temp-file path
+             (insert (or (plist-get state :content) ""))))
+       (when (file-exists-p path)
+         (delete-file path))))
+   states))
+
 (defun chat-files-apply-patch (path-or-patch &optional patches)
   "Apply PATCHES to PATH-OR-PATCH or parse structured patch text."
   (if patches
       (chat-files-patch path-or-patch patches)
     (let* ((operations (chat-files--parse-apply-patch path-or-patch))
+           (states (make-hash-table :test 'equal))
            results)
       (dolist (operation operations)
-        (push (chat-files--commit-apply-patch-operation operation) results))
+        (push (chat-files--plan-apply-patch-operation operation states) results))
+      (chat-files--commit-planned-file-states states)
       (list :operations (nreverse results)
             :status 'success
             :diff (mapconcat (lambda (result)
@@ -1007,18 +1202,22 @@ Returns total size, line count, and file type distribution."
 (defun chat-files-open-file (path &optional line column)
   "Open PATH in Emacs and optionally move to LINE and COLUMN."
   (let* ((safe-path (chat-files--safe-path-p path))
-         (buffer (find-file-noselect safe-path)))
+         (buffer (find-file-noselect safe-path))
+         actual-line
+         actual-column)
     (with-current-buffer buffer
       (goto-char (point-min))
       (when (and line (integerp line) (> line 0))
         (forward-line (1- line)))
       (when (and column (integerp column) (> column 0))
-        (move-to-column (1- column))))
+        (move-to-column (1- column)))
+      (setq actual-line (line-number-at-pos))
+      (setq actual-column (1+ (current-column))))
     (pop-to-buffer buffer)
     (list :status "opened"
           :path safe-path
-          :line (or line (line-number-at-pos (with-current-buffer buffer (point))))
-          :column (or column 1))))
+          :line actual-line
+          :column actual-column)))
 
 (defun chat-files-register-built-in-tools ()
   "Register the core file tools used by tool calling."
