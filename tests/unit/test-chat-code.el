@@ -361,6 +361,7 @@
   (should (eq (lookup-key chat-code-mode-map (kbd "C-c C-e")) 'chat-code-edit-last-user-message))
   (should (eq (lookup-key chat-code-mode-map (kbd "C-c C-g")) 'chat-code-regenerate-last-response))
   (should (eq (lookup-key chat-code-mode-map (kbd "C-c C-h")) 'chat-code-show-help))
+  (should (eq (lookup-key chat-code-mode-map (kbd "<S-return>")) 'chat-code-insert-newline))
   (should (eq (lookup-key chat-code-mode-map (kbd "C-c C-q")) 'chat-code-quote-region))
   (should (eq (lookup-key chat-code-mode-map (kbd "C-c C-SPC")) 'chat-code-ask-region))
   (should (fboundp 'chat-code-quote-defun))
@@ -381,11 +382,88 @@
   (with-current-buffer "*Chat Code Help*"
     (should (string-match-p "Reading Workflow:" (buffer-string)))
     (should (string-match-p "Documentation Workflow:" (buffer-string)))
+    (should (string-match-p "C-c C-f" (buffer-string)))
+    (should (string-match-p "S-RET" (buffer-string)))
     (should (string-match-p "chat-code-quote-region" (buffer-string)))
     (should (string-match-p "chat-code-ask-current-file" (buffer-string)))
     (should (string-match-p "section by section" (buffer-string)))
     (should (string-match-p "C-c C-e" (buffer-string)))
     (should (string-match-p "C-c C-g" (buffer-string)))))
+
+(ert-deftest chat-code-insert-newline-keeps-input-open ()
+  "Test S-RET style newline insertion does not send the message."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-code-session-create "Newline Session" temp-dir))
+          sent)
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session session)
+       (chat-code--setup-buffer session)
+       (goto-char (point-max))
+       (insert "first line")
+       (cl-letf (((symbol-function 'chat-code--process-message)
+                  (lambda ()
+                    (setq sent t))))
+         (chat-code-insert-newline))
+       (insert "second line")
+       (should-not sent)
+       (should (string= (buffer-substring-no-properties
+                         (marker-position chat-code--input-marker)
+                         (point-max))
+                        "first line\nsecond line"))))))
+
+(ert-deftest chat-code-path-completion-at-point-detects-relative-path-token ()
+  "Test input completion returns file candidates for relative path fragments."
+  (chat-test-with-temp-dir
+   (let* ((project-root temp-dir)
+          (doc-dir (expand-file-name "docs" project-root))
+          (session (chat-code-session-create "Path Session" project-root)))
+     (make-directory doc-dir t)
+     (with-temp-file (expand-file-name "guide.md" doc-dir)
+       (insert "hello"))
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session session)
+       (chat-code--setup-buffer session)
+       (goto-char (point-max))
+       (insert "See docs/gu")
+       (let* ((capf (chat-code--path-completion-at-point))
+              (start (nth 0 capf))
+              (end (nth 1 capf))
+              (table (nth 2 capf))
+              (candidates (all-completions "docs/gu" table)))
+         (should capf)
+         (should (string= (buffer-substring-no-properties start end) "docs/gu"))
+         (should (member "docs/guide.md" candidates)))))))
+
+(ert-deftest chat-code-auto-path-completion-only-triggers-for-path-like-input ()
+  "Test post-self-insert auto completion only runs for path-like tokens."
+  (chat-test-with-temp-dir
+   (let* ((session (chat-code-session-create "Auto Path Session" temp-dir))
+          path-triggered
+          plain-triggered)
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session session)
+       (chat-code--setup-buffer session)
+       (goto-char (point-max))
+       (insert "docs/gu")
+       (let ((last-command-event ?u))
+         (cl-letf (((symbol-function 'completion-at-point)
+                    (lambda ()
+                      (setq path-triggered t))))
+           (chat-code--maybe-complete-path-after-insert)))
+       (delete-region (marker-position chat-code--input-marker) (point-max))
+       (goto-char (point-max))
+       (insert "plainword")
+       (let ((last-command-event ?d))
+         (cl-letf (((symbol-function 'completion-at-point)
+                    (lambda ()
+                      (setq plain-triggered t))))
+           (chat-code--maybe-complete-path-after-insert))))
+     (should path-triggered)
+     (should-not plain-triggered))))
 
 (ert-deftest chat-code-show-help-enables-view-mode ()
   "Test code-mode help uses view-mode like chat help."
@@ -430,7 +508,7 @@
        (funcall captured-callback "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}")
        (goto-char (point-min))
        (should-not (search-forward "{\"function_call\"" nil t))
-       (should (search-forward "Calling tools..." nil t))
+       (should (search-forward "[Live] Streaming response" nil t))
        (should sentinel-installed)))))
 
 (ert-deftest chat-code-handle-response-persists-assistant-message ()
@@ -627,6 +705,41 @@
          (goto-char (point-min))
         (should (search-forward "Tool finished successfully." nil t)))))))
 
+(ert-deftest chat-code-resolve-tool-loop-async-uses-followup-timeout ()
+  "Test tool-loop follow-up requests use the dedicated timeout."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (processed '(:content ""
+                      :tool-calls ((:name "demo-tool"
+                                    :arguments (("input" . "hello"))))
+                      :tool-results ("ran:hello")
+                      :tool-events ((:type tool-call
+                                     :tool "demo-tool"
+                                     :arguments (("input" . "hello"))))))
+          captured-timeout)
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session
+                   (chat-code-session-create "Timeout Session" temp-dir))
+       (setq-local chat-code--live-response-start (point-marker))
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (lambda (_model _messages _success _error options)
+                    (setq captured-timeout (plist-get options :timeout))
+                    'followup-handle)))
+         (chat-code--resolve-tool-loop-async
+          'kimi-code
+          (list (make-chat-message
+                 :id "user-1"
+                 :role :user
+                 :content "Optimize it"
+                 :timestamp (current-time)))
+          processed
+          nil
+          nil
+          (lambda (_resolved))
+          (lambda (_err))))
+       (should (= captured-timeout chat-code-tool-followup-timeout))))))
+
 (ert-deftest chat-code-display-processed-response-hides-tool-json-at-loop-limit ()
   "Test code mode hides raw tool JSON when the tool loop hits its safety limit."
   (chat-test-with-temp-dir
@@ -741,6 +854,102 @@
         (should (bufferp shown-buffer))
         (with-current-buffer shown-buffer
           (should (search-forward "Request: req-code" nil t)))))))
+
+(ert-deftest chat-code-request-live-detail-reflects-stream-chunks ()
+  "Test code mode builds a useful live label from stream diagnostics."
+  (let* ((now (current-time))
+         (label (chat-code--request-live-detail
+                 (list :phase 'streaming
+                       :stream-chunk-count 5
+                       :last-chunk-at now))))
+    (should (string-match-p "Receiving response (5 chunks" label))))
+
+(ert-deftest chat-code-handle-request-diagnostics-update-refreshes-status ()
+  "Test diagnostics updates refresh code-mode live status."
+  (let ((chat-request-diagnostics--traces (make-hash-table :test 'equal)))
+    (puthash "req-code"
+             (make-chat-request-trace
+              :id "req-code"
+              :mode 'code
+              :provider 'kimi-code
+              :model 'kimi-code
+              :phase 'streaming
+              :started-at (current-time)
+              :updated-at (current-time)
+              :stream-chunk-count 3
+              :last-chunk-at (current-time))
+             chat-request-diagnostics--traces)
+    (with-temp-buffer
+      (chat-code-mode)
+      (setq-local chat-code--current-request-id "req-code")
+      (setq-local chat-code--status-state 'running)
+      (setq-local chat-code--status-detail "Waiting")
+      (chat-code--handle-request-diagnostics-update "req-code" nil nil)
+      (should (string-match-p "Receiving response (3 chunks" chat-code--status-detail)))))
+
+(ert-deftest chat-code-handle-request-diagnostics-update-refreshes-live-transcript ()
+  "Test diagnostics updates refresh the transient live narrative in the transcript."
+  (let ((chat-request-diagnostics--traces (make-hash-table :test 'equal)))
+    (puthash "req-code"
+             (make-chat-request-trace
+              :id "req-code"
+              :mode 'code
+              :provider 'kimi-code
+              :model 'kimi-code
+              :phase 'tool-loop
+              :started-at (current-time)
+              :updated-at (current-time)
+              :last-event '(:type tool-loop-step :summary "Resolving tool step 1"))
+             chat-request-diagnostics--traces)
+    (with-temp-buffer
+      (chat-code-mode)
+      (insert "Assistant:\n")
+      (setq-local chat-code--messages-end (point-max-marker))
+      (let ((content-start (point-marker)))
+        (setq-local chat-code--live-response-start content-start)
+        (setq-local chat-code--live-response-content "")
+        (setq-local chat-code--current-request-id "req-code")
+        (setq-local chat-code--status-state 'running)
+        (chat-code--handle-request-diagnostics-update "req-code" nil nil)
+        (goto-char content-start)
+        (should (search-forward "[Live] Resolving tool step 1" nil t))))))
+
+(ert-deftest chat-code-track-tool-targets-promotes-single-file-focus ()
+  "Test tool activity promotes a single file target into the current focus."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (target-file (expand-file-name "docs/spec.md" temp-dir))
+          (session (chat-code-session-create "Track Session" temp-dir)))
+     (make-directory (file-name-directory target-file) t)
+     (with-temp-file target-file
+       (insert "# Spec\n"))
+     (with-temp-buffer
+       (chat-code-mode)
+       (setq-local chat-code--current-session session)
+       (chat-code--track-tool-targets
+        `((:type tool-call
+           :tool "files_read"
+           :arguments (("path" . ,target-file)))))
+       (should (equal (chat-code-session-focus-file session)
+                      (file-truename target-file)))
+       (should (member (file-truename target-file)
+                       (chat-code-session-context-files session)))))))
+
+(ert-deftest chat-code-render-response-state-follows-live-output-near-input ()
+  "Test code mode auto-follows rendered output when the window is at the live edge."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (chat-code-mode)
+      (setq-local chat-code--messages-end (point-max-marker))
+      (setq-local chat-code--input-marker (point-max-marker))
+      (insert "placeholder")
+      (setq chat-code--messages-end (copy-marker (point)))
+      (insert "\n> ")
+      (setq chat-code--input-marker (point-marker))
+      (goto-char (marker-position chat-code--input-marker))
+      (chat-code--render-response-state (point-min) "Streaming body" nil)
+      (should (= (point) (marker-position chat-code--messages-end))))))
 
 (ert-deftest chat-code-render-response-state-announces-approval-shortcuts ()
   "Test code mode surfaces approval shortcuts in minibuffer feedback."

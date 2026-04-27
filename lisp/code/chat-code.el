@@ -92,6 +92,11 @@
   :type 'integer
   :group 'chat-code)
 
+(defcustom chat-code-tool-followup-timeout 300
+  "Timeout in seconds for code-mode tool follow-up requests."
+  :type 'integer
+  :group 'chat-code)
+
 (defcustom chat-code-request-safety-margin 2048
   "Safety margin kept free in the model context window."
   :type 'integer
@@ -113,6 +118,11 @@ Set to 0 to never auto-apply."
   :type 'integer
   :group 'chat-code)
 
+(defcustom chat-code-auto-path-completion t
+  "Whether to auto-trigger path completion in the code-mode input area."
+  :type 'boolean
+  :group 'chat-code)
+
 (defcustom chat-code-commands-help
   "Code Mode Commands:
   RET                   - Send message
@@ -128,6 +138,7 @@ Set to 0 to never auto-apply."
   C-c C-e               - Edit and resend last user message
   C-c C-g               - Regenerate last assistant response
   C-c C-h               - Open this help buffer
+  S-RET                 - Insert newline without sending
   C-g                   - Cancel current operation
 
 Reading Workflow:
@@ -145,11 +156,14 @@ Workflow Notes:
   - Ask commands send the quoted context immediately.
   - The request panel shows execution details without polluting the transcript.
   - Preview edits in *chat-preview* before accepting file changes.
+  - File write approvals can also allow one directory subtree with C-c C-f.
+  - Type a path-like token in the input area to trigger file completion.
 
 Documentation Workflow:
   - For long documents, work section by section instead of asking for one giant response.
   - Use files_write for new doc files or intentional whole-document rewrites.
   - Use apply_patch or files_replace for targeted edits to existing documents.
+  - Short follow-up requests reuse the latest single-file focus when possible.
   - Quote a region or one heading block when revising an existing document.
   - If quote-current-file refuses a large file, switch to region, defun, or near-point style capture."
   "Help text displayed for code mode commands."
@@ -187,6 +201,7 @@ When making changes:
     "Do not invent unsupported behavior, hidden files, or tool results."
     "Stay inside the active project root unless the user explicitly asks to go elsewhere."
     "If a tool request was blocked or denied, do not retry the same pattern without new evidence."
+    "If the user gives a short follow-up without restating the path, prefer the current focus file or the most recently inspected file before broad scanning."
     "Once enough evidence exists to answer, stop exploring and answer directly.")
   "Non-negotiable rules always sent in code mode.")
 
@@ -205,6 +220,7 @@ When making changes:
     "Use files_write for new files or intentional whole-file rewrites."
     "Use files_replace only when the target text is known exactly and the match can be constrained."
     "Prefer apply_patch for existing-file edits that touch multiple hunks or need nearby context."
+    "After reading or editing one specific file, keep that file as the default target for the next vague follow-up unless the user redirects you."
     "After every successful write tool, inspect the edited file or diff before claiming success."
     "If an edit tool fails because the match is ambiguous or stale, read the file again and choose a narrower edit strategy."
     "Do not repeat the same failed edit command without new evidence from the files."
@@ -280,6 +296,24 @@ Inherits from chat-session with additional code-specific fields."
 (defvar-local chat-code--last-approval-hint nil
   "Last approval hint signature shown in this buffer.")
 
+(defvar-local chat-code--auto-path-completion-active nil
+  "Guard flag to avoid recursive path completion in the input area.")
+
+(defvar-local chat-code--request-refresh-timer nil
+  "Timer used to refresh live request surfaces in code mode.")
+
+(defvar-local chat-code--request-diagnostics-observer nil
+  "Observer function subscribed to request diagnostics updates.")
+
+(defvar-local chat-code--live-response-start nil
+  "Marker for the pending live assistant response slot.")
+
+(defvar-local chat-code--live-response-content ""
+  "Latest visible assistant content for the live response slot.")
+
+(defvar-local chat-code--last-tracked-tool-paths nil
+  "Last canonical file paths tracked from tool activity.")
+
 (defun chat-code--pending-approval-event ()
   "Return the current pending approval event when present."
   (chat-status-persistent-event chat-code--request-tool-events))
@@ -324,6 +358,155 @@ Inherits from chat-session with additional code-specific fields."
     (cancel-timer chat-code--request-hint-timer))
   (setq chat-code--request-hint-timer nil))
 
+(defun chat-code--clear-request-refresh-timer ()
+  "Cancel and clear the live request refresh timer."
+  (when (timerp chat-code--request-refresh-timer)
+    (cancel-timer chat-code--request-refresh-timer))
+  (setq chat-code--request-refresh-timer nil))
+
+(defun chat-code--unsubscribe-request-diagnostics ()
+  "Remove the current request diagnostics observer."
+  (when (and chat-code--current-request-id
+             chat-code--request-diagnostics-observer)
+    (chat-request-diagnostics-unsubscribe
+     chat-code--current-request-id
+     chat-code--request-diagnostics-observer))
+  (setq chat-code--request-diagnostics-observer nil))
+
+(defun chat-code--window-near-live-edge-p (window)
+  "Return non-nil when WINDOW is already near the live response edge."
+  (and (window-live-p window)
+       (eq (window-buffer window) (current-buffer))
+       (or (chat-code--point-in-input-p (window-point window))
+           (>= (window-end window t)
+               (max (point-min) (- (point-max) 80))))))
+
+(defun chat-code--active-live-windows ()
+  "Return windows that should follow active streamed output."
+  (seq-filter #'chat-code--window-near-live-edge-p
+              (get-buffer-window-list (current-buffer) nil t)))
+
+(defun chat-code--follow-live-output (windows)
+  "Move WINDOWS to the latest response edge."
+  (dolist (window windows)
+    (when (window-live-p window)
+      (chat-code--set-window-point
+       window
+       (marker-position chat-code--messages-end)))))
+
+(defun chat-code--set-window-point (window position)
+  "Set WINDOW point to POSITION."
+  (set-window-point window position))
+
+(defun chat-code--remember-focus-file (file-path &optional silent)
+  "Store FILE-PATH as the current focus file.
+When SILENT is non-nil, do not show minibuffer feedback."
+  (when (and chat-code--current-session file-path)
+    (let* ((resolved (chat-files--resolved-path file-path))
+           (current-focus (chat-code-session-focus-file chat-code--current-session))
+           (context-files (chat-code-session-context-files chat-code--current-session)))
+      (setf (chat-code-session-focus-file chat-code--current-session) resolved)
+      (setf (chat-code-session-context-files chat-code--current-session)
+            (delete-dups (cons resolved context-files)))
+      (unless (or silent (equal current-focus resolved))
+        (message "Focus set to: %s" (file-name-nondirectory resolved))))))
+
+(defun chat-code--track-tool-targets (tool-events)
+  "Update session target state from TOOL-EVENTS."
+  (when chat-code--current-session
+    (let (all-paths latest-single-target)
+      (dolist (event tool-events)
+        (when (eq (plist-get event :type) 'tool-call)
+          (let* ((tool-id (intern (plist-get event :tool)))
+                 (arguments (plist-get event :arguments))
+                 (paths (and arguments
+                             (condition-case nil
+                                 (chat-files--tool-target-paths tool-id arguments)
+                               (error nil)))))
+            (when paths
+              (setq all-paths (append all-paths paths))
+              (when (= (length paths) 1)
+                (setq latest-single-target (car paths)))))))
+      (when all-paths
+        (setq all-paths (delete-dups all-paths))
+        (unless (equal all-paths chat-code--last-tracked-tool-paths)
+          (setq chat-code--last-tracked-tool-paths all-paths)
+          (setf (chat-code-session-context-files chat-code--current-session)
+                (delete-dups
+                 (append all-paths
+                         (chat-code-session-context-files chat-code--current-session)))))
+        (when latest-single-target
+          (chat-code--remember-focus-file latest-single-target t))))))
+
+(defun chat-code--request-live-detail (&optional snapshot)
+  "Return a compact live request label from SNAPSHOT."
+  (chat-request-diagnostics-live-detail
+   (or snapshot
+       (and chat-code--current-request-id
+            (chat-request-diagnostics-snapshot
+             chat-code--current-request-id)))
+   chat-code--request-tool-events
+   chat-code--status-detail))
+
+(defun chat-code--live-placeholder (&optional snapshot)
+  "Return a user-facing streaming placeholder from SNAPSHOT."
+  (or (chat-code--request-live-detail snapshot)
+      "Waiting for response..."))
+
+(defun chat-code--live-narrative-line (&optional detail)
+  "Return a transient live narrative line for DETAIL."
+  (when-let ((detail (or detail
+                         (chat-code--request-live-detail))))
+    (propertize (format "[Live] %s" detail) 'face 'shadow)))
+
+(defun chat-code--refresh-live-response (&optional snapshot)
+  "Refresh the transcript live response slot from SNAPSHOT."
+  (when (and chat-code--live-response-start
+             (marker-buffer chat-code--live-response-start)
+             (eq chat-code--status-state 'running))
+    (chat-code--render-response-state
+     chat-code--live-response-start
+     chat-code--live-response-content
+     chat-code--request-tool-events
+     nil
+     nil
+     (chat-code--request-live-detail snapshot))))
+
+(defun chat-code--refresh-live-surfaces (&optional snapshot)
+  "Refresh panel and status text from SNAPSHOT."
+  (when (and chat-code--current-request-id
+             (eq chat-code--status-state 'running))
+    (chat-code--set-status 'running (chat-code--request-live-detail snapshot))
+    (chat-code--refresh-live-response snapshot)
+    (when (or (and chat-request-panel-auto-show
+                   chat-code--current-request-id)
+              (get-buffer-window
+               (chat-request-panel--buffer-name (current-buffer)) t))
+      (chat-request-panel-update
+       (current-buffer)
+       chat-code--current-request-id
+       chat-code--request-tool-events))))
+
+(defun chat-code--handle-request-diagnostics-update (id _trace _event)
+  "Handle diagnostics update for request ID."
+  (when (equal id chat-code--current-request-id)
+    (chat-code--refresh-live-surfaces
+     (chat-request-diagnostics-snapshot id))))
+
+(defun chat-code--start-request-refresh-timer (buffer)
+  "Start the live request refresh timer for BUFFER."
+  (chat-code--clear-request-refresh-timer)
+  (setq chat-code--request-refresh-timer
+        (run-at-time
+         1
+         1
+         (lambda ()
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (if chat-code--current-request-id
+                   (chat-code--refresh-live-surfaces)
+                 (chat-code--clear-request-refresh-timer))))))))
+
 (defun chat-code--cleanup-request-state (&optional phase summary)
   "Clear current request diagnostics and optionally record PHASE and SUMMARY."
   (when chat-code--current-request-id
@@ -334,10 +517,15 @@ Inherits from chat-session with additional code-specific fields."
        :handle chat-code--active-request-handle
        :process chat-code--active-stream-process
        :summary summary))
+    (chat-code--unsubscribe-request-diagnostics)
+    (chat-code--clear-request-refresh-timer)
     (chat-code--clear-request-hint-timer)
-  (setq chat-code--request-hint-shown nil))
+    (setq chat-code--request-hint-shown nil))
   (setq chat-code--request-tool-events nil)
   (setq chat-code--last-approval-hint nil)
+  (setq chat-code--last-tracked-tool-paths nil)
+  (setq chat-code--live-response-start nil)
+  (setq chat-code--live-response-content "")
   (setq chat-code--current-request-id nil))
 
 (defun chat-code--maybe-announce-approval-shortcuts (tool-events)
@@ -386,6 +574,7 @@ Inherits from chat-session with additional code-specific fields."
 (defun chat-code--begin-request (model transport)
   "Create diagnostics state for MODEL and TRANSPORT."
   (let* ((session chat-code--current-session)
+         (source-buffer (current-buffer))
          (base-session (and session (chat-code-session-base-session session)))
          (request-id
           (chat-request-diagnostics-create
@@ -401,11 +590,21 @@ Inherits from chat-session with additional code-specific fields."
      'request-created
      :transport transport
      :summary (format "Preparing %s request" transport))
-  (setq chat-code--request-tool-events nil)
-  (setq chat-code--last-approval-hint nil)
-  (when chat-request-panel-auto-show
-      (chat-request-panel-open (current-buffer) request-id nil))
-    (chat-code--start-request-hint-timer (current-buffer))
+    (setq chat-code--request-tool-events nil)
+    (setq chat-code--last-approval-hint nil)
+    (setq chat-code--request-diagnostics-observer
+          (lambda (id trace event)
+            (ignore trace event)
+            (when (buffer-live-p source-buffer)
+              (with-current-buffer source-buffer
+                (chat-code--handle-request-diagnostics-update id nil nil)))))
+    (chat-request-diagnostics-subscribe
+     request-id
+     chat-code--request-diagnostics-observer)
+    (when chat-request-panel-auto-show
+      (chat-request-panel-open source-buffer request-id nil))
+    (chat-code--start-request-hint-timer source-buffer)
+    (chat-code--start-request-refresh-timer source-buffer)
     request-id))
 
 (defun chat-code-show-current-request-status ()
@@ -832,35 +1031,47 @@ Returns either the block body string or a list of (LANG BODY)."
 
 (defun chat-code--render-response-state (content-start content tool-events
                                                       &optional tool-loop-limit-reached
-                                                      tool-summary)
+                                                      tool-summary
+                                                      live-detail)
   "Render CONTENT, TOOL-EVENTS, TOOL-LOOP-LIMIT-REACHED, and TOOL-SUMMARY."
-  (setq chat-code--request-tool-events tool-events)
-  (chat-code--maybe-announce-approval-shortcuts tool-events)
-  (when (or (and chat-request-panel-auto-show
-                 chat-code--current-request-id)
-            (get-buffer-window
-             (chat-request-panel--buffer-name (current-buffer)) t))
-    (chat-request-panel-update
-     (current-buffer)
-     chat-code--current-request-id
-     tool-events))
-  (chat-code--replace-response-slot
-   content-start
-   (lambda ()
-     (unless (string-empty-p content)
-       (chat-code--insert-formatted-response content))
-     (when tool-summary
-       (unless (and (string-empty-p content)
-                    (not tool-events))
-         (insert "\n"))
-       (insert (format "Tools used: %s" tool-summary)))
-     (when tool-loop-limit-reached
-       (unless (and (string-empty-p content)
-                    (not tool-events)
-                    (not tool-summary))
-         (insert "\n"))
-       (insert "Tool loop stopped after reaching the safety limit."))
-     (insert "\n\n"))))
+  (let ((follow-windows (chat-code--active-live-windows)))
+    (setq chat-code--request-tool-events tool-events)
+    (setq chat-code--live-response-start content-start)
+    (setq chat-code--live-response-content content)
+    (chat-code--track-tool-targets tool-events)
+    (chat-code--maybe-announce-approval-shortcuts tool-events)
+    (when (or (and chat-request-panel-auto-show
+                   chat-code--current-request-id)
+              (get-buffer-window
+               (chat-request-panel--buffer-name (current-buffer)) t))
+      (chat-request-panel-update
+       (current-buffer)
+       chat-code--current-request-id
+       tool-events))
+    (chat-code--replace-response-slot
+     content-start
+     (lambda ()
+       (unless (string-empty-p content)
+         (chat-code--insert-formatted-response content))
+       (when live-detail
+         (unless (string-empty-p content)
+           (insert "\n"))
+         (insert (chat-code--live-narrative-line live-detail)))
+       (when tool-summary
+         (unless (and (string-empty-p content)
+                      (not live-detail)
+                      (not tool-events))
+           (insert "\n"))
+         (insert (format "Tools used: %s" tool-summary)))
+       (when tool-loop-limit-reached
+         (unless (and (string-empty-p content)
+                      (not live-detail)
+                      (not tool-events)
+                      (not tool-summary))
+           (insert "\n"))
+         (insert "Tool loop stopped after reaching the safety limit."))
+       (insert "\n\n")))
+    (chat-code--follow-live-output follow-windows)))
 
 (defun chat-code--tool-result-lines (tool-calls tool-results)
   "Format TOOL-CALLS and TOOL-RESULTS into readable lines."
@@ -985,9 +1196,10 @@ Returns either the block body string or a list of (LANG BODY)."
                          (plist-get processed :tool-calls)
                          (plist-get processed :tool-results))
                :timestamp (current-time)))
-             (next-messages (chat-code--prepare-request-messages
-                             model
-                             (append messages (list followup-message)))))
+             (next-messages
+              (chat-code--prepare-request-messages
+               model
+               (append messages (list followup-message)))))
         (chat-code--set-status
          'running
          (format "Resolving tools (%d/%d)" (1+ step) chat-code-tool-loop-max-steps))
@@ -1004,10 +1216,27 @@ Returns either the block body string or a list of (LANG BODY)."
                (lambda (next-result)
                  (when (buffer-live-p ui-buffer)
                    (with-current-buffer ui-buffer
-                     (let ((next-processed
-                           (chat-tool-caller-process-response-data
-                            (plist-get next-result :content)
-                            (chat-code--base-session))))
+                     (let* ((next-tool-events nil)
+                            (next-content
+                             (string-trim-right
+                              (chat-tool-caller-extract-content
+                               (plist-get next-result :content))))
+                            (next-processed
+                             (chat-tool-caller-process-response-data
+                              (plist-get next-result :content)
+                              (chat-code--base-session)
+                              (lambda (event)
+                                (push event next-tool-events)
+                                (when (and chat-code--live-response-start
+                                           (marker-buffer chat-code--live-response-start))
+                                  (chat-code--render-response-state
+                                   chat-code--live-response-start
+                                   next-content
+                                   (append (plist-get processed :tool-events)
+                                           (reverse next-tool-events))
+                                   nil
+                                   nil
+                                   (chat-code--request-live-detail)))))))
                        (chat-code--resolve-tool-loop-async
                         model
                         next-messages
@@ -1034,15 +1263,28 @@ Returns either the block body string or a list of (LANG BODY)."
                (append
                 (list :temperature 0.7
                       :max-tokens (chat-code--request-output-budget model)
-                      :timeout chat-code-request-timeout)
+                      :timeout chat-code-tool-followup-timeout)
                 (when chat-code--current-request-id
                   (list :request-id chat-code--current-request-id)))))))))
 
 (defun chat-code--finalize-response (content content-start &optional raw-request raw-response)
   "Finalize assistant CONTENT starting at CONTENT-START."
-  (let ((processed (chat-tool-caller-process-response-data
-                    content
-                    (chat-code--base-session)))
+  (let* ((tool-events nil)
+         (processed
+          (chat-tool-caller-process-response-data
+           content
+           (chat-code--base-session)
+           (lambda (event)
+             (push event tool-events)
+             (when (marker-buffer content-start)
+               (chat-code--render-response-state
+                content-start
+                (string-trim-right
+                 (chat-tool-caller-extract-content content))
+                (reverse tool-events)
+                nil
+                nil
+                (chat-code--request-live-detail))))))
         (model chat-code--active-request-model)
         (messages chat-code--active-request-messages)
         (ui-buffer (current-buffer)))
@@ -1225,6 +1467,9 @@ Optional PROJECT-ROOT overrides the detected project root."
     (setq-local chat-code--active-request-handle nil)
     (setq-local chat-code--active-stream-process nil)
     (setq-local chat-code--pending-edit nil)
+    (setq-local chat-code--last-tracked-tool-paths nil)
+    (setq-local chat-code--live-response-start nil)
+    (setq-local chat-code--live-response-content "")
     ;; Header line with context info
     (chat-code--insert-header code-session)
     ;; Initial context summary
@@ -1284,6 +1529,98 @@ Optional PROJECT-ROOT overrides the detected project root."
   (insert "> ")
   (setq chat-code--input-marker (point-marker)))
 
+(defun chat-code--point-in-input-p (&optional position)
+  "Return non-nil when POSITION is inside the editable input area."
+  (let ((pos (or position (point))))
+    (and chat-code--input-marker
+         (>= pos (marker-position chat-code--input-marker)))))
+
+(defun chat-code--input-token-bounds ()
+  "Return bounds of the current token in the input area, or nil."
+  (when (chat-code--point-in-input-p)
+    (save-excursion
+      (let ((end (point)))
+        (skip-chars-backward "^ \t\n\"'`()[]{}<>")
+        (let ((start (point)))
+          (when (<= (marker-position chat-code--input-marker) start)
+            (cons start end)))))))
+
+(defun chat-code--path-token-p (token)
+  "Return non-nil when TOKEN looks like a file path fragment."
+  (and (stringp token)
+       (not (string-empty-p token))
+       (or (string-prefix-p "/" token)
+           (string-prefix-p "~/" token)
+           (string-prefix-p "./" token)
+           (string-prefix-p "../" token)
+           (string-match-p "/" token))))
+
+(defun chat-code--path-completion-root ()
+  "Return the base directory for relative input path completion."
+  (file-name-as-directory
+   (or (and chat-code--current-session
+            (chat-code-session-project-root chat-code--current-session))
+       default-directory)))
+
+(defun chat-code--path-completion-candidates (token base-directory)
+  "Return completion candidates for TOKEN relative to BASE-DIRECTORY."
+  (let* ((directory-prefix (or (file-name-directory token) ""))
+         (file-prefix (file-name-nondirectory token))
+         (completion-root (if (or (string-prefix-p "/" token)
+                                  (string-prefix-p "~/" token))
+                              (expand-file-name directory-prefix)
+                            (expand-file-name directory-prefix base-directory)))
+         (default-directory (file-name-as-directory completion-root)))
+    (mapcar (lambda (candidate)
+              (concat directory-prefix candidate))
+            (file-name-all-completions file-prefix default-directory))))
+
+(defun chat-code--path-completion-at-point ()
+  "Return a completion data form for path-like input tokens."
+  (when-let* ((bounds (chat-code--input-token-bounds))
+              (token (buffer-substring-no-properties (car bounds) (cdr bounds)))
+              ((chat-code--path-token-p token)))
+    (let ((base-directory (chat-code--path-completion-root)))
+      (list
+       (car bounds)
+       (cdr bounds)
+       (lambda (string predicate action)
+         (if (eq action 'metadata)
+             '(metadata (category . file))
+           (complete-with-action
+            action
+            (chat-code--path-completion-candidates string base-directory)
+            string
+            predicate)))
+       :exclusive 'no
+       :company-kind (lambda (_candidate) 'file)))))
+
+(defun chat-code--maybe-complete-path-after-insert ()
+  "Auto-trigger file completion for path-like tokens in the input area."
+  (when (and chat-code-auto-path-completion
+             (not chat-code--auto-path-completion-active)
+             (chat-code--point-in-input-p)
+             (not (minibufferp))
+             (let ((char last-command-event))
+               (or (eq char ?/)
+                   (eq char ?.)
+                   (eq char ?~)
+                   (and (characterp char)
+                        (or (and (>= char ?0) (<= char ?9))
+                            (and (>= char ?A) (<= char ?Z))
+                            (and (>= char ?a) (<= char ?z))
+                            (memq char '(?_ ?-)))))))
+    (when (chat-code--path-completion-at-point)
+      (let ((chat-code--auto-path-completion-active t))
+        (completion-at-point)))))
+
+(defun chat-code-insert-newline ()
+  "Insert a newline in the input area without sending the message."
+  (interactive)
+  (unless (chat-code--point-in-input-p)
+    (goto-char (point-max)))
+  (insert "\n"))
+
 ;; ------------------------------------------------------------------
 ;; Mode Definition
 ;; ------------------------------------------------------------------
@@ -1292,6 +1629,7 @@ Optional PROJECT-ROOT overrides the detected project root."
   (let ((map (make-sparse-keymap)))
     ;; Send message
     (define-key map (kbd "RET") 'chat-code-send-message)
+    (define-key map (kbd "<S-return>") 'chat-code-insert-newline)
     ;; Accept/Reject changes
     (define-key map (kbd "C-c C-a") 'chat-code-accept-last-edit)
     (define-key map (kbd "C-c C-k") 'chat-code-reject-last-edit)
@@ -1328,6 +1666,7 @@ Key bindings:
   C-c C-e    - Edit and resend last user message
   C-c C-g    - Regenerate last assistant response
   C-c C-h    - Open code mode help
+  S-RET      - Insert newline without sending
   C-g        - Cancel current operation
 
 In this mode, all operations use a single buffer design.
@@ -1335,7 +1674,13 @@ Preview is shown in a separate buffer that you can switch to manually
 using C-x b or C-c C-v."
   :group 'chat-code
   (setq buffer-read-only nil)
-  (setq truncate-lines nil))
+  (setq truncate-lines nil)
+  (setq-local completion-at-point-functions
+              '(chat-code--path-completion-at-point))
+  (add-hook 'post-self-insert-hook
+            #'chat-code--maybe-complete-path-after-insert
+            nil
+            t))
 
 ;; ------------------------------------------------------------------
 ;; Core Commands
@@ -1480,7 +1825,13 @@ CONTENT-START marks the assistant response body."
   (let ((buffer (current-buffer))
         (full-content ""))
     (chat-code--set-status 'running "Starting stream")
-    (chat-code--render-progress content-start "Starting response")
+    (chat-code--render-response-state
+     content-start
+     ""
+     nil
+     nil
+     nil
+     (chat-code--live-placeholder))
     (let ((stream-process
            (condition-case err
                (chat-stream-request
@@ -1496,10 +1847,11 @@ CONTENT-START marks the assistant response body."
                               (chat-tool-caller-extract-content full-content))))
                         (chat-code--render-response-state
                          content-start
-                         (if (string-empty-p visible)
-                             "Calling tools..."
-                           visible)
-                         nil))
+                         visible
+                         nil
+                         nil
+                         nil
+                         (chat-code--live-placeholder)))
                       (redisplay t))))
                 (append
                  (list :temperature 0.7
@@ -1806,9 +2158,7 @@ Returns a chat-edit struct or nil."
                           chat-code--current-session)
                          nil t)))
   (when chat-code--current-session
-    (setf (chat-code-session-focus-file chat-code--current-session) file-path)
-    (push file-path (chat-code-session-context-files chat-code--current-session))
-    (message "Focus set to: %s" (file-name-nondirectory file-path))))
+    (chat-code--remember-focus-file file-path)))
 
 (defun chat-code-refresh-context ()
   "Refresh context for current session."
