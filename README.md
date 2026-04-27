@@ -170,6 +170,7 @@ Built in tools currently focus on coding assistance:
 
 Risky tools require approval before execution.
 Generated tools also require approval before registration.
+File writing tools can also be whitelisted by directory, so future writes under an approved directory can run without repeated prompts.
 
 Generated elisp tools must be a single top level `lambda` form.
 This prevents compile time side effects from arbitrary wrapper forms.
@@ -217,6 +218,7 @@ Refactoring, git assistance, indexing extras, and performance helpers are still 
 | `M-x chat-code-ask-defun` | Ask AI about the defun at point immediately |
 | `M-x chat-code-ask-near-point` | Ask AI about nearby context immediately |
 | `M-x chat-code-ask-current-file` | Ask AI about the current file immediately |
+| `M-x chat-code-show-help` | Open the native code-mode help buffer |
 
 ### Inline Editing Commands
 
@@ -228,6 +230,8 @@ Refactoring, git assistance, indexing extras, and performance helpers are still 
 | `M-x chat-edit-docs` | Generate documentation |
 | `M-x chat-edit-tests` | Generate unit tests |
 | `M-x chat-edit-complete` | Complete code at point |
+
+For section-by-section documentation drafting and revision, see [docs/tips/long-document-workflow.md](docs/tips/long-document-workflow.md).
 
 ### Experimental Advanced Commands
 
@@ -273,7 +277,7 @@ These commands exist in the repository but are still being repaired and validate
 - **Streaming responses** - Real-time code generation toggle exists
 - **Visible run state** - Header line shows running, success, failed, cancelled, or stopped
 - **Structured request panel** - `C-c C-p` opens a dedicated panel for phases, approvals, tool calls, whitelist changes, and stalled-request context
-- **Fast approval shortcuts** - pending approval prompts accept `C-c C-a` once, `C-c C-s` session, `C-c C-t` tool, `C-c C-c` command, and `C-c C-d` deny
+- **Fast approval shortcuts** - pending approval prompts accept `C-c C-a` once, `C-c C-s` session, `C-c C-t` tool, `C-c C-f` directory for file writes, `C-c C-c` command, and `C-c C-d` deny
 - **Native prompt guidance** - approval prompts and pending-approval messages teach the same shortcut flow without inserting extra transcript noise
 - **Persistent approval status** - pending approvals also surface in code mode `header-line` / mode line and in the chat buffer status line
 - **Status discipline** - persistent status surfaces are reserved for blocking states; transient activity stays in the request panel or echo area
