@@ -24,7 +24,8 @@ Copyright 2026 chat.el contributors.
 ## Current Capabilities
 
 - Chat with Kimi, Kimi Code, and OpenAI compatible providers
-- Keep multiple sessions on disk and inspect raw request and response data
+- Keep multiple sessions on disk as append only JSONL files and inspect raw request and response data
+- Curate long term memory in `~/.chat/memory.md`, injected into every system prompt (`M-x chat-edit-memory`)
 - Stream or fetch responses through an async non blocking UI path
 - Expose built in file tools with approval gates for risky operations
 - Feed tool results back into the model through a bounded tool loop
@@ -289,7 +290,7 @@ These commands exist in the repository but are still being repaired and validate
 - **Status discipline** - persistent status surfaces are reserved for blocking states; transient activity stays in the request panel or echo area
 - **Detailed request diagnostics** - `C-c C-s` opens the full current-request status buffer
 - **Project rooted guardrails** - Prompt and tool execution stay anchored to the active project root
-- **Project rules in context** - `AGENTS.md` is injected into code mode context when present
+- **Stacked project rules** - `AGENTS.md` files are collected from the filesystem root down to the working file (root first, deduplicated, capped at 32 KiB), plus an optional global `~/.chat/AGENTS.md`; plain chat injects them too
 
 ### Chat Mode Updates
 
@@ -337,8 +338,8 @@ emacs -Q -batch -l tests/run-tests.el -f ert-run-tests-batch-and-exit
 
 Current baseline:
 
-- 476 regression tests discovered
-- 476 passing
+- 493 regression tests discovered
+- 493 passing
 - 0 skipped in the canonical batch suite
 
 Run provider integration tests separately:
