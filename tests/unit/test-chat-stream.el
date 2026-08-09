@@ -53,15 +53,6 @@
   (should-not (chat-stream--extract-content "[DONE]" 'kimi))
   (should-not (chat-stream--extract-content "data: [DONE]" 'kimi)))
 
-(ert-deftest chat-stream-buffer-inserts-text ()
-  "Test that stream buffer inserts text correctly."
-  (with-temp-buffer
-    (let ((chat-stream--buffer (current-buffer))
-          (chat-stream--insert-marker (point-marker)))
-      (chat-stream--insert-text "Hello")
-      (chat-stream--insert-text " world")
-      (should (string= (buffer-string) "Hello world")))))
-
 (ert-deftest chat-stream-handle-output-joins-partial-lines ()
   "Test that partial SSE lines are buffered across chunks."
   (let ((buffer (generate-new-buffer " *chat-stream-test*"))
@@ -138,6 +129,25 @@
           (setq snapshot (chat-request-diagnostics-snapshot "req-stream"))
           (should (= (plist-get snapshot :stream-chunk-count) 1))
           (delete-process proc))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest chat-stream-captures-http-error-payload ()
+  "Test non-SSE JSON error bodies are captured for the sentinel."
+  (let ((buffer (generate-new-buffer " *stream-err-test*"))
+        (proc nil))
+    (unwind-protect
+        (progn
+          (setq proc (start-process "stream-err-test" buffer "true"))
+          (chat-stream--handle-output
+           proc
+           "{\"error\":{\"message\":\"bad key\",\"type\":\"invalid_authentication_error\"}}\n"
+           'kimi
+           #'ignore)
+          (should (equal (process-get proc 'chat-stream-http-error)
+                         "bad key")))
+      (when (and proc (process-live-p proc))
+        (delete-process proc))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 

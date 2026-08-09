@@ -200,11 +200,6 @@
        (should-not (search-forward "Second draft\n\nAssistant" nil t))
        (should-not (search-forward "Answer 2" nil t))))))
 
-(ert-deftest chat-ui-stream-started-p-accepts-non-nil-handle ()
-  "Test non-nil handles count as successful stream startup."
-  (should (chat-ui--stream-started-p 'stream-handle))
-  (should-not (chat-ui--stream-started-p nil)))
-
 (ert-deftest chat-ui-format-tool-events-renders-structured-lines ()
   "Test tool events are rendered as readable step lines."
   (let ((text (chat-ui--format-tool-events
@@ -544,6 +539,18 @@
     (goto-char (point-min))
     (search-forward "bold")
     (should (eq (get-text-property (1- (point)) 'face) 'bold))))
+
+(ert-deftest chat-ui-request-state-is-buffer-local-per-session ()
+  "Test two chat buffers keep independent active run state."
+  (with-temp-buffer
+    (setq chat-ui--active-agent-run 'run-a)
+    (setq chat-ui--active-request-handle 'handle-a)
+    (with-temp-buffer
+      (should-not chat-ui--active-agent-run)
+      (should-not chat-ui--active-request-handle)
+      (setq chat-ui--active-agent-run 'run-b))
+    (should (eq chat-ui--active-agent-run 'run-a))
+    (should (eq chat-ui--active-request-handle 'handle-a))))
 
 (provide 'test-chat-ui)
 ;;; test-chat-ui.el ends here

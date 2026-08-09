@@ -37,19 +37,19 @@
 (defvar chat-ui-use-streaming nil
   "Whether chat UI should use streaming responses.")
 
-(defvar chat-ui--active-stream-process nil
+(defvar-local chat-ui--active-stream-process nil
   "Currently active stream process for cancellation.")
 
-(defvar chat-ui--input-overlay nil
+(defvar-local chat-ui--input-overlay nil
   "Overlay for the input area in chat buffer.")
 
-(defvar chat-ui--messages-end nil
+(defvar-local chat-ui--messages-end nil
   "Marker for end of messages area.")
 
-(defvar chat-ui--active-request-handle nil
+(defvar-local chat-ui--active-request-handle nil
   "Currently active non streaming request handle.")
 
-(defvar chat-ui--active-agent-run nil
+(defvar-local chat-ui--active-agent-run nil
   "Currently active agent run state, or nil.")
 
 (defvar-local chat-ui--current-request-id nil
@@ -644,6 +644,9 @@ assistant response being filled in."
                       (format "Stopped after tool loop limit (%d)"
                               chat-ui-tool-loop-max-steps)
                     "Request completed"))))
+             (message "%s" (if (eq (plist-get event :status) 'stopped)
+                               "Stopped after tool loop limit"
+                             "Response completed"))
              (chat-ui--finalize-response
               session
               msg-id
@@ -659,11 +662,13 @@ assistant response being filled in."
              (when (buffer-live-p ui-buffer)
                (with-current-buffer ui-buffer
                  (chat-ui--cleanup-request-state
-                  'cancelled "Cancelled by user"))))
+                  'cancelled "Cancelled by user")))
+             (message "Response cancelled"))
             ('error
              (chat-ui--render-error
               ui-buffer
-              (or (plist-get event :reason) "Unknown error"))))))))))
+              (or (plist-get event :reason) "Unknown error"))
+             (message "Error: %s" (plist-get event :reason))))))))))
 
 (defun chat-ui--start-agent-run (transport)
   "Start an agent run for the current session through TRANSPORT."
@@ -1020,22 +1025,6 @@ This is an ephemeral query - the result is displayed but not persisted."
 ;; View Raw Messages
 ;; ------------------------------------------------------------------
 
-(defun chat-ui--get-message-at-point ()
-  "Get the message struct at point."
-  (when (boundp 'chat--current-session)
-    (let* ((session chat--current-session)
-           (messages (chat-session-messages session))
-           found-msg)
-      (save-excursion
-        (goto-char (point-min))
-        (while (and (not found-msg) (< (point) (point-max)))
-          (when (get-text-property (point) 'chat-message-id)
-            (let ((msg-id (get-text-property (point) 'chat-message-id)))
-              (setq found-msg (cl-find-if (lambda (m) (equal (chat-message-id m) msg-id))
-                                          messages))))
-          (forward-line 1)))
-      found-msg)))
-
 ;;;###autoload
 (defun chat-view-raw-message ()
   "View raw API request/response for message at point."
@@ -1096,18 +1085,6 @@ This is an ephemeral query - the result is displayed but not persisted."
   "Use streaming responses for real-time display."
   :type 'boolean
   :group 'chat)
-
-(defun chat-ui--stream-started-p (handle)
-  "Return non-nil when HANDLE means stream startup succeeded."
-  (not (null handle)))
-
-(defun chat-ui--stream-process-p (process)
-  "Return non-nil when PROCESS is a valid stream process."
-  (processp process))
-
-(defun chat-ui--set-stream-process-sentinel (process sentinel)
-  "Install SENTINEL on PROCESS."
-  (set-process-sentinel process sentinel))
 
 ;;;###autoload
 (defun chat-ui-cancel-response ()
