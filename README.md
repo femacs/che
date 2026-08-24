@@ -28,7 +28,7 @@ Copyright 2026 chat.el contributors.
 ## Current Capabilities
 
 - Chat with Kimi, Kimi Code, and OpenAI compatible providers
-- Keep multiple sessions on disk as append only JSONL files and inspect raw request and response data
+- Keep multiple sessions in atomically updated JSONL files and inspect raw request and response data
 - Curate long term memory in `~/.chat/memory.md`, injected into every system prompt (`M-x chat-edit-memory`)
 - Stream or fetch responses through an async non blocking UI path
 - Expose built in file tools with approval gates for risky operations
@@ -36,11 +36,15 @@ Copyright 2026 chat.el contributors.
 - Queue normal input during an active response as steering for the running agent
 - Rebuild context before each agent step and cancel registered work when a run is stopped
 - Scope tools per session and roll back plugin-owned tools, hooks, and services when a plugin stops
-- Browse durable parent/branch session trees and preserve recovery metadata for interrupted tool runs
-- Run cancellable background tasks and keep session-local plan, TODO, goal, and workflow records
+- Restore replaced tools/services through one reverse-chronological
+  plugin rollback stack, including teardown-failure cleanup
+- Regenerate or edit-resend through non-destructive sibling branches
+- Browse durable parent/branch session trees and explicitly recover interrupted tool runs
+- Run cancellable background tasks with completion notifications
+- Execute and resume session-local conditional workflows with approval checkpoints
 - Use optional MCP JSON-RPC stdio/HTTP primitives and isolated sub-agent backends
 - Apply code, office, and daily capability profiles so sessions expose scoped tool sets
-- Trim long conversations with system message preservation and summary messages
+- Compact long conversations into durable, tool-pair-safe summaries
 - Generate custom tools and save them to disk after explicit approval
 
 ### Code Mode
@@ -165,6 +169,7 @@ Layout rules:
 | `M-x chat-new-session` | Create a new session |
 | `M-x chat-list-sessions` | Switch to an existing session |
 | `M-x chat-session-tree-open` | Browse saved sessions as a parent/branch tree |
+| `M-x chat-context-compact-current-session` | Summarize compactable history with the session model |
 | `M-x chat-show-help` | Open the native chat help buffer |
 | `M-x chat-view-raw-message` | Inspect the last raw API exchange |
 | `M-x chat-view-last-raw-exchange` | Open the latest assistant request and response |
@@ -181,7 +186,8 @@ Layout rules:
 
 ## Tool Model
 
-Built in tools currently focus on coding assistance:
+Built-in tools cover coding, work orchestration, external capabilities,
+office tasks, and simple daily work:
 
 - `files_read`
 - `files_read_lines`
@@ -210,21 +216,41 @@ Built in tools currently focus on coding assistance:
 - `work_goal_update`
 - `work_goal_list`
 - `work_workflow_start`
+- `work_workflow_resume`
 - `work_workflow_cancel`
 - `work_workflow_list`
+- `mcp_server_list`
+- `mcp_connect`
+- `mcp_call`
+- `subagent_run`
+- `subagent_list`
+- `subagent_status`
+- `subagent_cancel`
+- `subagent_external_start`
+- `subagent_external_output`
 - `programming_git_status`
 - `programming_flymake_diagnostics`
 - `programming_compile_task`
+- `programming_completion_at_point`
+- `web_eww_read`
 - `office_org_headlines`
+- `office_org_agenda`
+- `office_org_capture`
+- `office_org_todo_update`
+- `office_org_schedule`
 - `office_dired_list`
+- `office_dired_open`
+- `office_dired_copy`
 - `office_dired_mkdir`
 - `office_dired_rename`
 - `office_calc_eval`
+- `office_calc_convert`
 - `daily_calendar_today`
 - `daily_diary_read`
 - `daily_diary_insert`
 - `daily_notify`
 - `daily_mail_draft_create`
+- `daily_message_draft_buffer`
 - `daily_mail_draft_list`
 - `daily_mail_draft_delete`
 
@@ -365,6 +391,34 @@ These commands exist in the repository but are still being repaired and validate
 
 See `specs/002-code-mode*.md` for detailed documentation.
 
+## External Capabilities
+
+Configure MCP servers in a normal chat configuration file. Connections
+are lazy: no process or network request starts while loading chat.el.
+
+```elisp
+(setq chat-mcp-servers
+      '((:id "local-tools"
+         :transport stdio
+         :command ("server-command" "--stdio"))
+        (:id "team-service"
+         :transport http
+         :endpoint "https://example.invalid/mcp")))
+```
+
+The `mcp_connect` tool initializes a configured server, preserves a
+Streamable HTTP session when supplied, discovers its input schemas, and
+registers namespaced tools for the next agent step. Stdio and HTTP calls
+are cancellable and pass through the standard approval and request-panel
+lifecycle.
+
+The `subagent_run` tool starts an isolated nested kernel run with a bounded
+step budget. The parent receives only the final summary; child messages
+remain in the child session. External subprocess agents use one JSONL
+request on stdin and keep their JSONL output in
+`chat-subagent-directory`. Starting or cancelling either backend uses the
+same scoped tool and approval policy as other capabilities.
+
 ## Architecture Map
 
 | File | Responsibility |
@@ -380,6 +434,8 @@ See `specs/002-code-mode*.md` for detailed documentation.
 | `lisp/core/chat-context.el` | Context trimming and summary generation |
 | `lisp/tools/chat-tool-forge.el` | Tool registry, compilation, loading, and execution |
 | `lisp/tools/chat-tool-forge-ai.el` | AI assisted tool generation flow |
+| `lisp/tools/chat-mcp.el` | Stdio/Streamable HTTP MCP lifecycle and remote tool discovery |
+| `lisp/tools/chat-subagent.el` | Isolated nested and JSONL subprocess agents |
 | `lisp/code/chat-code.el` | Code mode main entry |
 | `lisp/code/chat-context-code.el` | Smart context building |
 | `lisp/code/chat-edit.el` | Edit operations |
@@ -401,8 +457,8 @@ emacs -Q -batch -l tests/run-tests.el -f ert-run-tests-batch-and-exit
 
 Current baseline:
 
-- 504 regression tests discovered
-- 504 passing
+- 591 regression tests discovered
+- 591 passing
 - 0 skipped in the canonical batch suite
 
 Run provider integration tests separately:
@@ -413,9 +469,15 @@ emacs -Q -batch -l tests/run-integration-tests.el -f ert-run-tests-batch-and-exi
 
 Integration test notes:
 
-- requires real provider credentials
-- currently includes the Kimi online request checks
-- should be run explicitly instead of being mixed into the canonical regression suite
+- deterministic cross-module workflow/MCP persistence runs without credentials
+- online provider checks run only when their credentials are available
+- integration tests remain separate from the canonical unit suite
+
+Run deterministic primary-loop end-to-end paths:
+
+```bash
+emacs -Q -batch -l tests/run-e2e-tests.el -f ert-run-tests-batch-and-exit
+```
 
 ## Documentation Map
 
