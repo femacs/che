@@ -18,6 +18,7 @@
 (require 'cl-lib)
 (require 'chat-approval)
 (require 'chat-files)
+(require 'chat-session)
 (require 'chat-tool-forge)
 (require 'json)
 (require 'pp)
@@ -38,6 +39,9 @@ model knows content is missing."
   :type 'integer
   :group 'chat)
 
+(defvar chat-tool-caller-current-session nil
+  "Session whose tool overlay is used for provider tool exposure.")
+
 (defun chat-tool-caller-truncate-result (result &optional max-chars)
   "Keep RESULT within MAX-CHARS, appending an omission marker when cut."
   (let* ((text (or result ""))
@@ -50,11 +54,13 @@ model knows content is missing."
 
 (defun chat-tool-caller--tool-available-p (tool)
   "Return non-nil when TOOL should be exposed to the model."
-  (cond
-   ((eq (chat-forged-tool-id tool) 'shell_execute)
-    (bound-and-true-p chat-tool-shell-enabled))
-   (t
-    (chat-forged-tool-is-active tool))))
+  (let ((tool-id (chat-forged-tool-id tool)))
+    (and (chat-session-tool-enabled-p chat-tool-caller-current-session tool-id)
+         (cond
+          ((eq tool-id 'shell_execute)
+           (bound-and-true-p chat-tool-shell-enabled))
+          (t
+           (chat-forged-tool-is-active tool))))))
 
 (defun chat-tool-caller--available-tools ()
   "Return tools that can currently be called."
@@ -73,7 +79,11 @@ model knows content is missing."
                  params
                  ", ")
                 "}")
-      "{\"input\": \"value\"}")))
+      "{}")))
+
+(defun chat-tool-caller--empty-json-object ()
+  "Return an object that encodes as JSON `{}`."
+  (make-hash-table :test 'equal))
 
 (defun chat-tool-caller--format-tool-line (tool)
   "Format TOOL as one line for the system prompt."
@@ -81,6 +91,55 @@ model knows content is missing."
           (chat-forged-tool-id tool)
           (or (chat-forged-tool-description tool) "No description")
           (chat-tool-caller--tool-argument-spec tool)))
+
+(defun chat-tool-caller--permission-metadata (tool)
+  "Return permission metadata for TOOL."
+  (append
+   (when-let ((sensitivity (chat-forged-tool-sensitivity tool)))
+     (list :sensitivity sensitivity))
+   (when-let ((effects (chat-forged-tool-effects tool)))
+     (list :effects effects))
+   (when-let ((owner (chat-forged-tool-owner tool)))
+     (list :owner owner))))
+
+(defun chat-tool-caller--json-schema (tool)
+  "Return an OpenAI-style JSON schema alist for TOOL parameters."
+  (let ((params (chat-forged-tool-parameters tool))
+        properties
+        required)
+    (cond
+     ((and (listp params) params)
+      (dolist (param params)
+        (let ((name (plist-get param :name))
+              (type (or (plist-get param :type) "string"))
+              (desc (or (plist-get param :description) "")))
+          (push (cons name `((type . ,type) (description . ,desc))) properties)
+          (when (plist-get param :required)
+            (push name required))))
+      `((type . "object")
+        (properties . ,(nreverse properties))
+        (required . ,(vconcat (nreverse required)))
+        (additionalProperties . :json-false)))
+     (t
+      `((type . "object")
+        (properties . ,(chat-tool-caller--empty-json-object))
+        (required . [])
+        (additionalProperties . :json-false))))))
+
+(defun chat-tool-caller-provider-tools ()
+  "Return provider tool definitions for currently available tools.
+The vector is empty when tool calling is disabled."
+  (when chat-tool-caller-enabled
+    (let (defs)
+      (dolist (tool (chat-tool-caller--available-tools))
+        (push `((type . "function")
+                (function . ((name . ,(symbol-name (chat-forged-tool-id tool)))
+                             (description . ,(or (chat-forged-tool-description tool)
+                                                 ""))
+                             (parameters . ,(chat-tool-caller--json-schema tool)))))
+              defs))
+      (when defs
+        (vconcat (nreverse defs))))))
 
 (defun chat-tool-caller--tool-usage-guidance ()
   "Return human readable usage guidance for built in tools."
@@ -116,10 +175,11 @@ model knows content is missing."
           (concat
            base
          "\n\n"
-         "You can call one tool per response when it is necessary.\n"
-         "If a tool is needed, respond with only one JSON object and no markdown.\n"
-         "After a tool runs, the system will send the tool result back to you.\n"
-         "You may then either answer normally or call one more tool.\n"
+         "You can call tools when they are necessary.\n"
+         "Prefer the provider tool-calling API. Multiple tools may be issued in one response.\n"
+         "If the provider has no tool API, respond with JSON objects of the form below.\n"
+         "After a tool runs, the system will send the tool result back to you as a tool message.\n"
+         "You may then either answer normally or call more tools.\n"
          "Some tools may require user approval before execution.\n"
          "Read files before editing them.\n"
          "Use `open_file` when the user wants you to open a relevant file in Emacs.\n"
@@ -140,7 +200,8 @@ model knows content is missing."
          "+new line\n"
          "*** End Patch\n"
          "Rules:\n"
-         "- Use exactly one tool name from the list below.\n"
+         "- Use only tool names from the list below.\n"
+         "- You may issue multiple tool calls in one response.\n"
          "- Use the exact argument names shown for that tool.\n"
          "- Do not rename keys.\n"
          "- Do not print raw file contents in chat when a write tool should be used.\n"
@@ -323,6 +384,8 @@ examples in prose do not count as attempts."
                 params)))
      ((chat-tool-caller--argument-value arguments "input")
       (list (chat-tool-caller--argument-value arguments "input")))
+     ((null arguments)
+      nil)
      (t
       (mapcar #'cdr arguments)))))
 
@@ -428,10 +491,24 @@ If SESSION is nil, uses `chat--current-session' if bound."
                                    (chat-tool-caller--execution-directory)))))
           (chat-tool-caller--notify
            observer
-           (list :type 'tool-call
-                 :tool name
-                 :arguments arguments))
-          (if tool
+           (append
+            (list :type 'tool-call
+                  :tool name
+                  :arguments arguments)
+            (when tool
+              (chat-tool-caller--permission-metadata tool))))
+          (cond
+           ((null tool)
+            (format "Error: Tool '%s' not found" name))
+           ((not (chat-session-tool-enabled-p actual-session tool-id))
+            (let ((result (format "Error: Tool '%s' is disabled for this session" name)))
+              (chat-tool-caller--notify
+               observer
+               (list :type 'tool-error
+                     :tool name
+                     :result-summary result))
+              result))
+           (t
               ;; Check shell whitelist first for shell_execute
               (if (and (eq tool-id 'shell_execute)
                        (chat-tool-caller--shell-whitelist-approve-p call))
@@ -474,8 +551,7 @@ If SESSION is nil, uses `chat--current-session' if bound."
                      (list :type 'tool-error
                            :tool name
                            :result-summary result))
-                    result)))
-            (format "Error: Tool '%s' not found" name)))
+                    result))))))
       (error
        (let ((result
               (format "Error executing tool '%s': %s"

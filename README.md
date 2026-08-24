@@ -17,7 +17,7 @@
 > 您的每一份贡献都将推动这个项目变得更好。
 
 `chat.el` is a pure Emacs AI chat client focused on coding workflows.
-It supports multi turn chat, tool calling, file operations, session persistence, context trimming, streaming display, and AI assisted tool forging.
+It supports multi turn chat, ordered tool transcripts, file operations, session persistence, context trimming, streaming display, scoped plugin tools, and AI assisted tool forging.
 
 Copyright 2026 chat.el contributors.
 
@@ -28,7 +28,11 @@ Copyright 2026 chat.el contributors.
 - Curate long term memory in `~/.chat/memory.md`, injected into every system prompt (`M-x chat-edit-memory`)
 - Stream or fetch responses through an async non blocking UI path
 - Expose built in file tools with approval gates for risky operations
-- Feed tool results back into the model through a bounded tool loop
+- Feed tool results back into the model through ordered assistant and `:tool` messages with provider `tool_call_id` pairing
+- Queue normal input during an active response as steering for the running agent
+- Rebuild context before each agent step and cancel registered work when a run is stopped
+- Scope tools per session and roll back plugin-owned tools, hooks, and services when a plugin stops
+- Browse durable parent/branch session trees and preserve recovery metadata for interrupted tool runs
 - Trim long conversations with system message preservation and summary messages
 - Generate custom tools and save them to disk after explicit approval
 
@@ -117,9 +121,11 @@ chat.el/
   chat.el
   chat-config.local.el.example
   lisp/
+    agent/
     core/
     llm/
     tools/
+    plugin/
     ui/
     code/
   tests/
@@ -138,6 +144,8 @@ Layout rules:
 
 - `chat.el` stays at the repository root as the single entry point
 - runtime modules live under `lisp/` by domain
+- the agent kernel lives under `lisp/agent/`
+- Emacs plugins live under `lisp/plugin/`
 - stable regression tests live under `tests/unit/`
 - exploratory scripts live under `tests/prototypes/` or `tests/manual/`
 - one-off migration helpers live under `scripts/migration/`
@@ -149,6 +157,7 @@ Layout rules:
 | `M-x chat` | Open or resume the current chat buffer |
 | `M-x chat-new-session` | Create a new session |
 | `M-x chat-list-sessions` | Switch to an existing session |
+| `M-x chat-session-tree-open` | Browse saved sessions as a parent/branch tree |
 | `M-x chat-show-help` | Open the native chat help buffer |
 | `M-x chat-view-raw-message` | Inspect the last raw API exchange |
 | `M-x chat-view-last-raw-exchange` | Open the latest assistant request and response |
@@ -176,10 +185,16 @@ Built in tools currently focus on coding assistance:
 - `files_replace`
 - `files_patch`
 - `apply_patch`
+- `emacs_buffers`
+- `emacs_read_buffer`
+- `emacs_imenu`
+- `emacs_xref`
+- `emacs_project`
 
 Risky tools require approval before execution.
 Generated tools also require approval before registration.
 File writing tools can also be whitelisted by directory, so future writes under an approved directory can run without repeated prompts.
+Emacs live-buffer tools are scoped by default: buffer listing and reads stay within the current project or current non-file buffer, and credential-like buffers are hard-denied.
 
 Generated elisp tools must be a single top level `lambda` form.
 This prevents compile time side effects from arbitrary wrapper forms.

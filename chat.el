@@ -44,7 +44,9 @@
                       "lisp/tools"
                       "lisp/ui"
                       "lisp/code"
-                      "lisp/wiki")))
+                      "lisp/wiki"
+                      "lisp/agent"
+                      "lisp/plugin")))
   (dolist (dir module-dirs)
     (add-to-list 'load-path (expand-file-name dir chat-root))))
 
@@ -60,6 +62,28 @@
   chat-version)
 
 ;; ------------------------------------------------------------------
+;; Configuration Loading
+;; ------------------------------------------------------------------
+
+(defun chat--config-file-candidates (&optional root-directory)
+  "Return config file candidates for ROOT-DIRECTORY.
+Later files override earlier ones."
+  (list (expand-file-name "~/.chat.el")
+        (expand-file-name "~/.chat/config.el")
+        (expand-file-name "chat-config.local.el"
+                          (or root-directory chat-root-directory))))
+
+(defun chat-load-config-files (&optional root-directory)
+  "Load chat config files for ROOT-DIRECTORY.
+Returns the list of files that were loaded."
+  (let (loaded-files)
+    (dolist (file (chat--config-file-candidates root-directory))
+      (when (file-exists-p file)
+        (load file nil t)
+        (push file loaded-files)))
+    (nreverse loaded-files)))
+
+;; ------------------------------------------------------------------
 ;; Dependencies Loading
 ;; ------------------------------------------------------------------
 
@@ -67,6 +91,7 @@
 (require 'chat-log)
 (require 'chat-request-diagnostics)
 (require 'chat-session)
+(require 'chat-session-tree)
 (require 'chat-memory)
 (require 'chat-project)
 (require 'chat-stream)
@@ -90,12 +115,24 @@
 (require 'chat-tool-forge)
 (require 'chat-tool-forge-ai)
 (require 'chat-tool-caller)
-(chat-tool-forge-load-all)
-(chat-files-register-built-in-tools)
 (require 'chat-tool-shell)
 
 ;; Load the agent kernel after transports and tooling.
 (require 'chat-agent)
+
+;; Plugin host: Emacs-native tools and optional user plugins.
+(require 'chat-plugin)
+(require 'chat-plugin-emacs)
+
+;; Load configuration before persisted tools or plugins are started, so
+;; local policy can tighten capability exposure on first registration.
+(chat-load-config-files chat-root-directory)
+
+(chat-tool-forge-load-all)
+(chat-files-register-built-in-tools)
+(chat-plugin-provide 'tools t)
+(chat-plugin-start-enabled)
+(chat-plugin-load-user-files)
 
 ;; Load UI after tooling has been registered.
 (require 'chat-request-panel)
@@ -138,6 +175,7 @@
   /cancel               - Cancel current AI request
   /new                  - Create new session
   /list                 - List all sessions
+  M-x chat-session-tree-open - Browse saved sessions as a tree
   /save                 - Save current session
   /clear                - Clear conversation
   /model <name>         - Switch model
@@ -168,26 +206,6 @@ Type your message and press RET to send."
   "Help text displayed for chat commands."
   :type 'string
   :group 'chat)
-
-(defun chat--config-file-candidates (&optional root-directory)
-  "Return config file candidates for ROOT-DIRECTORY.
-Later files override earlier ones."
-  (list (expand-file-name "~/.chat.el")
-        (expand-file-name "~/.chat/config.el")
-        (expand-file-name "chat-config.local.el"
-                          (or root-directory chat-root-directory))))
-
-(defun chat-load-config-files (&optional root-directory)
-  "Load chat config files for ROOT-DIRECTORY.
-Returns the list of files that were loaded."
-  (let (loaded-files)
-    (dolist (file (chat--config-file-candidates root-directory))
-      (when (file-exists-p file)
-        (load file nil t)
-        (push file loaded-files)))
-    (nreverse loaded-files)))
-
-(chat-load-config-files chat-root-directory)
 
 ;; ------------------------------------------------------------------
 ;; Main Entry Points

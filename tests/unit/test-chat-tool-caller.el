@@ -1,6 +1,7 @@
 ;;; test-chat-tool-caller.el --- Tests for chat-tool-caller -*- lexical-binding: t -*-
 
 (require 'ert)
+(require 'json)
 (require 'test-helper)
 (require 'chat-code)
 (require 'chat-tool-caller)
@@ -81,6 +82,59 @@
      (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
        (should (string-match-p "\"command\"" prompt))
        (should (string-match-p "demo-tool" prompt))))))
+
+(ert-deftest chat-tool-caller-hides-session-disabled-tools ()
+  "Test per-session overlays filter provider-visible tools."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge-directory temp-dir)
+         (chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-tool-caller-current-session
+          (make-chat-session
+           :id "session"
+           :tool-config '(:disabled-tools (demo-tool)))))
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'demo-tool
+       :name "Demo Tool"
+       :description "Echo one argument"
+       :language 'elisp
+       :parameters '((:name "command" :type "string" :required t))
+       :compiled-function (lambda (_command) "ok")
+       :is-active t
+       :usage-count 0))
+     (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
+       (should-not (string-match-p "demo-tool" prompt))))))
+
+(ert-deftest chat-tool-caller-refuses-session-disabled-execution ()
+  "Test per-session overlays block direct tool execution."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge-directory temp-dir)
+         (chat-tool-forge--registry (make-hash-table :test 'eq))
+         (session (make-chat-session
+                   :id "session"
+                   :tool-config '(:disabled-tools (demo-tool))))
+         events)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'demo-tool
+       :name "Demo Tool"
+       :description "Echo one argument"
+       :language 'elisp
+       :parameters '((:name "command" :type "string" :required t))
+       :compiled-function (lambda (_command) "should not run")
+       :is-active t
+       :usage-count 0))
+     (let ((result (chat-tool-caller-execute
+                    '(:name "demo-tool"
+                      :arguments (("command" . "pwd")))
+                    session
+                    (lambda (event) (push event events)))))
+       (should (string-match-p "disabled for this session" result))
+       (should (seq-find (lambda (event)
+                           (and (eq (plist-get event :type) 'tool-error)
+                                (string-match-p "disabled"
+                                                (plist-get event :result-summary))))
+                         events))))))
 
 (ert-deftest chat-tool-caller-hides-disabled-shell-tool ()
   "Test that disabled shell tool is not advertised."
@@ -380,6 +434,72 @@
     (should (plist-get broken :parse-error))
     (should-not (plist-get plain :parse-error))
     (should-not (plist-get valid :parse-error))))
+
+(ert-deftest chat-tool-caller-provider-tools-are-json-objects ()
+  "Test provider tool schemas encode as JSON objects, not arrays."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'demo-tool
+      :name "Demo Tool"
+      :description "Echo one argument"
+      :language 'elisp
+      :parameters '((:name "input" :type "string" :required t))
+      :compiled-function (lambda (input) input)
+      :is-active t
+      :usage-count 0))
+    (let* ((tools (chat-tool-caller-provider-tools))
+           (encoded (json-encode tools))
+           (decoded (let ((json-object-type 'alist)
+                          (json-array-type 'list)
+                          (json-key-type 'string))
+                      (json-read-from-string encoded))))
+      (should (arrayp tools))
+      (should (string-match-p "\"demo-tool\"" encoded))
+      (should (string-match-p "\"type\":\"function\"" encoded))
+      (should (stringp (cdr (assoc "name"
+                                   (cdr (assoc "function" (car decoded))))))))))
+
+(ert-deftest chat-tool-caller-zero-arg-provider-schema-is-empty-object ()
+  "Test zero-argument tools use an empty object schema."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'no_arg_tool
+      :name "No Arg Tool"
+      :description "Needs no arguments"
+      :language 'elisp
+      :compiled-function (lambda (&rest _) "ok")
+      :is-active t
+      :usage-count 0))
+    (let* ((tools (chat-tool-caller-provider-tools))
+           (schema (cdr (assoc 'parameters
+                               (cdr (assoc 'function (aref tools 0))))))
+           (encoded (json-encode schema)))
+      (should (string-match-p "\"properties\":{}" encoded))
+      (should (string-match-p "\"required\":\\[\\]" encoded))
+      (should-not (string-match-p "input" encoded)))))
+
+(ert-deftest chat-tool-forge-persists-parameter-schemas ()
+  "Test forged tools reload with their parameter schema."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge-directory temp-dir)
+         (chat-tool-forge--registry (make-hash-table :test 'eq)))
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'persisted_tool
+       :name "Persisted Tool"
+       :description "Echo one argument"
+       :language 'elisp
+       :source-code "(lambda (input) input)"
+       :parameters '((:name "input" :type "string" :required t))
+       :is-active t
+       :usage-count 0))
+     (setq chat-tool-forge--registry (make-hash-table :test 'eq))
+     (chat-tool-forge-load-all)
+     (should (equal (chat-forged-tool-parameters
+                     (chat-tool-forge-get 'persisted_tool))
+                    '((:name "input" :type "string" :required t)))))))
 
 (provide 'test-chat-tool-caller)
 ;;; test-chat-tool-caller.el ends here
