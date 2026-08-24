@@ -5,14 +5,14 @@
 
 ;;; Commentary:
 
-;; Types for the PI-aligned agent kernel.  The loop works with
+;; Types for the agent kernel.  The loop works with
 ;; `chat-message' throughout.  Provider payloads are produced only at
 ;; the LLM boundary by `chat-llm--format-messages' (convertToLlm).
 ;;
 ;; Event types delivered through :on-event:
 ;;
 ;;   agent-start  context-transformed  turn-start  stream-chunk
-;;   stream-result  tool-batch-start  tool-event  tool-batch-end
+;;   stream-reasoning  stream-result  tool-batch-start  tool-event  tool-batch-end
 ;;   message-appended  truncated  response  followup  steering
 ;;   prepared-next-turn  error  agent-end
 ;;

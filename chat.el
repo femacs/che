@@ -16,7 +16,7 @@
 
 ;;; Commentary:
 
-;; Chat.el is a pure Emacs AI executor inspired by agent-runtime.
+;; Chat.el is a pure Emacs AI executor and work platform.
 ;; It provides conversation management, tool forging, file operations,
 ;; and integration with various LLM providers.
 
@@ -116,6 +116,10 @@ Returns the list of files that were loaded."
 (require 'chat-tool-forge-ai)
 (require 'chat-tool-caller)
 (require 'chat-tool-shell)
+(require 'chat-work)
+(require 'chat-mcp)
+(require 'chat-subagent)
+(require 'chat-capability-packs)
 
 ;; Load the agent kernel after transports and tooling.
 (require 'chat-agent)
@@ -130,9 +134,12 @@ Returns the list of files that were loaded."
 
 (chat-tool-forge-load-all)
 (chat-files-register-built-in-tools)
+(chat-work-load-tasks)
+(chat-work-register-tools)
+(chat-capability-register-tools)
 (chat-plugin-provide 'tools t)
-(chat-plugin-start-enabled)
 (chat-plugin-load-user-files)
+(chat-plugin-start-enabled)
 
 ;; Load UI after tooling has been registered.
 (require 'chat-request-panel)

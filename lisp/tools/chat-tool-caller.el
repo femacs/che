@@ -346,13 +346,29 @@ examples in prose do not count as attempts."
         (error nil)))
     (nreverse (delete-dups calls))))
 
+(defconst chat-tool-caller--missing-argument
+  (make-symbol "chat-tool-caller-missing-argument")
+  "Sentinel used to distinguish a missing argument from JSON false.")
+
+(defun chat-tool-caller--argument-entry (arguments key)
+  "Return the entry for KEY in ARGUMENTS."
+  (or (assoc key arguments)
+      (assoc (intern key) arguments)))
+
+(defun chat-tool-caller--argument-raw-value (arguments key)
+  "Read raw KEY from ARGUMENTS or return a missing-value sentinel."
+  (let ((entry (chat-tool-caller--argument-entry arguments key)))
+    (if entry
+        (cdr entry)
+      chat-tool-caller--missing-argument)))
+
 (defun chat-tool-caller--argument-value (arguments key)
-  "Read KEY from ARGUMENTS."
-  (let ((value (or (cdr (assoc key arguments))
-                   (cdr (assoc (intern key) arguments)))))
-    (if (eq value :json-false)
-        nil
-      value)))
+  "Read normalized KEY from ARGUMENTS."
+  (let ((value (chat-tool-caller--argument-raw-value arguments key)))
+    (cond
+     ((eq value chat-tool-caller--missing-argument) nil)
+     ((eq value :json-false) nil)
+     (t value))))
 
 (defun chat-tool-caller--required-argument-p (param)
   "Return non-nil when PARAM is required."
@@ -364,24 +380,82 @@ examples in prose do not count as attempts."
     (dolist (param params)
       (let ((name (plist-get param :name)))
         (when (and (chat-tool-caller--required-argument-p param)
-                   (null (chat-tool-caller--argument-value arguments name)))
+                   (eq (chat-tool-caller--argument-raw-value arguments name)
+                       chat-tool-caller--missing-argument))
           (push name missing))))
     (nreverse missing)))
 
+(defun chat-tool-caller--argument-type-valid-p (value type)
+  "Return non-nil when raw VALUE conforms to JSON schema TYPE."
+  (pcase type
+    ("string" (stringp value))
+    ("integer" (integerp value))
+    ("number" (numberp value))
+    ("boolean" (memq value '(t :json-false)))
+    ("array" (or (vectorp value)
+                 (null value)
+                 (and (listp value)
+                      (not (consp (car-safe value))))))
+    ("object" (or (hash-table-p value)
+                  (null value)
+                  (and (listp value)
+                       (cl-every #'consp value))))
+    (_ t)))
+
+(defun chat-tool-caller--argument-name (entry)
+  "Return ENTRY key as a string."
+  (let ((key (car entry)))
+    (if (symbolp key) (symbol-name key) key)))
+
+(defun chat-tool-caller--validate-arguments (tool arguments)
+  "Validate ARGUMENTS against TOOL parameter declarations.
+Signal a user-facing error for missing, unknown, mistyped, or invalid
+enumerated values."
+  (unless (or (null arguments)
+              (and (listp arguments) (cl-every #'consp arguments)))
+    (error "Tool arguments must be a JSON object"))
+  (let* ((params (or (chat-forged-tool-parameters tool) nil))
+         (names (mapcar (lambda (param) (plist-get param :name)) params))
+         (missing (chat-tool-caller--missing-required-arguments params arguments))
+         (unknown
+          (delq nil
+                (mapcar
+                 (lambda (entry)
+                   (let ((name (chat-tool-caller--argument-name entry)))
+                     (unless (member name names) name)))
+                 arguments))))
+    (when missing
+      (error "Missing required arguments: %s"
+             (mapconcat #'identity missing ", ")))
+    (when unknown
+      (error "Unknown arguments: %s"
+             (mapconcat #'identity unknown ", ")))
+    (dolist (param params)
+      (let* ((name (plist-get param :name))
+             (value (chat-tool-caller--argument-raw-value arguments name))
+             (type (or (plist-get param :type) "string"))
+             (enum (plist-get param :enum)))
+        (unless (eq value chat-tool-caller--missing-argument)
+          (unless (chat-tool-caller--argument-type-valid-p value type)
+            (error "Argument '%s' must be %s" name type))
+          (when (and enum (not (member value enum)))
+            (error "Argument '%s' must be one of: %s"
+                   name
+                   (mapconcat (lambda (item) (format "%s" item))
+                              enum ", ")))))))
+  arguments)
+
 (defun chat-tool-caller--arguments-to-argv (tool arguments)
   "Convert TOOL ARGUMENTS alist to an argv list."
+  (chat-tool-caller--validate-arguments tool arguments)
   (let ((params (chat-forged-tool-parameters tool)))
     (cond
      ((and (listp params) params)
-      (let ((missing (chat-tool-caller--missing-required-arguments params arguments)))
-        (when missing
-          (error "Missing required arguments: %s"
-                 (mapconcat #'identity missing ", ")))
-        (mapcar (lambda (param)
-                  (chat-tool-caller--argument-value
-                   arguments
-                   (plist-get param :name)))
-                params)))
+      (mapcar (lambda (param)
+                (chat-tool-caller--argument-value
+                 arguments
+                 (plist-get param :name)))
+              params))
      ((chat-tool-caller--argument-value arguments "input")
       (list (chat-tool-caller--argument-value arguments "input")))
      ((null arguments)
@@ -470,6 +544,129 @@ examples in prose do not count as attempts."
   (or (chat-tool-caller--code-project-root)
       default-directory))
 
+(defun chat-tool-caller-call-tool (call)
+  "Return the registered tool targeted by CALL."
+  (let ((tool-id (intern (plist-get call :name))))
+    (or (chat-tool-forge-get tool-id)
+        (when (and (eq tool-id 'shell_execute)
+                   (require 'chat-tool-shell nil t))
+          (chat-tool-forge-get tool-id)))))
+
+(defun chat-tool-caller-call-approval-required-p (call)
+  "Return non-nil when CALL requires serialized approval."
+  (when-let ((tool (chat-tool-caller-call-tool call)))
+    (chat-approval-tool-required-p tool call)))
+
+(defun chat-tool-caller-call-resource-accesses (call)
+  "Return resource access plists for scheduling CALL.
+An access contains :resource, :mode, and optional :exclusive."
+  (let* ((tool (chat-tool-caller-call-tool call))
+         (resource-fn (and tool (chat-forged-tool-resource-function tool)))
+         (effects (and tool (chat-forged-tool-effects tool)))
+         (tool-id (and tool (chat-forged-tool-id tool)))
+         (approval (and tool
+                        (chat-approval-tool-required-p tool call)))
+         accesses)
+    (when resource-fn
+      (setq accesses (funcall resource-fn call)))
+    (when (seq-some (lambda (effect)
+                      (memq effect '(write destructive)))
+                    effects)
+      (push '(:resource "global-write" :mode write :exclusive t) accesses))
+    (when approval
+      (push '(:resource "approval" :mode write :exclusive t) accesses))
+    (unless accesses
+      (push (list :resource (format "tool:%s" tool-id)
+                  :mode 'read)
+            accesses))
+    (nreverse accesses)))
+
+(defun chat-tool-caller-cancel-handle (handle)
+  "Cancel asynchronous tool HANDLE when possible."
+  (cond
+   ((functionp handle)
+    (ignore-errors (funcall handle)))
+   ((processp handle)
+    (when (process-live-p handle)
+      (delete-process handle)))
+   ((and (consp handle) (functionp (plist-get handle :cancel)))
+    (ignore-errors (funcall (plist-get handle :cancel))))))
+
+(defun chat-tool-caller-execute-async
+    (call session observer success error-callback)
+  "Execute CALL and invoke SUCCESS or ERROR-CALLBACK.
+Tools without an asynchronous runner complete synchronously through the
+normal execution path. Asynchronous runners receive ARGV, SUCCESS, and
+ERROR-CALLBACK and return a cancellable handle."
+  (let ((tool (chat-tool-caller-call-tool call)))
+    (if (not (and tool (chat-forged-tool-async-function tool)))
+        (funcall success (chat-tool-caller-execute call session observer))
+      (let* ((name (plist-get call :name))
+             (arguments (plist-get call :arguments))
+             (tool-id (chat-forged-tool-id tool))
+             (actual-session (or session
+                                 (when (boundp 'chat--current-session)
+                                   chat--current-session))))
+        (condition-case err
+            (let ((chat-tool-caller-current-session actual-session)
+                  (chat-files-allowed-directories
+                   (chat-tool-caller--allowed-directories))
+                  (default-directory
+                   (file-name-as-directory
+                    (chat-files--resolved-path
+                     (chat-tool-caller--execution-directory)))))
+              (chat-tool-caller--notify
+               observer
+               (append (list :type 'tool-call
+                             :tool name
+                             :arguments arguments)
+                       (chat-tool-caller--permission-metadata tool)))
+              (unless (chat-session-tool-enabled-p actual-session tool-id)
+                (error "Tool '%s' is disabled for this session" name))
+              (let ((argv (chat-tool-caller--arguments-to-argv tool arguments)))
+                (if (not (chat-approval-request-tool-call
+                          tool call actual-session observer))
+                    (let ((text (format "Approval denied for tool '%s'" name)))
+                      (chat-tool-caller--notify
+                       observer
+                       (list :type 'tool-error
+                             :tool name
+                             :result-summary text))
+                      (funcall error-callback text))
+                  (cl-incf (chat-forged-tool-usage-count tool))
+                  (funcall
+                   (chat-forged-tool-async-function tool)
+                   argv
+                   (lambda (result)
+                     (let ((text (chat-tool-caller--stringify-result result)))
+                       (chat-tool-caller--notify
+                        observer
+                        (list :type 'tool-result
+                              :tool name
+                              :result-summary
+                              (chat-tool-caller--tool-result-summary text)))
+                       (funcall success text)))
+                   (lambda (message)
+                     (let ((text (format "Error executing tool '%s': %s"
+                                         name message)))
+                       (chat-tool-caller--notify
+                        observer
+                        (list :type 'tool-error
+                              :tool name
+                              :result-summary
+                              (chat-tool-caller--compact-text text)))
+                       (funcall error-callback text)))))))
+          (error
+           (let ((text (format "Error executing tool '%s': %s"
+                               name (error-message-string err))))
+             (chat-tool-caller--notify
+              observer
+              (list :type 'tool-error
+                    :tool name
+                    :result-summary
+                    (chat-tool-caller--compact-text text)))
+             (funcall error-callback text))))))))
+
 (defun chat-tool-caller-execute (call &optional session observer)
   "Execute one parsed tool CALL.
 Optional SESSION is the current chat session for approval context.
@@ -477,15 +674,13 @@ If SESSION is nil, uses `chat--current-session' if bound."
   (let* ((name (plist-get call :name))
          (arguments (plist-get call :arguments))
          (tool-id (intern name))
-         (tool (or (chat-tool-forge-get tool-id)
-                   (when (and (eq tool-id 'shell_execute)
-                              (require 'chat-tool-shell nil t))
-                     (chat-tool-forge-get tool-id))))
+         (tool (chat-tool-caller-call-tool call))
          (actual-session (or session
                              (when (boundp 'chat--current-session)
                                chat--current-session))))
     (condition-case err
-        (let ((chat-files-allowed-directories (chat-tool-caller--allowed-directories))
+        (let ((chat-tool-caller-current-session actual-session)
+              (chat-files-allowed-directories (chat-tool-caller--allowed-directories))
               (default-directory (file-name-as-directory
                                   (chat-files--resolved-path
                                    (chat-tool-caller--execution-directory)))))

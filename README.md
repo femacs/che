@@ -18,6 +18,10 @@
 
 `chat.el` is a pure Emacs AI chat client focused on coding workflows.
 It supports multi turn chat, ordered tool transcripts, file operations, session persistence, context trimming, streaming display, scoped plugin tools, and AI assisted tool forging.
+Streaming keeps visible text, reasoning, native tool input, stop reasons,
+and terminal errors as distinct events. Tool batches preserve provider
+order while allowing only non-conflicting asynchronous reads to overlap;
+writes and approvals remain serialized and cancellable.
 
 Copyright 2026 chat.el contributors.
 
@@ -33,6 +37,9 @@ Copyright 2026 chat.el contributors.
 - Rebuild context before each agent step and cancel registered work when a run is stopped
 - Scope tools per session and roll back plugin-owned tools, hooks, and services when a plugin stops
 - Browse durable parent/branch session trees and preserve recovery metadata for interrupted tool runs
+- Run cancellable background tasks and keep session-local plan, TODO, goal, and workflow records
+- Use optional MCP JSON-RPC stdio/HTTP primitives and isolated sub-agent backends
+- Apply code, office, and daily capability profiles so sessions expose scoped tool sets
 - Trim long conversations with system message preservation and summary messages
 - Generate custom tools and save them to disk after explicit approval
 
@@ -190,8 +197,41 @@ Built in tools currently focus on coding assistance:
 - `emacs_imenu`
 - `emacs_xref`
 - `emacs_project`
+- `work_task_start`
+- `work_task_list`
+- `work_task_output`
+- `work_task_stop`
+- `work_plan_enter`
+- `work_plan_exit`
+- `work_todo_add`
+- `work_todo_update`
+- `work_todo_list`
+- `work_goal_add`
+- `work_goal_update`
+- `work_goal_list`
+- `work_workflow_start`
+- `work_workflow_cancel`
+- `work_workflow_list`
+- `programming_git_status`
+- `programming_flymake_diagnostics`
+- `programming_compile_task`
+- `office_org_headlines`
+- `office_dired_list`
+- `office_dired_mkdir`
+- `office_dired_rename`
+- `office_calc_eval`
+- `daily_calendar_today`
+- `daily_diary_read`
+- `daily_diary_insert`
+- `daily_notify`
+- `daily_mail_draft_create`
+- `daily_mail_draft_list`
+- `daily_mail_draft_delete`
 
-Risky tools require approval before execution.
+Risky tools require approval before execution. The shared gate evaluates
+tool sensitivity, effects, and call-specific policy, so new write,
+outbound, personal, correspondence, credential, and network capabilities
+do not depend on a manually maintained tool-id list.
 Generated tools also require approval before registration.
 File writing tools can also be whitelisted by directory, so future writes under an approved directory can run without repeated prompts.
 Emacs live-buffer tools are scoped by default: buffer listing and reads stay within the current project or current non-file buffer, and credential-like buffers are hard-denied.
