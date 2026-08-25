@@ -184,6 +184,60 @@ Layout rules:
 | `M-x chat-ask-near-point` | Ask AI about nearby context in a chat session |
 | `M-x chat-ask-current-file` | Ask AI about the current file in a chat session |
 
+## In-Buffer Commands
+
+Text typed in the input area is sent to the model unless it starts with a
+command prefix.
+
+| Input | Purpose |
+|-------|---------|
+| `!<cmd>` | Run a shell command |
+| `/cmd <cmd>` | Same as `!<cmd>` |
+| `!!` | Repeat the last shell command |
+| `!cd <dir>` | Change the working directory; a bare `cd` goes home |
+| `/cd [dir]` | Change the working directory; with no argument, prompt for one |
+| `/pwd` | Show the working directory |
+| `?<question>` | Ask the model without recording the exchange in the session |
+| `/question <q>`, `/ask <q>` | Same as `?<question>` |
+| `/model [name]` | Retarget this session; with no name, prompt for one |
+| `/cancel` | Cancel the response in flight |
+| `\<text>` | Send text as is, even when it starts with `!` or `/` |
+
+A slash command that is not listed here stays ordinary text and reaches
+the model, so prose that begins with a slash still works.
+
+### Working Directory
+
+The working directory belongs to the session rather than the buffer. It is
+saved with the session and restored when the session is reopened, and the
+tools the agent runs use it too, so `!` commands and the model act on the
+same directory. An explicit change also outranks the project root that
+code mode detects.
+
+File tools still honor `chat-files-allowed-directories`, so pointing a
+session at a directory does not by itself grant the model access to it.
+
+### Shell Commands And Trust
+
+A command the model proposes goes through the restricted tool path, which
+accepts only `chat-tool-shell-allowed-commands` and rejects shell
+metacharacters. A command a person typed is treated as a different trust
+level: by default it runs through the system shell, so pipes, redirection
+and variables work. Set `chat-ui-shell-unrestricted` to nil to hold typed
+commands to the same restrictions as the model.
+
+### Fullwidth Punctuation
+
+Command syntax accepts fullwidth punctuation, so an input method that
+produces CJK punctuation reaches the same commands. `！ls`, `／cd /tmp`,
+`？why` and a name separated by an ideographic space all work.
+
+Folding applies only where command syntax appears: the leading prefix, the
+slash command name, and the separator before the argument. Arguments are
+never rewritten, so `!echo "你好，世界"` reaches the shell exactly as
+typed. Directory arguments additionally accept `／` and `～` for the path
+separator and home.
+
 ## Tool Model
 
 Built-in tools cover coding, work orchestration, external capabilities,
@@ -264,6 +318,83 @@ Emacs live-buffer tools are scoped by default: buffer listing and reads stay wit
 
 Generated elisp tools must be a single top level `lambda` form.
 This prevents compile time side effects from arbitrary wrapper forms.
+
+## Step Budget
+
+A run works in steps: one model turn, which may call tools, then another
+turn that reads the results. `chat-agent-max-steps` caps how many steps one
+run may take and defaults to 300. Set it to `unlimited` to lift the ceiling
+while keeping the parameter in place:
+
+```elisp
+(setq chat-agent-max-steps 300)        ; the default
+(setq chat-agent-max-steps 'unlimited) ; no ceiling
+```
+
+The final step withdraws the tools, so a run that reaches its ceiling still
+has to write a handoff -- what it finished, what is left, what to do next --
+instead of dying mid-tool-call with nothing to show. You can then continue in
+a new round from that summary.
+
+How much of this the model is told is configurable:
+
+| `chat-agent-budget-disclosure` | Behaviour |
+|---|---|
+| `nearing` (default) | Silent until the budget is tight, then asks the run to converge |
+| `always` | Reports the step count on every step |
+| `final-only` | Speaks once, on the final step |
+| `never` | Keeps the budget entirely on this side |
+
+`nearing` is the default because a countdown delivered early makes runs wrap
+up work they had not finished. `chat-agent-budget-nearing-ratio` (default
+`0.75`) sets when "tight" begins.
+
+`chat-ui-tool-loop-max-steps` and `chat-code-tool-loop-max-steps` default to
+nil and follow the global budget. Set one only to hold that display to a
+tighter ceiling.
+
+## Context Budget
+
+The step budget is a count this client picks; the context window is a
+ceiling the provider imposes. When the context fills up, earlier history is
+summarized rather than dropped, and the run is told so -- a run that knows
+its record will be condensed writes down conclusions, while a run that
+merely knows it is running out of room starts hoarding.
+
+Instruction files can declare which of their spans must never be
+summarized:
+
+```markdown
+## Non-negotiables <!-- chat:resident -->
+
+- RULE-01 — never thin these out
+```
+
+The marker is an HTML comment, so Markdown hides it and tools that do not
+implement the scheme see an ordinary comment and behave as before.
+Declared spans are also exempt from `chat-project-instructions-max-chars`,
+which previously cut instructions at a character count and silently dropped
+whatever sat at the end.
+
+A declaration is bounded: `chat-context-protected-max-ratio` (35% of usable
+context by default) caps the fixed region, and the excess is demoted to
+compactable in document order rather than obeyed, so no file can leave a
+session with no room to work in.
+
+The window is divided per category, and each category declares what happens
+when it overflows -- history summarizes, file excerpts are dropped and read
+again, resident text demotes in document order, and tool schemas only warn,
+because a missing definition produces a call that fails at the provider
+rather than a context that fits.
+
+`M-x chat-context-budget-panel` shows the allowances beside what the
+session actually holds, and names the window an oversized tool set would
+need.
+
+See [docs/context-budget.md](docs/context-budget.md) for the allowance
+table in tokens per model size, and
+[docs/resident-context.md](docs/resident-context.md) for the residency
+syntax.
 
 ## File Access Defaults
 
@@ -484,6 +615,8 @@ emacs -Q -batch -l tests/run-e2e-tests.el -f ert-run-tests-batch-and-exit
 - `docs/README.md` for the document index
 - `docs/PROJECT_STATUS.md` for the current status snapshot
 - `docs/troubleshooting-pitfalls.md` for known issues and fixes
+- `docs/context-budget.md` for the per-category context allowances and overflow policy
+- `docs/resident-context.md` for declaring instructions that must not be summarized
 - `.agents/` for agent workflow records, decisions, logs, and stage history
 
 ## Notes For Contributors
