@@ -220,6 +220,11 @@ Wiki（/wiki <子命令>）：
    (status-auto . "auto：/%s")
    (status-queued . "已攒：%d")
 
+   ;; The prompt, and switching provider from it.
+   (prompt-model-switch . "%s —— 鼠标左键切换模型")
+   (switch-model-title . "模型")
+   (only-one-provider . "只配置了一个模型")
+
    ;; Completion annotations.
    (command-annotation-sticky . "可接管直接输入")
    (command-annotation-while-busy . "忙时也能用")
@@ -305,6 +310,17 @@ Wiki（/wiki <子命令>）：
    (reply-language . "用%s回答。标识符、文件路径、命令、报错文本和引用的代码
 一律保持原样 —— 把这些翻译过去会让它们再也搜不到。如果用户改用其他语言
 提问，就跟随用户。")
+   (output-format . "回答用 Markdown 写。它会在编辑器里被渲染，所以只用渲染
+效果好的这个子集：
+- 标题用 ATX 形式（`## 标题`），从二级起，最深到四级。不要用下划线式标题：
+  那种形式要等下一行才能判定，而那时它已经画完了。
+- 段落不要手动折行。文本按窗口宽度换行，手折过的段落在任何别的宽度下都参差。
+- 围栏代码块一律标明语言。语言决定语法高亮，不写就没有高亮。
+- 列表最多嵌两层。
+- 表格只用于数据确实是表格的场合，最多四列，单元格保持短。宽表格放不进窗口。
+- 标识符、路径、命令用行内代码。
+- 粗体省着用，不要拿它当标题。
+- 不要 HTML、不要 LaTeX 数学、不要图片、不要脚注：这几样都不渲染。")
    (code-persona . "你是一名资深程序员。帮助用户编写、理解和修改代码。
 
 修改代码时：

@@ -17,6 +17,7 @@
 (require 'chat-i18n)
 (require 'chat-command)
 (require 'chat-input-history)
+(require 'chat-mark)
 (require 'chat-shell-builtins)
 ;; Owned by `chat.el', which loads after this file.
 (defvar chat-commands-help)
@@ -1146,31 +1147,184 @@ all produce the same screen."
   "Face for the input prompt while a command other than the baseline holds it."
   :group 'chat-ui)
 
+(defconst chat-ui--input-prompt-properties
+  '(chat-ui-prompt t read-only t front-sticky (read-only) rear-nonsticky t)
+  "Properties every drawn prompt carries.
+
+Read-only because the prompt sits inside the region the reader types in,
+where an unprotected one is a single backspace from being gone -- which
+is what every shell in Emacs concluded too.  Front-sticky so nothing can
+be typed into it from the left, rear-nonsticky so what is typed after it
+inherits neither the protection nor the face.
+
+Tagged with `chat-ui-prompt' so it can be found again by what it is.
+Measuring back from the input marker instead would fail in the one case
+that matters: a prompt that has already been partly eaten.")
+
+(defface chat-ui-prompt-model
+  '((t :inherit shadow))
+  "Face for the model name in the input prompt.
+
+Quiet, because it is context rather than a warning; the coloured glyph
+beside it is what the eye lands on."
+  :group 'chat-ui)
+
+(defcustom chat-ui-prompt-model-width 24
+  "Width the model name in the prompt is truncated to.
+
+A provider's model names run long enough to push the cursor across the
+window -- `grok-4-fast-non-reasoning' is twenty-five columns on its own.
+Measured in columns rather than characters, so a name with CJK in it is
+not counted at half its width."
+  :type 'integer
+  :group 'chat-ui)
+
+(defvar chat-ui-prompt-model-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1] #'chat-ui-switch-model)
+    map)
+  "Keymap on the model segment of the prompt.
+
+Carries the mouse binding only.  Everything else falls through to the
+buffer, because point can be moved onto the prompt and a keymap there
+that swallowed ordinary keys would be a trap.")
+
+(defun chat-ui--prompt-segment (text &rest properties)
+  "Return TEXT as a prompt segment carrying PROPERTIES.
+
+Every segment carries the prompt's own properties as well, so the whole
+prompt is one protected, findable run however many pieces it is built
+from."
+  (apply #'propertize text
+         (append properties chat-ui--input-prompt-properties)))
+
+(defun chat-ui--prompt-mark (glyph face)
+  "Return GLYPH and a space as a prompt segment in FACE, or \"\" if unusable.
+
+An undisplayable glyph is dropped rather than drawn: a hollow box carries
+nothing, takes a column anyway, and reads as a broken program.
+
+FACE may be nil, and then none is set rather than `default' being set:
+the two are not the same, and the second would stop a provider without a
+known brand colour from inheriting the text around it."
+  (if (chat-mark-displayable-p glyph)
+      (apply #'chat-ui--prompt-segment
+             (concat glyph " ")
+             (when face (list 'face face)))
+    ""))
+
+(defun chat-ui--prompt-model-segment ()
+  "Return the segment naming the provider and model plain input reaches.
+
+The model named is the one the request will actually carry, not the
+provider symbol and not its display name: a prompt that names something
+other than what is about to be used stops preventing mistakes and starts
+causing them.
+
+Clickable only when there is more than one provider to choose from.  A
+`mouse-face' over a menu of one promises a choice that does not exist."
+  (let* ((provider (chat-ui--session-provider))
+         (config (and provider (chat-llm-get-provider-config provider)))
+         (display-name (plist-get config :name))
+         (model (or (chat-ui--session-model-name)
+                    (and provider (symbol-name provider))
+                    ""))
+         (mark (chat-mark-for-provider provider display-name))
+         (switchable (> (chat-ui--model-choice-count) 1))
+         (shown (truncate-string-to-width
+                 model chat-ui-prompt-model-width nil nil "\u2026"))
+         (help (if switchable
+                   (chat-i18n 'prompt-model-switch
+                              "%s -- mouse-1 to switch model" model)
+                 model)))
+    (concat
+     (chat-ui--prompt-mark (car mark) (cdr mark))
+     (apply #'chat-ui--prompt-segment
+            shown
+            'face 'chat-ui-prompt-model
+            'help-echo help
+            (when switchable
+              (list 'keymap chat-ui-prompt-model-map
+                    'mouse-face 'highlight))))))
+
 (defun chat-ui--input-prompt ()
   "Return the text that opens the input area.
 
-Names the command plain input will run through when that is not the
-baseline.  The status line says so too, but it is at the top of a buffer
-that scrolls and the cursor is down here: a shell that looks like a chat
-box is how a question ends up being run as a command."
-  (if (chat-ui-default-command-claimed-p)
-      (propertize (format "%s> " (chat-ui--display-command-name
-                                 (chat-ui-default-command)))
-                  'face 'chat-ui-claimed-prompt)
-    "> "))
+Says what pressing RET will do.  The status line says it too, but it is
+at the top of a buffer that scrolls and the cursor is down here: a shell
+that looks like a chat box is how a question ends up being run as a
+command, and a window that looks like one provider is how a question ends
+up at another.
+
+A claimed line names the command; an unclaimed one names the provider and
+model, because that is what it will reach.  Neither shows the other: the
+model is not what a shell line is about, and the baseline command has
+never been announced by name."
+  (let ((claimed (chat-ui-default-command-claimed-p)))
+    (if (not claimed)
+        (concat (chat-ui--prompt-model-segment)
+                (chat-ui--prompt-segment "> "))
+      (let ((mark (chat-mark-for-mode (chat-ui-default-command))))
+        (concat
+         (chat-ui--prompt-mark (car mark) (cdr mark))
+         (chat-ui--prompt-segment
+          (format "%s> " (chat-ui--display-command-name
+                          (chat-ui-default-command)))
+          'face 'chat-ui-claimed-prompt))))))
+
+(defun chat-ui--input-prompt-bounds ()
+  "Return the extent of the drawn prompt as a cons, or nil when none is drawn."
+  (let ((end (and (markerp chat-ui--input-overlay)
+                  (marker-position chat-ui--input-overlay))))
+    (when (and end
+               (> end (point-min))
+               (get-text-property (1- end) 'chat-ui-prompt))
+      (cons (or (previous-single-property-change end 'chat-ui-prompt)
+                (point-min))
+            end))))
 
 (defun chat-ui--render-input-prompt ()
-  "Rewrite the input prompt in place, keeping the input marker after it."
+  "Draw the input prompt, keeping the input marker just after it.
+
+Returns without touching the buffer when the prompt already on screen is
+the one wanted, which is what makes this cheap enough to call on every
+send.  Calling it there is the point: the prompt is ordinary buffer text
+and nothing else on the send path draws it, so a prompt that got eaten
+used to stay eaten for the life of the buffer.  Now it costs one RET.
+
+Draws at the marker when no prompt is found rather than declining to, so
+the case where the whole prompt is gone recovers as well as the case
+where some of it is."
   (when (and (markerp chat-ui--input-overlay)
              (marker-position chat-ui--input-overlay))
-    (save-excursion
-      (let* ((inhibit-read-only t)
-             (end (marker-position chat-ui--input-overlay))
-             (start (progn (goto-char end) (line-beginning-position))))
-        (delete-region start end)
-        (goto-char start)
-        (insert (chat-ui--input-prompt))
-        (set-marker chat-ui--input-overlay (point))))))
+    (let* ((wanted (chat-ui--input-prompt))
+           (bounds (chat-ui--input-prompt-bounds))
+           (drawn (and bounds (buffer-substring (car bounds) (cdr bounds)))))
+      (unless (equal-including-properties drawn wanted)
+        (let* ((inhibit-read-only t)
+               (start (or (car bounds)
+                          (marker-position chat-ui--input-overlay)))
+               ;; How far into the input point sat, or nil when it sat
+               ;; above the input and is none of this function's business.
+               ;;
+               ;; `save-excursion' cannot answer this.  It restores point
+               ;; through a marker, and a marker at the start of a region
+               ;; that is deleted and rewritten comes back on the far side
+               ;; of the new text -- so the cursor landed in front of the
+               ;; prompt every time a command claimed or released plain
+               ;; input, and what was typed next went in front of it too.
+               (offset (and (chat-ui--point-in-input-p)
+                            (- (point)
+                               (marker-position chat-ui--input-overlay)))))
+          (save-excursion
+            (when bounds
+              (delete-region (car bounds) (cdr bounds)))
+            (goto-char start)
+            (insert wanted)
+            (set-marker chat-ui--input-overlay (point)))
+          (when offset
+            (goto-char (+ (marker-position chat-ui--input-overlay)
+                          offset))))))))
 
 (defun chat-ui--setup-input-area ()
   "Setup the input area at bottom of buffer."
@@ -1183,10 +1337,80 @@ box is how a question ends up being run as a command."
 ;; Message Sending
 ;; ------------------------------------------------------------------
 
+;; ------------------------------------------------------------------
+;; Where a send spends its time
+;; ------------------------------------------------------------------
+;;
+;; Nothing on the send path logged anything before the request was
+;; prepared, so a report of "RET hitches" had no evidence in it and had to
+;; be chased by reproducing the path elsewhere.  That does not work: the
+;; costs that matter here live in the display and in whatever hooks the
+;; reader's configuration has installed, and neither exists in batch mode
+;; or in an `emacs -Q'.  So the path measures itself, in the session where
+;; the complaint happens, and says so in one line.
+
+(defvar chat-ui--send-clock nil
+  "Start time of the send in progress, or nil.")
+
+(defvar chat-ui--send-marks nil
+  "Reversed list of (LABEL . MILLISECONDS) for the send in progress.")
+
+(defcustom chat-ui-log-send-timings t
+  "Whether each send records where its time went.
+
+One log line per send, which is what makes a hitch diagnosable after the
+fact rather than only while someone is watching for it."
+  :type 'boolean
+  :group 'chat)
+
+(defun chat-ui--clock-start ()
+  "Begin timing a send."
+  (setq chat-ui--send-clock (and chat-ui-log-send-timings (float-time))
+        chat-ui--send-marks nil))
+
+(defun chat-ui--clock (label)
+  "Record LABEL as reached, with the time since the send began."
+  (when chat-ui--send-clock
+    (push (cons label (* 1000 (- (float-time) chat-ui--send-clock)))
+          chat-ui--send-marks)))
+
+(defun chat-ui--clock-report (what)
+  "Log the marks collected for this send, described as WHAT."
+  (when (and chat-ui--send-clock chat-ui--send-marks)
+    (let ((marks (nreverse chat-ui--send-marks))
+          (previous 0))
+      (chat-log
+       "[TIMING] %s: %s | total %.0fms | buffer %dk, %d messages, undo %s, %d post-command hooks, %d change hooks"
+       what
+       (mapconcat
+        (lambda (mark)
+          (prog1 (format "%s %.0f" (car mark) (- (cdr mark) previous))
+            (setq previous (cdr mark))))
+        marks " -> ")
+       previous
+       (/ (buffer-size) 1024)
+       (if chat--current-session
+           (length (chat-session-messages chat--current-session))
+         0)
+       (cond ((eq buffer-undo-list t) "off")
+             ((listp buffer-undo-list) (format "%d" (length buffer-undo-list)))
+             (t "?"))
+       (length (default-value 'post-command-hook))
+       (length (if (listp after-change-functions) after-change-functions nil))))
+    (setq chat-ui--send-marks nil
+          chat-ui--send-clock nil)))
+
 (defun chat-ui-send-message ()
   "Act on the input area, either as a command or as a message."
   (interactive)
   (when chat--current-session
+    (chat-ui--clock-start)
+    ;; Before reading the input rather than after clearing it, so a prompt
+    ;; that went missing is back on screen at the moment the reader looks
+    ;; for it.  Reading the input afterwards is safe: repairing the prompt
+    ;; moves the marker with the typed text, not through it.
+    (chat-ui--render-input-prompt)
+    (chat-ui--clock "prompt")
     (let* ((input-start (marker-position chat-ui--input-overlay))
            (input-end (point-max))
            (content (string-trim (buffer-substring-no-properties input-start input-end)))
@@ -1199,6 +1423,7 @@ box is how a question ends up being run as a command."
       (unless (eq (plist-get command :kind) 'empty)
         (chat-input-history-add content)
         (chat-input-history-reset-position))
+      (chat-ui--clock "history")
       (cond
        ((eq (plist-get command :kind) 'empty)
         (message "%s" (chat-i18n 'empty-message "Cannot send empty message")))
@@ -1433,9 +1658,11 @@ mode the reader cannot see."
                         :content content
                         :timestamp (current-time)))))
         (chat-session-add-message chat--current-session user-msg)
+        (chat-ui--clock "record")
         ;; Drawn from the record rather than inserted directly, so the
         ;; live boundary lands after this message instead of before it.
         (chat-ui--redraw-conversation)
+        (chat-ui--clock "redraw")
         (chat-ui--get-response)))))
 
 (defun chat-ui--stamp-user-message (message)
@@ -2300,16 +2527,46 @@ assistant response being filled in."
     (setq chat-ui--live-reasoning-content "")
     (setq chat-ui--live-trailers nil)
     (setq chat-ui--last-render nil)
-    (let* ((messages-with-tools (chat-ui--prepare-messages-with-tools messages))
+    ;; Drawn and painted here, before the transport is prepared, because
+    ;; nothing had put a frame on screen between RET and the request going
+    ;; out: the question was in the buffer but unpainted, and the live line
+    ;; waited on a refresh timer a second away.  What the reader saw was
+    ;; their question and the waiting state arriving together once the
+    ;; request was already on the wire, which reads as the send having
+    ;; waited for it.
+    ;;
+    ;; A paint rather than a deferral because the preparation is a few
+    ;; milliseconds -- moving that off the command loop would buy nothing
+    ;; and cost the synchronous contract the rest of the send path is
+    ;; written against.
+    ;;
+    ;; Forced, because the plain `redisplay' does nothing at all when any
+    ;; input is pending and returns nil to say so.  A send is exactly the
+    ;; moment something is likely to be queued -- a held key, an autorepeat,
+    ;; a second RET -- so the one paint standing between the keystroke and
+    ;; the request was the one most liable to be skipped, and skipping it
+    ;; puts the reader back to seeing nothing until the command returns.
+    (chat-ui--render-live-region)
+    (chat-ui--clock "live")
+    (redisplay t)
+    ;; The one mark worth having: everything before it is what stands
+    ;; between the keystroke and the reader seeing their own question, and
+    ;; the paint's own cost is invisible anywhere but a real frame.
+    (chat-ui--clock "PAINT")
+    (let* ((messages-with-tools
+            (prog1 (chat-ui--prepare-messages-with-tools messages)
+              (chat-ui--clock "tools")))
            (messages-final
-            (chat-context-prepare-messages
-             messages-with-tools
-             ;; Without a limit derived from the model this compacted
-             ;; against a flat figure, throwing away history a large
-             ;; window had ample room for.
-             (chat-context-budget-compaction-limit
-              (chat-session-model-id session))
-             session)))
+            (prog1
+                (chat-context-prepare-messages
+                 messages-with-tools
+                 ;; Without a limit derived from the model this compacted
+                 ;; against a flat figure, throwing away history a large
+                 ;; window had ample room for.
+                 (chat-context-budget-compaction-limit
+                  (chat-session-model-id session))
+                 session)
+              (chat-ui--clock "context"))))
       (chat-log "[UI] Starting %s agent run with %d messages"
                 transport (length messages-final))
       (setq chat-ui--active-agent-run
@@ -2331,13 +2588,22 @@ assistant response being filled in."
                     (list :temperature 0.7
                           :max-tokens (chat-ui--request-output-budget model)
                           :timeout chat-ui-request-timeout)
+                    ;; Only when the session pinned one.  Absent, every
+                    ;; payload builder falls back to the provider's
+                    ;; current default, which is what an unpinned
+                    ;; session wants -- including after the default
+                    ;; changes under it.
+                    (when-let ((name (chat-session-model-name session)))
+                      (list :model name))
                     (when request-id
                       (list :request-id request-id)))
                    :followup-request-options
                    (list :timeout chat-ui-tool-followup-timeout)
                    :on-event
                    (chat-ui--make-agent-event-handler
-                    session msg-id ui-buffer assistant-start request-id)))))))
+                    session msg-id ui-buffer assistant-start request-id))))
+      (chat-ui--clock "start")
+      (chat-ui--clock-report (format "%s send" transport)))))
 
 (defface chat-ui-code-block-face
   '((t :inherit font-lock-constant-face :extend t))
@@ -2485,7 +2751,7 @@ Uses streaming if `chat-ui-use-streaming' is non-nil."
 ;; ------------------------------------------------------------------
 
 ;;;###autoload
-(defun chat-set-model (model)
+(defun chat-set-model (model &optional model-name)
   "Point the current chat session at provider MODEL.
 
 Every session stores its own provider, so `chat-default-model' only
@@ -2494,27 +2760,181 @@ whatever it was created with, even after the default changes or its
 provider stops working. This retargets the session in front of you and
 persists the change.
 
+MODEL-NAME pins which of that provider's models to ask for.  Given
+together rather than in two steps on purpose: between changing the
+provider and changing the name the session would be pointing at a new
+vendor with the old vendor's model id, which is nobody's valid pairing.
+
+Left out, any name the session had pinned is dropped, because a model id
+belongs to the vendor that serves it -- carrying `k3' over to DeepSeek
+would produce a request only the vendor can refuse.  The session then
+follows the new provider's default.
+
 Refuses while a response is in flight, because the reply would come back
 from a different provider than the one that was asked."
   (interactive
    (list (intern
           (completing-read
            "Model: "
-           (mapcar #'symbol-name (chat-llm-enabled-providers))
-           nil t nil nil
+           (mapcar #'symbol-name (chat-ui--offered-providers))
+           ;; Offers what is configured but accepts what is registered: a
+           ;; key set moments from now is a reason to switch, and the
+           ;; check below still catches a name that is nobody's provider.
+           nil nil nil nil
            (and chat--current-session
                 (symbol-name (chat-session-model-id chat--current-session)))))))
   (unless chat--current-session
     (user-error "No chat session in this buffer"))
   (unless (chat-llm-get-provider-config model)
     (user-error "Unknown provider: %s" model))
+  (when (and model-name
+             (not (member model-name (chat-llm-provider-models model))))
+    (user-error "Provider %s does not serve model %s" model model-name))
   (when (chat-ui--response-active-p)
     (user-error "Response in progress; cancel it before switching model"))
   (setf (chat-session-model-id chat--current-session) model)
+  (setf (chat-session-model-name chat--current-session) model-name)
   (when chat-session-auto-save
     (chat-session-save chat--current-session))
   (chat-ui--render-status-line)
-  (message "Model switched to %s" model))
+  ;; The prompt names the model too, so leaving it alone here would leave
+  ;; one of the two places that state it saying the wrong thing.
+  (chat-ui--render-input-prompt)
+  (message "Model switched to %s" (or model-name model)))
+
+(defun chat-ui--offered-providers ()
+  "Return the providers worth offering a reader, in display order.
+
+Only the ones with a key, because chat.el registers every vendor it knows
+how to speak to whether or not this machine has an account with it --
+sixteen of them, of which a typical configuration reaches two.  Offering
+the register was offering a catalogue and calling it a choice.
+
+Sensed rather than declared: there is no list to maintain, and a key
+added or removed shows up the next time the prompt is drawn.
+
+The session's own provider is included even without a key, since a
+session sitting on one has to be able to see where it is and move off."
+  (let* ((configured (chat-llm-configured-providers))
+         (current (and chat--current-session
+                       (chat-session-model-id chat--current-session))))
+    (if (and current (not (memq current configured)))
+        (cons current configured)
+      configured)))
+
+(defun chat-ui--session-model-name (&optional session)
+  "Return the model id SESSION will actually ask for.
+
+What it pinned, or the provider's current default.  The one answer to
+\"which model is this\", so that the prompt, the menu's current marker and
+the request cannot disagree."
+  (let ((session (or session chat--current-session)))
+    (when session
+      (or (chat-session-model-name session)
+          (plist-get (chat-llm-get-provider-config
+                      (chat-session-model-id session))
+                     :model)))))
+
+(defun chat-ui--vendor-label (vendor provider)
+  "Return the display name for VENDOR, reached through PROVIDER."
+  (let ((name (plist-get (chat-llm-get-provider-config provider) :name)))
+    ;; A vendor serving two protocols names them apart -- \"Kimi Code\"
+    ;; and \"Kimi Code (Anthropic)\".  The group is the vendor, so the
+    ;; protocol's parenthetical does not belong in its heading.
+    (if (and name (string-match "\\`\\(.*?\\)[ ]*(\\(?:.*\\))\\'" name))
+        (match-string 1 name)
+      (or name (symbol-name vendor)))))
+
+(defun chat-ui--model-choices ()
+  "Return what to offer, grouped by vendor.
+
+A list of (VENDOR-LABEL . ITEMS), where each item is
+\(MODEL-LABEL PROVIDER . MODEL-NAME).  Two levels because vendor and
+model are two questions: a flat list of every provider read as one
+vendor per protocol variant and no models at all.
+
+Only the vendor's primary provider contributes models, so a vendor
+reachable over two protocols appears once."
+  (delq nil
+        (mapcar
+         (lambda (vendor)
+           (when-let* ((provider (chat-llm-vendor-primary-provider vendor))
+                       (models (chat-llm-provider-models provider)))
+             (cons (chat-ui--vendor-label vendor provider)
+                   (mapcar
+                    (lambda (model)
+                      ;; The reader's first question on opening the menu
+                      ;; is where they already are.
+                      (cons (if (and (eq provider (chat-ui--session-provider))
+                                     (equal model (chat-ui--session-model-name)))
+                                (concat "* " model)
+                              (concat "  " model))
+                            (cons provider model)))
+                    models))))
+         (chat-ui--offered-vendors))))
+
+(defun chat-ui--session-provider ()
+  "Return the provider the current session runs on, if there is one."
+  (and chat--current-session
+       (chat-session-model-id chat--current-session)))
+
+(defun chat-ui--offered-vendors ()
+  "Return the vendors worth offering, the session's own included."
+  (let* ((vendors (chat-llm-configured-vendors))
+         (current (when-let ((provider (chat-ui--session-provider)))
+                    (chat-llm-provider-vendor provider))))
+    (if (and current (not (memq current vendors)))
+        (cons current vendors)
+      vendors)))
+
+(defun chat-ui--model-choice-count ()
+  "Return how many model choices there are across all vendors."
+  (apply #'+ (mapcar (lambda (group) (length (cdr group)))
+                     (chat-ui--model-choices))))
+
+(defun chat-ui-switch-model (&optional event)
+  "Choose the model this session talks to, from a menu.
+
+Bound to a click on the model named in the prompt, which is where the
+reader is already looking when they want to change it -- the model was
+visible in one place and changeable in another.
+
+Grouped by vendor, one item per model.  Falls back to the minibuffer
+where a popup menu cannot be drawn, because Emacs in a terminal is not an
+edge case, and going through `chat-set-model' rather than setting the
+session fields directly keeps its refusal while a response is in flight."
+  (interactive (list last-nonmenu-event))
+  (let ((groups (chat-ui--model-choices)))
+    (cond
+     ((null groups)
+      (user-error "No providers are configured"))
+     ((= (chat-ui--model-choice-count) 1)
+      (message "%s" (chat-i18n 'only-one-provider
+                               "Only one model is configured")))
+     (t
+      (let* ((title (chat-i18n 'switch-model-title "Model"))
+             (chosen
+              (if (and (display-popup-menus-p) (listp event))
+                  ;; One pane per vendor; each item's value is the
+                  ;; (PROVIDER . MODEL) pair, so the click hands back
+                  ;; both halves of the answer at once.
+                  (x-popup-menu event (cons title groups))
+                (let* ((flat (apply #'append
+                                    (mapcar
+                                     (lambda (group)
+                                       (mapcar
+                                        (lambda (item)
+                                          (cons (format "%s %s"
+                                                        (car group)
+                                                        (string-trim (car item)))
+                                                (cdr item)))
+                                        (cdr group)))
+                                     groups))))
+                  (cdr (assoc (completing-read (format "%s: " title)
+                                               (mapcar #'car flat) nil t)
+                              flat))))))
+        (when chosen
+          (chat-set-model (car chosen) (cdr chosen))))))))
 
 (defun chat-ui--handle-tool-creation (content)
   "Handle tool creation request from CONTENT."

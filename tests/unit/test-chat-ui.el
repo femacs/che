@@ -887,8 +887,8 @@ both arrive from the same place."
 `-' used to be expanded as a path, so it named a directory called `-'
 under the current one and the command reported it missing."
   (chat-test-with-temp-dir
-   (let ((first (file-name-as-directory (expand-file-name "one")))
-         (second (file-name-as-directory (expand-file-name "two")))
+   (let ((first (file-name-as-directory (expand-file-name "one" temp-dir)))
+         (second (file-name-as-directory (expand-file-name "two" temp-dir)))
          (messages nil))
      (make-directory first t)
      (make-directory second t)
@@ -906,7 +906,7 @@ under the current one and the command reported it missing."
 (ert-deftest chat-ui-cd-dash-with-no-history-reports-instead-of-moving ()
   "And leaves the working directory alone."
   (chat-test-with-temp-dir
-   (let ((here (file-name-as-directory (expand-file-name ".")))
+   (let ((here (file-name-as-directory temp-dir))
          (messages nil))
      (with-temp-buffer
        (cl-letf (((symbol-function 'chat-ui--insert-system-message)
@@ -920,8 +920,8 @@ under the current one and the command reported it missing."
 (ert-deftest chat-ui-pushd-and-popd-walk-the-directory-stack ()
   "`pushd' remembers where it left and `popd' returns there."
   (chat-test-with-temp-dir
-   (let ((first (file-name-as-directory (expand-file-name "one")))
-         (second (file-name-as-directory (expand-file-name "two")))
+   (let ((first (file-name-as-directory (expand-file-name "one" temp-dir)))
+         (second (file-name-as-directory (expand-file-name "two" temp-dir)))
          (messages nil))
      (make-directory first t)
      (make-directory second t)
@@ -1387,26 +1387,363 @@ same thing any unrecognized slash does."
     (chat-ui--dispatch-command (chat-command-parse "/ask look at this"))
     (should (equal sent '("/ask look at this")))))
 
+(defun chat-ui-auto-test--drawn-prompt ()
+  "Return the prompt as it stands in the buffer, without properties."
+  (save-excursion
+    (goto-char (marker-position chat-ui--input-overlay))
+    (buffer-substring-no-properties
+     (line-beginning-position)
+     (marker-position chat-ui--input-overlay))))
+
 (ert-deftest chat-ui-the-prompt-says-which-command-holds-the-line ()
   "The status line is at the top; the cursor is at the bottom."
   (chat-ui-auto-test--with-session
-    (should (equal (chat-ui--input-prompt) "> "))
+    (should-not (string-suffix-p "cmd> " (chat-ui--input-prompt)))
     (chat-ui--dispatch-command (chat-command-parse "!ls"))
-    (should (string-prefix-p "cmd> " (chat-ui--input-prompt)))
+    (should (string-suffix-p "cmd> " (chat-ui--input-prompt)))
     (should (string-match-p
              "cmd> "
              (buffer-substring-no-properties (point-min) (point-max))))
     ;; And the marker still points just past it, or C-a and sending would
     ;; both be off by the width of the word.
-    (should (equal "cmd> "
-                   (buffer-substring-no-properties
-                    (line-beginning-position)
-                    (marker-position chat-ui--input-overlay))))
+    (should (string-suffix-p "cmd> " (chat-ui-auto-test--drawn-prompt)))
     (chat-ui--dispatch-command (chat-command-parse "/auto off"))
-    (should (equal (chat-ui--input-prompt) "> "))
+    (should-not (string-suffix-p "cmd> " (chat-ui--input-prompt)))
     (should-not (string-match-p
                  "cmd> "
                  (buffer-substring-no-properties (point-min) (point-max))))))
+
+(ert-deftest chat-ui-the-prompt-names-the-model-it-will-reach ()
+  "The window looking like one provider is how a question reaches another.
+
+The name shown has to be the one the request carries, not the provider
+symbol and not its display name."
+  (chat-ui-auto-test--with-session
+    (let ((model (plist-get (chat-llm-get-provider-config 'kimi) :model)))
+      (should model)
+      (should (string-match-p (regexp-quote model) (chat-ui--input-prompt)))
+      ;; The provider's mark stands where a generic star would, and the
+      ;; baseline command is still not announced by name.
+      (should (string-prefix-p "K " (chat-ui--input-prompt)))
+      (should-not (string-match-p "send" (chat-ui--input-prompt))))))
+
+(ert-deftest chat-ui-a-shell-line-does-not-advertise-a-model ()
+  "RET there does not reach one, and naming it would train the eye to skip."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (let ((prompt (chat-ui--input-prompt)))
+      (should (string-prefix-p "\u276F " prompt))
+      (should (string-suffix-p "cmd> " prompt))
+      (should-not (string-match-p
+                   (regexp-quote
+                    (plist-get (chat-llm-get-provider-config 'kimi) :model))
+                   prompt)))))
+
+(ert-deftest chat-ui-a-queued-line-carries-the-queue-mark ()
+  "The third mode that can hold plain input."
+  (chat-ui-auto-test--with-session
+    (chat-ui--set-default-command "queue")
+    (should (string-prefix-p "\u2261 " (chat-ui--input-prompt)))
+    (should (string-suffix-p "queue> " (chat-ui--input-prompt)))))
+
+(ert-deftest chat-ui-a-mode-with-no-mark-still-gets-a-prompt ()
+  "An unmarked command is a supported state, not an error."
+  (chat-ui-auto-test--with-session
+    (chat-ui--set-default-command "drop")
+    (should (equal "drop> " (chat-ui--input-prompt)))))
+
+(ert-deftest chat-ui-an-undisplayable-mark-leaves-a-usable-prompt ()
+  "On a frame that cannot draw the glyph, the prompt is the old one."
+  (chat-ui-auto-test--with-session
+    (cl-letf (((symbol-function 'char-displayable-p) (lambda (_c) nil)))
+      (chat-ui--dispatch-command (chat-command-parse "!ls"))
+      (should (equal "cmd> " (chat-ui--input-prompt)))
+      (chat-ui--set-default-command nil)
+      ;; The provider mark goes too, and the model name is still there.
+      (should (equal (concat (plist-get (chat-llm-get-provider-config 'kimi)
+                                        :model)
+                             "> ")
+                     (chat-ui--input-prompt))))))
+
+(ert-deftest chat-ui-a-long-model-name-is-truncated-by-columns ()
+  "Counted in columns, or a CJK name is measured at half its width."
+  (chat-ui-auto-test--with-session
+    (cl-letf (((symbol-function 'chat-llm-get-provider-config)
+               (lambda (_provider) (list :name "Wide" :model "模型名字很长的那个"))))
+      (let* ((chat-ui-prompt-model-width 8)
+             (prompt (chat-ui--input-prompt))
+             (shown (string-remove-suffix "> " (substring prompt 2))))
+        (should (<= (string-width shown) 8))
+        ;; And what was cut is still readable on hover.
+        (should (string-match-p
+                 "模型名字很长的那个"
+                 (or (get-text-property 2 'help-echo prompt) "")))))))
+
+(defmacro chat-ui-auto-test--with-providers (providers &rest body)
+  "Evaluate BODY as though exactly PROVIDERS had a key configured.
+
+Stated rather than inherited: several tests elsewhere register providers
+with a key into the global registry and never take them out, so the real
+answer during a full run depends on what ran first."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'chat-llm-configured-providers)
+              (lambda () ,providers)))
+     ,@body))
+
+(ert-deftest chat-ui-only-configured-providers-are-offered ()
+  "chat.el registers sixteen vendors; a machine reaches the ones with a key.
+
+The register is a catalogue, not a choice, and the difference is what
+someone sees when they go to switch."
+  (chat-ui-auto-test--with-session
+    (chat-ui-auto-test--with-providers '(kimi deepseek)
+      (let ((offered (chat-ui--offered-providers)))
+        (should (equal '(kimi deepseek) offered))
+        (should-not (memq 'openai offered))
+        (should-not (memq 'gemini offered))))
+    ;; Sensed, not declared: a key appearing counts immediately.
+    (chat-ui-auto-test--with-providers '(kimi deepseek claude)
+      (should (memq 'claude (chat-ui--offered-providers))))))
+
+(ert-deftest chat-ui-the-session-provider-is-offered-even-without-a-key ()
+  "A session sitting on one has to see where it is and be able to leave."
+  (chat-ui-auto-test--with-session
+    (chat-ui-auto-test--with-providers '(deepseek)
+      (let ((offered (chat-ui--offered-providers)))
+        (should (memq 'kimi offered))
+        (should (memq 'deepseek offered))
+        ;; And it is not listed twice once it does have a key.
+        (chat-ui-auto-test--with-providers '(kimi deepseek)
+          (should (equal '(kimi deepseek) (chat-ui--offered-providers))))))))
+
+(ert-deftest chat-ui-the-model-is-clickable-only-when-there-is-a-choice ()
+  "A `mouse-face' over a menu of one promises a choice that does not exist."
+  (chat-ui-auto-test--with-session
+    (chat-ui-auto-test--with-providers '(kimi deepseek)
+      (let ((prompt (chat-ui--input-prompt)))
+        (should (get-text-property 2 'keymap prompt))
+        (should (get-text-property 2 'mouse-face prompt))))
+    (chat-ui-auto-test--with-providers '(kimi)
+      (let ((prompt (chat-ui--input-prompt)))
+        (should-not (get-text-property 2 'keymap prompt))
+        (should-not (get-text-property 2 'mouse-face prompt))))
+    ;; Nothing configured at all is also not a choice.
+    (chat-ui-auto-test--with-providers nil
+      (let ((prompt (chat-ui--input-prompt)))
+        (should-not (get-text-property 2 'keymap prompt))))))
+
+(ert-deftest chat-ui-the-input-does-not-inherit-the-mouse-binding ()
+  "A keymap that spread into the input would rebind clicks in the message."
+  (chat-ui-auto-test--with-session
+    (goto-char (point-max))
+    (insert-and-inherit "hello")
+    (should-not (get-text-property (marker-position chat-ui--input-overlay)
+                                   'keymap))))
+
+(ert-deftest chat-ui-the-mark-is-as-protected-as-the-rest-of-the-prompt ()
+  "The mark is part of the prompt, not decoration sitting beside it."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (let ((start (car (chat-ui--input-prompt-bounds))))
+      (should (get-text-property start 'chat-ui-prompt))
+      (should (get-text-property start 'read-only))
+      ;; And the bounds cover the mark, so recovery redraws all of it.
+      (should (string-prefix-p
+               "\u276F " (buffer-substring-no-properties
+                          start (marker-position chat-ui--input-overlay)))))))
+
+(ert-deftest chat-ui-switching-provider-goes-through-the-command-that-checks ()
+  "Not by setting the session field, which would skip its refusals."
+  (chat-ui-auto-test--with-session
+    (chat-ui-auto-test--with-providers '(kimi claude)
+     (cl-letf (((symbol-function 'display-popup-menus-p) (lambda () nil))
+               ((symbol-function 'completing-read)
+                (lambda (_prompt collection &rest _)
+                  (seq-find (lambda (label) (string-prefix-p "Claude" label))
+                            collection))))
+      (chat-ui-switch-model)
+      (should (eq 'claude (chat-session-model-id chat--current-session)))
+      ;; And the prompt says so, or the two places that name the model
+      ;; would disagree.
+      (should (string-match-p
+               (regexp-quote (plist-get (chat-llm-get-provider-config 'claude)
+                                        :model))
+               (chat-ui-auto-test--drawn-prompt)))))))
+
+(ert-deftest chat-ui-the-popup-menu-is-shaped-the-way-emacs-expects ()
+  "Batch mode never draws one, so the shape has to be asserted instead.
+
+A malformed pane would fail only on a real click, in a build no test
+runs."
+  (chat-ui-auto-test--with-session
+   (chat-ui-auto-test--with-providers '(kimi claude)
+    (let ((menu nil))
+      (cl-letf (((symbol-function 'display-popup-menus-p) (lambda () t))
+                ((symbol-function 'x-popup-menu)
+                 (lambda (_position m)
+                   (setq menu m)
+                   ;; Answer with a real item's value, the way a click
+                   ;; does, so the pair has to survive the round trip.
+                   (cdr (car (cdr (car (cdr m))))))))
+        (chat-ui-switch-model '(mouse-1 (nil . 1)))
+        ;; (TITLE (PANE-TITLE (LABEL . VALUE) ...)) with one pane per
+        ;; vendor, and each value the (PROVIDER . MODEL) pair, so the
+        ;; click hands back both halves of the answer.
+        (should (stringp (car menu)))
+        (should (>= (length menu) 3))
+        (dolist (pane (cdr menu))
+          (should (stringp (car pane)))
+          (dolist (item (cdr pane))
+            (should (stringp (car item)))
+            (should (symbolp (car (cdr item))))
+            (should (stringp (cdr (cdr item))))))
+        ;; Whichever vendor came first, both halves of its item landed.
+        (let ((provider (chat-session-model-id chat--current-session)))
+          (should (memq provider '(kimi claude)))
+          (should (member (chat-session-model-name chat--current-session)
+                          (chat-llm-provider-models provider)))))))))
+
+(ert-deftest chat-ui-the-menu-groups-models-under-their-vendor ()
+  "Vendor and model are two questions; a flat list answers neither.
+
+A provider list read as one vendor per protocol variant and showed no
+models at all, which is how four Kimi models and three DeepSeek ones were
+invisible behind two entries that looked like two companies."
+  (chat-ui-auto-test--with-session
+   (chat-ui-auto-test--with-providers '(kimi claude)
+    (let ((groups (chat-ui--model-choices)))
+      (should (= 2 (length groups)))
+      (dolist (group groups)
+        (should (stringp (car group)))
+        (should (cdr group)))
+      ;; Two vendors, one model each in the stub, so the count is the
+      ;; number of choices rather than the number of vendors.
+      (should (= 2 (chat-ui--model-choice-count)))))))
+
+(ert-deftest chat-ui-a-vendor-with-two-protocols-appears-once ()
+  "The protocol is not what someone choosing a model is choosing.
+
+Kimi Code registers twice, once per protocol.  Listing both put \"Kimi
+Code\" and \"Kimi Code (Anthropic)\" side by side as if they were two
+companies."
+  (chat-ui-auto-test--with-session
+   (chat-ui-auto-test--with-providers '(kimi-code kimi-code-anthropic)
+    ;; On this vendor already, so the session contributes no second group.
+    (chat-set-model 'kimi-code)
+    (let ((groups (chat-ui--model-choices)))
+      (should (= 1 (length groups)))
+      ;; The group is the vendor, so the protocol's parenthetical is not
+      ;; part of its heading.
+      (should (equal "Kimi Code" (car (car groups))))
+      ;; And every model reached through the primary provider.
+      (dolist (item (cdr (car groups)))
+        (should (eq 'kimi-code (car (cdr item)))))
+      (should (equal (chat-llm-provider-models 'kimi-code)
+                     (mapcar (lambda (item) (cdr (cdr item)))
+                             (cdr (car groups)))))))))
+
+(ert-deftest chat-ui-the-other-protocol-is-still-reachable-by-name ()
+  "Kept out of the menu, not out of reach: it is a different code path."
+  (chat-ui-auto-test--with-session
+   (should (chat-llm-get-provider-config 'kimi-code-anthropic))
+   (chat-set-model 'kimi-code-anthropic "k3")
+   (should (eq 'kimi-code-anthropic
+               (chat-session-model-id chat--current-session)))
+   (should (equal "k3" (chat-session-model-name chat--current-session)))))
+
+(ert-deftest chat-ui-the-menu-marks-where-the-session-already-is ()
+  "The first question on opening the menu is where you already are."
+  (chat-ui-auto-test--with-session
+   (chat-set-model 'kimi-code "k3-256k")
+   (let* ((groups (chat-ui--model-choices))
+          (marked (seq-filter
+                   (lambda (item) (string-prefix-p "*" (car item)))
+                   (apply #'append (mapcar #'cdr groups)))))
+     (should (= 1 (length marked)))
+     (should (equal "k3-256k" (cdr (cdr (car marked))))))))
+
+(ert-deftest chat-ui-the-prompt-names-the-model-the-session-pinned ()
+  "Not the provider's default, which is a different answer once pinned.
+
+A prompt naming something other than what the request carries stops
+preventing mistakes and starts causing them."
+  (chat-ui-auto-test--with-session
+   (chat-set-model 'kimi-code "k3-256k")
+   (let ((prompt (chat-ui-auto-test--drawn-prompt)))
+     (should (string-match-p "k3-256k" prompt))
+     ;; And not the default it was pinned away from.
+     (should-not
+      (string-match-p
+       (regexp-quote (plist-get (chat-llm-get-provider-config 'kimi-code)
+                                :model))
+       prompt)))))
+
+(ert-deftest chat-ui-an-unpinned-session-follows-the-provider-default ()
+  "nil is a value, not an absence: it means \"whatever the default is\".
+
+Writing the default into the session would freeze one snapshot of a
+setting the configuration may change -- the registry bug, moved."
+  (chat-ui-auto-test--with-session
+   (chat-set-model 'kimi-code)
+   (should (null (chat-session-model-name chat--current-session)))
+   (should (equal (plist-get (chat-llm-get-provider-config 'kimi-code) :model)
+                  (chat-ui--session-model-name)))))
+
+(ert-deftest chat-ui-switching-vendor-drops-the-old-vendor-model ()
+  "A model id belongs to the vendor that serves it.
+
+Carried over, `k3' would be sent to DeepSeek, which can only refuse it."
+  (chat-ui-auto-test--with-session
+   (chat-set-model 'kimi-code "k3")
+   (chat-set-model 'deepseek)
+   (should (null (chat-session-model-name chat--current-session)))))
+
+(ert-deftest chat-ui-a-model-the-provider-does-not-serve-is-refused ()
+  "And the session is left where it was, not half-moved."
+  (chat-ui-auto-test--with-session
+   (chat-set-model 'kimi-code "k3")
+   (should-error (chat-set-model 'deepseek "k3") :type 'user-error)
+   (should (eq 'kimi-code (chat-session-model-id chat--current-session)))
+   (should (equal "k3" (chat-session-model-name chat--current-session)))))
+
+(defun chat-ui-auto-test--request-options ()
+  "Return the request options a run would hand the transport."
+  (let ((options nil))
+    (cl-letf (((symbol-function 'chat-agent-start)
+               (lambda (config)
+                 (setq options (plist-get config :request-options))
+                 nil)))
+      (chat-ui--start-agent-run 'stream))
+    options))
+
+(ert-deftest chat-ui-the-pinned-model-is-what-the-request-carries ()
+  "The point of pinning.  Read out of the same options the transport gets."
+  (chat-ui-auto-test--with-session
+   (chat-set-model 'kimi-code "k3-256k")
+   (should (equal "k3-256k"
+                  (plist-get (chat-ui-auto-test--request-options) :model))))
+  ;; An unpinned session says nothing, leaving the choice to the provider
+  ;; at request time -- including after its default changes.
+  (chat-ui-auto-test--with-session
+   (chat-set-model 'kimi-code)
+   (should-not (plist-member (chat-ui-auto-test--request-options) :model))))
+
+(ert-deftest chat-ui-switching-provider-is-refused-mid-response ()
+  "The reply would come back from a provider that was never asked."
+  (chat-ui-auto-test--with-session
+   (chat-ui-auto-test--with-providers '(kimi claude)
+    (cl-letf (((symbol-function 'display-popup-menus-p) (lambda () nil))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt collection &rest _) (car collection)))
+              ((symbol-function 'chat-ui--response-active-p) (lambda () t)))
+      (should-error (chat-ui-switch-model) :type 'user-error)))))
+
+(ert-deftest chat-ui-switching-provider-says-so-when-there-is-nothing-to-pick ()
+  "One provider is not a menu."
+  (chat-ui-auto-test--with-session
+   (chat-ui-auto-test--with-providers '(kimi)
+    (chat-ui-switch-model)
+    (should (eq 'kimi (chat-session-model-id chat--current-session))))))
 
 (ert-deftest chat-ui-typing-survives-the-prompt-being-rewritten ()
   "The prompt is redrawn in a live input area, which may not be empty."
@@ -1419,6 +1756,125 @@ same thing any unrecognized slash does."
                    (buffer-substring-no-properties
                     (marker-position chat-ui--input-overlay)
                     (point-max))))))
+
+(ert-deftest chat-ui-the-prompt-cannot-be-backspaced-away ()
+  "The prompt sits where the reader types, so it has to defend itself."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (goto-char (point-max))
+    (should-error (delete-char -1) :type 'text-read-only)
+    (should (string-suffix-p "cmd> " (chat-ui-auto-test--drawn-prompt)))))
+
+(ert-deftest chat-ui-typing-after-the-prompt-is-not-protected-too ()
+  "Protection that spread to the input would make the input unusable."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (goto-char (point-max))
+    (insert-and-inherit "echo hi")
+    (should (equal "echo hi" (chat-ui--input-text)))
+    ;; Clearing what was typed must not be refused either.
+    (chat-ui--clear-input (marker-position chat-ui--input-overlay) (point-max))
+    (should (equal "" (chat-ui--input-text)))))
+
+(ert-deftest chat-ui-typing-after-the-prompt-does-not-take-its-colour ()
+  "The prompt is coloured to stand out; input wearing that colour undoes it."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (goto-char (point-max))
+    (insert-and-inherit "echo hi")
+    (should-not (get-text-property (marker-position chat-ui--input-overlay)
+                                  'face))))
+
+(ert-deftest chat-ui-the-prompt-cannot-be-deleted-from-in-front-of-it ()
+  "Walking to it with the arrow keys and pressing delete is the other way in."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (goto-char (marker-position chat-ui--input-overlay))
+    (backward-char 3)
+    (should-error (delete-char 1) :type 'text-read-only)
+    (should-error (kill-line) :type 'text-read-only)
+    (should (string-suffix-p "cmd> " (chat-ui-auto-test--drawn-prompt)))))
+
+(ert-deftest chat-ui-claiming-the-line-leaves-the-cursor-after-the-prompt ()
+  "`/cmd ls' widens the prompt under the cursor, which must not overtake it."
+  (chat-ui-auto-test--with-session
+    (goto-char (point-max))
+    (chat-ui--dispatch-command (chat-command-parse "/cmd ls"))
+    (should (= (point) (marker-position chat-ui--input-overlay)))
+    ;; And what is typed next lands in the input, not in front of the prompt.
+    (insert-and-inherit "x")
+    (should (equal "x" (chat-ui--input-text)))))
+
+(ert-deftest chat-ui-releasing-the-line-leaves-the-cursor-after-the-prompt ()
+  "The prompt narrows on the way back out, and the cursor followed it out."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (goto-char (point-max))
+    (chat-ui--dispatch-command (chat-command-parse "/send hello"))
+    (should (= (point) (marker-position chat-ui--input-overlay)))))
+
+(ert-deftest chat-ui-a-redrawn-prompt-keeps-the-cursor-where-it-was-typing ()
+  "Point mid-word must stay mid-word, not jump to either end of the input."
+  (chat-ui-auto-test--with-session
+    (goto-char (point-max))
+    (insert "half a thought")
+    (backward-char 7)
+    (let ((offset (- (point) (marker-position chat-ui--input-overlay))))
+      (chat-ui--set-default-command "cmd")
+      (chat-ui--render-input-prompt)
+      (should (= offset (- (point) (marker-position chat-ui--input-overlay)))))))
+
+(ert-deftest chat-ui-a-reader-above-the-input-is-not-pulled-down-to-it ()
+  "Redrawing the prompt must not move a cursor that was not in the input."
+  (chat-ui-auto-test--with-session
+    (goto-char (point-min))
+    (let ((where (point)))
+      (chat-ui--set-default-command "cmd")
+      (chat-ui--render-input-prompt)
+      (should (= where (point))))))
+
+(ert-deftest chat-ui-a-lost-prompt-comes-back-on-the-next-send ()
+  "A prompt that goes missing used to stay missing for the life of the buffer.
+
+Nothing on the send path drew it, so whatever ate it -- a completion UI
+replacing a region, a kill that reached too far -- left a buffer with no
+prompt and no way back short of reopening the session."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (let ((end (marker-position chat-ui--input-overlay))
+          (inhibit-read-only t))
+      (goto-char end)
+      (delete-region (line-beginning-position) end))
+    (should (equal "" (buffer-substring-no-properties
+                       (line-beginning-position)
+                       (marker-position chat-ui--input-overlay))))
+    (goto-char (point-max))
+    (insert "echo hi")
+    (chat-ui-send-message)
+    (should (string-suffix-p "cmd> " (chat-ui-auto-test--drawn-prompt)))
+    ;; The repair must not have swallowed what was typed.
+    (should (equal (car shell-calls) "echo hi"))))
+
+(ert-deftest chat-ui-half-a-prompt-is-repaired-rather-than-doubled ()
+  "Recovery keys off what the prompt is, not off how wide it should be."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (let ((end (marker-position chat-ui--input-overlay))
+          (inhibit-read-only t))
+      (delete-region (- end 2) end))
+    (chat-ui--render-input-prompt)
+    (should (string-suffix-p "cmd> " (chat-ui-auto-test--drawn-prompt)))))
+
+(ert-deftest chat-ui-sending-leaves-the-prompt-alone-when-it-is-intact ()
+  "The common case must not churn the buffer on every RET."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (let ((before (marker-position chat-ui--input-overlay)))
+      (goto-char (point-max))
+      (insert "echo hi")
+      (chat-ui-send-message)
+      (should (= before (marker-position chat-ui--input-overlay)))
+      (should (string-suffix-p "cmd> " (chat-ui-auto-test--drawn-prompt))))))
 
 (ert-deftest chat-ui-a-slash-command-still-runs-while-auto-is-on ()
   "Auto claims plain input only.  An explicit command still means itself."
@@ -1652,6 +2108,38 @@ one that reads slightly less faithfully on all of them."
          (should (eq (plist-get captured-config :transport) 'stream))
          (should (plist-get captured-config :on-event))
          (should (eq (plist-get captured-config :session) session)))))))
+
+(ert-deftest chat-ui-the-waiting-state-is-drawn-before-the-transport ()
+  "The reader has to see something between RET and the request going out.
+
+Nothing painted a frame there: the question was in the buffer unpainted
+and the live line waited on a refresh timer a second away, so both
+arrived together once the request was already on the wire -- which reads
+as the send having waited for it."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Waiting" 'kimi))
+          (drawn-before-preparing nil))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "user-1" :role :user :content "Hello"
+                         :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (cl-letf* ((prepare (symbol-function 'chat-ui--prepare-messages-with-tools))
+                  ((symbol-function 'chat-ui--prepare-messages-with-tools)
+                   (lambda (messages)
+                     (setq drawn-before-preparing
+                           (buffer-substring-no-properties (point-min) (point-max)))
+                     (funcall prepare messages)))
+                  ((symbol-function 'chat-agent-start) (lambda (_config) nil)))
+         (chat-ui--get-response-streaming))
+       ;; The question and a waiting line naming the transport, both on
+       ;; screen before any of the request work has been done.
+       (should (string-match-p "You:\nHello" drawn-before-preparing))
+       (should (string-match-p "Preparing stream request"
+                               drawn-before-preparing))))))
 
 (ert-deftest chat-ui-get-response-sync-uses-sync-transport ()
   "Test non streaming UI requests go through the agent sync transport."
