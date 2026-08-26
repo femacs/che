@@ -527,7 +527,7 @@ one that was asked."
       (insert "Assistant:\n")
       (setq-local chat-ui--messages-end (point-max-marker))
       (let ((content-start (point-marker)))
-        (setq-local chat-ui--live-response-start content-start)
+        (setq-local chat-ui--live-start content-start)
         (setq-local chat-ui--live-response-content "")
         (setq-local chat-ui--current-request-id "req-ui")
         (chat-ui--handle-request-diagnostics-update "req-ui" nil nil)
@@ -566,12 +566,245 @@ one that was asked."
        (setq-local chat--current-session session)
        (chat-ui--session-metadata-set :chat-ui-preferred-target-path target-file)
        (cl-letf (((symbol-function 'chat-tool-caller-build-system-prompt)
-                  (lambda (prompt &optional _step-limit)
+                  (lambda (prompt &optional _step-limit _session)
                     (setq captured-prompt prompt)
                     prompt)))
          (chat-ui--prepare-messages-with-tools nil))
        (should (string-match-p "Recent file target for follow-up requests" captured-prompt))
        (should (string-match-p (regexp-quote target-file) captured-prompt))))))
+
+(ert-deftest chat-ui-send-message-persists-history-and-keeps-input-open ()
+  "Sending records the message and leaves the prompt editable."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "History Session" 'kimi))
+          sent)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "Fix this function")
+       (cl-letf (((symbol-function 'chat-ui--get-response)
+                  (lambda () (setq sent t))))
+         (chat-ui-send-message))
+       (should sent)
+       (should (= (length (chat-session-messages session)) 1))
+       (let ((saved (car (chat-session-messages session))))
+         (should (eq (chat-message-role saved) :user))
+         (should (string= (chat-message-content saved) "Fix this function")))
+       (should (= (marker-position chat-ui--input-overlay) (point-max)))
+       (goto-char (point-min))
+       (should (search-forward "You:" nil t))
+       (should (search-forward "Fix this function" nil t))))))
+
+(ert-deftest chat-ui-insert-newline-keeps-input-open ()
+  "S-RET adds a line instead of sending."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Newline Session" 'kimi))
+          sent)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "first line")
+       (cl-letf (((symbol-function 'chat-ui--get-response)
+                  (lambda () (setq sent t))))
+         (chat-ui-insert-newline))
+       (insert "second line")
+       (should-not sent)
+       (should (string= (buffer-substring-no-properties
+                         (marker-position chat-ui--input-overlay)
+                         (point-max))
+                        "first line\nsecond line"))))))
+
+(ert-deftest chat-ui-path-completion-at-point-detects-relative-path-token ()
+  "Input completion offers files for a relative path fragment.
+
+The candidates come from the project the session was pointed at, not
+from wherever the buffer happens to sit."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (doc-dir (expand-file-name "docs" temp-dir))
+          (session (chat-session-create "Path Session" 'kimi)))
+     (make-directory doc-dir t)
+     (with-temp-file (expand-file-name "guide.md" doc-dir) (insert "hello"))
+     (chat-session-metadata-set session 'code-enabled t)
+     (chat-session-metadata-set session 'project-root temp-dir)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (setq-local default-directory "/")
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "See docs/gu")
+       (let* ((capf (chat-ui--path-completion-at-point))
+              (start (nth 0 capf))
+              (end (nth 1 capf))
+              (table (nth 2 capf))
+              (candidates (all-completions "docs/gu" table)))
+         (should capf)
+         (should (string= (buffer-substring-no-properties start end) "docs/gu"))
+         (should (member "docs/guide.md" candidates)))))))
+
+(ert-deftest chat-ui-auto-path-completion-only-triggers-for-path-like-input ()
+  "Typing an ordinary word does not open a file completion popup."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Auto Path Session" 'kimi))
+          path-triggered
+          plain-triggered)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "docs/gu")
+       (let ((last-command-event ?u))
+         (cl-letf (((symbol-function 'completion-at-point)
+                    (lambda () (setq path-triggered t))))
+           (chat-ui--maybe-complete-path-after-insert)))
+       (delete-region (marker-position chat-ui--input-overlay) (point-max))
+       (goto-char (point-max))
+       (insert "plainword")
+       (let ((last-command-event ?d))
+         (cl-letf (((symbol-function 'completion-at-point)
+                    (lambda () (setq plain-triggered t))))
+           (chat-ui--maybe-complete-path-after-insert))))
+     (should path-triggered)
+     (should-not plain-triggered))))
+
+(ert-deftest chat-ui-fence-safe-prefix-length-tracks-open-fences ()
+  "A streaming cut never lands inside an unfinished code block."
+  ;; Nothing fenced, and nothing fenced left open: all of it can be kept.
+  (should (= (chat-ui--fence-safe-prefix-length "no fences here")
+             (length "no fences here")))
+  (let ((closed "text ```el\n(one)\n```\ntail"))
+    (should (= (chat-ui--fence-safe-prefix-length closed) (length closed))))
+  ;; An open fence means everything from it onward may still be
+  ;; reformatted, so the safe prefix stops before it.
+  (should (= (chat-ui--fence-safe-prefix-length "intro ```el\n(part") 0))
+  (should (= (chat-ui--fence-safe-prefix-length "a ```x\n1\n``` b ```y\n2")
+             (length "a ```x\n1\n```"))))
+
+(ert-deftest chat-ui-finalize-hides-tool-json-at-loop-limit ()
+  "A stalled tool loop shows why it stopped, not the raw call JSON."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Loop Limit" 'kimi)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (let ((content-start (copy-marker chat-ui--messages-end)))
+         (chat-ui--finalize-response
+          session "msg-1" (current-buffer) content-start
+          '(:content "{\"function_call\":{\"name\":\"shell_execute\",\"arguments\":{\"command\":\"pwd\"}}}"
+            :tool-calls ((:name "shell_execute"
+                          :arguments (("command" . "pwd"))))
+            :tool-results ("/tmp/project")
+            :tool-loop-limit-reached t)))
+       (goto-char (point-min))
+       (should-not (search-forward "{\"function_call\"" nil t))
+       (goto-char (point-min))
+       (should (search-forward "Tool loop stopped after reaching the safety limit."
+                               nil t))))))
+
+(ert-deftest chat-ui-tool-summary-keeps-short-directory-lists-readable ()
+  "A short directory listing keeps every file name visible."
+  (let* ((result (mapcar (lambda (name)
+                           (list :name name :path (concat "/tmp/" name)
+                                 :type 'file))
+                         '("a.md" "b.md" "c.md" "d.md" "e.md")))
+         (summary (chat-ui--tool-result-summary (format "%S" result))))
+    (should (string-match-p "a.md" summary))
+    (should (string-match-p "e.md" summary))))
+
+(ert-deftest chat-ui-tool-summary-shows-files-find-matches ()
+  "A search summary names what it matched."
+  (let* ((result '(:directory "/tmp/specs"
+                   :pattern "voice|image"
+                   :matches ("/tmp/specs/a.md" "/tmp/specs/b.md" "/tmp/specs/c.md")
+                   :match-count 3))
+         (summary (chat-ui--tool-result-summary (format "%S" result))))
+    (should (string-match-p "3 matches" summary))
+    (should (string-match-p "a.md" summary))
+    (should (string-match-p "c.md" summary))))
+
+(ert-deftest chat-ui-tool-summary-shows-read-lines-content ()
+  "A line-range read summary shows the lines, not just the path."
+  (let* ((result '(:path "/tmp/cmd/msg.go"
+                   :lines ("package cmd" "func main() {}")
+                   :start 1
+                   :end 2))
+         (summary (chat-ui--tool-result-summary (format "%S" result))))
+    (should (string-match-p "msg.go" summary))
+    (should (string-match-p "package cmd" summary))))
+
+(ert-deftest chat-ui-tool-followup-summarizes-structured-results ()
+  "Tool follow-up messages carry the real result content.
+
+Structured results go back to the model up to
+`chat-tool-caller-result-max-chars', so it sees file contents rather
+than a one-line description of them."
+  (let* ((tool-calls '((:name "files_read"
+                        :arguments (("path" . "/tmp/demo.el")))))
+         (tool-results
+          '("(:path \"/tmp/demo.el\" :content \"(message \\\"hello\\\")\\n(second-line)\" :size 24)"))
+         (message (chat-ui--tool-followup-message tool-calls tool-results)))
+    (should (string-match-p (regexp-quote "(message \\\"hello\\\")") message))
+    (should (string-match-p (regexp-quote "(second-line)") message))))
+
+(ert-deftest chat-ui-prepare-messages-carries-the-coding-prompt-for-a-code-session ()
+  "A code-capable session gets its coding rules from the single pipeline.
+
+Code capability used to imply a second request path, which is how code
+sessions ended up never reading the project's own instructions.  Here
+both arrive from the same place."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-project-instructions-max-chars 4000)
+          (session (chat-session-create "Code Session" 'kimi))
+          captured-prompt)
+     (write-region "Always run the linter.\n" nil
+                   (expand-file-name "AGENTS.md" temp-dir))
+     (chat-session-metadata-set session 'code-enabled t)
+     (with-temp-buffer
+       (setq-local default-directory temp-dir)
+       (setq-local chat--current-session session)
+       (cl-letf (((symbol-function 'chat-tool-caller-build-system-prompt)
+                  (lambda (prompt &optional _step-limit _session)
+                    (setq captured-prompt prompt)
+                    prompt))
+                 ((symbol-function 'chat-context-code-build)
+                  (lambda (_session) 'context))
+                 ((symbol-function 'chat-context-code-to-string)
+                  (lambda (_context) "Project files: main.el"))
+                 ((symbol-function 'chat-code-lsp-available-p) #'ignore))
+         (chat-ui--prepare-messages-with-tools nil))
+       ;; The coding rules replace the generic assistant preamble.
+       (should (string-match-p "Editing protocol" captured-prompt))
+       (should-not (string-match-p "You are a helpful AI assistant"
+                                   captured-prompt))
+       ;; The project context the session was pointed at.
+       (should (string-match-p "Project files: main.el" captured-prompt))
+       ;; And the project's own instructions, which the separate code
+       ;; path never read.
+       (should (string-match-p "Always run the linter" captured-prompt))))))
+
+(ert-deftest chat-ui-prepare-messages-leaves-a-plain-session-alone ()
+  "A session without code capability keeps the generic preamble."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Plain Session" 'kimi))
+          captured-prompt)
+     (with-temp-buffer
+       (setq-local default-directory temp-dir)
+       (setq-local chat--current-session session)
+       (cl-letf (((symbol-function 'chat-tool-caller-build-system-prompt)
+                  (lambda (prompt &optional _step-limit _session)
+                    (setq captured-prompt prompt)
+                    prompt)))
+         (chat-ui--prepare-messages-with-tools nil))
+       (should (string-match-p "You are a helpful AI assistant" captured-prompt))
+       (should-not (string-match-p "Editing protocol" captured-prompt))))))
 
 (ert-deftest chat-ui-handle-shell-command-cd-special-case ()
   "Test that a plain cd takes the directory-change path, not the shell."
@@ -683,9 +916,21 @@ one that was asked."
 
 (ert-deftest chat-ui-slash-commands-cover-the-documented-names ()
   "Every command named in the help text has a handler."
-  (dolist (name '("cancel" "model" "cmd" "!" "cd" "pwd" "question" "ask" "?"))
-    (let ((handler (cdr (assoc name chat-ui--slash-commands))))
+  (dolist (name '("cancel" "help" "model" "send" "quick" "?" "cmd" "!"
+                  "queue" "flush" "drop" "cd" "pwd" "new" "list" "save"
+                  "clear" "auto"))
+    (let ((handler (chat-ui--command-handler name)))
       (should handler)
+      (should (fboundp handler)))))
+
+(ert-deftest chat-ui-every-command-entry-is-complete ()
+  "A table entry without a name or a callable handler is unreachable."
+  (should chat-ui--command-table)
+  (dolist (entry chat-ui--command-table)
+    (let ((name (plist-get entry :name))
+          (handler (plist-get entry :handler)))
+      (should (stringp name))
+      (should (not (string-empty-p name)))
       (should (fboundp handler)))))
 
 (ert-deftest chat-ui-control-command-limits-what-runs-during-a-response ()
@@ -703,8 +948,8 @@ one that was asked."
                (lambda (arg) (push (cons 'shell arg) calls)))
               ((symbol-function 'chat-ui--repeat-shell-command)
                (lambda () (push '(repeat) calls)))
-              ((symbol-function 'chat-ui--command-question)
-               (lambda (arg) (push (cons 'question arg) calls)))
+              ((symbol-function 'chat-ui--command-quick)
+               (lambda (arg) (push (cons 'quick arg) calls)))
               ((symbol-function 'chat-ui--command-cd)
                (lambda (arg) (push (cons 'cd arg) calls)))
               ((symbol-function 'chat-ui--send-user-message)
@@ -718,12 +963,527 @@ one that was asked."
       (chat-ui--dispatch-command (chat-command-parse "plain text"))
       (should (equal '((shell . "ls -l")
                        (repeat)
-                       (question . "why")
+                       (quick . "why")
                        (cd . "/tmp")
                        (message . "/wiki-lint now")
                        (message . "!literal")
                        (message . "plain text"))
                      (nreverse calls))))))
+
+;; ------------------------------------------------------------------
+;; Getting around the input area
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-ui-beginning-of-input-stops-after-the-prompt ()
+  "The prompt is buffer text, so the line begins before it.
+
+Landing there is not harmless: typing inserts outside the input area and
+`C-k' takes the prompt with it."
+  (with-temp-buffer
+    (chat-ui--setup-input-area)
+    (insert "some text")
+    (chat-ui-beginning-of-input)
+    (should (= (point) (marker-position chat-ui--input-overlay)))
+    (should-not (= (point) (line-beginning-position)))))
+
+(ert-deftest chat-ui-beginning-of-input-still-works-on-a-second-line ()
+  "Inside a multi-line message the line start is what is wanted."
+  (with-temp-buffer
+    (chat-ui--setup-input-area)
+    (insert "first line\nsecond line")
+    (chat-ui-beginning-of-input)
+    (should (= (point) (line-beginning-position)))
+    (should (looking-at "second line"))))
+
+(ert-deftest chat-ui-beginning-of-input-outside-the-input-area ()
+  "Above the prompt it is an ordinary movement command."
+  (with-temp-buffer
+    (insert "transcript line\n")
+    (chat-ui--setup-input-area)
+    (goto-char (point-min))
+    (end-of-line)
+    (chat-ui-beginning-of-input)
+    (should (= (point) (point-min)))))
+
+;; ------------------------------------------------------------------
+;; Completing what you are typing
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-ui-a-leading-slash-offers-commands-not-directories ()
+  "`/' at the prompt is a command, and answering with the root directory
+is answering a different question."
+  (with-temp-buffer
+    (chat-ui--setup-input-area)
+    (insert "/")
+    (let ((completion (chat-ui--command-completion-at-point)))
+      (should completion)
+      (should (member "help" (nth 2 completion)))
+      (should (member "cmd" (nth 2 completion))))
+    ;; And the path completion declines it, so the two cannot both fire.
+    (should-not (chat-ui--path-completion-at-point))))
+
+(ert-deftest chat-ui-a-partial-command-narrows-to-it ()
+  "Completion starts after the slash, so the names match directly."
+  (with-temp-buffer
+    (chat-ui--setup-input-area)
+    (insert "/he")
+    (let ((completion (chat-ui--command-completion-at-point)))
+      (should completion)
+      (should (equal (buffer-substring-no-properties (nth 0 completion)
+                                                     (nth 1 completion))
+                     "he")))))
+
+(ert-deftest chat-ui-a-second-slash-makes-it-a-path-again ()
+  "`/path/to/user' is a path.  The ambiguity resolves as soon as it can."
+  (with-temp-buffer
+    (chat-ui--setup-input-area)
+    (insert "/tmp/")
+    (should-not (chat-ui--command-completion-at-point))
+    (should (chat-ui--path-completion-at-point))))
+
+(ert-deftest chat-ui-a-slash-mid-message-is-a-path ()
+  "Only the slash that opens the input is a command."
+  (with-temp-buffer
+    (chat-ui--setup-input-area)
+    (insert "look at /")
+    (should-not (chat-ui--command-completion-at-point))
+    (should (chat-ui--path-completion-at-point))))
+
+;; ------------------------------------------------------------------
+;; Shell output
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-ui-expands-tabs-against-shell-tab-stops ()
+  "`ls -C' pads columns with tabs and counts on stops every eight.
+
+A buffer set to any other `tab-width' -- four is a common default --
+renders that output ragged, so the tabs are expanded here instead."
+  (should (equal (chat-ui--expand-tabs "ab\tc") "ab      c"))
+  (should (equal (chat-ui--expand-tabs "abcdefgh\tc")
+                 (concat "abcdefgh" (make-string 8 ?\s) "c")))
+  ;; Two columns that started aligned stay aligned.
+  (let* ((expanded (chat-ui--expand-tabs "a\t\tx\nlonger-name\tx"))
+         (lines (split-string expanded "\n")))
+    (should (= (string-match "x" (nth 0 lines))
+               (string-match "x" (nth 1 lines))))))
+
+(ert-deftest chat-ui-expands-tabs-by-display-width ()
+  "A line of CJK output lands where the shell meant it to."
+  (let* ((expanded (chat-ui--expand-tabs "中文\tx"))
+         (column (string-width (substring expanded
+                                          0 (string-match "x" expanded)))))
+    (should (= column 8))))
+
+(ert-deftest chat-ui-leaves-text-without-tabs-alone ()
+  "The common case pays nothing."
+  (should (equal (chat-ui--expand-tabs "plain output\n") "plain output\n")))
+
+(ert-deftest chat-ui-shell-colour-becomes-a-face-not-noise ()
+  "Tools emit SGR escapes when they think they have a terminal."
+  (let ((decorated (chat-ui--decorate-shell-text "\e[31mred\e[0m tail")))
+    (should-not (string-match-p "\e\\[" decorated))
+    (should (string-match-p "red" decorated))
+    (should (string-match-p "tail" decorated))))
+
+(ert-deftest chat-ui-a-shell-line-is-marked-as-one ()
+  "The command is what you search a transcript for, so it stands out."
+  (with-temp-buffer
+    (setq-local chat-ui--messages-end (point-max-marker))
+    (chat-ui--insert-shell-echo "ls -l")
+    (goto-char (point-min))
+    (should (search-forward "ls -l" nil t))
+    (let ((face (get-text-property (- (point) 1) 'face)))
+      (should (eq face 'chat-ui-shell-command-face)))))
+
+(ert-deftest chat-ui-shell-output-keeps-the-colour-it-asked-for ()
+  "The base face is appended, so it sits under the output's own colour."
+  (with-temp-buffer
+    (setq-local chat-ui--messages-end (point-max-marker))
+    (chat-ui--insert-shell-output "\e[31mred\e[0m plain")
+    (goto-char (point-min))
+    (should (search-forward "red" nil t))
+    (let ((faces (get-text-property (- (point) 1) 'face)))
+      ;; The output's colour is still there, with the base face behind it.
+      (should (memq 'chat-ui-shell-output-face (ensure-list faces)))
+      (should (> (length (ensure-list faces)) 1)))
+    (should (search-forward "plain" nil t))
+    (should (memq 'chat-ui-shell-output-face
+                  (ensure-list (get-text-property (- (point) 1) 'face))))))
+
+;; ------------------------------------------------------------------
+;; Help
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-ui-help-is-a-command-you-can-type ()
+  "`/help' is the first thing someone types when they are stuck.
+
+It used to fall through to the model as ordinary text, which answered a
+request for the command list with a tool error."
+  (should (chat-ui--command-handler "help"))
+  (should (eq (chat-ui--command-handler "help") 'chat-ui--command-help)))
+
+(ert-deftest chat-ui-help-works-while-a-response-is-running ()
+  "Being stuck is not less true while the model is talking."
+  (should (chat-ui--control-command (chat-command-parse "/help"))))
+
+(ert-deftest chat-ui-help-on-a-topic-shows-the-lines-that-mention-it ()
+  "The whole help is long; a topic is the way in."
+  (with-temp-buffer
+    (setq-local chat-ui--messages-end (point-max-marker))
+    (chat-ui--command-help "auto")
+    (let ((shown (buffer-substring-no-properties (point-min) (point-max))))
+      (should (string-match-p "auto" shown))
+      (should-not (string-match-p "Quote active region" shown)))))
+
+(ert-deftest chat-ui-help-on-an-unknown-topic-says-so ()
+  "Silence would read as a broken command."
+  (with-temp-buffer
+    (setq-local chat-ui--messages-end (point-max-marker))
+    (chat-ui--command-help "nonsense-topic")
+    (should (string-match-p
+             "Nothing in the help"
+             (buffer-substring-no-properties (point-min) (point-max))))))
+
+;; ------------------------------------------------------------------
+;; The default command
+;; ------------------------------------------------------------------
+
+(defmacro chat-ui-auto-test--with-session (&rest body)
+  "Evaluate BODY in a buffer holding a saved session and a stubbed shell."
+  (declare (indent 0))
+  `(chat-test-with-temp-dir
+    (let* ((chat-session-directory temp-dir)
+           (session (chat-session-create "Auto" 'kimi))
+           (shell-calls nil)
+           (sent nil))
+      (with-temp-buffer
+        (setq-local chat--current-session session)
+        (chat-ui-setup-buffer session)
+        (cl-letf (((symbol-function 'chat-ui--handle-shell-command)
+                   (lambda (command) (push command shell-calls)))
+                  ((symbol-function 'chat-ui--send-user-message)
+                   (lambda (content) (push content sent))))
+          ,@body)))))
+
+(ert-deftest chat-ui-auto-is-off-until-a-repeatable-command-runs ()
+  "Plain input goes to the model until something claims it."
+  (chat-ui-auto-test--with-session
+    (should (equal (chat-ui-default-command) chat-ui-baseline-command))
+    (should-not (chat-ui-default-command-claimed-p))
+    (chat-ui--dispatch-command (chat-command-parse "hello there"))
+    (should (equal sent '("hello there")))
+    (should-not shell-calls)))
+
+(ert-deftest chat-ui-a-shell-command-claims-plain-input ()
+  "Shell work comes in runs, so the prefix is needed once."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (should (equal (chat-ui-default-command) "cmd"))
+    (chat-ui--dispatch-command (chat-command-parse "pwd"))
+    (should (equal shell-calls '("pwd" "ls")))
+    ;; The model was never asked, which is the whole point and also the
+    ;; risk: it has to be visible.
+    (should-not sent)))
+
+(ert-deftest chat-ui-auto-says-so-in-the-status-line ()
+  "A mode nobody can see is a mode that eats prose."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (should (string-match-p "auto: /cmd" (chat-ui--status-line session)))
+    (should (string-match-p
+             "auto: /cmd"
+             (buffer-substring-no-properties (point-min) (point-max))))))
+
+(ert-deftest chat-ui-auto-off-returns-plain-input-to-the-model ()
+  "There is a way back, and it is one command."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (chat-ui--dispatch-command (chat-command-parse "/auto off"))
+    (should-not (chat-ui-default-command-claimed-p))
+    (chat-ui--dispatch-command (chat-command-parse "hello"))
+    (should (equal sent '("hello")))
+    (should (equal shell-calls '("ls")))
+    (should-not (string-match-p "auto:" (chat-ui--status-line session)))))
+
+(ert-deftest chat-ui-asking-the-model-gets-you-out-of-shell-mode ()
+  "A question hands plain input back, whichever way it is asked.
+
+This is the bug this design replaced.  With only `/cmd' able to hold
+plain input, a session that had run one shell command stayed a shell: an
+explicit question worked, and then the next line went to the shell again.
+Every way of reaching the model now releases the claim."
+  (chat-ui-auto-test--with-session
+    (cl-letf (((symbol-function 'chat-ui--handle-direct-query) #'ignore))
+      (chat-ui--dispatch-command (chat-command-parse "!ls"))
+      (should (equal (chat-ui-default-command) "cmd"))
+      ;; The `?' shorthand, which is what a reader reaches for first.
+      (chat-ui--dispatch-command (chat-command-parse "?what does ls do"))
+      (should-not (chat-ui-default-command-claimed-p))
+      (chat-ui--dispatch-command (chat-command-parse "and what about du"))
+      (should (equal sent '("and what about du")))
+      (should (equal shell-calls '("ls")))
+      ;; And again by name, to be sure the release is on the command
+      ;; rather than on the prefix that reached it.
+      (chat-ui--dispatch-command (chat-command-parse "!du"))
+      (should (equal (chat-ui-default-command) "cmd"))
+      (chat-ui--dispatch-command (chat-command-parse "/quick why"))
+      (should-not (chat-ui-default-command-claimed-p)))))
+
+(ert-deftest chat-ui-sending-is-a-command-with-a-name ()
+  "The main path is nameable, which is what auto returns to."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (chat-ui--dispatch-command (chat-command-parse "/send back to talking"))
+    (should (equal sent '("back to talking")))
+    (should-not (chat-ui-default-command-claimed-p))))
+
+(ert-deftest chat-ui-there-is-one-name-for-each-way-of-asking ()
+  "`/ask' and `/question' are gone, not reassigned.
+
+Four names once reached the ephemeral aside and none reached the recorded
+conversation.  Naming the conversation `/send' fixed the gap; deleting
+these two fixed the ambiguity, which reassigning them would not have.
+Both read equally well as either command, so whichever one they pointed
+at, a reader would have had to remember which."
+  (should (chat-ui--command-handler "send"))
+  (should (chat-ui--command-handler "quick"))
+  (should-not (eq (chat-ui--command-handler "send")
+                  (chat-ui--command-handler "quick")))
+  (should-not (chat-ui--command-handler "ask"))
+  (should-not (chat-ui--command-handler "question"))
+  ;; Only punctuation is a second spelling, because punctuation cannot be
+  ;; mistaken for a word that means something slightly different.
+  (should (eq (chat-ui--command-handler "?")
+              (chat-ui--command-handler "quick")))
+  (should (eq (chat-ui--command-handler "!")
+              (chat-ui--command-handler "cmd"))))
+
+(ert-deftest chat-ui-a-deleted-command-name-is-ordinary-text ()
+  "Removing a name must not turn it into an error.
+
+`/ask look at this' now reaches the model as what it says, which is the
+same thing any unrecognized slash does."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/ask look at this"))
+    (should (equal sent '("/ask look at this")))))
+
+(ert-deftest chat-ui-the-prompt-says-which-command-holds-the-line ()
+  "The status line is at the top; the cursor is at the bottom."
+  (chat-ui-auto-test--with-session
+    (should (equal (chat-ui--input-prompt) "> "))
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (should (string-prefix-p "cmd> " (chat-ui--input-prompt)))
+    (should (string-match-p
+             "cmd> "
+             (buffer-substring-no-properties (point-min) (point-max))))
+    ;; And the marker still points just past it, or C-a and sending would
+    ;; both be off by the width of the word.
+    (should (equal "cmd> "
+                   (buffer-substring-no-properties
+                    (line-beginning-position)
+                    (marker-position chat-ui--input-overlay))))
+    (chat-ui--dispatch-command (chat-command-parse "/auto off"))
+    (should (equal (chat-ui--input-prompt) "> "))
+    (should-not (string-match-p
+                 "cmd> "
+                 (buffer-substring-no-properties (point-min) (point-max))))))
+
+(ert-deftest chat-ui-typing-survives-the-prompt-being-rewritten ()
+  "The prompt is redrawn in a live input area, which may not be empty."
+  (chat-ui-auto-test--with-session
+    (goto-char (point-max))
+    (insert "half a thought")
+    (chat-ui--set-default-command "cmd")
+    (chat-ui--render-input-prompt)
+    (should (equal "half a thought"
+                   (buffer-substring-no-properties
+                    (marker-position chat-ui--input-overlay)
+                    (point-max))))))
+
+(ert-deftest chat-ui-a-slash-command-still-runs-while-auto-is-on ()
+  "Auto claims plain input only.  An explicit command still means itself."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (cl-letf (((symbol-function 'chat-ui--command-pwd)
+               (lambda (_arg) (push "pwd-command" sent))))
+      (chat-ui--dispatch-command (chat-command-parse "/pwd")))
+    (should (equal sent '("pwd-command")))
+    (should (equal shell-calls '("ls")))))
+
+(ert-deftest chat-ui-the-literal-escape-outruns-auto ()
+  "One line must always be able to reach the model unread."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (chat-ui--dispatch-command (chat-command-parse "\\what does ls do?"))
+    (should (equal sent '("what does ls do?")))
+    (should (equal shell-calls '("ls")))))
+
+(ert-deftest chat-ui-auto-survives-a-reopen ()
+  "The default is on the session, so reopening does not silently drop it."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (chat-session-save session)
+    (let ((reloaded (chat-session-load (chat-session-id session))))
+      (with-temp-buffer
+        (setq-local chat--current-session reloaded)
+        (chat-ui-setup-buffer reloaded)
+        (should (equal (chat-ui-default-command) "cmd"))
+        ;; And the reopened buffer says so, rather than leaving auto on
+        ;; with nothing on screen to explain it.
+        (should (string-match-p
+                 "auto: /cmd"
+                 (buffer-substring-no-properties (point-min) (point-max))))))))
+
+(ert-deftest chat-ui-steering-a-live-run-outranks-auto ()
+  "While a run is going, plain input is talking to it.
+
+Auto claims plain input when nothing else has a claim on it.  A live
+agent does: sending its input to a shell instead would race the run and
+lose what you meant to tell it."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "!ls"))
+    (let ((steered nil))
+      (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_run) t))
+                ((symbol-function 'chat-ui--steer-active-agent)
+                 (lambda (content) (push content steered))))
+        (setq-local chat-ui--active-agent-run 'run)
+        (goto-char (point-max))
+        (insert "also check the tests")
+        (chat-ui-send-message))
+      (should (equal steered '("also check the tests")))
+      (should (equal shell-calls '("ls"))))))
+
+(ert-deftest chat-ui-auto-refuses-a-command-that-cannot-be-default ()
+  "Only repeatable commands may claim plain input."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/auto cd"))
+    (should-not (chat-ui-default-command-claimed-p))
+    (chat-ui--dispatch-command (chat-command-parse "/auto cmd"))
+    (should (equal (chat-ui-default-command) "cmd"))))
+
+(ert-deftest chat-ui-a-question-without-a-record-cannot-hold-plain-input ()
+  "`/quick' releases the claim rather than taking it.
+
+Taking it would be worse than the trap it replaces: every following line
+would be answered and none of them written down, and nothing on screen
+distinguishes an answer that was recorded from one that was not."
+  (should-not (chat-ui--command-repeatable-p "quick"))
+  (should-not (chat-ui--command-repeatable-p "?"))
+  (should (eq (chat-ui--command-default-effect "quick") 'reset))
+  (should (eq (chat-ui--command-default-effect "?") 'reset))
+  ;; The recorded path may hold it, because holding it changes nothing.
+  (should (chat-ui--command-repeatable-p "send"))
+  (should (chat-ui--command-repeatable-p "cmd"))
+  (should (chat-ui--command-repeatable-p "queue"))
+  ;; A command you reach for once says nothing about the next line.
+  (should-not (chat-ui--command-default-effect "cd"))
+  (should-not (chat-ui--command-default-effect "pwd"))
+  (should-not (chat-ui--command-default-effect "help")))
+
+;; ------------------------------------------------------------------
+;; The queue: several notes, one turn
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-ui-a-queued-note-does-not-reach-the-model ()
+  "Collecting is the whole point: nothing goes out until it is flushed."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue check the tests"))
+    (should (equal (chat-ui--queue-entries) '("check the tests")))
+    (should-not sent)
+    (chat-ui--dispatch-command (chat-command-parse "/queue and the docs"))
+    (should (equal (chat-ui--queue-entries) '("check the tests" "and the docs")))
+    (should-not sent)))
+
+(ert-deftest chat-ui-queueing-claims-plain-input ()
+  "Notes come in runs, the same way shell commands do."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue first"))
+    (should (equal (chat-ui-default-command) "queue"))
+    (chat-ui--dispatch-command (chat-command-parse "second"))
+    (chat-ui--dispatch-command (chat-command-parse "third"))
+    (should (equal (chat-ui--queue-entries) '("first" "second" "third")))
+    (should-not sent)))
+
+(ert-deftest chat-ui-flushing-sends-one-message-and-empties-the-queue ()
+  "One message rather than several: not every provider accepts two user
+messages in a row, and a batch that works on some models is worse than
+one that reads slightly less faithfully on all of them."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue first"))
+    (chat-ui--dispatch-command (chat-command-parse "second"))
+    (chat-ui--dispatch-command (chat-command-parse "/flush"))
+    (should (= 1 (length sent)))
+    (should (string-match-p "1\\. first" (car sent)))
+    (should (string-match-p "2\\. second" (car sent)))
+    (should-not (chat-ui--queue-entries))
+    ;; And plain input is back with the model, so the next line is not
+    ;; silently queued after the batch went out.
+    (should-not (chat-ui-default-command-claimed-p))))
+
+(ert-deftest chat-ui-a-queue-of-one-is-not-numbered ()
+  "Numbering a list of one is noise the model has to read past."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue just this"))
+    (chat-ui--dispatch-command (chat-command-parse "/flush"))
+    (should (equal sent '("just this")))))
+
+(ert-deftest chat-ui-flush-can-add-a-last-note ()
+  "The thought that makes you send is often the last item."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue first"))
+    (chat-ui--dispatch-command (chat-command-parse "/flush and finally this"))
+    (should (string-match-p "and finally this" (car sent)))
+    (should-not (chat-ui--queue-entries))))
+
+(ert-deftest chat-ui-send-with-no-argument-flushes-the-queue ()
+  "Having collected notes, `send' is the word you reach for."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue something"))
+    (chat-ui--dispatch-command (chat-command-parse "/send"))
+    (should (equal sent '("something")))))
+
+(ert-deftest chat-ui-dropping-takes-back-the-last-note ()
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue first"))
+    (chat-ui--dispatch-command (chat-command-parse "second"))
+    (chat-ui--dispatch-command (chat-command-parse "/drop"))
+    (should (equal (chat-ui--queue-entries) '("first")))
+    (chat-ui--dispatch-command (chat-command-parse "/drop all"))
+    (should-not (chat-ui--queue-entries))))
+
+(ert-deftest chat-ui-the-queue-survives-a-reopen ()
+  "Notes are on the session.  Losing them on reopen would lose typing."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue remember this"))
+    (chat-session-save session)
+    (let ((reloaded (chat-session-load (chat-session-id session))))
+      (with-temp-buffer
+        (setq-local chat--current-session reloaded)
+        (chat-ui-setup-buffer reloaded)
+        (should (equal (chat-ui--queue-entries) '("remember this")))
+        ;; A round trip through JSON hands a list of strings back as a
+        ;; vector, and code that appended to it would fail here.
+        (chat-ui--command-queue "and this")
+        (should (equal (chat-ui--queue-entries)
+                       '("remember this" "and this")))))))
+
+(ert-deftest chat-ui-the-queue-count-is-on-screen ()
+  "Text that was typed and not sent has to be visible somewhere."
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/queue one"))
+    (chat-ui--dispatch-command (chat-command-parse "two"))
+    (should (string-match-p "queued: 2" (chat-ui--status-line session)))
+    (should (string-match-p
+             "queued: 2"
+             (buffer-substring-no-properties (point-min) (point-max))))))
+
+(ert-deftest chat-ui-flushing-nothing-says-so ()
+  (chat-ui-auto-test--with-session
+    (chat-ui--dispatch-command (chat-command-parse "/flush"))
+    (should-not sent)
+    (should (string-match-p
+             "Nothing queued"
+             (buffer-substring-no-properties (point-min) (point-max))))))
 
 (ert-deftest chat-ui-tool-result-lines-truncate-long-results ()
   "Test oversized tool results are truncated with an omission marker."

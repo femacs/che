@@ -104,6 +104,192 @@
   (should (commandp 'chat-set-model))
   (should (eq (lookup-key chat-mode-map (kbd "C-c C-m")) 'chat-set-model)))
 
+(defconst chat-test--help-key-regexp
+  "\\bC-c \\(?:C-SPC\\|C-[a-zA-Z]\\|[a-zA-Z]\\)\\(?:\\s-\\|$\\)"
+  "Matches a whole prefixed key sequence, not a prefix of one.
+
+`C-c C-SPC' has to be tried before `C-c C-[a-zA-Z]', or the alternation
+settles for `C-c C' and reports a key nobody wrote.")
+
+(defconst chat-test--help-standalone-key-regexp
+  (concat "^ +\\("
+          "\\(?:[CMSsH]-\\)*"
+          "\\(?:RET\\|TAB\\|SPC\\|DEL\\|ESC\\|<[a-z-]+>\\|[a-zA-Z]\\)"
+          "\\)\\s-+- ")
+  "Matches an unprefixed key at the head of a help line.
+
+The help documents `RET', `C-g' and `C-a' this way, and a regexp that
+only understood `C-c ...' left every one of them unchecked -- which is
+how `C-a' came to be bound without a line naming it.")
+
+(defun chat-test--help-keys ()
+  "Return the key sequences `chat-commands-help' names, normalized."
+  (let (keys)
+    (with-temp-buffer
+      (insert chat-commands-help)
+      (goto-char (point-min))
+      (while (re-search-forward chat-test--help-key-regexp nil t)
+        (push (key-description (kbd (string-trim (match-string 0)))) keys)
+        ;; The trailing whitespace may open the next key on a line of
+        ;; two, as in "C-c C-n / C-c C-l".
+        (goto-char (match-end 0))
+        (skip-chars-backward " \t"))
+      (goto-char (point-min))
+      (while (re-search-forward chat-test--help-standalone-key-regexp nil t)
+        (push (key-description (kbd (match-string 1))) keys)))
+    (delete-dups keys)))
+
+(defun chat-test--bound-keys ()
+  "Return the key sequences bound in `chat-mode-map', normalized."
+  (let (keys)
+    (map-keymap
+     (lambda (event definition)
+       (cond
+        ((keymapp definition)
+         (map-keymap
+          (lambda (inner _def)
+            (push (key-description (vector event inner)) keys))
+          definition))
+        (definition
+         (push (key-description (vector event)) keys))))
+     chat-mode-map)
+    keys))
+
+(ert-deftest chat-every-key-the-help-advertises-is-bound ()
+  "A key named in the help has to do something when pressed.
+
+Two surfaces each documented `C-c C-a' for a different command; when they
+became one keymap, one of the two would have lost silently."
+  (let ((documented (chat-test--help-keys))
+        (missing nil))
+    ;; A regexp that matched nothing would satisfy the loop below without
+    ;; checking anything, so pin the extraction to keys known to be
+    ;; documented, one of them the awkward shape that reads as a prefix.
+    (should (member (key-description (kbd "C-c C-h")) documented))
+    (should (member (key-description (kbd "C-c C-SPC")) documented))
+    (should (member (key-description (kbd "C-c C-a")) documented))
+    (should (> (length documented) 10))
+    (dolist (key documented)
+      (unless (commandp (lookup-key chat-mode-map (kbd key)))
+        (push key missing)))
+    (should-not missing)))
+
+(defun chat-test--documented-commands (documented)
+  "Return the commands reachable from the DOCUMENTED key sequences."
+  (delq nil (mapcar (lambda (key) (lookup-key chat-mode-map (kbd key)))
+                    documented)))
+
+(ert-deftest chat-every-bound-key-appears-in-the-help ()
+  "A key that only the keymap knows about is a key nobody finds."
+  (let* ((documented (chat-test--help-keys))
+         (documented-commands (chat-test--documented-commands documented))
+         (undocumented nil))
+    (dolist (key (chat-test--bound-keys))
+      ;; Sending, newline and cancel are part of using the buffer rather
+      ;; than commands to look up, and the help covers them in prose.
+      (unless (or (member key '("RET" "<return>"))
+                  (string-match-p "mouse\\|remap\\|menu" key)
+                  (member key documented)
+                  ;; A second key for a documented command is findable:
+                  ;; `<home>' beside `C-a' needs no line of its own.
+                  (memq (lookup-key chat-mode-map (kbd key))
+                        documented-commands))
+        (push key undocumented)))
+    (should-not undocumented)))
+
+(defconst chat-test--unimplemented-slash-commands
+  '("wiki-ingest" "wiki-query" "wiki-lint" "wiki-index" "wiki-log")
+  "Slash names the help promises that no handler answers.
+
+Listed here rather than left implicit, because a documented command that
+does nothing is a bug report waiting to happen and this is the only place
+that says so out loud.  Either implement them or take them out of
+`chat-commands-help'; do not grow this list.")
+
+(defun chat-test--help-slash-names ()
+  "Return the slash command names `chat-commands-help' promises."
+  (let (names)
+    (with-temp-buffer
+      (insert chat-commands-help)
+      (goto-char (point-min))
+      ;; Only at the start of a help line, so prose mentioning a path
+      ;; does not read as a command.
+      (while (re-search-forward "^ +/\\([a-z?!-]+\\)" nil t)
+        (push (match-string 1) names)))
+    (delete-dups names)))
+
+(ert-deftest chat-every-slash-command-the-help-promises-is-answered ()
+  "A slash command in the help has to reach a handler.
+
+The keymap already has this guarantee; slash commands did not, and the
+list of names that answer nothing was buried in a planning note rather
+than anywhere a reader would look."
+  (let ((promised (chat-test--help-slash-names))
+        (unanswered nil))
+    ;; A regexp that stopped matching would pass the loop vacuously.
+    (should (member "cmd" promised))
+    (should (member "auto" promised))
+    (should (> (length promised) 8))
+    (dolist (name promised)
+      (unless (or (chat-ui--command-handler name)
+                  (member name chat-test--unimplemented-slash-commands))
+        (push name unanswered)))
+    (should-not unanswered)))
+
+(ert-deftest chat-the-unimplemented-list-does-not-cover-live-commands ()
+  "A name that now works must leave the list, or the list hides a promise."
+  (dolist (name chat-test--unimplemented-slash-commands)
+    (should-not (chat-ui--command-handler name))))
+
+(defun chat-test--help-mentions-command-p (name)
+  "Return non-nil when the help mentions slash command NAME.
+
+Anywhere, not only opening a line: an alias is best documented on the
+line of the command it aliases, and pushing each one onto a line of its
+own would pad the help to make a test happy."
+  (string-match-p (concat "/" (regexp-quote name) "\\(\\b\\|[^a-z-]\\|\\'\\)")
+                  chat-commands-help))
+
+(ert-deftest chat-every-live-slash-command-appears-in-the-help ()
+  "A command that works and is not documented is a command nobody uses.
+
+This is the direction the slash tests were missing.  The keymap has had
+both for a while; slashes only checked that documented names worked, so
+`/ask', `/question', `/?' and `/!' all ran and none of them were written
+down anywhere -- which is part of how the first two survived long enough
+to become confusing.  A one-way consistency test is a blind spot with a
+passing badge on it."
+  (let (undocumented)
+    (dolist (entry chat-ui--command-table)
+      (let ((name (plist-get entry :name)))
+        (unless (chat-test--help-mentions-command-p name)
+          (push name undocumented))))
+    (should-not undocumented)))
+
+(ert-deftest chat-the-help-names-both-ways-of-asking ()
+  "The difference between them is the thing a reader most needs told."
+  (should (string-match-p "/send" chat-commands-help))
+  (should (string-match-p "/quick" chat-commands-help))
+  ;; And says what separates them, not just that both exist.
+  (should (string-match-p "recorded\\|written down" chat-commands-help)))
+
+(ert-deftest chat-accepting-an-edit-and-approving-tools-are-different-keys ()
+  "The one collision the merge had to resolve, held in place."
+  (let ((accept (lookup-key chat-mode-map (kbd "C-c C-a")))
+        (approve (lookup-key chat-mode-map (kbd "C-c C-t"))))
+    (should (commandp accept))
+    (should (commandp approve))
+    (should-not (eq accept approve))))
+
+(ert-deftest chat-code-capabilities-are-reachable-from-the-chat-keymap ()
+  "Code capability has no keymap of its own to fall back on."
+  (dolist (command '(chat-code-accept-last-edit
+                     chat-code-reject-last-edit
+                     chat-code-focus-file
+                     chat-code-refresh-context))
+    (should (commandp command))
+    (should (where-is-internal command chat-mode-map))))
+
 (ert-deftest chat-reading-commands-are-bound ()
   (should (commandp 'chat-quote-region))
   (should (commandp 'chat-ask-region))

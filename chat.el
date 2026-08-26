@@ -88,6 +88,8 @@ Returns the list of files that were loaded."
 ;; ------------------------------------------------------------------
 
 ;; Load core modules.
+(require 'chat-i18n)
+(require 'chat-i18n-zh-cn)
 (require 'chat-log)
 (require 'chat-request-diagnostics)
 (require 'chat-command)
@@ -100,6 +102,9 @@ Returns the list of files that were loaded."
 (require 'chat-context)
 (require 'chat-context-budget)
 (require 'chat-context-resident)
+(require 'chat-session-log)
+(require 'chat-scratch)
+(require 'chat-knowledge)
 (require 'chat-files)
 (require 'chat-reading)
 (require 'chat-approval)
@@ -144,6 +149,8 @@ Returns the list of files that were loaded."
 (chat-mcp-register-tools)
 (chat-subagent-register-tools)
 (chat-capability-register-tools)
+(chat-session-log-register-tools)
+(chat-knowledge-register-tools)
 (chat-plugin-provide 'tools t)
 (chat-plugin-load-user-files)
 (chat-plugin-start-enabled)
@@ -152,7 +159,7 @@ Returns the list of files that were loaded."
 (require 'chat-request-panel)
 (require 'chat-ui)
 
-;; Load code mode (optional)
+;; Load code capability (optional)
 (when (locate-library "chat-code")
   (require 'chat-context-code)
   (require 'chat-edit)
@@ -185,23 +192,40 @@ Returns the list of files that were loaded."
   :group 'chat)
 
 (defcustom chat-commands-help
-  "Chat Commands:
+  "Talking to the Model:
+  /send <message>       - Send and record it; the model may use tools and
+                          take several steps. Same as typing with no prefix.
+  /send                 - Send whatever /queue has collected
+  /quick <question>     - Ask once, without recording it or using tools.
+                          Also /? and the shorthand ?<question>
+  /queue <note>         - Collect a note to go out with the next /flush
+  /queue                - List what is queued
+  /flush [note]         - Send the queue as one message
+  /drop [all]           - Discard the last queued note, or all of them
   /cancel               - Cancel current AI request
+  /help [topic]         - This help, or only the lines mentioning topic
+  /model <name>         - Switch this session's model (C-c C-m, no name prompts)
+
+/send and /quick are the two ways of asking, and the difference is what
+is kept: /send is the conversation, written down and answered by a run
+that can read files and work in steps. /quick is a question asked beside
+the conversation -- nothing is recorded and no tools are used, which is
+what makes it cheap and what makes it forgettable.
+
+Sessions:
   /new                  - Create new session
   /list                 - List all sessions
-  M-x chat-session-tree-open - Browse saved sessions as a tree
   /save                 - Save current session
-  /clear                - Clear conversation
-  /model <name>         - Switch this session's model (C-c C-m, no name prompts)
+  /clear                - Discard this conversation, keeping the session
+  M-x chat-session-tree-open - Browse saved sessions as a tree
 
 Quick Shell (Hybrid Mode):
   !<cmd>                - Execute shell command directly
-  /cmd <cmd>            - Same as !<cmd>
+  /cmd <cmd>            - Same as !<cmd>. Also /!
   !!                    - Repeat the last shell command
   !cd <dir>             - Change working directory (bare cd goes home)
   /cd [dir]             - Change working directory (no dir prompts)
   /pwd                  - Show the working directory
-  ?<question>           - Ask AI directly (not saved to history)
   \\<text>               - Send text as is, even if it starts with ! or /
 
 The working directory belongs to the session, so it is restored when the
@@ -211,6 +235,78 @@ Fullwidth punctuation works wherever command syntax appears, so ！ ？ ／
 and an ideographic space all reach the same commands.  A command argument
 is never rewritten, so a shell body or question keeps its own
 punctuation.
+
+Keys:
+  RET                   - Send
+  S-RET                 - New line without sending
+  C-g                   - Cancel the current request
+  C-c C-n / C-c C-l     - New session / list sessions
+  C-c C-m               - Switch model
+  C-c C-e / C-c C-g     - Edit last message / regenerate last response
+  C-c C-s / C-c C-p     - Request status / request panel
+  C-c C-t               - Toggle auto-approval for this session
+  C-c C-q / C-c C-SPC   - Quote active region / ask about it
+  C-c C-d               - Show or fold all detail
+  C-a                   - Go to the start of what you typed
+  TAB                   - Complete: slash commands after /, paths otherwise
+  C-c C-h               - This help
+
+Auto (Default Command):
+  Plain input runs through one command, and by default that command is
+  /send. Work that comes in runs claims it: `!ls' makes /cmd the default
+  so the next line is another shell command, and /queue does the same for
+  notes. Anything that asks the model hands it back to /send, so a
+  question always gets you out of shell mode.
+  /auto            - Say what plain input currently runs through
+  /auto cmd        - Send plain input to the shell
+  /auto off        - Send plain input back to the model
+  \\<text>          - One line straight to the model, whatever auto says
+  While it is not /send, the input prompt says which command holds it and
+  the status line says `auto: /cmd'. An explicit /command always means
+  itself, and while a response is running plain input steers that run
+  rather than the default command.
+
+Language:
+  Set `chat-language' for the interface, or leave it at `auto' to follow
+  the Emacs language environment. Command names have translations: /auto
+  and /自动 are the same command, and completion offers the names of the
+  language in use. Names from any language are always accepted.
+  `chat-reply-language' is what the model is told to answer in, and
+  `chat-prompt-language' is the language of the instructions it is sent.
+  Both follow `chat-language' unless set. Pin `chat-prompt-language' to
+  `en' if a translated prompt starts behaving worse than the English one.
+
+Reading a Reply:
+  A run reasons, calls tools, reads results and only then answers, and
+  all of it is kept.  Reasoning and tool work start folded behind a
+  summary row; press RET or click it to open that group.  Prose the run
+  produced on the way to its answer shows in italics, so it can be read
+  without being mistaken for the answer.  C-c C-d opens or folds
+  everything at once.
+
+Coding Sessions:
+  M-x chat-code-start        - Start a session with project context
+  M-x chat-code-from-chat    - Give this session code capability
+  C-c C-a / C-c C-k          - Accept / reject a proposed edit
+  C-c C-v                    - View the proposed edit as a diff
+  C-c C-f                    - Focus a file
+  C-c C-r                    - Rebuild project context
+
+Code capability is a property of the session, not a separate buffer: it
+adds project context, coding rules and edit proposals to the same chat.
+The edit and context keys do nothing in a session without it.
+
+Working Notes:
+  - Quote commands fill the input area so you can refine the question;
+    ask commands send immediately.
+  - The request panel shows execution detail without filling the
+    transcript with it.
+  - Preview an edit in *chat-preview* before accepting it.
+  - A file write approval can also allow one directory subtree.
+  - Typing a path-like token in the input area completes file names.
+  - For long documents, work section by section rather than asking for
+    one giant response; use targeted edits on existing files and whole
+    writes only for new ones.
 
 Reading Workflow:
   M-x chat-quote-region       - Quote active region into chat
@@ -229,10 +325,22 @@ Wiki Commands:
   /wiki-index           - Open wiki index
   /wiki-log             - Open wiki log
 
-Type your message and press RET to send."
-  "Help text displayed for chat commands."
+In the chat buffer, type a message and press RET to send it."
+  "Help text displayed for chat commands.
+
+This is the English text and the reference every translation is checked
+against.  `chat-help-text' is what the surface actually shows; it returns
+the catalog entry for the current language and falls back to this."
   :type 'string
   :group 'chat)
+
+(defun chat-help-text ()
+  "Return the help text in the language the user reads.
+
+Someone who cannot tell what the surface does will not go reading the
+source to find out, so this is the one string worth translating before
+any other."
+  (chat-i18n 'help-text chat-commands-help))
 
 ;; ------------------------------------------------------------------
 ;; Main Entry Points
@@ -308,19 +416,42 @@ MODEL is an optional model identifier, uses chat-default-model if not provided."
 (defun chat--open-session (session)
   "Open SESSION in a chat buffer.
 
-SESSION is a chat-session struct."
+SESSION is a chat-session struct.  There is one surface: code capability
+changes what the session carries into a request and which commands apply,
+not how the conversation is drawn.  Two surfaces meant two of everything
+underneath, and the two copies drifted -- a code session never read the
+project's own instructions, a plain one reformatted code blocks
+incorrectly mid-stream -- so each fix only ever landed on one side."
+  (chat--open-chat-session session))
+
+(defun chat-prepare-session-buffer (session)
+  "Apply the session-level setup every chat surface needs to SESSION.
+
+Called from both surfaces so neither can drift out of the other's
+behaviour.  Everything here is a property of the session rather than of
+how it is drawn, which is why it does not belong in either display."
+  (setq-local chat--current-session session)
+  ;; Without this the buffer would inherit the directory of whatever
+  ;; buffer happened to be current, discarding the directory this
+  ;; session was pointed at.
+  (when-let ((directory (chat-session-working-directory session)))
+    (setq-local default-directory directory))
+  ;; Scratch space is created here rather than on first write so that
+  ;; the path named in the system prompt exists by the time the model
+  ;; is told about it.  Pruning rides along because this is the moment
+  ;; nothing is mid-write, and it spares the session being opened.
+  (chat-scratch-session-directory session t)
+  (chat-scratch-prune (chat-session-id session))
+  (setq chat--last-session-id (chat-session-id session)))
+
+(defun chat--open-chat-session (session)
+  "Open SESSION on the plain chat surface."
   (let* ((buffer-name (chat--buffer-name session))
          (buffer (get-buffer-create buffer-name)))
     (with-current-buffer buffer
       (chat-mode)
-      (setq-local chat--current-session session)
-      ;; Without this the buffer would inherit the directory of whatever
-      ;; buffer happened to be current, discarding the directory this
-      ;; session was pointed at.
-      (when-let ((directory (chat-session-working-directory session)))
-        (setq-local default-directory directory))
+      (chat-prepare-session-buffer session)
       (chat-ui-setup-buffer session))
-    (setq chat--last-session-id (chat-session-id session))
     (pop-to-buffer buffer)))
 
 (defun chat--buffer-name (session)
@@ -338,29 +469,80 @@ SESSION is a chat-session struct."
   "Most recently opened chat session id.")
 
 (defun chat-show-help ()
-  "Display the chat help buffer."
+  "Display the chat help buffer.
+
+The help ends with a line about the chat buffer, and this is not the chat
+buffer: RET here scrolls, because `view-mode' owns it.  So the footer
+says what the keys do where the reader actually is.  Advice that is true
+somewhere else is the same as advice that is wrong."
   (interactive)
   (with-current-buffer (get-buffer-create "*Chat Help*")
     (let ((inhibit-read-only t))
       (erase-buffer)
-      (insert chat-commands-help)
+      (insert (chat-help-text))
+      (insert "\n\n")
+      (insert (chat-i18n
+               'help-buffer-footer
+               "This is the help buffer: SPC and DEL scroll it, q closes it."))
+      (insert "\n")
       (goto-char (point-min))
       (view-mode 1))
     (pop-to-buffer (current-buffer))))
 
 (defvar chat-mode-map
   (let ((map (make-sparse-keymap)))
+    ;; Composing and sending.
     (define-key map (kbd "RET") 'chat-ui-send-message)
+    ;; `<S-return>' is the GUI key; `S-RET' is what a terminal sends, and
+    ;; they are genuinely different events.  Binding only the first left
+    ;; terminal users with no way to type a second line.  `C-j' is there
+    ;; because many terminals cannot send either one.
+    (define-key map (kbd "<S-return>") 'chat-ui-insert-newline)
+    (define-key map (kbd "S-RET") 'chat-ui-insert-newline)
+    (define-key map (kbd "C-j") 'chat-ui-insert-newline)
+    (define-key map (kbd "C-g") 'chat-ui-cancel-response)
+    ;; Completion is the point of the command and path tables; without a
+    ;; key it was reachable only through `M-x'.
+    (define-key map (kbd "TAB") 'completion-at-point)
+    ;; Sessions.
     (define-key map (kbd "C-c C-n") 'chat-new-session)
     (define-key map (kbd "C-c C-l") 'chat-list-sessions)
+    (define-key map (kbd "C-c C-m") 'chat-set-model)
     (define-key map (kbd "C-c C-h") 'chat-show-help)
-    (define-key map (kbd "C-g") 'chat-ui-cancel-response)
-    (define-key map (kbd "C-c C-a") 'chat-toggle-auto-approve-session)
+    ;; Revising the conversation.
+    (define-key map (kbd "C-c C-e") 'chat-ui-edit-last-user-message)
+    (define-key map (kbd "C-c C-g") 'chat-ui-regenerate-last-response)
+    ;; Watching a run.
     (define-key map (kbd "C-c C-s") 'chat-show-current-request-status)
     (define-key map (kbd "C-c C-p") 'chat-ui-toggle-request-panel)
-    (define-key map (kbd "C-c C-m") 'chat-set-model)
+    ;; Approval.  Auto-approve moves off C-c C-a, which the code surface
+    ;; used for accepting an edit; on one keymap only one of them could
+    ;; keep it, and accepting an edit is the riskier thing to fire by
+    ;; muscle memory from the other surface.
+    (define-key map (kbd "C-c C-t") 'chat-toggle-auto-approve-session)
+    ;; Proposed edits.  Inert in a session without code capability.
+    (define-key map (kbd "C-c C-a") 'chat-code-accept-last-edit)
+    (define-key map (kbd "C-c C-k") 'chat-code-reject-last-edit)
+    (define-key map (kbd "C-c C-v") 'chat-code-view-preview)
+    ;; Project context.
+    (define-key map (kbd "C-c C-f") 'chat-code-focus-file)
+    (define-key map (kbd "C-c C-r") 'chat-code-refresh-context)
+    ;; Quoting the buffer you came from.
+    (define-key map (kbd "C-c C-q") 'chat-quote-region)
+    (define-key map (kbd "C-c C-SPC") 'chat-ask-region)
+    ;; Detail.  A fold row carries its own RET and TAB, so these are for
+    ;; reaching the detail without first finding a row to stand on.
+    (define-key map (kbd "C-c C-d") 'chat-ui-toggle-all-folds)
+    ;; The prompt is buffer text, so the line begins before it.  Land on
+    ;; what you typed instead.
+    (define-key map (kbd "C-a") 'chat-ui-beginning-of-input)
+    (define-key map (kbd "<home>") 'chat-ui-beginning-of-input)
     map)
-  "Keymap for chat mode buffers.")
+  "Keymap for chat mode buffers.
+
+One table for every chat buffer.  Commands that need code capability are
+bound unconditionally and refuse politely without it, so a key does not
+appear and disappear depending on which session is in front of you.")
 
 (defun chat--reading-session-name (&optional file)
   "Return a default session name for reading workflow commands."
@@ -446,9 +628,20 @@ SESSION is a chat-session struct."
   (chat--ask-capture (chat-reading-capture-current-file) question))
 
 (define-derived-mode chat-mode fundamental-mode "Chat"
-  "Major mode for chat sessions."
+  "Major mode for chat sessions.
+
+The only chat surface.  Whether a session carries project context,
+coding rules and edit proposals is a property of the session, visible in
+the header and in which commands do anything."
   :group 'chat
   (setq buffer-read-only nil)
+  (setq truncate-lines nil)
+  (setq-local completion-at-point-functions
+              '(chat-ui--command-completion-at-point
+                chat-ui--path-completion-at-point))
+  (add-hook 'post-self-insert-hook
+            #'chat-ui--maybe-complete-path-after-insert
+            nil t)
   (erase-buffer))
 
 (defun chat--refresh-buffer ()

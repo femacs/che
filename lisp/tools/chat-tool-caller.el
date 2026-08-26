@@ -19,6 +19,7 @@
 (require 'chat-agent-budget)
 (require 'chat-approval)
 (require 'chat-files)
+(require 'chat-i18n)
 (require 'chat-session)
 (require 'chat-tool-forge)
 (require 'json)
@@ -42,6 +43,9 @@ model knows content is missing."
 
 (defvar chat-tool-caller-current-session nil
   "Session whose tool overlay is used for provider tool exposure.")
+
+;; Bound buffer-locally by the chat surface, which loads after this.
+(defvar chat--current-session)
 
 (defun chat-tool-caller-truncate-result (result &optional max-chars)
   "Keep RESULT within MAX-CHARS, appending an omission marker when cut."
@@ -167,17 +171,89 @@ The vector is empty when tool calling is disabled."
      "- If a write tool needs approval, wait for approval instead of printing the intended file body in chat.")
    "\n"))
 
-(defun chat-tool-caller-build-system-prompt (base-prompt &optional step-limit)
+(defun chat-tool-caller--storage-note-variant (session terse)
+  "Build the storage block for SESSION at one verbosity, TERSE or not.
+
+Three places, described together because the distinction between them is
+the useful part: the transcript is what already happened, scratch space
+is where this run may put things down, and shared knowledge is what
+should outlive the session.  Told separately, a run tends to keep
+everything in whichever one it noticed first."
+  (let ((parts (delq nil
+                     (list (and (fboundp 'chat-session-log-self-description)
+                                (chat-session-log-self-description
+                                 session terse))
+                           (and (fboundp 'chat-scratch-prompt-note)
+                                (chat-scratch-prompt-note session terse))
+                           (and (fboundp 'chat-knowledge-prompt-note)
+                                (chat-knowledge-prompt-note terse))))))
+    (and parts (string-join parts (if terse "\n" "\n\n")))))
+
+(defun chat-tool-caller--durable-storage-note (session)
+  "Return what SESSION should know about the storage it can reach.
+
+The full block runs to a few hundred tokens, which is nothing against a
+large window and more than the whole system prompt share of a small one.
+So it is measured against the share it actually lands in and shortened
+when it does not fit, rather than tuned per window: the paths and tool
+names survive either way, and only the reasoning is dropped.  Explaining
+at length why a run should consult its transcript is worthless if doing
+so crowds out the conversation it was meant to recover."
+  (let ((full (chat-tool-caller--storage-note-variant session nil)))
+    (if (or (null full)
+            (not (fboundp 'chat-context-allocation-tokens))
+            (not (fboundp 'chat-context-count-tokens)))
+        full
+      (let* ((model (and session (chat-session-model-id session)))
+             (window (and (fboundp 'chat-context-window-for-model)
+                          (chat-context-window-for-model model)))
+             (share (and window
+                         (chat-context-allocation-tokens
+                          'system-prompt window))))
+        (if (and share (> (chat-context-count-tokens full) share))
+            (chat-tool-caller--storage-note-variant session t)
+          full)))))
+
+(defun chat-tool-caller--reply-language-note ()
+  "Return the instruction naming the language to answer in, or nil.
+
+Stated rather than inferred.  A model asked in one language about text
+written in another has to guess which one the answer is for, and the
+guess is not stable across models or across turns of the same
+conversation.  The exception is quoted material: translating an error
+message or a line of code on the way out makes it unsearchable."
+  (when-let ((language (and (fboundp 'chat-reply-language-name)
+                            (chat-reply-language-name))))
+    (format
+     (chat-i18n-prompt
+      'reply-language
+      (concat "Answer in %s. Keep identifiers, file paths, commands, error"
+              " text and quoted code exactly as they appear -- translating"
+              " those makes them impossible to search for. If the user"
+              " writes in another language, follow the user."))
+     language)))
+
+(defun chat-tool-caller-build-system-prompt
+    (base-prompt &optional step-limit session)
   "Extend BASE-PROMPT with long term memory and tool calling instructions.
 
 STEP-LIMIT, when given, is the step ceiling of the run this prompt opens.
 It is stated here rather than counted down per step: a run should know
 from the start that it has to converge, and the wording stays identical
-across steps so it costs nothing to repeat."
+across steps so it costs nothing to repeat.
+
+SESSION, when given, adds what the run can know about itself: where its
+own transcript is, where it may write scratch files, and what shared
+knowledge already exists.  A run that does not know its record is on disk
+will ask again for something it was already told."
   (let ((base (if-let ((memory (and (fboundp 'chat-memory-snippet)
                                     (chat-memory-snippet))))
                   (concat base-prompt "\n\n" memory)
                 base-prompt)))
+    (when-let ((storage (chat-tool-caller--durable-storage-note session)))
+      (setq base (concat base "\n\n" storage)))
+    (when-let ((language (chat-tool-caller--reply-language-note)))
+      (setq base (concat base "\n\n" language)))
     (if (not chat-tool-caller-enabled)
         base
       (let ((tools (chat-tool-caller--available-tools)))
@@ -527,12 +603,12 @@ enumerated values."
                   files_write files_replace files_patch apply_patch)))
 
 (defun chat-tool-caller--access-denied-hint (tool-id error-message)
-  "Return ERROR-MESSAGE with a code-mode hint when useful."
+  "Return ERROR-MESSAGE with a hint about code capability when useful."
   (if (and (chat-tool-caller--file-tool-p tool-id)
            (string-match-p "path outside allowed directories" error-message)
            (null (chat-tool-caller--code-project-root)))
       (concat error-message
-              ". Start code mode from the project root or switch this conversation to code mode before searching the repository")
+              ". Start a session from the project root with `chat-code-start', or give this one code capability with `chat-code-from-chat', before searching the repository")
     error-message))
 
 (defun chat-tool-caller--shell-whitelist-approve-p (call)
@@ -546,11 +622,16 @@ enumerated values."
              (chat-tool-shell-whitelist-match-p command))))))
 
 (defun chat-tool-caller--code-project-root ()
-  "Return the current code mode project root, when available."
-  (when (and (boundp 'chat-code--current-session)
-             chat-code--current-session
+  "Return the project root of the current session, when it has one.
+
+Code capability is a property of a session, so the root is read from the
+session in this buffer rather than from a variable that only a code
+buffer used to bind."
+  (when (and (bound-and-true-p chat--current-session)
+             (fboundp 'chat-code-session-p)
+             (chat-code-session-p chat--current-session)
              (fboundp 'chat-code-session-project-root))
-    (chat-code-session-project-root chat-code--current-session)))
+    (chat-code-session-project-root chat--current-session)))
 
 (defun chat-tool-caller--allowed-directories ()
   "Return effective file roots for the current tool execution."
@@ -563,7 +644,7 @@ enumerated values."
 (defun chat-tool-caller--execution-directory (&optional session)
   "Return the working directory for the current tool execution.
 
-A directory SESSION was pointed at wins over the detected code mode
+A directory SESSION was pointed at wins over the detected project
 project root, so tools follow an explicit change of directory.  The
 ambient value is the last resort, because tools can run from a process
 sentinel where the current buffer is not the chat buffer.
