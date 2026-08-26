@@ -2,14 +2,26 @@
 
 ;;; Commentary:
 ;; Parses a line of chat input into a command description.  Input methods
-;; that produce CJK punctuation must reach the same commands as ASCII, so
-;; fullwidth punctuation is accepted wherever command syntax appears.
+;; that produce fullwidth characters must reach the same commands as
+;; ASCII, so fullwidth forms are folded -- letters and digits as well as
+;; punctuation, because an input method left in fullwidth mode turns a
+;; typed `/help' into `／ｈｅｌｐ' and the name is as affected as the slash.
 ;;
-;; Folding is limited to syntax positions: the leading prefix, the slash
-;; command name, and the whitespace that separates a name from its
-;; argument.  Shell bodies, AI prompts, literal text and command
-;; arguments keep their original characters, so a shell command that
-;; contains real CJK punctuation still runs as typed.
+;; What gets folded is decided by ownership, not by appearance: a string is
+;; folded when this program is the thing that interprets it.  The prefix,
+;; the command name and the separator are ours.  A shell body is not: `！'
+;; is our command -- it is shorthand for `/cmd' -- but the `ls' after it is
+;; that command's argument, the content handed to whatever executes it, and
+;; we have no more authority to rewrite it than we have to interpret it.
+;; The same goes for a prompt, a queued note and literal text.
+;;
+;; That leaves the arguments we do read: the command name after `/auto', the
+;; keyword after `/drop', a model id, a help topic.  Those never leave the
+;; program, so they are folded -- by their handlers, through
+;; `chat-command-fold-name', because the parser cannot tell them from the
+;; prompt sitting in the same position one command along.
+;;
+;; See decision 0014.
 
 ;;; Code:
 
@@ -18,16 +30,26 @@
 (defconst chat-command--whitespace-regexp "[ \t\n\r\u3000]"
   "Whitespace that can separate a command name from its argument.")
 
-(defconst chat-command--fullwidth-punctuation
-  (let ((table (make-hash-table :test #'eq))
-        ;; Aligned pairs: each fullwidth character stands for the ASCII
-        ;; character directly below it.  The last pair is U+3000.
-        (fullwidth "！？／＼～：，；（）［］｛｝＂＇　")
-        (ascii     "!?/\\~:,;()[]{}\"' "))
-    (dotimes (i (length fullwidth))
-      (puthash (aref fullwidth i) (aref ascii i) table))
-    table)
-  "Fullwidth punctuation accepted in command syntax positions.")
+(defconst chat-command--fullwidth-offset #xFEE0
+  "Distance from a fullwidth form to the ASCII character it stands for.
+The Halfwidth and Fullwidth Forms block lays U+FF01 to U+FF5E out in the
+same order as ASCII #x21 to #x7E, so one subtraction covers the whole
+range.")
+
+(defun chat-command--fullwidth-ascii (char)
+  "Return the ASCII character CHAR is the fullwidth form of, or nil.
+
+Letters and digits are included, not only punctuation.  An input method
+left in fullwidth mode produces `／ｈｅｌｐ' for a typed `/help', and
+listing punctuation alone got the slash but left the name unreadable, so
+the command was not found and the line was sent to the model as text.
+
+Deliberately limited to this one block: CJK ideographs are outside it, so
+a command named in Chinese is not touched."
+  (cond
+   ((eq char ?\u3000) ?\s)
+   ((and (>= char ?\uFF01) (<= char ?\uFF5E))
+    (- char chat-command--fullwidth-offset))))
 
 (defun chat-command-trim (text)
   "Return TEXT without surrounding whitespace.
@@ -37,12 +59,31 @@ Trims the ideographic space as well as ASCII whitespace."
 
 (defun chat-command-fold-char (char)
   "Return the ASCII character CHAR stands for in command syntax."
-  (or (gethash char chat-command--fullwidth-punctuation) char))
+  (or (chat-command--fullwidth-ascii char) char))
 
 (defun chat-command-fold-syntax (text)
-  "Return TEXT with fullwidth punctuation folded to ASCII.
-Only call this on text the parser owns, never on a shell body or prompt."
+  "Return TEXT with fullwidth forms folded to ASCII.
+Only call this on text this program interprets, never on a shell body or a
+prompt: those are content on their way out, and folding them would rewrite
+what was meant."
   (apply #'string (mapcar #'chat-command-fold-char (string-to-list (or text "")))))
+
+(defun chat-command-fold-name (text)
+  "Return TEXT folded to ASCII, for an argument read as a name.
+
+For the arguments a command interprets rather than passes on: the command
+name after `/auto', the keyword after `/drop', a model id, a help topic.
+These belong to this program's own vocabulary even though they sit in an
+argument position, so they fold.
+
+The parser cannot do it, because the same position in the next command
+holds a shell body or a prompt, and there a fullwidth character may be
+exactly what was meant.  Hence the division: the parser folds syntax, and
+a handler folds an argument it is going to compare against a fixed name.
+
+Case is left alone; callers that match case-insensitively already
+`downcase' on top of this."
+  (chat-command-fold-syntax (chat-command-trim text)))
 
 (defun chat-command-fold-path (path)
   "Return PATH with fullwidth slash and tilde folded to ASCII.

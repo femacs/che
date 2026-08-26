@@ -16,12 +16,15 @@
 
 (require 'chat-i18n)
 (require 'chat-command)
+(require 'chat-input-history)
+(require 'chat-shell-builtins)
 ;; Owned by `chat.el', which loads after this file.
 (defvar chat-commands-help)
 (defvar chat-auto-save-sessions)
 (declare-function chat-help-text "chat" ())
 (declare-function chat-new-session "chat" (&optional name model))
 (declare-function chat-list-sessions "chat" ())
+(declare-function chat-wiki-dispatch "chat-wiki" (arg))
 (declare-function ansi-color-apply "ansi-color" (string))
 (require 'chat-session)
 (require 'chat-transcript)
@@ -65,8 +68,20 @@
 (defvar chat--current-session nil
   "Current chat session bound by chat buffers.")
 
-(defvar chat-ui-use-streaming nil
-  "Whether chat UI should use streaming responses.")
+(defcustom chat-ui-use-streaming t
+  "Use streaming responses for real-time display.
+
+Declared twice before, as a `defvar' here and a `defcustom' near the end
+of the file.  `custom-declare-variable' leaves an already-bound variable
+alone, so the `defcustom' form's value never took effect and `customize'
+edited a setting the code did not read.  One declaration now, and it is
+the customizable one.
+
+On by default.  Off meant the whole reply arrived in a single callback
+when the request finished, which is the behaviour that made a slow answer
+indistinguishable from a hung one."
+  :type 'boolean
+  :group 'chat)
 
 (defvar-local chat-ui--active-stream-process nil
   "Currently active stream process for cancellation.")
@@ -109,6 +124,14 @@
 
 (defvar-local chat-ui--live-response-content ""
   "Accumulated visible content for the current live response.")
+
+(defvar-local chat-ui--live-reasoning-content ""
+  "Accumulated reasoning for the current live response.
+
+A reasoning model can spend a minute here before its first word of answer.
+Dropping this is what made the screen sit still for that minute and then
+paint the whole reply at once: the agent emitted `stream-reasoning' and
+nothing listened.")
 
 (defvar-local chat-ui--last-render nil
   "Last rendered slot state used by the streaming fast path.")
@@ -320,6 +343,7 @@ started on.  A session without code capability has no focus to move."
   (setq chat-ui--last-approval-hint nil)
   (setq chat-ui--last-tracked-tool-paths nil)
   (setq chat-ui--live-response-content "")
+  (setq chat-ui--live-reasoning-content "")
   (setq chat-ui--live-trailers nil)
   (setq chat-ui--last-render nil)
   (setq chat-ui--current-request-id nil))
@@ -379,6 +403,7 @@ started on.  A session without code capability has no focus to move."
      :summary (format "Preparing %s request" transport))
     (setq chat-ui--request-tool-events nil)
     (setq chat-ui--live-response-content "")
+    (setq chat-ui--live-reasoning-content "")
     (setq chat-ui--request-diagnostics-observer
           (chat-request-surface-buffer-observer
            (current-buffer)
@@ -407,8 +432,19 @@ started on.  A session without code capability has no focus to move."
    chat-ui--current-request-id
    chat-ui--request-tool-events))
 
-(defcustom chat-ui-auto-path-completion t
-  "Whether typing a path-like token in the input offers completion."
+(defcustom chat-ui-auto-path-completion nil
+  "Whether typing a path-like token in the input offers completion.
+
+Off, because a popup that arrives uninvited costs more than it saves. A
+completion UI that is open takes RET for itself, so the key that sends a
+message becomes the key that picks a candidate and the message needs a
+second RET; and the popup window moves the buffer under the reader while
+they are still typing.
+
+A terminal completes on TAB and never before, and TAB is bound to
+`completion-at-point' here, which fills in the common prefix on the first
+press and lists the candidates on the second -- what a shell does. Set
+this if you want the popup back."
   :type 'boolean
   :group 'chat-ui)
 
@@ -456,6 +492,7 @@ design was.")
     (:name "list"     :handler chat-ui--command-list)
     (:name "save"     :handler chat-ui--command-save)
     (:name "clear"    :handler chat-ui--command-clear)
+    (:name "wiki"     :handler chat-wiki-dispatch)
     (:name "auto"     :handler chat-ui--command-auto))
   "What each slash command is, declared rather than listed per property.
 
@@ -721,6 +758,7 @@ doubles as the answer to why a reply mentioned a file nobody named."
   (setq chat-ui--last-approval-hint nil)
   (setq chat-ui--last-tracked-tool-paths nil)
   (setq chat-ui--live-response-content "")
+  (setq chat-ui--live-reasoning-content "")
   (setq chat-ui--live-trailers nil)
   (setq chat-ui--last-render nil)
   (setq chat-ui--opened-fold-groups nil)
@@ -951,6 +989,44 @@ it would be counted in a fold row standing for nothing."
                      "\n")
              'face 'chat-transcript-system))))
 
+(defcustom chat-ui-live-reasoning-lines 6
+  "How many trailing lines of live reasoning to show while it arrives.
+
+The whole of it goes on the record and can be unfolded there.  Only the
+tail is shown live, because a reasoning model emits tens of kilobytes and
+pasting all of it into the buffer on every chunk is both unreadable and
+quadratic."
+  :type 'integer
+  :group 'chat)
+
+(defun chat-ui--insert-live-reasoning ()
+  "Draw the reasoning for the in-flight turn, if any.
+
+Expanded while it is the newest thing happening, and reduced to a single
+summary line once answer text starts arriving -- which is folding rule 2
+of specs/004 applied to the tail, where there is only ever one reasoning
+segment in flight."
+  (let ((reasoning (string-trim (or chat-ui--live-reasoning-content "")))
+        (answering (not (string-empty-p
+                         (string-trim (or chat-ui--live-response-content ""))))))
+    (unless (string-empty-p reasoning)
+      (let ((label (chat-i18n 'part-thinking "Thinking")))
+        (if answering
+            (insert (propertize
+                     (format "%s%s (%d chars)\n"
+                             chat-ui-detail-indent label (length reasoning))
+                     'face 'chat-transcript-fold-row))
+          (let* ((lines (split-string reasoning "\n"))
+                 (shown (if (> (length lines) chat-ui-live-reasoning-lines)
+                            (last lines chat-ui-live-reasoning-lines)
+                          lines)))
+            (insert (propertize (format "%s%s\n" chat-ui-detail-indent label)
+                                'face 'chat-transcript-fold-row))
+            (dolist (line shown)
+              (insert (propertize (concat chat-ui-detail-indent line "\n")
+                                  'face 'chat-transcript-thinking)))
+            (insert "\n")))))))
+
 (defun chat-ui--render-live-region ()
   "Redraw the in-flight tail of the current turn.
 
@@ -965,11 +1041,15 @@ prose, and the fence that would have closed it is never reconsidered."
   (when (and chat-ui--live-start chat-ui--messages-end)
     (let* ((inhibit-read-only t)
            (content (string-trim-right (or chat-ui--live-response-content "")))
+           (reasoning (or chat-ui--live-reasoning-content ""))
            (last chat-ui--last-render)
            (previous (and last (plist-get last :content)))
            (body (and last (plist-get last :body-start)))
+           ;; Reasoning is drawn above the body, so appending is only safe
+           ;; while it has not changed.
            (append-p (and previous body
                           (not (string-empty-p content))
+                          (equal reasoning (plist-get last :reasoning))
                           (= (plist-get last :live-start)
                              (marker-position chat-ui--live-start))
                           (string-prefix-p previous content)))
@@ -984,6 +1064,7 @@ prose, and the fence that would have closed it is never reconsidered."
           (goto-char chat-ui--live-start)
           (delete-region chat-ui--live-start chat-ui--messages-end)
           (setq body nil)
+          (chat-ui--insert-live-reasoning)
           (unless (string-empty-p content)
             (chat-ui--insert-role-label 'assistant)
             (setq body (point))
@@ -994,6 +1075,7 @@ prose, and the fence that would have closed it is never reconsidered."
       (setq chat-ui--last-render
             (and body
                  (list :content content
+                       :reasoning reasoning
                        :body-start body
                        :live-start (marker-position chat-ui--live-start)))))))
 
@@ -1110,6 +1192,13 @@ box is how a question ends up being run as a command."
            (content (string-trim (buffer-substring-no-properties input-start input-end)))
            (command (chat-command-parse content))
            (control (chat-ui--control-command command)))
+      ;; Anything actually sent becomes recallable, commands included --
+      ;; that is what a shell does, and a mistyped command is exactly what
+      ;; one wants back.  Sending also ends any walk in progress, so the
+      ;; next `M-p' starts from the top.
+      (unless (eq (plist-get command :kind) 'empty)
+        (chat-input-history-add content)
+        (chat-input-history-reset-position))
       (cond
        ((eq (plist-get command :kind) 'empty)
         (message "%s" (chat-i18n 'empty-message "Cannot send empty message")))
@@ -1130,6 +1219,35 @@ box is how a question ends up being run as a command."
   "Remove the text between INPUT-START and INPUT-END from the input area."
   (delete-region input-start input-end)
   (goto-char input-start))
+
+;; ------------------------------------------------------------------
+;; Input history
+;; ------------------------------------------------------------------
+
+(defun chat-ui--input-text ()
+  "Return what is currently typed in the input area."
+  (if chat-ui--input-overlay
+      (buffer-substring-no-properties
+       (marker-position chat-ui--input-overlay) (point-max))
+    ""))
+
+(defun chat-ui--set-input-text (text)
+  "Replace the input area with TEXT and leave point at its end."
+  (when chat-ui--input-overlay
+    (let ((start (marker-position chat-ui--input-overlay)))
+      (delete-region start (point-max))
+      (goto-char start)
+      (insert (or text "")))))
+
+(defun chat-ui-previous-input ()
+  "Recall the previous input, keeping any unsent draft."
+  (interactive)
+  (chat-input-history-walk 1 #'chat-ui--input-text #'chat-ui--set-input-text))
+
+(defun chat-ui-next-input ()
+  "Recall the next input, restoring the draft past the newest entry."
+  (interactive)
+  (chat-input-history-walk -1 #'chat-ui--input-text #'chat-ui--set-input-text))
 
 (defun chat-ui--control-command (command)
   "Return the handler for COMMAND when it may run during a response."
@@ -1230,7 +1348,7 @@ mode the reader cannot see."
 
 (defun chat-ui--command-auto (arg)
   "Report, set or clear the default command according to ARG."
-  (let* ((request (downcase (string-trim (or arg ""))))
+  (let* ((request (downcase (chat-command-fold-name arg)))
          (canonical (chat-ui--command-canonical-name request)))
     (cond
      ((string-empty-p request)
@@ -1308,16 +1426,28 @@ mode the reader cannot see."
       (message "%s" (chat-i18n 'empty-message "Cannot send empty message"))
     (if (chat-tool-forge-ai--tool-request-p content)
         (chat-ui--handle-tool-creation content)
-      (let ((user-msg (make-chat-message
-                       :id (chat-session-new-message-id)
-                       :role :user
-                       :content content
-                       :timestamp (current-time))))
+      (let ((user-msg (chat-ui--stamp-user-message
+                       (make-chat-message
+                        :id (chat-session-new-message-id)
+                        :role :user
+                        :content content
+                        :timestamp (current-time)))))
         (chat-session-add-message chat--current-session user-msg)
         ;; Drawn from the record rather than inserted directly, so the
         ;; live boundary lands after this message instead of before it.
         (chat-ui--redraw-conversation)
         (chat-ui--get-response)))))
+
+(defun chat-ui--stamp-user-message (message)
+  "Number MESSAGE with the turn it opens.
+
+The question and every step it goes on to produce share this number, which
+is what lets the display group them instead of guessing from position."
+  (chat-transcript-stamp
+   message
+   :turn (1+ (seq-count (lambda (m) (eq (chat-message-role m) :user))
+                        (chat-session-messages chat--current-session)))
+   :category 'user))
 
 (defun chat-ui--steer-active-agent (content)
   "Queue CONTENT for the response that is already running."
@@ -1421,7 +1551,7 @@ only one, because numbering a list of one is noise."
 (defun chat-ui--command-drop (arg)
   "Drop the last queued note, or all of them when ARG says `all'."
   (let ((entries (chat-ui--queue-entries))
-        (request (downcase (string-trim (or arg "")))))
+        (request (downcase (chat-command-fold-name arg))))
     (cond
      ((null entries)
       (chat-ui--insert-system-message
@@ -1443,10 +1573,15 @@ only one, because numbering a list of one is noise."
   (message "%s" (chat-i18n 'request-cancelled "Request cancelled.")))
 
 (defun chat-ui--command-model (arg)
-  "Point this session at the provider named ARG, prompting when empty."
-  (if (string-empty-p arg)
-      (call-interactively #'chat-set-model)
-    (chat-set-model (intern arg))))
+  "Point this session at the provider named ARG, prompting when empty.
+
+ARG is a provider id, so it is folded and lowercased: an input method left
+in fullwidth mode would otherwise intern `ｋｉｍｉ', which is not a
+provider and reads identically to the one that is."
+  (let ((name (downcase (chat-command-fold-name arg))))
+    (if (string-empty-p name)
+        (call-interactively #'chat-set-model)
+      (chat-set-model (intern name)))))
 
 (defun chat-ui--command-shell (arg)
   "Run ARG as a shell command."
@@ -1526,7 +1661,7 @@ throwing them away."
 `/help' is the first thing someone types when they cannot see what to do
 next, so it has to work from the input area rather than only from a key
 binding nobody has found yet."
-  (let ((topic (string-trim (or arg ""))))
+  (let ((topic (chat-command-fold-name arg)))
     (if (string-empty-p topic)
         (chat-ui--show-help)
       (chat-ui--show-help-matching topic))))
@@ -1673,11 +1808,30 @@ there is no second request path to hold it."
       tool-events
       "\n"))))
 
+(defconst chat-ui-follow-slack 80
+  "How far from the end a window may be and still be counted as at it.")
+
+(defun chat-ui-window-follows-p (window-point window-end input-start
+                                              buffer-min buffer-max)
+  "Return non-nil when a window at WINDOW-POINT should follow new output.
+
+WINDOW-END is where the window's view stops, INPUT-START where the input
+area begins or nil, and BUFFER-MIN and BUFFER-MAX the buffer's bounds.
+
+A named rule rather than a condition buried in a loop, because it is the
+whole of the promise that a reader who has scrolled up is left alone: only
+a window already at the end follows, and never one whose point sits in the
+input area, where following would move the cursor out from under someone
+who is typing."
+  (and (or (null input-start) (< window-point input-start))
+       (>= window-end (max buffer-min (- buffer-max chat-ui-follow-slack)))))
+
 (defun chat-ui--follow-live-output (ui-buffer)
   "Scroll windows showing UI-BUFFER to the live response edge.
-Only windows already near the bottom follow, and only when their
-point is outside the input area, so typing is never interrupted and
-manual scrolling is never overridden."
+
+Only windows already near the bottom follow, and only when their point is
+outside the input area, so typing is never interrupted and manual
+scrolling is never overridden."
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
       (let ((edge (and (markerp chat-ui--messages-end)
@@ -1687,10 +1841,12 @@ manual scrolling is never overridden."
         (when edge
           (dolist (window (get-buffer-window-list ui-buffer nil t))
             (when (and (window-live-p window)
-                       (or (null input-start)
-                           (< (window-point window) input-start))
-                       (>= (window-end window t)
-                           (max (point-min) (- (point-max) 80))))
+                       (chat-ui-window-follows-p
+                        (window-point window)
+                        (window-end window t)
+                        input-start
+                        (point-min)
+                        (point-max)))
               (set-window-point window edge))))))))
 
 (defface chat-ui-shell-prompt-face
@@ -2016,6 +2172,21 @@ assistant response being filled in."
                tool-events
                (chat-ui--request-live-detail))
               (chat-ui--follow-live-output ui-buffer))))
+         ((eq type 'stream-reasoning)
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              ;; `:reasoning' is the accumulation; `:text' is only the
+              ;; latest delta.  The chunk event names its two the other way
+              ;; round, as `:content' and `:text'.
+              (setq chat-ui--live-reasoning-content
+                    (or (plist-get event :reasoning) ""))
+              (chat-ui--render-response-state
+               ui-buffer
+               content-start
+               chat-ui--live-response-content
+               tool-events
+               (chat-ui--request-live-detail))
+              (chat-ui--follow-live-output ui-buffer))))
          ((eq type 'tool-event)
           (setq tool-events (append tool-events
                                     (list (plist-get event :event))))
@@ -2039,6 +2210,7 @@ assistant response being filled in."
           (when (buffer-live-p ui-buffer)
             (with-current-buffer ui-buffer
               (setq chat-ui--live-response-content "")
+              (setq chat-ui--live-reasoning-content "")
               (setq chat-ui--live-trailers
                     (list :detail (chat-ui--request-live-detail)))
               (chat-ui--redraw-conversation))))
@@ -2099,7 +2271,13 @@ assistant response being filled in."
              (chat-ui--render-error
               ui-buffer
               (or (plist-get event :reason) "Unknown error"))
-             (message "Error: %s" (plist-get event :reason))))))))))
+             (message "Error: %s" (plist-get event :reason)))))
+         ;; Nothing falls off the end.  The agent emits more kinds of event
+         ;; than this handler names, and a `cond' with no final clause drops
+         ;; the rest without a word -- which is how a minute of reasoning
+         ;; went missing and looked like a hung screen rather than a bug.
+         (t
+          (chat-log "[UI] Unhandled agent event: %s %S" type event)))))))
 
 (defun chat-ui--start-agent-run (transport)
   "Start an agent run for the current session through TRANSPORT."
@@ -2119,6 +2297,7 @@ assistant response being filled in."
          ;; here would be a second one.
          (assistant-start chat-ui--live-start))
     (setq chat-ui--live-response-content "")
+    (setq chat-ui--live-reasoning-content "")
     (setq chat-ui--live-trailers nil)
     (setq chat-ui--last-render nil)
     (let* ((messages-with-tools (chat-ui--prepare-messages-with-tools messages))
@@ -2403,12 +2582,14 @@ restrictions as the model."
 (defun chat-ui--handle-shell-command (command)
   "Run COMMAND and report the result in the chat buffer.
 
-A lone `cd' is handled here instead of in the shell, because a subprocess
-cannot change the directory this session works in."
+The builtins that change this session are handled here rather than in the
+shell, because a subprocess cannot move its parent's working directory or
+set its parent's environment: run there, they would succeed and change
+nothing that outlives them.  Everything else goes to a real shell."
   (let* ((trimmed (string-trim command))
-         (directory (chat-ui--directory-command-target trimmed)))
-    (if directory
-        (chat-ui--change-directory directory)
+         (builtin (chat-shell-builtins-parse trimmed)))
+    (if builtin
+        (chat-ui--handle-shell-builtin builtin)
       (setq chat-ui--last-shell-command trimmed)
       (chat-ui--insert-shell-echo trimmed)
       (let ((output (chat-ui--execute-shell-safe trimmed)))
@@ -2511,30 +2692,80 @@ have."
   "Return the directory a lone `cd' COMMAND asks for, or nil.
 
 A compound command returns nil so that it reaches the shell, where its
-own `cd' applies to that subprocess only.  A bare `cd' means home, as it
-does in a shell."
-  (when (string-match "\\`cd\\(?:[ \t]+\\(.*\\)\\)?\\'" command)
-    (let ((target (string-trim (or (match-string 1 command) ""))))
-      (unless (string-match-p "[;&|<>`$]" target)
-        (if (string-empty-p target) "~" target)))))
+own `cd' applies to that subprocess only.  A bare `cd' means home and `-'
+means the directory before this one, as they do in a shell."
+  (let ((parsed (chat-shell-builtins-parse command)))
+    (when (eq (plist-get parsed :builtin) 'cd)
+      (chat-shell-builtins-resolve-directory (plist-get parsed :arg)))))
 
-(defun chat-ui--change-directory (directory)
-  "Point this session at DIRECTORY.
+(defun chat-ui--change-directory (directory &optional quiet)
+  "Point this session at DIRECTORY, reporting it unless QUIET.
 
 Records it on the session so it outlives the buffer, and sets the buffer
 default so typed shell commands and the tools the agent runs share one
-working directory."
-  (let* ((requested (chat-command-fold-path (string-trim directory)))
-         (expanded (expand-file-name requested)))
-    (if (not (file-directory-p expanded))
-        (chat-ui--insert-system-message
-         (chat-i18n 'directory-missing "❌ Directory not found: %s" requested))
-      (setq default-directory (file-name-as-directory expanded))
-      (when chat--current-session
-        (chat-session-set-working-directory chat--current-session
-                                            default-directory))
-      (chat-ui--insert-system-message
-       (chat-i18n 'directory-changed "📁 Changed directory to: %s" default-directory)))))
+working directory.  Returns non-nil when the directory changed.
+
+DIRECTORY may be a cons of `error' and a reason, which is how `cd -'
+reports that there is nowhere to go back to yet."
+  (if (eq (car-safe directory) 'error)
+      (progn (chat-ui--insert-system-message (cdr directory)) nil)
+    (let* ((requested (chat-command-fold-path (string-trim directory)))
+           (expanded (expand-file-name requested)))
+      (if (not (file-directory-p expanded))
+          (progn
+            (chat-ui--insert-system-message
+             (chat-i18n 'directory-missing "❌ Directory not found: %s" requested))
+            nil)
+        ;; Recorded before the move, so `cd -' has somewhere to return to.
+        (chat-shell-builtins-record-departure default-directory)
+        (setq default-directory (file-name-as-directory expanded))
+        (when chat--current-session
+          (chat-session-set-working-directory chat--current-session
+                                              default-directory))
+        (unless quiet
+          (chat-ui--insert-system-message
+           (chat-i18n 'directory-changed "📁 Changed directory to: %s"
+                      default-directory)))
+        t))))
+
+(defun chat-ui--handle-shell-builtin (parsed)
+  "Act on PARSED, a builtin described by `chat-shell-builtins-parse'."
+  (pcase (plist-get parsed :builtin)
+    ('cd
+     (chat-ui--change-directory
+      (chat-shell-builtins-resolve-directory (plist-get parsed :arg))))
+    ('pushd
+     (let ((here default-directory)
+           (target (plist-get parsed :arg)))
+       (when (chat-ui--change-directory
+              (chat-shell-builtins-resolve-directory target) t)
+         (chat-shell-builtins-push-directory here)
+         (chat-ui--insert-system-message
+          (chat-shell-builtins-directory-stack-report default-directory)))))
+    ('popd
+     (let ((target (chat-shell-builtins-pop-directory)))
+       (if (not target)
+           (chat-ui--insert-system-message
+            (chat-i18n 'shell-empty-directory-stack "popd: directory stack empty"))
+         (when (chat-ui--change-directory target t)
+           (chat-ui--insert-system-message
+            (chat-shell-builtins-directory-stack-report default-directory))))))
+    ('dirs
+     (chat-ui--insert-system-message
+      (chat-shell-builtins-directory-stack-report default-directory)))
+    ('export
+     (let ((assignment (chat-shell-builtins-parse-assignment
+                        (plist-get parsed :arg))))
+       (if (not assignment)
+           (chat-ui--insert-system-message
+            (chat-i18n 'shell-bad-assignment "export: not a valid name"))
+         (chat-shell-builtins-set-variable (car assignment) (cdr assignment))
+         (chat-ui--insert-system-message
+          (format "%s=%s" (car assignment) (cdr assignment))))))
+    ('unset
+     (chat-shell-builtins-unset-variable (plist-get parsed :arg))
+     (chat-ui--insert-system-message
+      (chat-i18n 'shell-unset "unset %s" (plist-get parsed :arg))))))
 
 (defun chat-ui--repeat-shell-command ()
   "Run the shell command this buffer ran most recently."
@@ -2544,7 +2775,18 @@ working directory."
      (chat-i18n 'shell-nothing-to-repeat "⚠️ No shell command to repeat yet"))))
 
 (defun chat-ui--execute-shell-safe (command)
-  "Run COMMAND for the chat buffer and return its output."
+  "Run COMMAND for the chat buffer and return its output.
+
+Runs with whatever this buffer has exported, so a variable set on one line
+is there on the next.  Every command is its own subshell, so without this
+an `export' would reach only the process that performed it: the variable
+would appear to be set and then not be, which is worse than declining to
+set it."
+  (let ((process-environment (chat-shell-builtins-process-environment)))
+    (chat-ui--execute-shell-safe-1 command)))
+
+(defun chat-ui--execute-shell-safe-1 (command)
+  "Run COMMAND and return its output."
   (condition-case err
       (cond
        ((and chat-ui-shell-unrestricted
@@ -2702,12 +2944,6 @@ This is an ephemeral query - the result is displayed but not persisted."
              '((reason . "edit-resend"))))
       (chat-ui--rebuild-buffer (chat-message-content user-msg)))))
 
-(defun chat-ui-previous-message ()
-  "Navigate to previous message."
-  (interactive)
-  ;; Implementation for history navigation
-  (message "History navigation not yet implemented"))
-
 ;; ------------------------------------------------------------------
 ;; View Raw Messages
 ;; ------------------------------------------------------------------
@@ -2768,10 +3004,6 @@ This is an ephemeral query - the result is displayed but not persisted."
 ;; Streaming Response (Phase 2)
 ;; ------------------------------------------------------------------
 
-(defcustom chat-ui-use-streaming nil
-  "Use streaming responses for real-time display."
-  :type 'boolean
-  :group 'chat)
 
 ;;;###autoload
 (defun chat-ui-cancel-response ()

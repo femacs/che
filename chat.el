@@ -151,6 +151,7 @@ Returns the list of files that were loaded."
 (chat-capability-register-tools)
 (chat-session-log-register-tools)
 (chat-knowledge-register-tools)
+(chat-wiki-register-tools)
 (chat-plugin-provide 'tools t)
 (chat-plugin-load-user-files)
 (chat-plugin-start-enabled)
@@ -247,6 +248,7 @@ Keys:
   C-c C-t               - Toggle auto-approval for this session
   C-c C-q / C-c C-SPC   - Quote active region / ask about it
   C-c C-d               - Show or fold all detail
+  M-p / M-n             - Recall earlier / later input
   C-a                   - Go to the start of what you typed
   TAB                   - Complete: slash commands after /, paths otherwise
   C-c C-h               - This help
@@ -318,12 +320,15 @@ Reading Workflow:
   M-x chat-ask-near-point     - Ask about nearby context
   M-x chat-ask-current-file   - Ask about current file
 
-Wiki Commands:
-  /wiki-ingest <path>   - Ingest source document
-  /wiki-query <question> - Query wiki knowledge
-  /wiki-lint            - Run wiki health check
-  /wiki-index           - Open wiki index
-  /wiki-log             - Open wiki log
+Wiki (/wiki <subcommand>):
+  /wiki index             - Open the generated index
+  /wiki log               - Open the operation log
+  /wiki lint              - Report orphans, broken links, empty pages
+  /wiki search <text>     - List pages matching text
+  /wiki find              - Pick a page to open
+  /wiki new <type> <name> - Create a page
+  /wiki ingest <file>     - Add a document and have it summarized
+  /wiki ask <question>    - Answer using the wiki
 
 In the chat buffer, type a message and press RET to send it."
   "Help text displayed for chat commands.
@@ -533,6 +538,9 @@ somewhere else is the same as advice that is wrong."
     ;; Detail.  A fold row carries its own RET and TAB, so these are for
     ;; reaching the detail without first finding a row to stand on.
     (define-key map (kbd "C-c C-d") 'chat-ui-toggle-all-folds)
+    ;; Input recall, where every shell and REPL in Emacs puts it.
+    (define-key map (kbd "M-p") 'chat-ui-previous-input)
+    (define-key map (kbd "M-n") 'chat-ui-next-input)
     ;; The prompt is buffer text, so the line begins before it.  Land on
     ;; what you typed instead.
     (define-key map (kbd "C-a") 'chat-ui-beginning-of-input)

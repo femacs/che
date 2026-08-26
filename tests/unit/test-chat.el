@@ -111,16 +111,25 @@
 `C-c C-SPC' has to be tried before `C-c C-[a-zA-Z]', or the alternation
 settles for `C-c C' and reports a key nobody wrote.")
 
+(defconst chat-test--help-standalone-key
+  (concat "\\(?:[CMSsH]-\\)*"
+          "\\(?:RET\\|TAB\\|SPC\\|DEL\\|ESC\\|<[a-z-]+>\\|[a-zA-Z]\\)")
+  "Matches one unprefixed key such as `RET', `C-g' or `M-p'.")
+
 (defconst chat-test--help-standalone-key-regexp
-  (concat "^ +\\("
-          "\\(?:[CMSsH]-\\)*"
-          "\\(?:RET\\|TAB\\|SPC\\|DEL\\|ESC\\|<[a-z-]+>\\|[a-zA-Z]\\)"
+  (concat "^ +\\(" chat-test--help-standalone-key
+          "\\(?: */ *" chat-test--help-standalone-key "\\)*"
           "\\)\\s-+- ")
-  "Matches an unprefixed key at the head of a help line.
+  "Matches the unprefixed keys at the head of a help line.
 
 The help documents `RET', `C-g' and `C-a' this way, and a regexp that
 only understood `C-c ...' left every one of them unchecked -- which is
-how `C-a' came to be bound without a line naming it.")
+how `C-a' came to be bound without a line naming it.
+
+A line may name a pair, as `M-p / M-n' does.  The prefixed regexp above
+reads both halves because it is not anchored; this one is, so it has to
+allow the pair explicitly or it sees only the first key and reports the
+second as undocumented when the help documents it perfectly well.")
 
 (defun chat-test--help-keys ()
   "Return the key sequences `chat-commands-help' names, normalized."
@@ -136,7 +145,8 @@ how `C-a' came to be bound without a line naming it.")
         (skip-chars-backward " \t"))
       (goto-char (point-min))
       (while (re-search-forward chat-test--help-standalone-key-regexp nil t)
-        (push (key-description (kbd (match-string 1))) keys)))
+        (dolist (key (split-string (match-string 1) "/" t "[ \t]+"))
+          (push (key-description (kbd key)) keys))))
     (delete-dups keys)))
 
 (defun chat-test--bound-keys ()
@@ -198,13 +208,14 @@ became one keymap, one of the two would have lost silently."
     (should-not undocumented)))
 
 (defconst chat-test--unimplemented-slash-commands
-  '("wiki-ingest" "wiki-query" "wiki-lint" "wiki-index" "wiki-log")
+  '()
   "Slash names the help promises that no handler answers.
 
-Listed here rather than left implicit, because a documented command that
-does nothing is a bug report waiting to happen and this is the only place
-that says so out loud.  Either implement them or take them out of
-`chat-commands-help'; do not grow this list.")
+Empty, and meant to stay that way.  It held the five `/wiki-*' names for
+as long as they were documented without being wired to anything; they are
+now one `/wiki' command with subcommands.  A documented command that does
+nothing is a bug report waiting to happen, so either implement it or take
+it out of `chat-commands-help' rather than adding it here.")
 
 (defun chat-test--help-slash-names ()
   "Return the slash command names `chat-commands-help' promises."

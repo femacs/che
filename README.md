@@ -228,17 +228,43 @@ level: by default it runs through the system shell, so pipes, redirection
 and variables work. Set `chat-ui-shell-unrestricted` to nil to hold typed
 commands to the same restrictions as the model.
 
-### Fullwidth Punctuation
+### Fullwidth Input
 
-Command syntax accepts fullwidth punctuation, so an input method that
-produces CJK punctuation reaches the same commands. `！ls`, `／cd /tmp`,
-`？why` and a name separated by an ideographic space all work.
+Command syntax accepts fullwidth characters, letters and digits as well as
+punctuation, so an input method left in fullwidth mode reaches the same
+commands. Folding is per character, so the prefix and the name may each be
+either width, in any combination:
 
-Folding applies only where command syntax appears: the leading prefix, the
-slash command name, and the separator before the argument. Arguments are
-never rewritten, so `!echo "你好，世界"` reaches the shell exactly as
-typed. Directory arguments additionally accept `／` and `～` for the path
-separator and home.
+```
+/help    ／help    /ｈｅｌｐ    ／ｈｅｌｐ    ／ＨＥＬＰ    /ｈeｌp
+```
+
+`！ls`, `！！`, `？why`, `＼literal` and a name separated by an ideographic
+space all work the same way.
+
+What gets folded is decided by ownership: a string is folded when chat.el
+is the thing that interprets it. In `！ls`, the `！` is a chat.el command —
+it is shorthand for `/cmd` — so it folds. The `ls` after it is that
+command's argument, the content handed to whatever executes it, so it does
+not.
+
+| Position | Folded | Whose is it |
+| --- | --- | --- |
+| Prefix, slash command name, separator | yes | chat.el's syntax |
+| `/auto`, `/drop`, `/model`, `/help` argument | yes | names a chat.el command, keyword, model or topic |
+| `/cd` argument | `／` and `～` only | separator and home are syntax; the rest is a name on disk |
+| Shell body, prompt, queued note, literal | no | on its way out |
+
+So `!echo "你好，世界"` reaches the shell unchanged and `/queue 搜索 ＡＢＣ`
+sends the characters you meant. A command named in Chinese is untouched
+too: the fold covers one Unicode block and ideographs are outside it, so
+`/发送` and `/自动` are unaffected.
+
+One consequence: a shell body typed entirely in fullwidth mode, `！ｌｓ`,
+reaches the shell as `ｌｓ` and fails there, naming the word it could not
+run. That is the rule working rather than a gap in it — folding it would
+rewrite a search for fullwidth text — and the error comes from the executor,
+which is the honest place for it.
 
 ## Tool Model
 
@@ -439,6 +465,47 @@ the entire share, and a block explaining how to recover a lost
 conversation is worthless if it crowds out the conversation.
 
 See [docs/self-knowledge-and-storage.md](docs/self-knowledge-and-storage.md).
+
+## Wiki
+
+A structured knowledge base under `chat-wiki-root`, one command with
+subcommands:
+
+```
+/wiki index             open the generated index
+/wiki log               open the operation log
+/wiki lint              report orphans, broken links, empty pages
+/wiki search <text>     list pages matching text
+/wiki find              pick a page to open
+/wiki new <type> <name> create a page
+/wiki ingest <file>     add a document and have it summarized
+/wiki ask <question>    answer using the wiki
+```
+
+Pages are Markdown with YAML frontmatter, filed under `sources/`,
+`entities/`, `concepts/`, `comparisons/` and `synthesis/`, linked to each
+other as `[[Title]]`. Being ordinary files is the point: the store stays
+greppable, versionable and editable by hand rather than living inside this
+program.
+
+`/wiki ingest` creates the source page and then asks the model to fill in
+its summary, entities and concepts using the wiki tools, as a recorded
+turn -- so both the request and the tool calls that answer it are on
+screen. It used to write `Key takeaway 1` into the page and stop, which
+also meant a freshly created page failed the module's own lint.
+
+The model reaches the wiki through `wiki_search`, `wiki_read` and
+`wiki_write` rather than through an index in the system prompt. This is
+the opposite choice from knowledge notes, and deliberately: that store is
+bounded by what runs happen to learn, while a wiki is meant to grow for
+years, and a growing block in the fixed region of the context steadily
+shrinks the room left to work in. `wiki_search` returns titles, never
+bodies, for the same reason.
+
+Subcommand names fold from fullwidth and take a localized alias, so
+`/wiki search`, `/wiki ｓｅａｒｃｈ` and `/知识库 搜索` are one command.
+What follows the subcommand does not fold: a path, a title or a question
+is data. See [Fullwidth Input](#fullwidth-input).
 
 ## File Access Defaults
 
