@@ -360,5 +360,152 @@ cannot reach back over it."
            (should (string-match-p "step one text" visible))
            (should (string-match-p "step two text" visible))))))))
 
+;; ------------------------------------------------------------------
+;; Drawing a reply
+;; ------------------------------------------------------------------
+
+(defun chat-ui-transcript-test--fenced (blocks)
+  "Return BLOCKS paragraphs, each followed by a fenced code block."
+  (mapconcat (lambda (index)
+               (format "Paragraph %d.\n\n```elisp\n(marker %d)\n```\n\n"
+                       index index))
+             (number-sequence 1 blocks) ""))
+
+(defun chat-ui-transcript-test--draw-cost (blocks)
+  "Return bytes allocated drawing a reply of BLOCKS blocks."
+  (cl-flet ((allocated ()
+              (let ((counts (memory-use-counts)))
+                (+ (* 16 (nth 0 counts)) (* 8 (nth 2 counts)) (nth 4 counts)))))
+    (let ((content (chat-ui-transcript-test--fenced blocks)))
+      (with-temp-buffer
+        (let ((before (allocated)))
+          (chat-ui--insert-formatted-response content)
+          (- (allocated) before))))))
+
+(ert-deftest chat-ui-transcript-drawing-a-reply-is-linear-in-its-length ()
+  "Drawing searched a fresh copy of the text that remained, per block.
+
+Two copies per block, so a reply cost its length times its number of
+blocks: 320KB of prose and code allocated 986MB and took 592ms, ten times
+a collection threshold to draw one reply once.  Nothing about that is
+visible at the size of a test, so what is asserted is the shape: four
+times the text may not cost sixteen times as much."
+  (let ((small (chat-ui-transcript-test--draw-cost 200))
+        (large (chat-ui-transcript-test--draw-cost 800)))
+    (should (> small 0))
+    (should (< large (* 8 small)))))
+
+(ert-deftest chat-ui-transcript-a-drawn-reply-keeps-its-blocks-and-prose ()
+  "Faces on the blocks, and everything between them still there."
+  (with-temp-buffer
+    (chat-ui--insert-formatted-response
+     "Before.\n\n```elisp\n(one)\n```\n\nBetween.\n\n```\n(two)\n```\n\nAfter.")
+    (let ((text (buffer-string)))
+      (dolist (part '("Before." "(one)" "Between." "(two)" "After."))
+        (should (string-match-p (regexp-quote part) text))))
+    (goto-char (point-min))
+    (should (search-forward "(one)" nil t))
+    ;; A language names the block, so it is drawn as code.
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'chat-code-block-face))))
+
+(ert-deftest chat-ui-transcript-an-unclosed-block-is-drawn-as-it-arrived ()
+  "The half-arrived block of a reply still streaming."
+  (with-temp-buffer
+    (chat-ui--insert-formatted-response "Text.\n\n```elisp\n(unfinished")
+    (should (equal (buffer-string) "Text.\n\n```elisp\n(unfinished"))))
+
+(ert-deftest chat-ui-transcript-a-batched-update-can-carry-whole-code-blocks ()
+  "The stream now publishes in fewer, larger steps as a reply grows.
+
+Accumulating a reply cost 165 times its own size when every piece was
+handed over, so the agent hands over less often once the reply is long --
+which means one update now carries what a dozen used to.  With small
+pieces a fence spanned several updates and only the last one closed it;
+with a large one a single update opens and closes many.  The append
+resumes from a fence-safe point in the *old* text, so all of the new text
+has to be drawn however much of it arrives at once."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Batched Session" 'kimi))
+          (reply (mapconcat
+                  (lambda (index)
+                    (format "Paragraph %d.\n\n```elisp\n(marker %d)\n```\n\n"
+                            index index))
+                  (number-sequence 1 40) "")))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       ;; Handed over the way the accumulator hands it over: every update
+       ;; is the whole reply so far, and the steps grow with it.
+       (let ((published 0))
+         (while (< published (length reply))
+           (setq published (min (length reply)
+                                (+ published (max 200 (/ published 8)))))
+           (chat-ui--render-response-state (current-buffer)
+                                           chat-ui--live-start
+                                           (substring reply 0 published)
+                                           nil)))
+       (let ((visible (chat-ui-transcript-test--visible)))
+         (dolist (index '(1 2 20 39 40))
+           (should (string-match-p (format "Paragraph %d\\." index) visible))
+           (should (string-match-p (format "(marker %d)" index) visible))))))))
+
+;; ------------------------------------------------------------------
+;; Where the cursor is left
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-ui-transcript-a-redraw-does-not-throw-point-to-the-top ()
+  "Reported from a long reply: the cursor jumped to the conversation's
+first line the moment a step was recorded.
+
+Following the output leaves point at the end of the live tail, which is
+inside the region a redraw deletes. The marker `save-excursion' keeps
+collapses to the start of the deletion, and re-insertion leaves it there,
+so the cursor came back at the top of everything that had just been
+drawn."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Point Session" 'kimi)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "u-1" :role :user :content "A question"
+                         :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-ui--render-response-state (current-buffer) chat-ui--live-start
+                                       "a reply being streamed" nil)
+       ;; Where following the output puts it.
+       (goto-char chat-ui--messages-end)
+       (chat-session-add-message
+        session
+        (make-chat-message :id "a-1" :role :assistant
+                           :content "a reply being streamed"
+                           :timestamp (current-time)))
+       (setq chat-ui--live-response-content "")
+       (chat-ui--redraw-conversation)
+       (should (= (point) (marker-position chat-ui--messages-end)))
+       (should (> (point) (marker-position chat-ui--conversation-start)))))))
+
+(ert-deftest chat-ui-transcript-a-redraw-leaves-a-typing-cursor-alone ()
+  "Point outside the redrawn region stays exactly where it was, which is
+the reason the region is bounded in the first place."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Typing Session" 'kimi)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (chat-session-add-message
+        session
+        (make-chat-message :id "u-1" :role :user :content "Typed while busy"
+                           :timestamp (current-time)))
+       (chat-ui--redraw-conversation)
+       ;; The conversation above grew, so the input moved; the cursor
+       ;; moved with it rather than being left behind in the transcript.
+       (should (= (point) (point-max)))))))
+
 (provide 'test-chat-ui-transcript)
 ;;; test-chat-ui-transcript.el ends here

@@ -198,6 +198,7 @@ command prefix.
 | `/cd [dir]` | Change the working directory; with no argument, prompt for one |
 | `/pwd` | Show the working directory |
 | `/send <message>` | Send and record it, as plain input does |
+| `/send insert\|queue\|interrupt <message>` | Send it, saying what to do about a reply already running |
 | `/quick <q>`, `?<q>` | Ask the model without recording the exchange |
 | `/queue <note>`, `/flush`, `/drop` | Collect notes and send them as one |
 | `/model [name]` | Retarget this session; with no name, prompt for one |
@@ -221,12 +222,50 @@ session at a directory does not by itself grant the model access to it.
 
 ### Shell Commands And Trust
 
-A command the model proposes goes through the restricted tool path, which
-accepts only `chat-tool-shell-allowed-commands` and rejects shell
-metacharacters. A command a person typed is treated as a different trust
-level: by default it runs through the system shell, so pipes, redirection
-and variables work. Set `chat-ui-shell-unrestricted` to nil to hold typed
-commands to the same restrictions as the model.
+A command the model proposes goes through one gate, `chat-command-gate`,
+whichever tool it arrives at. `shell_execute` runs a single program from
+`chat-tool-shell-allowed-commands` and rejects shell metacharacters, with
+one `cd DIR && COMMAND` prefix as the exception; `work_task_start` runs a
+shell line, so `&&`, `||`, `;` and `|` are accepted there and every
+command in the chain is checked against
+`chat-work-task-allowed-commands`. Redirection, background jobs and
+command substitution are refused on both. A command a person typed is
+treated as a different trust level: by default it runs through the system
+shell, so pipes, redirection and variables work. Set
+`chat-ui-shell-unrestricted` to nil to hold typed commands to the same
+restrictions as the model.
+
+Read-only `git` is available, per subcommand rather than as a word:
+`log`, `show`, `diff`, `status`, `rev-parse`, `rev-list`, `describe`,
+`blame` and friends run, while `push`, `commit`, `reset` and `checkout` do
+not. `git tag` and `git branch` are admitted only in the form that lists,
+since `git tag NAME` creates one. `git -c` stays refused because
+`git -c alias.log='!sh' log` is spelled as a read-only subcommand and is
+not one.
+
+A refusal names the token that failed and a form that works, rather than
+saying only that something was not allowed. That matters more than it
+sounds: a command joining four `git` calls with `&&` and a pipe has four
+possible causes of refusal, and a message that distinguishes none of them
+can only be answered by abandoning the approach.
+
+Background tasks are deliberately not open-ended, and the default list
+has no build runners in it, because guessing which ones a project uses
+produces a list that is wrong for every project and reassuring in all of
+them. Add what this machine needs:
+
+```elisp
+(add-to-list 'chat-work-task-allowed-commands "cargo")
+(add-to-list 'chat-work-task-allowed-commands "make")
+```
+
+Tool subprocesses run on a pipe rather than the pty Emacs hands out by
+default, with `GIT_PAGER=cat`, `PAGER=cat`, `TERM=dumb` and
+`GIT_TERMINAL_PROMPT=0` set. Each of those is a way for a command to hang
+instead of failing: a pty looks like a terminal, git seeing a terminal
+starts a pager, and the pager waits for a keystroke that cannot arrive
+through a pipe. Left alone, `git tag -l` runs its full timeout and then
+reports a timeout for work it finished immediately.
 
 ### Fullwidth Input
 
@@ -553,6 +592,53 @@ recorded and no tools are used, which is what makes it cheap and what
 makes it forgettable. Its answer is labeled `Assistant (quick)` so a
 reply that will not be there next turn does not look like one that will.
 
+## Sending While Something Is Running
+
+Pressing return during a reply used to mean one thing, and it was never
+chosen: the input joined the run in progress. That is right when you are
+adding to what you asked, wrong when you want the current job finished
+first, and worst when you have changed your mind -- the model carries on
+with a task you withdrew. So it is three things, and you pick:
+
+```
+/send insert <message>     ; join the run in progress (the default)
+/send queue <message>      ; wait for it to finish, then send this on its own
+/send interrupt <message>  ; stop it, keep what it wrote, send this instead
+/send queue                ; make that the default from now on
+```
+
+- **insert** adds your message to the run, for its next step to see. Each
+  message injected this way is introduced to the model by a line saying
+  when it arrived and where it sat in the batch -- otherwise three
+  messages sent in a row reach the model as three adjacent turns with
+  nothing to tell a correction from an addition. Every message also gives
+  the run its step budget back, counted from where it has got to, so the
+  last thing you said gets as many steps as the first thing did.
+- **queue** holds your message until the run ends -- completed, failed or
+  cancelled, because waiting means waiting for an outcome and all three
+  are one. It then goes out as a run of its own, carrying the finished
+  conversation as context. Several queued messages stay separate and go
+  out in order; merging them would be `insert`.
+- **interrupt** stops the run, writes the half-finished reply into the
+  session marked as interrupted, and sends your message. The partial
+  answer is therefore in the context of what follows, the same as a reply
+  that finished.
+
+With nothing running the three are the same thing, because there is
+nothing to join, wait for, or interrupt.
+
+A mode word is only read from an explicit `/send`. Typing `queue the
+build for tomorrow` sends those five words; otherwise the first one would
+be eaten. To send a message that starts with a mode name, name a mode:
+`/send insert queue the build for tomorrow`.
+
+The prompt shows the mode when it is not the default, and shows how many
+messages are waiting when any are.
+
+`/send queue` is not `/queue`. `/queue` collects notes *before* sending
+and `/flush` sends them as one message; `queue` mode waits for a reply
+that is already running. Same word, different moment.
+
 ## Deferred Send
 
 A request rarely arrives in one piece. It arrives as "also check X", "and
@@ -614,6 +700,25 @@ configuration to read. A glyph the frame cannot draw is dropped rather
 than shown as a hollow box, so the prompt degrades to `cmd>` and
 `moonshot-v1-8k>` on a terminal without them. `chat-ui-prompt-model-width`
 truncates a long model name, and hovering shows it in full.
+
+On a graphical frame an initial is drawn as a rounded badge in the
+provider's brand colour instead of being left as a letter, sized to the
+line and recoloured from the same face, so it follows a light or dark
+theme. The four glyphs above are left alone: each was chosen because it
+resembles the mark it stands for, and a letter in a box is not an
+improvement on a resemblance.
+
+No vendor logo ships with chat.el -- a trademark belongs to its owner, and
+a redrawn approximation is a worse answer than an honest badge. Put the
+real file in `chat-mark-logo-directory` named after the provider
+(`deepseek.svg`, `kimi.png`) and it is used in place of anything drawn
+here, for any provider. `chat-mark-logo-enabled` turns drawing off.
+
+The badge is displayed over the glyph rather than inserted beside it, so
+the prompt is the same text either way. That is what keeps it safe in a
+line whose width is measured and whose end marks the start of the input
+area, and it is also why a terminal frame, a build without librsvg, and a
+yank of the prompt line all give you the character.
 
 Clicking the model name opens a menu and switches this session to the
 model picked, which is the same thing `M-x chat-set-model` does -- the
@@ -743,6 +848,50 @@ stays as you left it while later parts of the same kind arrive.
 Fold defaults are configurable through `chat-transcript-fold-styles`,
 which also offers `latest-expanded` for keeping only the newest part of a
 channel in view.
+
+### Markdown, Shown As A Document
+
+What models write is Markdown, so the system prompt asks for it and
+narrows it to what a buffer displays well: `##` headings no deeper than
+four, no hard-wrapped paragraphs, a language on every code fence, tables
+only for tabular data.
+
+It is displayed the way Org-mode displays Org, not the way a browser
+displays HTML. The document stays plain text and becomes presentable in
+place: `#` and `**` disappear, headings take levels, code blocks are
+coloured by their actual major mode, tables line up by display width so
+Chinese cells do not skew them, bullets become `•`, links show their text.
+No preview window, no external renderer.
+
+Markers are hidden rather than removed, so copying a reply gives back the
+Markdown the model wrote, stars and hashes included. `C-c C-;` shows the
+markers when the source is what you want to read.
+
+One renderer does all of it — streaming, redraw, folding, quick answers,
+error text — from the same recorded Markdown, so a fold and reopen cannot
+change how a reply looks.
+
+### MDP
+
+[MDP](../mdp) is a data format that is also Markdown: one text, two
+readings. A person reads headings, fields and tables; a program reads an
+object, its keys and an array. Everything outside its small whitelist —
+prose, `###` headings, emphasis, fenced blocks — is a comment by
+specification and cannot affect what the program sees.
+
+That is why tool calls may arrive in it. A model asked for JSON produces
+JSON with an explanation in front of it; a model writing MDP can put the
+explanation *in* the payload. Both formats are accepted, and which one
+arrived is counted in `chat-tool-caller-format-counts` — evidence for
+whether the JSON branch can ever be dropped, rather than a guess.
+
+`chat-mdp-parse` and `chat-mdp-encode` are the codec; the round trip is
+lossless in the value, not in the text, since comments are dropped when
+parsing and no encoder can put them back.
+`chat-mdp-machine-view` shows what the parser actually extracted, which
+is the only way to check that the two readings agree: a payload that
+reads correctly to a person while parsing one field short has no other
+symptom.
 
 ## Code Capability (AI Programming)
 
@@ -889,6 +1038,9 @@ same scoped tool and approval policy as other capabilities.
 | `chat.el` | Entry point and command wiring |
 | `lisp/ui/chat-ui.el` | Chat buffer rendering and response lifecycle |
 | `lisp/ui/chat-mark.el` | Glyphs and brand colours for modes and providers |
+| `lisp/core/chat-markdown.el` | Markdown shown as a document, in the buffer |
+| `lisp/core/chat-mdp.el` | The MDP codec and the machine view of a payload |
+| `lisp/core/chat-align.el` | Laying out columns by display width, shared by both views |
 | `lisp/core/chat-session.el` | Session and message persistence |
 | `lisp/llm/chat-llm.el` | Provider abstraction and async request handling |
 | `lisp/core/chat-stream.el` | SSE parsing and chunk handling |

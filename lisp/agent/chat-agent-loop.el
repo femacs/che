@@ -19,6 +19,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'chat-agent-types)
+(require 'chat-log)
 (require 'chat-session)
 (require 'chat-transcript)
 (require 'chat-context-budget)
@@ -31,16 +32,24 @@
 (defvar chat-plugin-pre-step-functions nil)
 (defvar chat-plugin-post-turn-functions nil)
 
+(defvar chat-agent-event-functions nil
+  "Functions called with every agent event, besides the run's own reader.
+
+For observers that are not the run's caller: recording it, measuring it.
+Each is called with the event and its errors are swallowed, because
+watching a run must not be able to change what the run does.")
+
 (defun chat-agent--emit (run type &rest props)
   "Deliver an event of TYPE with PROPS to the RUN event callback."
-  (when-let ((on-event (chat-agent-run-state-on-event run)))
-    (condition-case nil
-        (funcall on-event
-                 (append (list :type type
-                               :step (chat-agent-run-state-step run)
-                               :run run)
-                         props))
-      (error nil))))
+  (let ((event (append (list :type type
+                             :step (chat-agent-run-state-step run)
+                             :turn (chat-agent-run-state-turn run)
+                             :run run)
+                       props)))
+    (when-let ((on-event (chat-agent-run-state-on-event run)))
+      (condition-case nil (funcall on-event event) (error nil)))
+    (dolist (observe chat-agent-event-functions)
+      (condition-case nil (funcall observe event) (error nil)))))
 
 (defun chat-agent--queue-order (run queue)
   "Return QUEUE in the delivery order configured for RUN."
@@ -76,7 +85,9 @@
           (1+ (chat-agent-run-state-step run)))
     (chat-agent--apply-steering run)
     (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
+    (chat-log-timing-mark "steer")
     (chat-agent--transform-context run)
+    (chat-log-timing-mark "transform")
     (chat-agent--emit run 'turn-start)
     (chat-agent--dispatch run))))
 
@@ -88,6 +99,43 @@
         (setf (chat-agent-run-state-messages run) messages)
         (chat-agent--emit run 'context-transformed
                           :message-count (length messages))))))
+
+(defun chat-agent--steering-marker (index total timestamp)
+  "Return the line that introduces one injected message.
+
+INDEX of TOTAL, sent at TIMESTAMP.  Three messages arriving mid-run used
+to reach the model as three adjacent user turns with nothing to tell them
+apart: the struct's timestamp and id are not on the wire, only role and
+content are.  So the model could not tell a correction from an addition,
+nor which of the three was the latest.
+
+English regardless of interface language.  This is a protocol marker read
+by the model, not a string read by the user; localising it would make the
+same situation look different to different models for no gain."
+  (format "[%sarrived while you were working · %s]"
+          (if (> total 1) (format "input %d of %d · " index total) "")
+          (format-time-string "%H:%M:%S" timestamp)))
+
+(defun chat-agent--annotate-steering (messages)
+  "Return MESSAGES with each one introduced by its position in the batch.
+
+Copies rather than edits: the same structs are already in the session and
+on screen, where the marker would be noise.  It belongs on the wire only."
+  (let ((total (length messages))
+        (index 0))
+    (mapcar
+     (lambda (message)
+       (setq index (1+ index))
+       (if (not (chat-message-p message))
+           message
+         (let ((copy (copy-chat-message message)))
+           (setf (chat-message-content copy)
+                 (concat (chat-agent--steering-marker
+                          index total (chat-message-timestamp message))
+                         "\n"
+                         (or (chat-message-content message) "")))
+           copy)))
+     messages)))
 
 (defun chat-agent--apply-steering (run)
   "Inject queued steering messages, then the optional steering callback."
@@ -101,8 +149,11 @@
     (let ((messages (append queued extra)))
       (when messages
         (setf (chat-agent-run-state-messages run)
-              (append (chat-agent-run-state-messages run) messages))
-        (chat-agent--emit run 'steering :messages messages)))))
+              (append (chat-agent-run-state-messages run)
+                      (chat-agent--annotate-steering messages)))
+        (chat-agent--emit run 'steering
+                          :messages messages
+                          :max-steps (chat-agent-run-state-max-steps run))))))
 
 (defun chat-agent--forced-stop-p (run processed)
   "Return non-nil when RUN explicitly asks to stop after PROCESSED."
@@ -224,30 +275,106 @@ last because that is where a short instruction is actually noticed."
              (chat-agent--finish run 'error err-message)))
          (chat-agent--options-for-turn run))))
 
+;; ------------------------------------------------------------------
+;; Stream Accumulation
+;; ------------------------------------------------------------------
+
+;; A reply arrives in many small pieces and its consumers want all of it
+;; that has arrived, so the obvious accumulator -- `(concat all piece)' --
+;; copies everything received so far on every piece.  Replayed against the
+;; longest reply in a real log, 340 pieces totalling 321KB, that allocated
+;; 52MB: 165 times the text it was carrying, and half of a 100MB collection
+;; threshold spent on one reply.  The collection then lands on whoever
+;; allocates next, which is how a keystroke comes to pay for a reply that
+;; finished a minute earlier.
+;;
+;; So pieces are held in a list and folded into one string only when the
+;; reply is published, and publishing backs off as the reply grows: a short
+;; reply publishes on every piece, and past that a piece publishes once the
+;; unpublished tail reaches a fraction of what is already out.  Total
+;; copying becomes a small multiple of the reply's own length rather than a
+;; multiple of the number of pieces.  What it costs is that the tail of a
+;; very long reply arrives in fewer, larger steps, which is text arriving
+;; faster than anyone reads it.
+
+(defcustom chat-agent-stream-publish-fraction 8
+  "How far a reply may run unpublished, as a divisor of its length.
+
+A piece publishes once the unpublished tail reaches the published length
+divided by this, so short replies publish on every piece and long ones
+back off.  Smaller values publish more often and copy more; a value below
+one publishes every piece, at the cost this divisor exists to avoid."
+  :type 'integer
+  :group 'chat)
+
+(cl-defstruct (chat-agent-stream-text
+               (:constructor chat-agent--stream-text-create)
+               (:copier nil))
+  "Text arriving in pieces.
+PUBLISHED is what consumers have been given; PENDING holds the pieces
+since, in reverse arrival order, and PENDING-LENGTH their total."
+  (published "")
+  (pending nil)
+  (pending-length 0))
+
+(defun chat-agent--stream-add (text piece)
+  "Add PIECE to TEXT.  Return non-nil when TEXT is due to be published."
+  (push piece (chat-agent-stream-text-pending text))
+  (cl-incf (chat-agent-stream-text-pending-length text) (length piece))
+  (or (not (integerp chat-agent-stream-publish-fraction))
+      (< chat-agent-stream-publish-fraction 1)
+      (>= (* chat-agent-stream-publish-fraction
+             (chat-agent-stream-text-pending-length text))
+          (length (chat-agent-stream-text-published text)))))
+
+(defun chat-agent--stream-publish (text)
+  "Fold what is pending in TEXT in, and return (DELTA . ALL).
+DELTA is what this publication adds, ALL everything arrived so far.  A
+single pending piece becomes the delta without being copied."
+  (let* ((pending (chat-agent-stream-text-pending text))
+         (delta (cond ((null pending) "")
+                      ((null (cdr pending)) (car pending))
+                      (t (apply #'concat (nreverse pending))))))
+    (setf (chat-agent-stream-text-pending text) nil
+          (chat-agent-stream-text-pending-length text) 0)
+    (unless (string-empty-p delta)
+      (setf (chat-agent-stream-text-published text)
+            (concat (chat-agent-stream-text-published text) delta)))
+    (cons delta (chat-agent-stream-text-published text))))
+
+(defun chat-agent--stream-all (text)
+  "Return everything TEXT holds, publishing anything still pending."
+  (cdr (chat-agent--stream-publish text)))
+
 (defun chat-agent--dispatch-stream (run)
   "Dispatch RUN through the streaming transport."
-  (let ((content-acc "")
-        (reasoning-acc ""))
-    (let ((proc
+  (let ((content (chat-agent--stream-text-create))
+        (reasoning (chat-agent--stream-text-create)))
+    (let* ((request-messages
+            (prog1 (chat-agent--request-messages run)
+              (chat-log-timing-mark "budget")))
+           (proc
            (chat-stream-request
             (chat-agent-run-state-model run)
-            (chat-agent--request-messages run)
-            (lambda (chunk)
-              (when (and chunk (> (length chunk) 0))
-                (setq content-acc (concat content-acc chunk))
-                (chat-agent--emit run 'stream-chunk
-                                  :text chunk
-                                  :content content-acc)))
+            request-messages
+            (lambda (piece)
+              (when (and piece (> (length piece) 0))
+                (when (chat-agent--stream-add content piece)
+                  (let ((published (chat-agent--stream-publish content)))
+                    (chat-agent--emit run 'stream-chunk
+                                      :text (car published)
+                                      :content (cdr published))))))
             (append (list :stream t
                           :on-reasoning
-                          (lambda (chunk)
-                            (when (and chunk (> (length chunk) 0))
-                              (setq reasoning-acc
-                                    (concat reasoning-acc chunk))
-                              (chat-agent--emit
-                               run 'stream-reasoning
-                               :text chunk
-                               :reasoning reasoning-acc))))
+                          (lambda (piece)
+                            (when (and piece (> (length piece) 0))
+                              (when (chat-agent--stream-add reasoning piece)
+                                (let ((published
+                                       (chat-agent--stream-publish reasoning)))
+                                  (chat-agent--emit
+                                   run 'stream-reasoning
+                                   :text (car published)
+                                   :reasoning (cdr published)))))))
                     (chat-agent--options-for-turn run)))))
       (setf (chat-agent-run-state-handle run) proc)
       (let ((inner (process-sentinel proc)))
@@ -273,12 +400,17 @@ last because that is where a short instruction is actually noticed."
                      (chat-agent--finish run 'error stream-error))
                  (chat-agent--handle-result
                   run
-                  (let ((native (chat-stream-native-result p)))
+                  ;; Whatever was still unpublished lands here, so a reply
+                  ;; whose tail never reached the publishing threshold is
+                  ;; still complete by the time it is recorded.
+                  (let ((native (chat-stream-native-result p))
+                        (all (chat-agent--stream-all content)))
                     (chat-agent--emit run 'stream-result
-                                      :content content-acc
-                                      :reasoning reasoning-acc
+                                      :content all
+                                      :reasoning (chat-agent--stream-all
+                                                  reasoning)
                                       :native native)
-                    (append (list :content content-acc
+                    (append (list :content all
                                   :raw-request nil
                                   :raw-response nil)
                             native)))))))))))))

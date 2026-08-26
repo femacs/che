@@ -29,6 +29,7 @@
 (declare-function ansi-color-apply "ansi-color" (string))
 (require 'chat-session)
 (require 'chat-transcript)
+(require 'chat-markdown)
 (require 'chat-llm)
 (require 'chat-stream)
 (require 'chat-tool-forge-ai)
@@ -95,6 +96,40 @@ indistinguishable from a hung one."
 
 (defvar-local chat-ui--active-request-handle nil
   "Currently active non streaming request handle.")
+
+(defvar chat-ui--input-was-typed nil
+  "Non-nil while a handler runs on text entered without a command name.
+
+Mode words are read only from an explicit `/send'.  Plain input reaches
+the same handler, so reading them from both would mean that typing
+\"queue the build for tomorrow\" sent \"the build for tomorrow\" and
+queued it.  Asking for `/send queue ...' is a choice; typing is not.
+
+Declared here rather than beside its use: bound with `let', so it has to
+be known as a dynamic variable before the first binding is compiled, or
+the binding is lexical and does nothing at all.")
+
+(defconst chat-ui-send-modes '(insert queue interrupt)
+  "How input is handled when a run is already in progress.
+
+insert     add it to the run in progress, for the next step to see
+queue      hold it until the run finishes, then send it as a new run
+interrupt  stop the run, keep what it produced, and send this instead")
+
+(defcustom chat-send-default-mode 'insert
+  "What pressing return during a run does when no mode is named.
+
+`insert' because that is what it has always done; changing the default
+would change the behaviour of every existing user without their asking."
+  :type '(choice (const insert) (const queue) (const interrupt))
+  :group 'chat)
+
+(defvar-local chat-ui--send-mode nil
+  "Mode chosen for this buffer, or nil to use `chat-send-default-mode'.
+See `chat-ui-send-modes'.")
+
+(defvar-local chat-ui--queued-sends nil
+  "Messages waiting for the current run to finish, in arrival order.")
 
 (defvar-local chat-ui--active-agent-run nil
   "Currently active agent run state, or nil.")
@@ -369,6 +404,7 @@ started on.  A session without code capability has no focus to move."
                        (chat-request-diagnostics-stall-message
                         chat-ui--current-request-id))))
         (setq chat-ui--request-hint-shown t)
+        (chat-ui--clear-request-hint-timer)
         (chat-request-surface-update-panel-if-visible
          buffer
          chat-ui--current-request-id
@@ -377,13 +413,20 @@ started on.  A session without code capability has no focus to move."
                  message-text)))))
 
 (defun chat-ui--start-request-hint-timer (buffer)
-  "Start the stalled request hint timer for BUFFER."
+  "Start the stalled request hint timer for BUFFER.
+
+Repeats, and stops itself once it has something to say or once the
+request ends.  It used to fire once: with the stall check now declining
+to call a running tool a stall, a single shot landing during a long tool
+call would be spent on nothing and a real stall afterwards would go
+unreported -- trading a false alarm for a silence, which is not an
+improvement."
   (chat-ui--clear-request-hint-timer)
   (setq chat-ui--request-hint-shown nil)
   (setq chat-ui--request-hint-timer
         (run-at-time
          chat-request-diagnostics-stall-threshold
-         nil
+         chat-request-diagnostics-stall-threshold
          #'chat-ui--maybe-show-request-hint
          buffer)))
 
@@ -1028,6 +1071,24 @@ segment in flight."
                                   'face 'chat-transcript-thinking)))
             (insert "\n")))))))
 
+(defmacro chat-ui--rewriting-region (start end &rest body)
+  "Run BODY, which deletes the region from START to END and rewrites it.
+
+Point is kept where it was, except when it was inside that region: there
+is nowhere to put it back, because where it was no longer exists.  The
+marker `save-excursion' keeps collapses to the start of the deletion and
+re-insertion leaves it there, so the cursor lands at the top of whatever
+was redrawn -- which is what put it at the first line of the conversation,
+from the bottom of a long reply, every time a step was recorded.  Point
+that was inside follows to the end of the rewrite instead, which is where
+the reader was looking."
+  (declare (indent 2))
+  (let ((inside (make-symbol "inside")))
+    `(let ((,inside (and (>= (point) ,start) (<= (point) ,end))))
+       (save-excursion ,@body)
+       (when ,inside
+         (goto-char chat-ui--messages-end)))))
+
 (defun chat-ui--render-live-region ()
   "Redraw the in-flight tail of the current turn.
 
@@ -1055,12 +1116,19 @@ prose, and the fence that would have closed it is never reconsidered."
                              (marker-position chat-ui--live-start))
                           (string-prefix-p previous content)))
            (cut (and append-p (chat-ui--fence-safe-prefix-length previous))))
-      (save-excursion
+      (chat-ui--rewriting-region chat-ui--live-start chat-ui--messages-end
         (if append-p
             (progn
               (goto-char (+ body cut))
               (delete-region (point) chat-ui--messages-end)
-              (chat-ui--insert-formatted-response (substring content cut))
+              ;; The unfinished tail rather than the delta.  Appending only
+              ;; what was new was cheaper, but it meant the block had
+              ;; already been drawn as prose by the time the rest of it
+              ;; arrived, so a table never got its columns and a list item
+              ;; never got its bullet.  The tail is bounded by where the
+              ;; last finished block ended, and degrades when even that is
+              ;; long.
+              (insert (chat-markdown-render-tail (substring content cut)))
               (insert "\n\n"))
           (goto-char chat-ui--live-start)
           (delete-region chat-ui--live-start chat-ui--messages-end)
@@ -1090,7 +1158,8 @@ all produce the same screen."
              chat-ui--conversation-start
              chat-ui--messages-end)
     (let ((inhibit-read-only t))
-      (save-excursion
+      (chat-ui--rewriting-region chat-ui--conversation-start
+          chat-ui--messages-end
         (goto-char chat-ui--conversation-start)
         (delete-region chat-ui--conversation-start chat-ui--messages-end)
         (chat-ui--render-messages (chat-session-messages chat--current-session))
@@ -1198,7 +1267,7 @@ from."
   (apply #'propertize text
          (append properties chat-ui--input-prompt-properties)))
 
-(defun chat-ui--prompt-mark (glyph face)
+(defun chat-ui--prompt-mark (glyph face &optional image)
   "Return GLYPH and a space as a prompt segment in FACE, or \"\" if unusable.
 
 An undisplayable glyph is dropped rather than drawn: a hollow box carries
@@ -1206,11 +1275,31 @@ nothing, takes a column anyway, and reads as a broken program.
 
 FACE may be nil, and then none is set rather than `default' being set:
 the two are not the same, and the second would stop a provider without a
-known brand colour from inheriting the text around it."
+known brand colour from inheriting the text around it.
+
+IMAGE, when given, is shown over GLYPH rather than instead of it: the
+glyph stays the text in the buffer and only its pixels change.  That is
+what keeps this safe to put in the prompt.  The prompt's width is
+measured, its start and end are computed, and the input area begins after
+it; an image inserted as its own character would change all three, while
+an image displayed over one changes none of them.  It also means a
+terminal frame, a build without librsvg, and a yank of the prompt line
+each get the glyph, without a second code path written to give it to
+them.
+
+The image covers the glyph and the trailing space is a segment of its
+own, because one `display' property spanning a run draws one image for
+the whole run -- put on both, it would replace the space as well and set
+the badge directly against the model name."
   (if (chat-mark-displayable-p glyph)
-      (apply #'chat-ui--prompt-segment
-             (concat glyph " ")
-             (when face (list 'face face)))
+      (concat
+       (apply #'chat-ui--prompt-segment
+              glyph
+              (append (when face (list 'face face))
+                      (when image (list 'display image))))
+       (apply #'chat-ui--prompt-segment
+              " "
+              (when face (list 'face face))))
     ""))
 
 (defun chat-ui--prompt-model-segment ()
@@ -1238,7 +1327,9 @@ Clickable only when there is more than one provider to choose from.  A
                               "%s -- mouse-1 to switch model" model)
                  model)))
     (concat
-     (chat-ui--prompt-mark (car mark) (cdr mark))
+     (chat-ui--prompt-mark
+      (car mark) (cdr mark)
+      (chat-mark-provider-image provider (car mark) (cdr mark)))
      (apply #'chat-ui--prompt-segment
             shown
             'face 'chat-ui-prompt-model
@@ -1263,14 +1354,37 @@ never been announced by name."
   (let ((claimed (chat-ui-default-command-claimed-p)))
     (if (not claimed)
         (concat (chat-ui--prompt-model-segment)
+                (chat-ui--prompt-send-mode-segment)
                 (chat-ui--prompt-segment "> "))
       (let ((mark (chat-mark-for-mode (chat-ui-default-command))))
         (concat
          (chat-ui--prompt-mark (car mark) (cdr mark))
          (chat-ui--prompt-segment
-          (format "%s> " (chat-ui--display-command-name
-                          (chat-ui-default-command)))
+          (format "%s%s> "
+                  (chat-ui--display-command-name (chat-ui-default-command))
+                  (chat-ui--prompt-send-mode-text))
           'face 'chat-ui-claimed-prompt))))))
+
+(defun chat-ui--prompt-send-mode-text ()
+  "Return how the chosen send mode reads in the prompt, or \"\".
+
+Shown only when it is not the default, and only when something is
+waiting.  A mode that is in force silently is a mode that cannot explain
+why the same keystroke inserted this time and queued last time; a mode
+shown always is clutter on a line most people never change."
+  (let ((mode (chat-ui-send-mode))
+        (waiting (length chat-ui--queued-sends)))
+    (cond
+     ((> waiting 0) (format " %s:%d" (chat-ui--send-mode-name mode) waiting))
+     ((eq mode chat-send-default-mode) "")
+     (t (format " %s" (chat-ui--send-mode-name mode))))))
+
+(defun chat-ui--prompt-send-mode-segment ()
+  "Return the send mode as a prompt segment, or \"\" when there is none."
+  (let ((text (chat-ui--prompt-send-mode-text)))
+    (if (string-empty-p text)
+        ""
+      (chat-ui--prompt-segment text 'face 'chat-ui-prompt-model))))
 
 (defun chat-ui--input-prompt-bounds ()
   "Return the extent of the drawn prompt as a cons, or nil when none is drawn."
@@ -1348,63 +1462,35 @@ where some of it is."
 ;; reader's configuration has installed, and neither exists in batch mode
 ;; or in an `emacs -Q'.  So the path measures itself, in the session where
 ;; the complaint happens, and says so in one line.
+;;
+;; The clock itself lives in `chat-log' rather than here, because the marks
+;; that named the two costs worth fixing came from below this layer: a
+;; phase measured only at the door tells you the room is slow, not which
+;; piece of furniture.
 
-(defvar chat-ui--send-clock nil
-  "Start time of the send in progress, or nil.")
-
-(defvar chat-ui--send-marks nil
-  "Reversed list of (LABEL . MILLISECONDS) for the send in progress.")
-
-(defcustom chat-ui-log-send-timings t
-  "Whether each send records where its time went.
-
-One log line per send, which is what makes a hitch diagnosable after the
-fact rather than only while someone is watching for it."
-  :type 'boolean
-  :group 'chat)
-
-(defun chat-ui--clock-start ()
-  "Begin timing a send."
-  (setq chat-ui--send-clock (and chat-ui-log-send-timings (float-time))
-        chat-ui--send-marks nil))
-
-(defun chat-ui--clock (label)
-  "Record LABEL as reached, with the time since the send began."
-  (when chat-ui--send-clock
-    (push (cons label (* 1000 (- (float-time) chat-ui--send-clock)))
-          chat-ui--send-marks)))
+(defalias 'chat-ui--clock-start #'chat-log-timing-start)
+(defalias 'chat-ui--clock #'chat-log-timing-mark)
 
 (defun chat-ui--clock-report (what)
   "Log the marks collected for this send, described as WHAT."
-  (when (and chat-ui--send-clock chat-ui--send-marks)
-    (let ((marks (nreverse chat-ui--send-marks))
-          (previous 0))
-      (chat-log
-       "[TIMING] %s: %s | total %.0fms | buffer %dk, %d messages, undo %s, %d post-command hooks, %d change hooks"
-       what
-       (mapconcat
-        (lambda (mark)
-          (prog1 (format "%s %.0f" (car mark) (- (cdr mark) previous))
-            (setq previous (cdr mark))))
-        marks " -> ")
-       previous
-       (/ (buffer-size) 1024)
-       (if chat--current-session
-           (length (chat-session-messages chat--current-session))
-         0)
-       (cond ((eq buffer-undo-list t) "off")
-             ((listp buffer-undo-list) (format "%d" (length buffer-undo-list)))
-             (t "?"))
-       (length (default-value 'post-command-hook))
-       (length (if (listp after-change-functions) after-change-functions nil))))
-    (setq chat-ui--send-marks nil
-          chat-ui--send-clock nil)))
+  (chat-log-timing-report
+   what
+   (format "buffer %dk, %d messages, undo %s, %d post-command hooks, %d change hooks"
+           (/ (buffer-size) 1024)
+           (if chat--current-session
+               (length (chat-session-messages chat--current-session))
+             0)
+           (cond ((eq buffer-undo-list t) "off")
+                 ((listp buffer-undo-list) (format "%d" (length buffer-undo-list)))
+                 (t "?"))
+           (length (default-value 'post-command-hook))
+           (length (if (listp after-change-functions) after-change-functions nil)))))
 
 (defun chat-ui-send-message ()
   "Act on the input area, either as a command or as a message."
   (interactive)
   (when chat--current-session
-    (chat-ui--clock-start)
+    (chat-ui--clock-start (chat-session-id chat--current-session))
     ;; Before reading the input rather than after clearing it, so a prompt
     ;; that went missing is back on screen at the moment the reader looks
     ;; for it.  Reading the input afterwards is safe: repairing the prompt
@@ -1430,9 +1516,16 @@ fact rather than only while someone is watching for it."
        (control
         (chat-ui--clear-input input-start input-end)
         (funcall control (plist-get command :arg)))
+       ;; Through the send path rather than straight to steering: an
+       ;; explicit `/send queue ...' during a run has to be read as a
+       ;; command, and this branch used to swallow it as prose.
        ((chat-agent-active-p chat-ui--active-agent-run)
         (chat-ui--clear-input input-start input-end)
-        (chat-ui--steer-active-agent (chat-ui--command-message-text command)))
+        (if (eq (plist-get command :kind) 'slash)
+            (chat-ui--dispatch-command command)
+          (let ((chat-ui--input-was-typed t))
+            (chat-ui--send-in-mode (chat-ui--command-message-text command)
+                                   (chat-ui-send-mode)))))
        ((chat-ui--response-active-p)
         (message "%s" (chat-i18n 'request-in-progress
                           "A response is already in progress. Cancel it before sending another message.")))
@@ -1640,7 +1733,10 @@ mode the reader cannot see."
 
 (defun chat-ui--dispatch-plain-input (text)
   "Run TEXT through the command that currently holds plain input."
-  (let ((handler (chat-ui--command-handler (chat-ui-default-command))))
+  (let ((handler (chat-ui--command-handler (chat-ui-default-command)))
+        ;; Marked so that the handler knows the user did not name it, and
+        ;; therefore does not read the first word as an argument to it.
+        (chat-ui--input-was-typed t))
     (if handler
         (funcall handler text)
       (chat-ui--send-user-message text))))
@@ -1816,6 +1912,37 @@ provider and reads identically to the one that is."
       (message "%s" (chat-i18n 'shell-usage "Usage: !<command>"))
     (chat-ui--handle-shell-command arg)))
 
+;; ------------------------------------------------------------------
+;; Sending while something is already running
+;; ------------------------------------------------------------------
+
+;; Pressing return during a run had one meaning, and it was never chosen:
+;; the input was injected into the run in progress.  That is right when the
+;; user is adding to what they asked, wrong when they want the current job
+;; finished first, and worst when they have changed their mind -- the model
+;; carries on with a task that has been withdrawn.  So three meanings, and
+;; the user picks.  Spec 010.
+
+(defun chat-ui-send-mode ()
+  "Return the mode in force for this buffer."
+  (or chat-ui--send-mode chat-send-default-mode))
+
+(defun chat-ui--send-mode-name (mode)
+  "Return MODE as it is written in a command."
+  (symbol-name mode))
+
+(defun chat-ui--split-send-mode (arg)
+  "Return (MODE . REST) for ARG, or nil when it names no mode.
+
+Only the first word, and only when it is exactly a mode name."
+  (let* ((trimmed (string-trim arg))
+         (space (string-match-p "[ \t\n]" trimmed))
+         (head (if space (substring trimmed 0 space) trimmed))
+         (rest (if space (string-trim (substring trimmed space)) "")))
+    (when-let ((mode (car (member (intern-soft (downcase head))
+                                  chat-ui-send-modes))))
+      (cons mode rest))))
+
 (defun chat-ui--command-send (arg)
   "Send ARG to the model as a recorded turn, or flush the queue when empty.
 
@@ -1823,13 +1950,96 @@ This is the name of what plain input has always done: recorded in the
 session, answered by a run that may reason and use tools over several
 steps.  It needed a name so that auto has somewhere to return to, and so
 that the main way of using the surface is not the only thing on it with
-no name."
-  (if (string-empty-p arg)
+no name.
+
+ARG may begin with a mode name, which applies to this message, or consist
+of one, which changes the mode for later ones."
+  (let ((split (and (not chat-ui--input-was-typed)
+                    (chat-ui--split-send-mode arg))))
+    (cond
+     ((and split (string-empty-p (cdr split)))
+      (chat-ui--set-send-mode (car split)))
+     (split
+      (chat-ui--send-in-mode (cdr split) (car split)))
+     ((string-empty-p arg)
       (if (chat-ui--queue-entries)
           (chat-ui--command-flush "")
         (message "%s" (chat-i18n 'send-usage
-                                 "Usage: /send <message>, or /send alone to send the queue.")))
-    (chat-ui--send-user-message arg)))
+                                 "Usage: /send <message>, or /send alone to send the queue."))))
+     (t (chat-ui--send-in-mode arg (chat-ui-send-mode))))))
+
+(defun chat-ui--set-send-mode (mode)
+  "Make MODE what pressing return during a run does in this buffer."
+  (setq chat-ui--send-mode mode)
+  (force-mode-line-update)
+  (message (chat-i18n 'send-mode-set "Sending during a run now: %s")
+           (chat-ui--send-mode-name mode)))
+
+(defun chat-ui--send-in-mode (content mode)
+  "Send CONTENT, handling a run already in progress according to MODE.
+
+With nothing running the three modes are the same thing, because there is
+nothing to insert into, wait for, or interrupt."
+  (cond
+   ((not (chat-agent-active-p chat-ui--active-agent-run))
+    (chat-ui--send-user-message content))
+   ((eq mode 'queue) (chat-ui--queue-send content))
+   ((eq mode 'interrupt) (chat-ui--interrupt-with content))
+   (t (chat-ui--steer-active-agent content))))
+
+(defun chat-ui--queue-send (content)
+  "Hold CONTENT until the current run finishes, then send it on its own."
+  (setq chat-ui--queued-sends (append chat-ui--queued-sends (list content)))
+  (message (chat-i18n 'send-queued-count
+                      "Queued until this response finishes (%d waiting).")
+           (length chat-ui--queued-sends)))
+
+(defun chat-ui--drain-queued-sends ()
+  "Send the first message waiting for a run that has just finished.
+
+One at a time, each as a run of its own.  Combining them would be
+`insert', and someone who chose `queue' chose not to combine them.  The
+rest stay queued and follow as each run ends.
+
+Sent whatever the finished run's status was, cancelled and failed
+included: waiting meant waiting for an outcome, and a failure is one.
+Swallowing the input would be worse than carrying a failure forward."
+  (when-let ((next (pop chat-ui--queued-sends)))
+    ;; Through a timer so that the send does not run inside the event
+    ;; handler of the run it was waiting for, which is still finishing.
+    (let ((buffer (current-buffer)))
+      (run-at-time
+       0 nil
+       (lambda ()
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (chat-ui--send-user-message next))))))))
+
+(defconst chat-ui--interrupted-marker "[interrupted after %s characters]"
+  "How a reply cut short introduces itself to later turns.")
+
+(defun chat-ui--interrupt-with (content)
+  "Stop the current run, keep what it produced, and send CONTENT instead.
+
+Keeping it is the part that did not exist.  A cancelled run's in-flight
+text was dropped -- the stream sentinel skips the result handler once
+cancelled, and the UI's `cancelled' branch only cleans up -- so \"the
+partial result is used as context\" had nothing to refer to.  Steps that
+had already completed were always kept; this is about the one in flight."
+  (let ((partial (string-trim (or chat-ui--live-response-content ""))))
+    (unless (string-empty-p partial)
+      (chat-session-add-message
+       chat--current-session
+       (make-chat-message
+        :id (chat-session-new-message-id)
+        :role :assistant
+        :content (concat (format chat-ui--interrupted-marker
+                                 (length partial))
+                         "\n" partial)
+        :timestamp (current-time))))
+    (chat-ui-cancel-response)
+    (chat-ui--redraw-conversation)
+    (chat-ui--send-user-message content)))
 
 (defun chat-ui--command-quick (arg)
   "Ask the model ARG once, without recording it in the session."
@@ -2098,15 +2308,6 @@ proportional font makes `ls' ragged however carefully the tabs were
 expanded."
   :group 'chat-ui)
 
-(defface chat-code-block-face
-  '((t :inherit font-lock-constant-face :extend t))
-  "Face for fenced code blocks in chat buffers.
-
-Named for the surface that introduced it, and kept under that name so
-existing customization keeps applying now that every chat buffer
-formats code blocks this way."
-  :group 'chat-ui)
-
 (defcustom chat-ui-tool-summary-max-chars 240
   "Longest tool argument or result summary shown inline."
   :type 'integer
@@ -2229,41 +2430,26 @@ happened instead of showing the first line of a serialized plist."
       (set-marker chat-ui--messages-end (point)))))
 
 (defun chat-ui--fence-safe-prefix-length (content)
-  "Return the length of the CONTENT prefix after the last closed fence.
+  "Return the length of the CONTENT prefix the fast path may keep.
 
 The streaming fast path may only keep text it will not have to reformat.
 Cutting at the previous length leaves a half-arrived code block rendered
 as prose, and the fence that closes it later never re-runs the
-formatting, so the block stays broken for the rest of the conversation."
-  (let ((pos 0)
-        (last-close 0)
-        (count 0))
-    (while (string-match "```" content pos)
-      (setq count (1+ count)
-            pos (match-end 0))
-      (when (zerop (mod count 2))
-        (setq last-close pos)))
-    (if (zerop (mod count 2))
-        (length content)
-      last-close)))
+formatting, so the block stays broken for the rest of the conversation.
+
+Now every block rather than only fenced ones: a table gains columns as
+its rows arrive, and a list gains its hanging indent, so cutting inside
+either of those froze them half-drawn for the same reason."
+  (chat-markdown-stable-prefix-length content))
 
 (defun chat-ui--insert-formatted-response (content)
-  "Insert CONTENT, giving fenced code blocks their own face."
-  (let ((pos 0)
-        (len (length content)))
-    (while (< pos len)
-      (if (string-match "^\\(```\\([^\n]*\\)\n\\(\\(?:.\\|\n\\)*?\\)\n```\\)"
-                        (substring content pos))
-          (let* ((tail (substring content pos))
-                 (lang (match-string 2 tail))
-                 (code (match-string 3 tail))
-                 (face (if (string-empty-p lang) 'default 'chat-code-block-face)))
-            (insert (substring content pos (+ pos (match-beginning 0))))
-            (insert (propertize (format "```%s\n%s\n```" lang code)
-                                'face face))
-            (setq pos (+ pos (match-end 0))))
-        (insert (substring content pos))
-        (setq pos len)))))
+  "Insert CONTENT as Markdown rendered for display.
+
+One renderer, called from here, from the redraw, from the quick answer
+and from errors -- so those paths cannot produce different styling for
+the same text, which they did as long as each carried its own
+formatting."
+  (insert (chat-markdown-render content)))
 
 (defun chat-ui--render-response-state (ui-buffer content-start content tool-events
                                                  &optional live-detail
@@ -2377,6 +2563,18 @@ it declares one."
         (min chat-ui-max-output-tokens provider-limit)
       chat-ui-max-output-tokens)))
 
+(defun chat-ui--event-payload-keys (event)
+  "Name what EVENT carries beyond what every event carries.
+
+Named rather than printed.  `chat-agent--emit' puts `:run' on every
+event, and the run holds the whole session, so `%S' on one dropped event
+wrote the entire conversation to the log -- several times per turn, since
+seven event types reach the clause that reports them."
+  (let ((keys (cl-loop for (key _value) on event by #'cddr
+                       unless (memq key '(:type :step :run))
+                       collect (substring (symbol-name key) 1))))
+    (if keys (mapconcat #'identity keys " ") "nothing")))
+
 (defun chat-ui--make-agent-event-handler (session msg-id ui-buffer content-start request-id)
   "Return an agent event handler rendering into UI-BUFFER.
 SESSION, MSG-ID, CONTENT-START, and REQUEST-ID identify the pending
@@ -2417,6 +2615,14 @@ assistant response being filled in."
          ((eq type 'tool-event)
           (setq tool-events (append tool-events
                                     (list (plist-get event :event))))
+          ;; Tool activity belongs on the request's own record, not only in
+          ;; this buffer's list.  The stall check is given a request id and
+          ;; nothing else, so a tool that started and has not finished was
+          ;; invisible to it -- which is how a working subagent came to be
+          ;; reported as a stalled stream.
+          (when request-id
+            (chat-request-diagnostics-record-tool-event
+             request-id (plist-get event :event)))
           (when (buffer-live-p ui-buffer)
             (with-current-buffer ui-buffer
               (setq chat-ui--request-tool-events tool-events)
@@ -2498,13 +2704,21 @@ assistant response being filled in."
              (chat-ui--render-error
               ui-buffer
               (or (plist-get event :reason) "Unknown error"))
-             (message "Error: %s" (plist-get event :reason)))))
+             (message "Error: %s" (plist-get event :reason))))
+          ;; After the status branches, and outside them, because waiting
+          ;; meant waiting for an outcome and every one of these is one.
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (chat-ui--drain-queued-sends))))
          ;; Nothing falls off the end.  The agent emits more kinds of event
          ;; than this handler names, and a `cond' with no final clause drops
          ;; the rest without a word -- which is how a minute of reasoning
          ;; went missing and looked like a hung screen rather than a bug.
          (t
-          (chat-log "[UI] Unhandled agent event: %s %S" type event)))))))
+          (chat-log "[UI] Unhandled agent event: %s (step %s, carries %s)"
+                    type
+                    (plist-get event :step)
+                    (chat-ui--event-payload-keys event))))))))
 
 (defun chat-ui--start-agent-run (transport)
   "Start an agent run for the current session through TRANSPORT."
@@ -2535,10 +2749,11 @@ assistant response being filled in."
     ;; request was already on the wire, which reads as the send having
     ;; waited for it.
     ;;
-    ;; A paint rather than a deferral because the preparation is a few
-    ;; milliseconds -- moving that off the command loop would buy nothing
-    ;; and cost the synchronous contract the rest of the send path is
-    ;; written against.
+    ;; The paint goes here, ahead of the preparation, rather than being
+    ;; relied on to happen afterwards: measured in a real session, 28ms
+    ;; stand between RET and this point and a few hundred more follow it.
+    ;; Whatever those turn out to cost, the reader sees their question
+    ;; first.
     ;;
     ;; Forced, because the plain `redisplay' does nothing at all when any
     ;; input is pending and returns nil to say so.  A send is exactly the
@@ -2555,24 +2770,17 @@ assistant response being filled in."
     (chat-ui--clock "PAINT")
     (let* ((messages-with-tools
             (prog1 (chat-ui--prepare-messages-with-tools messages)
-              (chat-ui--clock "tools")))
-           (messages-final
-            (prog1
-                (chat-context-prepare-messages
-                 messages-with-tools
-                 ;; Without a limit derived from the model this compacted
-                 ;; against a flat figure, throwing away history a large
-                 ;; window had ample room for.
-                 (chat-context-budget-compaction-limit
-                  (chat-session-model-id session))
-                 session)
-              (chat-ui--clock "context"))))
+              (chat-ui--clock "tools"))))
+      ;; Handed over unprepared, because the run prepares the context
+      ;; before every step including the first.  Doing it here as well
+      ;; compacted the same history twice per send, and a compaction
+      ;; rewrites the whole session file.
       (chat-log "[UI] Starting %s agent run with %d messages"
-                transport (length messages-final))
+                transport (length messages-with-tools))
       (setq chat-ui--active-agent-run
             (chat-agent-start
              (list :model model
-                   :messages messages-final
+                   :messages messages-with-tools
                    :session session
                    :transport transport
                    :max-steps chat-ui-tool-loop-max-steps
@@ -2604,44 +2812,6 @@ assistant response being filled in."
                     session msg-id ui-buffer assistant-start request-id))))
       (chat-ui--clock "start")
       (chat-ui--clock-report (format "%s send" transport)))))
-
-(defface chat-ui-code-block-face
-  '((t :inherit font-lock-constant-face :extend t))
-  "Face for fenced code block lines in chat buffers."
-  :group 'chat)
-
-(defun chat-ui--fontify-markdown-lite (start end)
-  "Apply lightweight markdown fontification between START and END.
-Fenced code blocks use `chat-ui-code-block-face', fence markers use
-`font-lock-comment-face', ATX headers become bold, and **bold**
-spans use the bold face."
-  (save-excursion
-    (let ((in-fence nil))
-      (goto-char start)
-      (while (< (point) end)
-        (let ((line (buffer-substring-no-properties
-                     (line-beginning-position)
-                     (line-end-position))))
-          (cond
-           ((string-match-p "^\\s-*```" line)
-            (add-text-properties (line-beginning-position)
-                                 (min (1+ (line-end-position)) end)
-                                 '(face font-lock-comment-face))
-            (setq in-fence (not in-fence)))
-           (in-fence
-            (add-text-properties (line-beginning-position)
-                                 (min (1+ (line-end-position)) end)
-                                 '(face chat-ui-code-block-face)))
-           ((string-match-p "^\\s-*#+\\s-" line)
-            (add-text-properties (line-beginning-position)
-                                 (line-end-position)
-                                 '(face (:weight bold))))))
-        (forward-line 1))
-      (goto-char start)
-      (while (re-search-forward "\\*\\*\\([^*\n]+\\)\\*\\*" end t)
-        (add-text-properties (match-beginning 1)
-                             (match-end 1)
-                             '(face bold))))))
 
 (defun chat-ui--proposed-edit (session content)
   "Return the edit CONTENT proposes for SESSION, or nil.
@@ -2709,11 +2879,13 @@ edit a coding reply may be proposing."
        (if (or recorded (and (string-blank-p content) tool-summary))
            ""
          content)
-       tool-events nil tool-summary limit-reached)
-      (when (buffer-live-p ui-buffer)
-        (with-current-buffer ui-buffer
-          (chat-ui--fontify-markdown-lite chat-ui--conversation-start
-                                          chat-ui--messages-end))))
+       tool-events nil tool-summary limit-reached))
+    ;; No second pass over the whole conversation to add styling.  The one
+    ;; that used to be here ran only here, so the next redraw -- a fold, a
+    ;; reopen, an appended message -- dropped the headings and the bold it
+    ;; had added, and the streaming path and the redraw path had produced
+    ;; different styling for the same text all along.  Both go through the
+    ;; renderer now, from the same recorded Markdown.
     (chat-log "[UI] Response rendered")))
 
 (defun chat-ui--render-error (ui-buffer error-message)
@@ -2727,7 +2899,10 @@ edit a coding reply may be proposing."
     (with-current-buffer ui-buffer
       (save-excursion
         (goto-char chat-ui--messages-end)
-        (insert (format "[Error: %s]" error-message))
+        ;; Through the renderer too: an error message often quotes a path
+        ;; or a command, and a provider's message is frequently Markdown.
+        (chat-ui--insert-formatted-response
+         (format "[Error: %s]" error-message))
         (insert "\n\n")
         (set-marker chat-ui--messages-end (point))))))
 
@@ -3280,7 +3455,10 @@ This is an ephemeral query - the result is displayed but not persisted."
     (goto-char chat-ui--messages-end)
     (chat-ui--delete-pending-query-note)
     (chat-ui--insert-role-label 'assistant-quick)
-    (insert content)
+    ;; A quick answer is Markdown for the same reason a long one is.  It
+    ;; used to be inserted raw, so the same reply looked different
+    ;; depending on which command had asked for it.
+    (chat-ui--insert-formatted-response content)
     (insert "\n\n")
     (set-marker chat-ui--messages-end (point))))
 

@@ -213,7 +213,71 @@ car collects the messages of every request."
                                      :timestamp (current-time)))))))
       (let ((sent (caar calls)))
         (should (= (length sent) 2))
-        (should (string= (chat-message-content (cadr sent)) "补充指令"))))))
+        ;; Introduced by a marker saying when it arrived: on the wire only
+        ;; role and content travel, so an injected message that says
+        ;; nothing about itself is indistinguishable from one the user sent
+        ;; before the run began.
+        (should (string-match-p "^\\[arrived while you were working · "
+                                (chat-message-content (cadr sent))))
+        (should (string-match-p "^补充指令$"
+                                (chat-message-content (cadr sent))))))))
+
+(ert-deftest chat-agent-steering-marks-which-input-is-which ()
+  "Several messages injected at once say how many there were and in
+what order.  Three adjacent user turns with nothing to tell them apart
+left the model unable to say which was the correction."
+  (let ((calls (list nil))
+        (steered nil))
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport '((:content "回答")) calls)))
+      (chat-agent-start
+       (list :model 'kimi
+             :messages (list (chat-agent-test--user-message))
+             :steering-fn
+             (lambda (_run)
+               (unless steered
+                 (setq steered t)
+                 (list (make-chat-message :id "s1" :role :user
+                                          :content "first"
+                                          :timestamp (current-time))
+                       (make-chat-message :id "s2" :role :user
+                                          :content "second"
+                                          :timestamp (current-time))))))))
+    (let ((sent (caar calls)))
+      (should (= 3 (length sent)))
+      (should (string-match-p "^\\[input 1 of 2 · "
+                              (chat-message-content (nth 1 sent))))
+      (should (string-match-p "^\\[input 2 of 2 · "
+                              (chat-message-content (nth 2 sent)))))))
+
+(ert-deftest chat-agent-steering-leaves-the-session-copy-unmarked ()
+  "The marker is on the wire, not on the message the user can see.
+The same struct is in the session and on screen, where an explanation of
+when it arrived is noise."
+  (let ((calls (list nil))
+        (steered nil)
+        (original (make-chat-message :id "s1" :role :user
+                                    :content "补充"
+                                    :timestamp (current-time))))
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport '((:content "回答")) calls)))
+      (chat-agent-start
+       (list :model 'kimi
+             :messages (list (chat-agent-test--user-message))
+             :steering-fn (lambda (_run)
+                            (unless steered
+                              (setq steered t)
+                              (list original))))))
+    (should (string= "补充" (chat-message-content original)))))
+
+(ert-deftest chat-agent-steering-gives-the-budget-back ()
+  "A message arriving mid-run gets as many steps as the first one did.
+Steering used to spend the budget rather than bring any: six of eight
+steps spent on the question left the correction two."
+  (let ((run (chat-agent--run-create :max-steps 8 :step-budget 8 :step 5)))
+    (chat-agent-steer run (make-chat-message :id "s1" :role :user
+                                             :content "改一下"))
+    (should (= 13 (chat-agent-run-state-max-steps run)))))
 
 (ert-deftest chat-agent-custom-should-stop-overrides-default ()
   "Test a custom should-stop predicate ends the loop early."
@@ -343,10 +407,17 @@ car collects the messages of every request."
        (make-chat-message :id "steer-b" :role :user :content "second"))
       (funcall saved-success '(:content "initial"))
       (let ((second-request (cadr (car calls))))
-        (should (string= (chat-message-content (nth 2 second-request))
-                         "second"))
-        (should (string= (chat-message-content (nth 3 second-request))
-                         "first"))))))
+        ;; Matched rather than compared: each injected message now carries
+        ;; a marker saying when it arrived and where it sat in the batch.
+        (should (string-match-p "^second$"
+                                (chat-message-content (nth 2 second-request))))
+        (should (string-match-p "^first$"
+                                (chat-message-content (nth 3 second-request))))
+        (should (string-match-p "input 1 of 2"
+                                (chat-message-content (nth 2 second-request))))
+        (should (string-match-p "input 2 of 2"
+                                (chat-message-content
+                                 (nth 3 second-request))))))))
 
 (ert-deftest chat-agent-cancel-runs-registered-cancel-functions ()
   "Test cancellation propagates through registered callbacks."
@@ -514,8 +585,9 @@ car collects the messages of every request."
                :timestamp (current-time))))))))
       (should (chat-agent-run-state-done run))
       (should (= (length (car calls)) 2))
-      (should (string= (chat-message-content (car (last (cadr (car calls)))))
-                       "new constraint")))))
+      (should (string-match-p
+               "^new constraint$"
+               (chat-message-content (car (last (cadr (car calls))))))))))
 
 (ert-deftest chat-agent-plugin-can-block-tool-calls ()
   "Test before-tool-call hooks can block execution."
@@ -915,6 +987,68 @@ after a steer would file the rest of this turn under the next one."
         (should (equal (chat-transcript-reasoning message) "先想一想"))
         ;; On the metadata, not in the content the next request would carry.
         (should (equal (chat-message-content message) "答案"))))))
+
+;;; Stream accumulation
+
+(defun chat-agent-test--publish-all (pieces)
+  "Feed PIECES through an accumulator, returning (DELTAS . ALL)."
+  (let ((text (chat-agent--stream-text-create))
+        (deltas nil))
+    (dolist (piece pieces)
+      (when (chat-agent--stream-add text piece)
+        (push (car (chat-agent--stream-publish text)) deltas)))
+    ;; The tail that never reached the threshold, which the end of a run
+    ;; flushes and which the deltas would otherwise be missing.
+    (let ((tail (car (chat-agent--stream-publish text))))
+      (unless (string-empty-p tail)
+        (push tail deltas)))
+    (cons (nreverse deltas) (chat-agent-stream-text-published text))))
+
+(ert-deftest chat-agent-a-held-back-piece-still-arrives ()
+  "Holding pieces back is only allowed if none of them are lost.
+
+The accumulator publishes less often as a reply grows, so the reply that
+stops arriving before the next publication is the one that would silently
+lose its tail."
+  (let ((chat-agent-stream-publish-fraction 8)
+        (text (chat-agent--stream-text-create)))
+    ;; Long enough that the last pieces cannot reach the threshold.
+    (dotimes (_ 400)
+      (when (chat-agent--stream-add text "0123456789")
+        (chat-agent--stream-publish text)))
+    (should (equal (chat-agent--stream-all text)
+                   (mapconcat #'identity (make-list 400 "0123456789") "")))))
+
+(ert-deftest chat-agent-a-short-reply-publishes-every-piece ()
+  "Backing off must not cost a normal-length reply its smooth arrival."
+  (let* ((chat-agent-stream-publish-fraction 8)
+         (pieces (make-list 4 "word "))
+         (published (chat-agent-test--publish-all pieces)))
+    (should (equal (car published) pieces))
+    (should (equal (cdr published) "word word word word "))))
+
+(ert-deftest chat-agent-a-long-reply-is-not-copied-once-per-piece ()
+  "The reply that cost 165 times its own size to accumulate.
+
+Measured on the longest reply in a real log -- 340 pieces, 321KB -- the
+`(concat all piece)' accumulator allocated 52MB, half a collection
+threshold spent on one reply.  Publishing has to fall well short of once
+per piece for that to stop being true."
+  (let* ((chat-agent-stream-publish-fraction 8)
+         (pieces (make-list 340 (make-string 967 ?x)))
+         (published (chat-agent-test--publish-all pieces)))
+    (should (< (length (car published)) 60))
+    ;; Fewer, larger steps, carrying exactly what arrived.
+    (should (equal (mapconcat #'identity (car published) "")
+                   (cdr published)))
+    (should (= (length (cdr published)) (* 340 967)))))
+
+(ert-deftest chat-agent-publishing-every-piece-remains-available ()
+  "The back-off is a default, not a decision taken away from the reader."
+  (let* ((chat-agent-stream-publish-fraction 0)
+         (pieces (make-list 50 "0123456789"))
+         (published (chat-agent-test--publish-all pieces)))
+    (should (= (length (car published)) 50))))
 
 (provide 'test-chat-agent)
 ;;; test-chat-agent.el ends here
