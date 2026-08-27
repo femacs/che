@@ -249,10 +249,19 @@ sounds: a command joining four `git` calls with `&&` and a pipe has four
 possible causes of refusal, and a message that distinguishes none of them
 can only be answered by abandoning the approach.
 
-Background tasks are deliberately not open-ended, and the default list
-has no build runners in it, because guessing which ones a project uses
-produces a list that is wrong for every project and reassuring in all of
-them. Add what this machine needs:
+How much that list is worth depends on who is watching, so it is applied
+by mode rather than always (see Approval Modes below). Under `manual` a
+command you read and approved runs as typed: you have already made the
+decision the list exists to make, and checking it afterwards would only
+void your answer. Under `guarded` its refusal becomes evidence handed to
+the guard, which decides with that in hand. Under `dangerous` it is not
+consulted.
+
+Background task commands are deliberately not open-ended for the
+unattended case, and the default list has no build runners in it, because
+guessing which ones a project uses produces a list that is wrong for every
+project and reassuring in all of them. If you run unattended, add what
+this machine needs:
 
 ```elisp
 (add-to-list 'chat-work-task-allowed-commands "cargo")
@@ -380,11 +389,156 @@ tool sensitivity, effects, and call-specific policy, so new write,
 outbound, personal, correspondence, credential, and network capabilities
 do not depend on a manually maintained tool-id list.
 Generated tools also require approval before registration.
-File writing tools can also be whitelisted by directory, so future writes under an approved directory can run without repeated prompts.
 Emacs live-buffer tools are scoped by default: buffer listing and reads stay within the current project or current non-file buffer, and credential-like buffers are hard-denied.
 
 Generated elisp tools must be a single top level `lambda` form.
 This prevents compile time side effects from arbitrary wrapper forms.
+
+## Approval Modes
+
+Who decides whether a tool call runs is one setting with three values,
+reported and changed with `/approve`:
+
+| Mode | Command gate | Asks | For |
+| --- | --- | --- | --- |
+| `manual` | advice: its reason goes in the question, your yes wins | when not already granted | the default |
+| `guarded` | evidence: its refusal is handed to the guard, which decides | never | unattended work |
+| `dangerous` | skipped | never | throwaway environments |
+
+`manual` is the default rather than `guarded` because nobody is present to
+overrule a guard denial. `dangerous` has to be set on purpose and asks to
+confirm; no interactive choice reaches it, because approving one command
+must never be a way to turn asking off altogether. The status line names
+the mode whenever it is not `manual`, `dangerous` in a warning face.
+
+`guarded` was called `auto`, which pointed the wrong way: it never
+automatically approved anything, it automatically refused. The old name is
+still accepted wherever a mode is read — `/approve auto`, a session file,
+your configuration — and is written back out as `guarded`.
+
+`dangerous` still honours `chat-files-allowed-directories` and the tools a
+session has switched off. Those are limits you configured, not questions
+about whether to ask.
+
+A session may override the global default, and a sub-agent inherits the
+mode it was started in rather than choosing its own.
+
+### The Guard: What Decides Under `guarded`
+
+Under `guarded` a model rules on the calls a table cannot settle. Three
+things make it a guard rather than a second opinion from the assistant:
+
+It is a separate request. Not a step in the run being judged, no shared
+history, and it never appears in the conversation or the context budget. A
+model asked to approve its own work approves it.
+
+It is told facts, not intent. Absolute paths as written and as resolved,
+the project root, where writes are confined, the session's settings, and
+the command gate's own objection — all measured here. The task
+description, your words and the assistant's reasoning are never sent: that
+text is where an injection would sit, and it drags a judge from "is this
+call within policy" towards "does the assistant seem to want this".
+
+It cannot mint authority. A verdict allows only when it says which policy
+rule it matched, at high confidence. Deny, abstain, a missing field,
+prose, a timeout, no provider — every one of those is a refusal.
+
+Underneath it is a floor that no verdict moves: writes outside the allowed
+directories, recursive deletes of the filesystem root or your home or the
+project root, force pushes and history rewrites, piping credentials to the
+network, and edits to the approval machinery itself. Those are code, not
+prompt text, because irreversibility does not suit a sampled answer.
+
+A guard denial is not a stop. It goes back as a tool result saying the
+policy refused and why, and the run may take another route — so a wrong
+denial costs an attempt rather than the task.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `chat-approval-guard-provider` | nil | Which provider to ask; nil follows the session's model |
+| `chat-approval-guard-model` | nil | Remote model name, when it differs from the provider default |
+| `chat-approval-guard-timeout` | 20 | Seconds before a missing verdict becomes a refusal |
+| `chat-approval-guard-extra-rules` | nil | Policy rules of yours, added after the built-in ones |
+| `chat-approval-guard-never-allow-extra` | nil | Predicates that tighten the floor; they cannot loosen it |
+
+Your rules are added as data and labelled as yours. They can add effects
+and boundaries; they cannot change the discipline above them, because a
+rule pasted from somewhere unknown is another way in.
+
+The status line names the mode, and shows `Guard Judging: TOOL` while a
+verdict is outstanding. Nothing blocks: you can keep typing.
+
+### Shadow Running: Tuning The Guard
+
+`chat-approval-guard-shadow` runs the guard alongside whatever mode is in
+force. It is not a fourth mode — the mode still decides — and it is off by
+default. Turning it on has three consequences worth knowing before you do:
+it makes an extra model request for every call that reaches the approval
+decision, it sends tool arguments to the guard model in modes that would
+otherwise make no model call at all, and it changes no outcome.
+
+What it is for is tuning. The policy prompt cannot be made accurate
+against an invented test set, because the real distribution of calls is
+not known yet. Paired samples do it, and the pairs differ in quality by
+mode:
+
+| Alongside | Reference answer | Signal |
+| --- | --- | --- |
+| `manual` | your actual decision | the best available: a labelled sample |
+| `guarded` | what the fallback rules would have said | weak; it exercises the live path |
+| `dangerous` | everything ran | unlabelled, but it measures false denials |
+
+`manual` is the pairing worth having, and for a structural reason: the
+calls that reach you under `manual` are the same set that reaches the
+guard under `guarded`, so a prompt tuned on them transfers.
+
+`M-x chat-approval-guard-export-shadow-log` writes the samples as JSON
+lines — the verdict, the rule it matched, its confidence, what actually
+decided and what sort of answer that was, and whether the call ran.
+Verdicts that decided are logged on the same terms as shadow ones; the
+difference is recorded, not the reason for recording. A reference is a
+comparison and not ground truth, which is why its kind is kept: a tired
+person's fortieth allow is a noisy label.
+
+With the defaults — `manual` and shadow off — no guard request is ever
+made. No extra model call, no added latency, no tool arguments leaving the
+process. The guard rules only when you switch to `guarded`, and the shadow
+runs only when you turn it on.
+
+### Grants: What Skips The Question
+
+When `manual` asks, you can allow once, allow for this session, or allow
+from now on — by tool, by command, or by directory for file writes. The
+last two are recorded as grants, and grants come from four places that are
+kept apart:
+
+| Source | Where | Who writes it | Lasts |
+| --- | --- | --- | --- |
+| builtin | `chat-approval-builtin-grants` | nobody, it is code | always |
+| user | `chat-approval-user-grants`, `chat-tool-shell-whitelist` | only you | always |
+| runtime | `~/.chat/approvals.eld` | only chat.el | until revoked |
+| session | the session | only chat.el | until the session ends |
+
+Keeping them apart is the point. Runtime grants used to be pushed onto the
+customisation variables you had set by hand, which put entries you never
+wrote into `M-x customize`, risked a `custom-file` save writing them back,
+and left no way to drop what the program had granted without dropping your
+own configuration too. They also never survived a restart, so "always
+allow" expired when Emacs did.
+
+`M-x chat-approval-list-grants` shows every grant with its source.
+`M-x chat-approval-clear-runtime-grants` drops the ones chat.el recorded
+and leaves builtin and user grants alone; those two cannot be revoked from
+inside, since one is code and the other is yours.
+
+A grant skips the question, not the rules: the command gate still applies
+to it. Only a person looking at a particular command can decide that it
+should run in spite of the rules.
+
+"Allow for this session" grants exactly what was approved. It used to set
+the session's auto-approve flag, which meant one yes to one shell command
+stopped every later tool in that session from asking — the option said
+"this" and did "everything".
 
 ## Step Budget
 
@@ -1045,7 +1199,8 @@ same scoped tool and approval policy as other capabilities.
 | `lisp/llm/chat-llm.el` | Provider abstraction and async request handling |
 | `lisp/core/chat-stream.el` | SSE parsing and chunk handling |
 | `lisp/tools/chat-tool-caller.el` | Tool prompt contract, parsing, and execution |
-| `lisp/core/chat-approval.el` | Approval flow for risky tools and tool creation |
+| `lisp/core/chat-approval.el` | Approval modes, rules, and the one entry point every tool call goes through |
+| `lisp/core/chat-approval-grants.el` | What may skip the question, kept apart by source |
 | `lisp/core/chat-files.el` | Built in file tools and path safety checks |
 | `lisp/core/chat-context.el` | Context trimming and summary generation |
 | `lisp/tools/chat-tool-forge.el` | Tool registry, compilation, loading, and execution |
