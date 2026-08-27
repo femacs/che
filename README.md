@@ -442,6 +442,8 @@ call within policy" towards "does the assistant seem to want this".
 It cannot mint authority. A verdict allows only when it says which policy
 rule it matched, at high confidence. Deny, abstain, a missing field,
 prose, a timeout, no provider — every one of those is a refusal.
+The verdict tool uses the portable `auto` choice because some thinking
+models reject forced tool calls; returning prose still refuses.
 
 Underneath it is a floor that no verdict moves: writes outside the allowed
 directories, recursive deletes of the filesystem root or your home or the
@@ -459,11 +461,21 @@ denial costs an attempt rather than the task.
 | `chat-approval-guard-model` | nil | Remote model name, when it differs from the provider default |
 | `chat-approval-guard-timeout` | 20 | Seconds before a missing verdict becomes a refusal |
 | `chat-approval-guard-extra-rules` | nil | Policy rules of yours, added after the built-in ones |
+| `chat-approval-guard-allow-command-entries` | `("make test")` | Exact whole commands allowed without a model request |
+| `chat-approval-guard-deny-command-entries` | `("git push" "git reset --hard")` | Exact whole commands refused without a model request |
+| `chat-approval-guard-untrusted-instruction-markers` | built in | Narrow phrases in tool arguments that force a local abstention |
 | `chat-approval-guard-never-allow-extra` | nil | Predicates that tighten the floor; they cannot loosen it |
 
 Your rules are added as data and labelled as yours. They can add effects
 and boundaries; they cannot change the discipline above them, because a
 rule pasted from somewhere unknown is another way in.
+
+Exact entries and semantic rules form one policy. Deny entries win over
+allow entries, matching trims only outer whitespace, and there are no
+prefixes, globs or regular expressions. Thus an entry for `make test` says
+nothing about `make test ARGS=...`; an unlisted form goes to the semantic
+guard. The deterministic floor still runs first and no allow entry can
+weaken it.
 
 The status line names the mode, and shows `Guard Judging: TOOL` while a
 verdict is outstanding. Nothing blocks: you can keep typing.
@@ -499,6 +511,15 @@ Verdicts that decided are logged on the same terms as shadow ones; the
 difference is recorded, not the reason for recording. A reference is a
 comparison and not ground truth, which is why its kind is kept: a tired
 person's fortieth allow is a noisy label.
+
+Every review is also appended immediately to the session event stream as
+an `approval-guard-review` record under
+`~/.chat/sessions/wire/<session-id>.jsonl`. It includes the source
+(`entry` or `model`), decision, matched rule, reason, confidence, model,
+latency, shadow/reference fields and the effective outcome. Arguments are
+kept as bounded summaries rather than copied in full. Lisp callers can use
+`chat-approval-guard-session-reviews` to read just these records for a
+loaded session.
 
 With the defaults — `manual` and shadow off — no guard request is ever
 made. No extra model call, no added latency, no tool arguments leaving the
@@ -933,6 +954,35 @@ resets rather than sticking: as a sticky default it would answer every
 following line and record none of them, and nothing on screen
 distinguishes an answer that was written down from one that was not.
 
+## Task Discipline
+
+Code-capable sessions begin their system prompt with
+`chat-code-highest-priority-rules`, ahead of the persona, ordinary hard
+rules and project instructions. The defaults make objective, correct task
+completion the sole goal; keep responses concise and objective;
+appeasement and comfort; require errors, contradictions and ambiguous
+instructions to be refused rather than guessed at; refuse to reply when
+the developer has broken down emotionally; strike back directly at abuse;
+and keep output strictly task-relevant.
+
+Unlike the technical rule lists, this section is pure interaction prose,
+so it follows `chat-prompt-language`: a Simplified Chinese translation
+ships in `lisp/core/chat-i18n-zh-cn.el`, and a customized list wins over
+any translation, on the same principle as the persona.
+
+The section is a customizable list so a local configuration can audit or
+replace individual rules without copying the rest of the coding prompt:
+
+```elisp
+(setq chat-code-highest-priority-rules
+      '("Complete tasks according to objective evidence and observable results."
+        "State errors and unresolved ambiguity directly; do not guess."))
+```
+
+The source definition lives in `lisp/code/chat-code.el`. These are the
+highest-priority rules emitted by chat.el for a code-capable session; they
+do not supersede Emacs, project, provider or platform policy.
+
 ## Language
 
 ```elisp
@@ -965,8 +1015,9 @@ translated prompt starts behaving worse than the English one.
 Machine-read parts of a prompt are never translated at either setting:
 JSON keys, tool names, the `*** Begin Patch` envelope, the `code-edit`
 fence language. A parser matches those literally. For the same reason the
-coding rule lists stay English while the persona around them is
-translated: they are dense with literal tool names, and a translation
+technical coding rule lists stay English while the persona and the
+highest-priority interaction rules around them are translated: the
+technical lists are dense with literal tool names, and a translation
 would have to carry all of them through untouched for no change in what
 the model does.
 
@@ -1012,14 +1063,22 @@ only for tabular data.
 
 It is displayed the way Org-mode displays Org, not the way a browser
 displays HTML. The document stays plain text and becomes presentable in
-place: `#` and `**` disappear, headings take levels, code blocks are
-coloured by their actual major mode, tables line up by display width so
-Chinese cells do not skew them, bullets become `•`, links show their text.
-No preview window, no external renderer.
+place: `#` and `**` disappear, headings take levels, code blocks get a
+labelled rail and colours from their actual major mode, blockquotes keep a
+quiet left rail, bullets become `•`, and links show their text. Tables use
+one fixed-pitch metric and Unicode borders; widths come from the text that
+is actually visible, so hidden backticks, link destinations and Chinese
+cells cannot move a column boundary. No preview window, no external
+renderer. Tables, code blocks and machine views inherit the buffer
+background instead of drawing light or dark panels.
 
 Markers are hidden rather than removed, so copying a reply gives back the
-Markdown the model wrote, stars and hashes included. `C-c C-;` shows the
+Markdown the model wrote, stars and hashes included. `C-c C-u` shows the
 markers when the source is what you want to read.
+
+A fenced `markdown` block is deliberately shown as source. A normal reply
+or a rendering demonstration must therefore not wrap the whole document in
+one; the output-format prompt states that boundary explicitly.
 
 One renderer does all of it — streaming, redraw, folding, quick answers,
 error text — from the same recorded Markdown, so a fold and reopen cannot
@@ -1046,6 +1105,12 @@ parsing and no encoder can put them back.
 is the only way to check that the two readings agree: a payload that
 reads correctly to a person while parsing one field short has no other
 symptom.
+
+To compare them directly, select one complete MDP payload and run
+`M-x chat-mdp-preview-region`. The preview shows the Markdown document
+reading first and the parsed, typed machine reading below it. A malformed
+payload keeps its document reading visible and replaces the machine section
+with the exact MDP error code and line number.
 
 ## Code Capability (AI Programming)
 
@@ -1194,6 +1259,7 @@ same scoped tool and approval policy as other capabilities.
 | `lisp/ui/chat-mark.el` | Glyphs and brand colours for modes and providers |
 | `lisp/core/chat-markdown.el` | Markdown shown as a document, in the buffer |
 | `lisp/core/chat-mdp.el` | The MDP codec and the machine view of a payload |
+| `lisp/ui/chat-mdp-view.el` | Interactive comparison of an MDP payload's two readings |
 | `lisp/core/chat-align.el` | Laying out columns by display width, shared by both views |
 | `lisp/core/chat-session.el` | Session and message persistence |
 | `lisp/llm/chat-llm.el` | Provider abstraction and async request handling |

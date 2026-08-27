@@ -21,6 +21,32 @@
 (require 'chat-request-diagnostics)
 
 ;; ------------------------------------------------------------------
+;; Prompt priority
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-code-highest-priority-rules-lead-the-system-prompt ()
+  "Task discipline comes before persona and operational instructions."
+  (let ((chat-code-highest-priority-rules '("OBJECTIVE-FIRST"))
+        (chat-code-system-prompt "PERSONA"))
+    (let ((prompt (chat-code--compose-system-prompt)))
+      (should (string-prefix-p
+               "Highest-priority task rules:\n- OBJECTIVE-FIRST\n\nPERSONA"
+               prompt))
+      (should (< (string-match "OBJECTIVE-FIRST" prompt)
+                 (string-match "PERSONA" prompt)))
+      (should (< (string-match "PERSONA" prompt)
+                 (string-match "Non-negotiable rules:" prompt))))))
+
+(ert-deftest chat-code-default-task-rules-enforce-objective-execution ()
+  "Prioritize clear, accurate, verifiable task execution."
+  (let ((text (string-join chat-code-highest-priority-rules "\n")))
+    Prioritize clear, accurate, verifiable task execution.
+    (should (string-match-p "Refuse wrong and ambiguous instructions" text))
+    Prioritize clear, accurate, verifiable task execution.
+    (should (string-match-p "strike back directly and severely" text))
+    (should (string-match-p "highest-priority system rule" text))))
+
+;; ------------------------------------------------------------------
 ;; Capability is a session property
 ;; ------------------------------------------------------------------
 
