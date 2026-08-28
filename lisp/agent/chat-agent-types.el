@@ -15,6 +15,7 @@
 ;;   turn-start  turn-ended  turn-failed
 ;;   stream-chunk
 ;;   stream-reasoning  stream-result  model-tool-call-delta  model-usage
+;;   model-retry
 ;;   tool-batch-start  tool-event  tool-batch-end
 ;;   message-appended  truncated  response  followup  steering
 ;;   prepared-next-turn  error  agent-end
@@ -32,6 +33,11 @@
   :type 'boolean
   :group 'chat)
 
+(defcustom chat-agent-model-transport-retries 2
+  "Maximum retries for a model transport failure before any payload arrives."
+  :type 'integer
+  :group 'chat)
+
 (defconst chat-agent-truncated-tool-result-text
   (concat
    "Tool call rejected: the model response was truncated, so the tool "
@@ -43,7 +49,7 @@
                (:copier nil))
   model messages session execution-session profile transport task-id run-id
   project-root context-target-path context-fragments last-context-bundle
-  work-plan-projection-revision
+  goal-projection-revision work-plan-projection-revision
   on-event should-stop-fn steering-fn
   followup-fn transform-context-fn prepare-next-turn-fn
   max-steps request-options followup-request-options

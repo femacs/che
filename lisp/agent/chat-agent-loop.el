@@ -25,6 +25,8 @@
 (require 'chat-context-budget)
 (require 'chat-work-context)
 (require 'chat-work-plan)
+(require 'chat-goal)
+(require 'chat-plan-mode)
 (require 'chat-event)
 (require 'chat-checkpoint)
 (require 'chat-tool-caller)
@@ -299,6 +301,13 @@ on screen, where the marker would be noise.  It belongs on the wire only."
                         :target-path target-path))
          (notes (and session-id
                      (chat-work-note-fragments session-id context)))
+         (goal-fragment
+          (and session
+               (chat-goal-context-fragment
+                session
+                (chat-agent-run-state-goal-projection-revision run))))
+         (plan-mode-fragment
+          (and session (chat-plan-mode-context-fragment session)))
          (plan-fragment
           (and session
                (chat-work-plan-context-fragment
@@ -311,12 +320,18 @@ on screen, where the marker would be noise.  It belongs on the wire only."
                   (chat-context-allocation-tokens 'project-notes window))))
          (bundle
           (chat-context-bundle-build
-           (append (chat-agent-run-state-context-fragments run) notes
+           (append (chat-agent-run-state-context-fragments run)
+                   (and goal-fragment (list goal-fragment))
+                   (and plan-mode-fragment (list plan-mode-fragment)) notes
                    (and plan-fragment (list plan-fragment)))
            :session-id session-id :turn-id turn-id :task-id task-id
            :project-root project-root :target-path target-path
            :max-chars (min chat-work-context-max-projection-chars max-chars))))
     (setf (chat-agent-run-state-last-context-bundle run) bundle)
+    (when goal-fragment
+      (setf (chat-agent-run-state-goal-projection-revision run)
+            (cdr (assq 'revision
+                       (chat-context-fragment-metadata goal-fragment)))))
     (when plan-fragment
       (setf (chat-agent-run-state-work-plan-projection-revision run)
             (cdr (assq 'revision
@@ -491,10 +506,24 @@ single pending piece becomes the delta without being copied."
                           :text (car published)
                           :content (cdr published))))))
 
-(defun chat-agent--dispatch-model (run stream)
-  "Dispatch RUN through the unified model runtime using STREAM when non-nil."
+(defun chat-agent--transient-model-error-p (message)
+  "Return non-nil when MESSAGE describes a retryable transport failure."
+  (and (stringp message)
+       (string-match-p
+        (concat
+         "\\(?:exited abnormally with code "
+         "\\(?:6\\|7\\|18\\|28\\|35\\|52\\|55\\|56\\|92\\)\\b"
+         "\\|connection reset\\|connection refused\\|temporary failure"
+         "\\|timed? out\\)")
+        (downcase message))))
+
+(defun chat-agent--dispatch-model (run stream &optional retry-attempt)
+  "Dispatch RUN through the unified model runtime using STREAM when non-nil.
+RETRY-ATTEMPT counts transport retries for this one model turn."
   (let ((content (chat-agent--stream-text-create))
         (reasoning (chat-agent--stream-text-create))
+        (received-payload nil)
+        (attempt (or retry-attempt 0))
         (request-messages
          (prog1 (chat-agent--request-messages run)
            (chat-log-timing-mark "budget"))))
@@ -508,18 +537,22 @@ single pending piece becomes the delta without being copied."
           (let ((payload (chat-model-event-payload event)))
             (pcase (chat-model-event-type event)
               ('text-delta
+               (setq received-payload t)
                (when stream
                  (chat-agent--publish-model-delta
                   run 'stream-chunk content (plist-get payload :delta))))
               ('reasoning-delta
+               (setq received-payload t)
                (when stream
                  (chat-agent--publish-model-delta
                   run 'stream-reasoning reasoning
                   (plist-get payload :delta))))
               ('tool-call-delta
+               (setq received-payload t)
                (chat-agent--emit run 'model-tool-call-delta
                                  :delta payload))
               ('usage
+               (setq received-payload t)
                (chat-agent--emit run 'model-usage :usage payload))
               ('completed
                (let ((result (plist-get payload :result)))
@@ -536,8 +569,17 @@ single pending piece becomes the delta without being copied."
                  (chat-agent--handle-result run result)))
               ('error
                (let ((message (plist-get payload :message)))
-                 (chat-agent--emit run 'error :message message)
-                 (chat-agent--finish run 'error message)))))))
+                 (if (and (not received-payload)
+                          (< attempt chat-agent-model-transport-retries)
+                          (chat-agent--transient-model-error-p message))
+                     (progn
+                       (chat-agent--emit
+                        run 'model-retry :attempt (1+ attempt)
+                        :message (truncate-string-to-width
+                                  message 256 nil nil t))
+                       (chat-agent--dispatch-model run stream (1+ attempt)))
+                   (chat-agent--emit run 'error :message message)
+                   (chat-agent--finish run 'error message))))))))
       (plist-put (chat-agent--options-for-turn run) :stream stream)))))
 
 (defun chat-agent--collect-tool-calls (result content)
@@ -688,6 +730,14 @@ need approval carry exclusive accesses and therefore remain serialized."
          (aset results index result)
          (remhash index running)
          (cl-incf finished)
+         (when (and (not failed)
+                    (chat-agent-run-state-session run)
+                    (fboundp 'chat-code-session-project-root)
+                    (fboundp 'chat-repo-map-update-tool-call))
+           (when-let* ((root
+                        (chat-code-session-project-root
+                         (chat-agent-run-state-session run))))
+             (chat-repo-map-update-tool-call root call)))
          (chat-agent--publish-tool-event run 'post-tool call result)
          (chat-agent--hook-all
           'chat-plugin-after-tool-call-functions run call result))
@@ -713,7 +763,7 @@ need approval carry exclusive accesses and therefore remain serialized."
               (blocked (chat-agent--hook-until
                         'chat-plugin-before-tool-call-functions
                         run call))
-              plan-refusal)
+              plan-mode-refusal plan-refusal)
          (puthash index (list :call call :accesses accesses :handle nil)
                   running)
          (cond
@@ -727,6 +777,10 @@ need approval carry exclusive accesses and therefore remain serialized."
                     (or (plist-get blocked :reason)
                         "Tool execution was blocked")
                     t))
+          ((setq plan-mode-refusal
+                 (chat-plan-mode-check-call
+                  (chat-agent-run-state-session run) call))
+           (funcall complete-fn index call plan-mode-refusal t))
           ((setq plan-refusal
                  (chat-work-plan-check-call
                   (chat-agent-run-state-session run) call))
@@ -764,7 +818,8 @@ need approval carry exclusive accesses and therefore remain serialized."
                           :turn-id (chat-agent-run-state-turn run)
                           :task-id (chat-agent-run-state-task-id run)
                           :run-id (chat-agent-run-state-run-id run)
-                          :read-set (chat-agent-run-state-read-set run)))))
+                          :read-set (chat-agent-run-state-read-set run))
+                         (chat-agent-run-state-session run))))
                    (when-let* ((job (gethash index running)))
                      (puthash index (plist-put job :handle handle) running))))
              (error
@@ -894,7 +949,9 @@ TRUNCATED is non-nil when tool calls were refused for length."
                   (append (chat-agent-run-state-messages run) queued))
             (chat-agent--emit run 'followup :message (car queued))
             (chat-agent--turn run))
-        (chat-agent--finish run 'completed nil))))
+        (if (chat-agent--queue-followup run processed)
+            (chat-agent--turn run)
+          (chat-agent--finish run 'completed nil)))))
    (t
     (chat-agent--queue-followup run processed)
     (chat-agent--turn run))))
@@ -972,7 +1029,8 @@ Tool results already live on the transcript as :tool messages."
                       :content text
                       :timestamp (current-time))))
         (chat-agent--append-message run message)
-        (chat-agent--emit run 'followup :message message)))))
+        (chat-agent--emit run 'followup :message message)
+        message))))
 
 (defun chat-agent--tool-result-lines (tool-calls tool-results)
   "Format TOOL-CALLS and TOOL-RESULTS into readable lines."

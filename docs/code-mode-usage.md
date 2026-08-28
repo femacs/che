@@ -1,8 +1,9 @@
 # Code Mode 使用指南
 
-Code Mode 是 chat.el 的 AI 编程工作模式。
-当前稳定主路径是单 buffer 对话、基础上下文拼装、基础 edit 接受/拒绝，以及从代码缓冲发起 explain、refactor、fix、docs、tests、complete 请求。
-多文件重构、git 辅助、索引性能优化等高级模块目前仍在修整中，不应默认视为稳定能力。
+Code Mode 是统一 chat buffer 上的一组编程能力，不是第二套对话界面。
+当前稳定主路径覆盖结构化项目上下文、版本化读写、语义检索与 repo map、
+预览编辑、项目验证与有界修复、TODO 计划、隔离执行、只读审查和受控子任务合并。
+历史索引命令只作为兼容入口保留；新调用应使用语义 facade 和 repo map。
 
 ## 目录
 
@@ -176,6 +177,65 @@ M-x chat-code-from-chat          ; 从普通聊天切换
 摘要行上按 `RET` 或点一下展开该组，再按一次收起。`C-c C-d` 一次展开或
 折叠全部。折叠状态按组记住，后续同类内容到达时该组保持你选的状态。
 
+### 运行阶段与可操作错误
+
+顶部状态只投影当前运行事实，不另存一份任务状态：
+
+| 阶段 | 含义 |
+|------|------|
+| `planning` | 创建或恢复有证据要求的 TODO 计划 |
+| `understanding` | 读取规则、文件和语义上下文 |
+| `editing` | 生成、预览或应用受版本保护的修改 |
+| `verifying` | 执行项目要求的 format、lint、type、test 或 build |
+| `repairing` | 在预算内根据验证失败修复并重验 |
+| `reviewing` | 在独立只读上下文中复核 diff 和证据 |
+
+流式输出导致状态更新时，输入区内的 point 和可见窗口的 `window-start`
+保持不变。计划仍显示在输入区上方的原生进度区域，不会在顶部重复一份。
+
+错误分为 `unavailable`、`blocked`、`stale`、`failed`、`timeout` 和
+`cancelled`。错误正文后的 `Next:` 是可执行恢复动作，例如重新读取漂移文件、
+打开目标文件建立语义上下文、补齐验证能力、选择可用隔离 backend，或确认权限
+后重试。不要通过重复发送同一句话绕过 stale 或 blocked 状态。
+
+### Repo Map 与最终验收
+
+完整刷新用于发现未知外部变化；编辑器已知刚写入的路径通过
+`chat-repo-map-update-paths-async` 只更新受影响关系。兼容索引命令仍可用，
+但新扩展不应直接依赖其内部 hash table 或后台 timer。
+
+可复现性能命令：
+
+```text
+/path/to/projects/.agent-tools/capped.sh 1500 emacs -Q -batch -l tests/performance/run-repo-map-benchmark.el
+```
+
+在 Emacs 中，`M-x chat-coding-acceptance-run-performance` 会把性能门槛写成
+不可变 Eval。最终 live 验收使用 `M-x chat-coding-eval-run-live`，固定 provider、
+具体 model、五次重复、campaign id 和角色。M9 checkout 使用 `baseline`，M19
+checkout 使用 `current`；两边必须使用同一 manifest、模型和 capability snapshot。
+运行前 tracked worktree 必须干净，避免无法复现的本地修改冒充固定 revision。
+历史 M9 checkout 会保留当时的 2,000 文件 Eval 上限；加载当前 campaign harness
+后必须显式把 `chat-coding-eval-max-fixture-files` 设为 12,000，才能接受当前固定
+10,000-indexed-file task。只生成 `campaign.json` 是兼容性预检，不算 live trial。
+
+每次运行只写入 `~/.chat/evaluations/coding-campaigns/<campaign-id>/`。目录中的
+`campaign.json` 在开始前固定模型及其 capability snapshot、profile、transport、
+approval mode、manifest digest、实现 revision、任务数和预期结果数；每条 trial
+保存相同的 configuration digest 和唯一 repetition/task 身份；全部结束后才生成
+`completion.json`。进程中断或主动取消后，用
+`M-x chat-coding-eval-resume-live` 校验并只补齐缺失 trial。恢复不会接受不同
+manifest、revision、运行配置、重复身份或并发执行，也不能向已有
+`completion.json` 的 campaign 追加结果。分别得到 150 条 M9 与 150 条 M19 结果后运行
+`M-x chat-coding-acceptance-run-final`。验收会拒绝混合 campaign、相同实现
+revision、不同 manifest、非 30-by-5 唯一 trial 矩阵、缺失可信 token usage 或
+不真实的 large-repo 样本，结果不会被误判为通过。
+
+固定 manifest 保持 30 个任务的语言和类别平衡，其中 `python-locate` 是
+`large-repo` task。版本化生成描述符在隔离 workspace 内物化 10,000 个可索引
+Python 源文件；结果保存实际 indexed-file count 和生成器 digest。验收器同时检查
+这两个证据，不能只添加 tag 冒充大型仓库。
+
 当文件写工具触发审批时，原生审批提示除了单次、session、tool 级放行外，还会在可判定目录范围时提供 directory 级放行。
 这适合文档目录、测试目录或你愿意交给 AI 连续修改并用 `git diff` 审查的子树。
 request panel 现在也会把 directory 级审批范围直接显示出来，方便确认放行边界。
@@ -276,8 +336,29 @@ request panel 现在也会把 directory 级审批范围直接显示出来，方�
 |------|------|
 | `chat-code-git-diff` | 显示 git diff |
 | `chat-code-git-commit-suggest` | 获取 AI 建议的提交信息 |
-| `chat-code-git-review` | AI 审查代码变更 |
+| `chat-code-git-review` | 在独立只读上下文中审查代码变更 |
 | `chat-code-git-pre-commit` | 运行提交前检查 |
+
+`chat-code-git-review` 不继承编辑 Agent 的推理记录。它只接收目标、base revision、
+有界 diff、相关 repo map 和验证证据，并把输出解析为带路径、行号、级别和证据的
+finding。结果显示在 `*chat-code-review*` 中，按 `RET` 跳转到对应源码行。
+
+可调配置：
+
+```elisp
+;; 送入审查模型的 diff 和证据上限。
+(setq chat-code-review-diff-limit 120000)
+(setq chat-code-review-evidence-limit 24000)
+
+;; critical/high finding 默认由第二个只读 Agent 复核。
+(setq chat-code-review-verify-high-severity t)
+```
+
+代码型子 Agent 使用 `chat-code-collaboration-declare` 声明目标、允许路径、资源、
+profile/model、预算和完成证据，再由 `chat-code-collaboration-start` 调度。写路径重叠
+的 child 不会并行；不重叠的 child 使用各自的 session-owned worktree。只有通过
+base、路径所有权、父工作区漂移和 patch 检查的结果才可由
+`chat-code-collaboration-merge` 合并，合并后会重新运行项目 required verification。
 
 ### 代码智能命令
 
@@ -596,8 +677,8 @@ M-x lsp 或 M-x eglot
 (advice-add 'chat-context-code-build :override #'my-custom-context-builder)
 ```
 
-当前不推荐把 `code-mode` 直接当作批处理或 CI 非交互引擎使用。
-它的主路径仍然以交互式缓冲工作流为中心。
+统一 chat surface 的主路径仍然以交互式缓冲工作流为中心。批处理或 CI 应调用
+明确的 Eval、verification 或 performance 入口，不应模拟按键驱动 UI。
 
 ### 与 Projectile 集成
 
@@ -644,4 +725,4 @@ M-x lsp 或 M-x eglot
 
 ---
 
-*Code Mode Guide - Current Repair Edition*
+*Code Mode Guide - Productized Coding Workflow*

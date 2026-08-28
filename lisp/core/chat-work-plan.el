@@ -35,6 +35,8 @@
 (declare-function chat-execution-record-request "chat-execution" (record))
 (declare-function chat-execution-request-session-id "chat-execution" (request))
 (declare-function chat-execution-request-task-id "chat-execution" (request))
+(declare-function chat-goal-link-plan "chat-goal"
+                  (session plan-id &optional message))
 
 (defgroup chat-work-plan nil
   "Durable plans for substantial Agent work."
@@ -69,13 +71,17 @@
 (defconst chat-work-plan-skip-reasons
   '(answer-only read-only single-bounded-action))
 (defconst chat-work-plan--internal-tool-prefixes
-  '("programming_plan_" "programming_work_note_" "programming_context_"))
+  '("programming_goal_" "programming_plan_" "programming_work_note_"
+    "programming_context_"))
 (defconst chat-work-plan--governed-tools
   '("programming_verification_run" "work_task_start" "work_workflow_start"
     "agent_spawn" "child_agent_start"))
 (defconst chat-work-plan--single-bounded-tools
   '("files_write" "files_replace" "files_patch")
   "Tools eligible for a single-bounded-action skip.")
+(defconst chat-work-plan--single-bounded-followup-tools
+  '("programming_compile_task" "programming_verification_run")
+  "Verification tools allowed after a bounded mutation consumes its skip.")
 
 (define-error 'chat-work-plan-invalid "Invalid work plan")
 (define-error 'chat-work-plan-stale-revision "Stale work plan revision")
@@ -338,6 +344,14 @@
         (evidenceIds . ,(vconcat (or (chat-work-plan-item-evidence item) nil)))))
     extra)))
 
+(defun chat-work-plan--notify-goal (session plan event)
+  "Record PLAN lifecycle EVENT in SESSION's selected Goal, if active."
+  (when (fboundp 'chat-goal-link-plan)
+    (chat-goal-link-plan
+     session (chat-work-plan-id plan)
+     (format "Work plan lifecycle event: %s at revision %d."
+             event (chat-work-plan-revision plan)))))
+
 (defun chat-work-plan--active-task-id (session)
   "Return SESSION's foreground task id."
   (or (chat-session-metadata-get session 'activeTaskId)
@@ -379,6 +393,7 @@
         (signal 'chat-work-plan-invalid '("an active plan already exists"))))
     (chat-work-plan--replace session plan)
     (chat-work-plan--emit 'plan-created plan)
+    (chat-work-plan--notify-goal session plan 'created)
     plan))
 
 (defun chat-work-plan-find (session plan-id)
@@ -407,7 +422,8 @@
       (chat-work-plan--metadata-set plan 'runtimeId chat-work-plan--runtime-id)
       (chat-work-plan--replace session plan)
       (chat-work-plan--emit 'plan-item-blocked plan item
-                            '((reason . "interrupted")))))
+                            '((reason . "interrupted")))
+      (chat-work-plan--notify-goal session plan 'interrupted)))
   plan)
 
 (defun chat-work-plan-current (session &optional recover)
@@ -600,6 +616,7 @@
        (when blocker-reason '((hasReason . t))))
       (when (eq (chat-work-plan-status plan) 'completed)
         (chat-work-plan--emit 'plan-completed plan))
+      (chat-work-plan--notify-goal session plan status)
       plan)))
 
 (defun chat-work-plan-resume (session plan-id expected-revision)
@@ -622,6 +639,7 @@
     (chat-work-plan--metadata-set plan 'runtimeId chat-work-plan--runtime-id)
     (chat-work-plan--replace session plan)
     (chat-work-plan--emit 'plan-resumed plan)
+    (chat-work-plan--notify-goal session plan 'resumed)
     plan))
 
 (defun chat-work-plan-cancel (session plan-id expected-revision)
@@ -637,6 +655,7 @@
           (chat-work-plan-updated-at plan) (chat-work-plan--now))
     (chat-work-plan--replace session plan)
     (chat-work-plan--emit 'plan-cancelled plan)
+    (chat-work-plan--notify-goal session plan 'cancelled)
     plan))
 
 (cl-defun chat-work-plan-update-future
@@ -675,6 +694,7 @@ Started, completed, blocked and skipped items are immutable history."
        'plan-updated plan nil
        `((preservedItemCount . ,(length fixed))
          (futureItemCount . ,(length future))))
+      (chat-work-plan--notify-goal session plan 'updated)
       plan)))
 
 (cl-defun chat-work-plan-skip
@@ -704,7 +724,9 @@ Started, completed, blocked and skipped items are immutable history."
     (chat-work-plan-validate plan)
     (chat-work-plan--replace session plan)
     (chat-work-plan--emit 'plan-skipped plan nil
-                          `((reason . ,(symbol-name reason))))
+                          `((reason . ,(symbol-name reason))
+                            (toolName . ,tool-name)))
+    (chat-work-plan--notify-goal session plan 'skipped)
     plan))
 
 (defun chat-work-plan--internal-call-p (name)
@@ -731,8 +753,19 @@ Started, completed, blocked and skipped items are immutable history."
     (and skip
          (equal (chat-work-plan--get skip 'reason) "single-bounded-action")
          (= (or (chat-work-plan--get skip 'consumedCount) 0) 0)
-         (equal (chat-work-plan--get skip 'toolName)
-                (plist-get call :name)))))
+         (member (chat-work-plan--get skip 'toolName)
+                 chat-work-plan--single-bounded-tools)
+         (member (plist-get call :name)
+                 chat-work-plan--single-bounded-tools))))
+
+(defun chat-work-plan--skip-allows-followup-p (plan call)
+  "Return non-nil when PLAN's consumed bounded skip covers verification CALL."
+  (let ((skip (chat-work-plan-skip plan)))
+    (and skip
+         (equal (chat-work-plan--get skip 'reason) "single-bounded-action")
+         (= (or (chat-work-plan--get skip 'consumedCount) 0) 1)
+         (member (plist-get call :name)
+                 chat-work-plan--single-bounded-followup-tools))))
 
 (defun chat-work-plan--in-progress-item (plan)
   "Return PLAN's single in-progress item, if any."
@@ -764,7 +797,9 @@ An allowed single-action skip is consumed atomically before execution."
              (chat-work-plan--applies-to-active-task-p session plan)
              (chat-work-plan--in-progress-item plan))
         nil)
-       ((and plan (chat-work-plan--skip-allows-call-p plan call))
+       ((and plan
+             (chat-work-plan--applies-to-active-task-p session plan)
+             (chat-work-plan--skip-allows-call-p plan call))
         (let* ((copy (chat-work-plan--clone plan))
                (skip (copy-tree (chat-work-plan-skip copy))))
           (setcdr (assoc 'consumedCount skip) 1)
@@ -774,6 +809,13 @@ An allowed single-action skip is consumed atomically before execution."
                 (chat-work-plan-updated-at copy) (chat-work-plan--now))
           (chat-work-plan--replace session copy)
           (chat-work-plan--emit 'plan-skip-consumed copy))
+        nil)
+       ((and plan
+             (chat-work-plan--applies-to-active-task-p session plan)
+             (chat-work-plan--skip-allows-followup-p plan call))
+        (chat-work-plan--emit
+         'plan-skip-followup plan nil
+         `((toolName . ,(plist-get call :name))))
         nil)
        (t
         (chat-event-emit

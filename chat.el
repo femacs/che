@@ -28,6 +28,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'button)
 (require 'seq)
 
 ;; Prefer newer source files over stale byte-compiled artifacts.
@@ -92,6 +93,7 @@ Returns the list of files that were loaded."
 (require 'chat-i18n-zh-cn)
 (require 'chat-log)
 (require 'chat-request-diagnostics)
+(require 'chat-runtime-status)
 (require 'chat-command)
 (require 'chat-content)
 (require 'chat-session)
@@ -115,6 +117,8 @@ Returns the list of files that were loaded."
   (require 'chat-memory)
   (require 'chat-work-context)
 (require 'chat-work-plan)
+(require 'chat-goal)
+(require 'chat-plan-mode)
 (require 'chat-project)
 (require 'chat-stream)
 (require 'chat-context)
@@ -205,6 +209,9 @@ Returns the list of files that were loaded."
   (require 'chat-repo-map)
   (require 'chat-code-lsp)
   (require 'chat-code-verify)
+  (require 'chat-code-review)
+  (require 'chat-code-collaboration)
+  (require 'chat-coding-acceptance)
   (require 'chat-code-refactor)
   (require 'chat-code-test)
   (require 'chat-code-git)
@@ -234,6 +241,16 @@ Returns the list of files that were loaded."
   :type 'boolean
   :group 'chat)
 
+(defcustom chat-session-list-page-size 5
+  "Number of recent sessions initially shown by session pickers.
+
+Session storage and internal indexes always retain the complete list.
+Interactive session surfaces reveal older entries in batches of this
+size when the user chooses the more-sessions action."
+  :type '(integer :tag "Sessions per page")
+  :safe (lambda (value) (and (integerp value) (> value 0)))
+  :group 'chat)
+
 (defcustom chat-commands-help
   "Talking to the Model:
   /send <message>       - Send and record it; the model may use tools and
@@ -260,6 +277,15 @@ Sessions:
   /list                 - List all sessions
   /save                 - Save current session
   /clear                - Discard this conversation, keeping the session
+  /goal                 - Show the durable objective and its stopping condition
+  /goal <objective> :: <condition>
+                        - Create a persistent Goal for this session
+  /goal pause|resume|cancel|clear
+                        - Control the Goal lifecycle explicitly
+  /plan on              - Enter read-only Plan Mode for research and planning
+  /plan approve         - Approve the submitted plan and leave Plan Mode
+  /plan reject <note>   - Return the plan for revision with feedback
+  /plan cancel          - Cancel Plan Mode without approving the plan
   M-x chat-session-tree-open - Browse saved sessions as a tree
   M-x chat-ui-checkpoint-list - Inspect recoverable session checkpoints
   M-x chat-ui-checkpoint-create - Create an explicit checkpoint
@@ -290,11 +316,12 @@ punctuation.
 Keys:
   RET                   - Send
   S-RET                 - New line without sending
-  C-g                   - Cancel the current request
+  C-g / C-c C-c         - Cancel the current request
   C-c C-n / C-c C-l     - New session / list sessions
   C-c C-m               - Switch model
   C-c C-e / C-c C-g     - Edit last message / regenerate last response
   C-c C-s / C-c C-p     - Request status / request panel
+  C-c C-z               - Enter read-only Plan Mode
   C-c C-o / C-c C-y     - Attach a file / paste a clipboard image
   C-c C-x                - Remove a staged attachment
   C-c C-t               - Toggle auto-approval for this session
@@ -446,37 +473,101 @@ MODEL is an optional model identifier, uses chat-default-model if not provided."
 
 ;;;###autoload
 (defun chat-list-sessions ()
-  "Display a list of all saved sessions."
+  "Display recent saved sessions with incremental access to older ones."
   (interactive)
   (let ((sessions (chat-session-list)))
     (with-current-buffer (get-buffer-create "*Chat Sessions*")
-      (erase-buffer)
-      (insert "Chat Sessions\n")
-      (insert "============\n\n")
-      (if sessions
-          (dolist (session sessions)
-            (insert (format "• %s\n" (chat-session-name session)))
-            (insert (format "  ID: %s\n" (chat-session-id session)))
-            (insert (format "  Model: %s\n" (chat-session-model-id session)))
-            (insert (format "  Updated: %s\n\n"
-                           (format-time-string "%Y-%m-%d %H:%M"
-                                              (chat-session-updated-at session))))))
-        (insert "No sessions found.\n")
-        (insert "Create one with M-x chat-new-session\n"))
-      (goto-char (point-min))
-      (pop-to-buffer (current-buffer))))
+      (special-mode)
+      (setq-local chat--session-list-sessions sessions)
+      (setq-local chat--session-list-visible-count
+                  (min (length sessions) (chat--session-page-size)))
+      (chat--render-session-list)
+      (pop-to-buffer (current-buffer)))))
 
 ;; ------------------------------------------------------------------
 ;; Internal Functions
 ;; ------------------------------------------------------------------
 
+(defconst chat--more-sessions-label "More sessions..."
+  "Completion candidate used to reveal another page of sessions.")
+
+(defvar-local chat--session-list-sessions nil
+  "Complete ordered session list behind the session-list buffer.")
+
+(defvar-local chat--session-list-visible-count 0
+  "Number of sessions currently visible in the session-list buffer.")
+
+(defun chat--session-page-size ()
+  "Return a valid positive session page size."
+  (if (and (integerp chat-session-list-page-size)
+           (> chat-session-list-page-size 0))
+      chat-session-list-page-size
+    5))
+
+(defun chat--render-session-list ()
+  "Render the current incremental session list buffer."
+  (let ((inhibit-read-only t)
+        (sessions chat--session-list-sessions))
+    (erase-buffer)
+    (insert "Chat Sessions\n")
+    (insert "============\n\n")
+    (if sessions
+        (let* ((total (length sessions))
+               (visible-count (min chat--session-list-visible-count total)))
+          (insert (format "Showing %d of %d, newest first\n\n"
+                          visible-count total))
+          (dolist (session (seq-take sessions visible-count))
+            (insert (format "• %s\n" (chat-session-name session)))
+            (insert (format "  ID: %s\n" (chat-session-id session)))
+            (insert (format "  Model: %s\n" (chat-session-model-id session)))
+            (insert (format "  Updated: %s\n\n"
+                            (format-time-string
+                             "%Y-%m-%d %H:%M"
+                             (chat-session-updated-at session)))))
+          (when (< visible-count total)
+            (insert-text-button
+             chat--more-sessions-label
+             'follow-link t
+             'help-echo "Show more saved sessions"
+             'action #'chat--session-list-show-more)
+            (insert "\n")))
+      (insert "No sessions found.\n")
+      (insert "Create one with M-x chat-new-session\n"))
+    (goto-char (point-min))))
+
+(defun chat--session-list-show-more (_button)
+  "Reveal another page in the current session list buffer."
+  (setq chat--session-list-visible-count
+        (min (length chat--session-list-sessions)
+             (+ chat--session-list-visible-count
+                (chat--session-page-size))))
+  (chat--render-session-list))
+
 (defun chat--select-or-create-session (sessions)
-  "Prompt user to select from SESSIONS or create new."
-  (let* ((names (mapcar #'chat-session-name sessions))
-         (choice (completing-read "Select session (or type new name): "
-                                  names
-                                  nil
-                                  nil)))
+  "Prompt user to select from ordered SESSIONS or create new.
+
+Only the newest page is offered initially.  Choosing the more-sessions
+candidate adds another page without discarding the current candidates."
+  (let ((visible-count (min (length sessions) (chat--session-page-size)))
+        choice
+        names)
+    (while
+        (progn
+          (setq names (mapcar #'chat-session-name
+                              (seq-take sessions visible-count)))
+          (setq choice
+                (completing-read
+                 "Select session (or type new name): "
+                 (append names
+                         (when (< visible-count (length sessions))
+                           (list chat--more-sessions-label)))
+                 nil
+                 nil))
+          (when (string= choice chat--more-sessions-label)
+            (setq visible-count
+                  (min (length sessions)
+                       (+ visible-count (chat--session-page-size))))
+            t)))
     (if (member choice names)
         (let ((session (cl-find choice sessions
                                :key #'chat-session-name
@@ -606,6 +697,10 @@ somewhere else is the same as advice that is wrong."
     (define-key map (kbd "S-RET") 'chat-ui-insert-newline)
     (define-key map (kbd "C-j") 'chat-ui-insert-newline)
     (define-key map (kbd "C-g") 'chat-ui-cancel-response)
+    ;; `C-c C-c' is the conventional "stop what this mode is doing" key.
+    ;; Keep `C-g' as the shortest route, but do not make cancellation depend
+    ;; on the reader having first opened the help buffer.
+    (define-key map (kbd "C-c C-c") 'chat-ui-cancel-response)
     ;; Completion is the point of the command and path tables; without a
     ;; key it was reachable only through `M-x'.
     (define-key map (kbd "TAB") 'completion-at-point)
@@ -620,6 +715,7 @@ somewhere else is the same as advice that is wrong."
     ;; Watching a run.
     (define-key map (kbd "C-c C-s") 'chat-show-current-request-status)
     (define-key map (kbd "C-c C-p") 'chat-ui-toggle-request-panel)
+    (define-key map (kbd "C-c C-z") 'chat-ui-enter-plan-mode)
     ;; Typed attachments stay beside the draft until a recorded send owns
     ;; them.  Preview remains an M-x command because it prompts for any
     ;; staged or recorded attachment rather than acting on point.

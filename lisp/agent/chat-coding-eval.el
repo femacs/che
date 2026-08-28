@@ -12,11 +12,26 @@
 (require 'seq)
 (require 'subr-x)
 (require 'chat-eval)
+(require 'chat-llm)
 (require 'chat-session)
 (require 'chat-agent)
+(require 'chat-code)
 (require 'chat-model-capabilities)
 
 (defconst chat-coding-eval-schema-version 1)
+
+(defconst chat-coding-eval-fixture-generator-schema-version 1)
+
+(defconst chat-coding-eval-campaign-schema-version 1)
+
+(defconst chat-coding-eval--source-root
+  (let ((module (or load-file-name buffer-file-name)))
+    (and module (expand-file-name "../../" (file-name-directory module))))
+  "Source checkout root when this module was loaded from one.")
+
+(defconst chat-coding-eval--indexed-source-pattern
+  "\\.\\(?:el\\|py\\|js\\|mjs\\|cjs\\|ts\\|tsx\\|go\\|rs\\)\\'"
+  "Source extensions used by the fixed coding Eval corpus.")
 
 (defcustom chat-coding-eval-workspace-directory
   (expand-file-name "coding-eval/" temporary-file-directory)
@@ -27,7 +42,7 @@
   "Whether terminal coding evaluations remove their workspaces."
   :type 'boolean :group 'chat)
 
-(defcustom chat-coding-eval-max-fixture-files 2000
+(defcustom chat-coding-eval-max-fixture-files 12000
   "Maximum number of files accepted in one evaluation fixture."
   :type 'integer :group 'chat)
 
@@ -44,13 +59,16 @@
   :type '(choice (const manual) (const guarded) (const dangerous))
   :group 'chat)
 
+(defcustom chat-coding-eval-campaign-directory
+  (expand-file-name "coding-campaigns/" chat-eval-directory)
+  "Parent directory for isolated live coding evaluation campaigns."
+  :type 'directory :group 'chat)
+
 (defcustom chat-coding-eval-default-manifest
-  (let* ((module (or load-file-name buffer-file-name))
-         (root (and module
-                    (expand-file-name "../../" (file-name-directory module))))
-         (candidate (and root
+  (let* ((candidate (and chat-coding-eval--source-root
                          (expand-file-name
-                          "tests/fixtures/coding-eval/manifest.json" root))))
+                          "tests/fixtures/coding-eval/manifest.json"
+                          chat-coding-eval--source-root))))
     (and candidate (file-exists-p candidate) candidate))
   "Default coding evaluation manifest for development checkouts."
   :type '(choice (const nil) file) :group 'chat)
@@ -58,19 +76,22 @@
 (cl-defstruct (chat-coding-eval-task
                (:constructor chat-coding-eval-task-create-record))
   schema-version id revision category language description fixture-id
-  fixture-directory prompt allowed-paths timeout-seconds judges tags)
+  fixture-directory prompt allowed-paths timeout-seconds judges tags
+  fixture-generator fixture-generator-digest)
 
 (cl-defstruct (chat-coding-eval-run-state
                (:constructor chat-coding-eval-run-state-create-record))
   task fixture-digest fixture-revision workspace workspace-id baseline
+  fixture-file-count fixture-indexed-file-count
   started-at setup-duration-ms agent-duration-ms judge-started-at
   judge-duration-ms answer metadata
   changed-files out-of-scope-files checks executor-cancel process timer
-  on-complete cleanup-p done-p)
+  on-complete cleanup-p result-directory result-metadata done-p)
 
 (cl-defstruct (chat-coding-eval-suite-state
                (:constructor chat-coding-eval-suite-state-create-record))
-  pending current results executor on-result on-complete cleanup-p cancelled-p)
+  pending current results executor on-result on-complete cleanup-p
+  result-directory result-metadata campaign-directory cancelled-p)
 
 (defun chat-coding-eval--json-value (object key)
   "Return KEY from JSON alist OBJECT."
@@ -84,6 +105,109 @@
        (not (string-prefix-p "~" path))
        (not (member ".." (split-string path "/" t)))
        (equal path (directory-file-name (file-name-unquote path)))))
+
+(defun chat-coding-eval--read-generator (relative manifest-directory)
+  "Read and validate generator RELATIVE to MANIFEST-DIRECTORY."
+  (when relative
+    (unless (chat-coding-eval--safe-relative-path-p relative)
+      (error "Coding evaluation fixture generator path is unsafe"))
+    (let* ((root (file-name-as-directory (file-truename manifest-directory)))
+           (file (expand-file-name relative root)))
+      (unless (and (file-regular-p file)
+                   (not (file-symlink-p file))
+                   (string-prefix-p root (file-truename file)))
+        (error "Coding evaluation fixture generator does not exist: %s"
+               relative))
+      (let* ((json-object-type 'alist)
+             (json-array-type 'list)
+             (json-key-type 'symbol)
+             (generator (json-read-file file)))
+        (chat-coding-eval--validate-generator generator)
+        (cons generator (chat-coding-eval--file-digest file))))))
+
+(defun chat-coding-eval--validate-generator (generator)
+  "Validate deterministic fixture GENERATOR and return it."
+  (let ((version (alist-get 'schemaVersion generator))
+        (kind (alist-get 'kind generator))
+        (count (alist-get 'generatedFiles generator))
+        (path-template (alist-get 'pathTemplate generator))
+        (content-template (alist-get 'contentTemplate generator))
+        (bucket-size (or (alist-get 'bucketSize generator) 100)))
+    (unless (= (or version 0)
+               chat-coding-eval-fixture-generator-schema-version)
+      (error "Unsupported coding evaluation fixture generator schema"))
+    (unless (equal kind "source-tree")
+      (error "Unsupported coding evaluation fixture generator kind: %s" kind))
+    (unless (and (integerp count) (> count 0)
+                 (<= count chat-coding-eval-max-fixture-files))
+      (error "Coding evaluation generated file count is invalid"))
+    (unless (and (integerp bucket-size) (> bucket-size 0))
+      (error "Coding evaluation generator bucket size is invalid"))
+    (unless (and (stringp path-template)
+                 (string-match-p (regexp-quote "{{index}}") path-template))
+      (error "Coding evaluation generator path requires {{index}}"))
+    (unless (and (stringp content-template)
+                 (<= (string-bytes content-template) 4096))
+      (error "Coding evaluation generator content is invalid"))
+    generator))
+
+(defun chat-coding-eval--render-generator-template
+    (template index bucket-size)
+  "Render TEMPLATE for INDEX grouped by BUCKET-SIZE."
+  (let ((rendered
+         (replace-regexp-in-string
+          (regexp-quote "{{index}}") (number-to-string index)
+          template t t)))
+    (replace-regexp-in-string
+     (regexp-quote "{{bucket}}")
+     (number-to-string (/ index bucket-size)) rendered t t)))
+
+(defun chat-coding-eval--materialize-generator (task workspace)
+  "Materialize TASK's deterministic fixture generator in WORKSPACE."
+  (when-let* ((generator (chat-coding-eval-task-fixture-generator task)))
+    (let ((count (alist-get 'generatedFiles generator))
+          (path-template (alist-get 'pathTemplate generator))
+          (content-template (alist-get 'contentTemplate generator))
+          (bucket-size (or (alist-get 'bucketSize generator) 100)))
+      (dotimes (index count)
+        (let* ((relative
+                (chat-coding-eval--render-generator-template
+                 path-template index bucket-size))
+               (content
+                (chat-coding-eval--render-generator-template
+                 content-template index bucket-size))
+               (file (expand-file-name relative workspace)))
+          (unless (chat-coding-eval--safe-relative-path-p relative)
+            (error "Generated fixture path is unsafe: %s" relative))
+          (when (file-exists-p file)
+            (error "Generated fixture path collides with base fixture: %s"
+                   relative))
+          (make-directory (file-name-directory file) t)
+          (write-region content nil file nil 'silent))))))
+
+(defun chat-coding-eval-task-declared-file-count (task)
+  "Return the deterministic declared fixture file count for TASK."
+  (+ (length (chat-coding-eval--fixture-files
+              (chat-coding-eval-task-fixture-directory task)))
+     (or (alist-get 'generatedFiles
+                    (chat-coding-eval-task-fixture-generator task))
+         0)))
+
+(defun chat-coding-eval-task-declared-indexed-file-count (task)
+  "Return the declared indexed source-file count for TASK."
+  (+ (cl-count-if
+      (lambda (file)
+        (string-match-p chat-coding-eval--indexed-source-pattern file))
+      (chat-coding-eval--fixture-files
+       (chat-coding-eval-task-fixture-directory task)))
+     (let* ((generator (chat-coding-eval-task-fixture-generator task))
+            (count (or (alist-get 'generatedFiles generator) 0))
+            (path-template (alist-get 'pathTemplate generator)))
+       (if (and path-template
+                (string-match-p chat-coding-eval--indexed-source-pattern
+                                path-template))
+           count
+         0))))
 
 (defun chat-coding-eval--validate-judge (judge)
   "Validate one task JUDGE and return it."
@@ -138,14 +262,24 @@
   (unless (and (listp (chat-coding-eval-task-judges task))
                (chat-coding-eval-task-judges task))
     (error "Coding evaluation task requires judges"))
+  (unless (and (listp (chat-coding-eval-task-tags task))
+               (seq-every-p #'stringp (chat-coding-eval-task-tags task)))
+    (error "Coding evaluation task tags must be strings"))
+  (when (member "large-repo" (chat-coding-eval-task-tags task))
+    (unless (>= (chat-coding-eval-task-declared-indexed-file-count task) 10000)
+      (error "Large-repo coding evaluation fixture requires 10,000 indexed files")))
   (mapc #'chat-coding-eval--validate-judge
         (chat-coding-eval-task-judges task))
   task)
 
 (defun chat-coding-eval--task-from-json (data manifest-directory)
   "Decode task DATA relative to MANIFEST-DIRECTORY."
-  (chat-coding-eval--validate-task
-   (chat-coding-eval-task-create-record
+  (let ((generator
+         (chat-coding-eval--read-generator
+          (chat-coding-eval--json-value data 'fixtureGenerator)
+          manifest-directory)))
+    (chat-coding-eval--validate-task
+     (chat-coding-eval-task-create-record
     :schema-version (or (chat-coding-eval--json-value data 'schemaVersion)
                         chat-coding-eval-schema-version)
     :id (chat-coding-eval--json-value data 'id)
@@ -161,8 +295,10 @@
     :allowed-paths (chat-coding-eval--json-value data 'allowedPaths)
     :timeout-seconds (or (chat-coding-eval--json-value data 'timeoutSeconds)
                          120)
-    :judges (chat-coding-eval--json-value data 'judges)
-    :tags (chat-coding-eval--json-value data 'tags))))
+      :judges (chat-coding-eval--json-value data 'judges)
+      :tags (or (chat-coding-eval--json-value data 'tags) nil)
+      :fixture-generator (car generator)
+      :fixture-generator-digest (cdr generator)))))
 
 (defun chat-coding-eval-load-suite (manifest)
   "Load, validate and return tasks from JSON MANIFEST."
@@ -192,7 +328,8 @@
 (defun chat-coding-eval-suite-coverage (tasks)
   "Return category and language counts for TASKS."
   (let ((categories (make-hash-table :test 'equal))
-        (languages (make-hash-table :test 'equal)))
+        (languages (make-hash-table :test 'equal))
+        (tags (make-hash-table :test 'equal)))
     (dolist (task tasks)
       (puthash (chat-coding-eval-task-category task)
                (1+ (gethash (chat-coding-eval-task-category task)
@@ -201,7 +338,9 @@
       (puthash (chat-coding-eval-task-language task)
                (1+ (gethash (chat-coding-eval-task-language task)
                             languages 0))
-               languages))
+               languages)
+      (dolist (tag (chat-coding-eval-task-tags task))
+        (puthash tag (1+ (gethash tag tags 0)) tags)))
     `((taskCount . ,(length tasks))
       (categories . ,(let (items)
                        (maphash (lambda (key value)
@@ -214,7 +353,13 @@
                                  (push (cons key value) items))
                                languages)
                       (sort items (lambda (left right)
-                                    (string< (car left) (car right)))))))))
+                                    (string< (car left) (car right))))))
+      (tags . ,(let (items)
+                 (maphash (lambda (key value)
+                            (push (cons key value) items))
+                          tags)
+                 (sort items (lambda (left right)
+                               (string< (car left) (car right)))))))))
 
 (defun chat-coding-eval--fixture-files (directory)
   "Return validated regular files below DIRECTORY in stable order."
@@ -385,6 +530,9 @@
     (let* ((cleanup-ok (chat-coding-eval--cleanup state))
            (task (chat-coding-eval-run-state-task state))
            (finished (funcall chat-eval-clock-function))
+           (chat-eval-directory
+            (or (chat-coding-eval-run-state-result-directory state)
+                chat-eval-directory))
            (checks (append
                     (chat-coding-eval-run-state-checks state)
                     (list (chat-eval-check
@@ -404,6 +552,16 @@
              :metadata
              `((taskId . ,(chat-coding-eval-task-id task))
                (language . ,(chat-coding-eval-task-language task))
+               (taskTags . ,(chat-coding-eval-task-tags task))
+               (fixtureFileCount .
+                                 ,(chat-coding-eval-run-state-fixture-file-count
+                                   state))
+               (fixtureIndexedFileCount .
+                                        ,(chat-coding-eval-run-state-fixture-indexed-file-count
+                                          state))
+               (fixtureGeneratorDigest .
+                                       ,(chat-coding-eval-task-fixture-generator-digest
+                                         task))
                (fixtureRevision .
                                 ,(chat-coding-eval-run-state-fixture-revision
                                   state))
@@ -426,7 +584,8 @@
                (timeoutSeconds .
                                ,(chat-coding-eval-task-timeout-seconds task))
                (workspaceCleaned . ,cleanup-ok)
-               (executor . ,(chat-coding-eval-run-state-metadata state))))))
+               (executor . ,(chat-coding-eval-run-state-metadata state))
+               ,@(chat-coding-eval-run-state-result-metadata state)))))
       (when-let ((callback (chat-coding-eval-run-state-on-complete state)))
         (funcall callback result state))
       result)))
@@ -572,7 +731,8 @@
     t))
 
 (cl-defun chat-coding-eval-run
-    (task executor &key on-complete (cleanup chat-coding-eval-clean-workspaces))
+    (task executor &key on-complete (cleanup chat-coding-eval-clean-workspaces)
+          result-directory result-metadata)
   "Run TASK with asynchronous EXECUTOR in a disposable workspace.
 
 EXECUTOR is called with TASK, workspace and a completion callback accepting
@@ -593,14 +753,24 @@ function.  ON-COMPLETE receives the immutable result and run state."
            :task task :fixture-digest "unavailable"
            :workspace workspace :workspace-id (file-name-nondirectory workspace)
            :started-at started :checks nil :on-complete on-complete
-           :cleanup-p cleanup)))
+           :cleanup-p cleanup :result-directory result-directory
+           :result-metadata result-metadata)))
     (condition-case setup-error
         (progn
-          (setf (chat-coding-eval-run-state-fixture-digest state)
-                (chat-coding-eval-fixture-digest
-                 (chat-coding-eval-task-fixture-directory task)))
           (copy-directory (chat-coding-eval-task-fixture-directory task)
                           workspace nil nil t)
+          (chat-coding-eval--materialize-generator task workspace)
+          (let ((fixture-files (chat-coding-eval--fixture-files workspace)))
+            (setf (chat-coding-eval-run-state-fixture-file-count state)
+                  (length fixture-files)
+                  (chat-coding-eval-run-state-fixture-indexed-file-count state)
+                  (cl-count-if
+                   (lambda (file)
+                     (string-match-p chat-coding-eval--indexed-source-pattern
+                                     file))
+                   fixture-files)
+                  (chat-coding-eval-run-state-fixture-digest state)
+                  (chat-coding-eval-fixture-digest workspace)))
           (setf (chat-coding-eval-run-state-fixture-revision state)
                 (chat-coding-eval--initialize-repository workspace)
                 (chat-coding-eval-run-state-baseline state)
@@ -669,9 +839,13 @@ function.  ON-COMPLETE receives the immutable result and run state."
           (funcall
            executor current workspace
            (lambda (status answer metadata)
-             (funcall done status answer
-                      (cons (cons 'repetition repetition) metadata)))))
+             (funcall done status answer metadata))))
         :cleanup (chat-coding-eval-suite-state-cleanup-p state)
+        :result-directory
+        (chat-coding-eval-suite-state-result-directory state)
+        :result-metadata
+        (cons (cons 'repetition repetition)
+              (chat-coding-eval-suite-state-result-metadata state))
         :on-complete
         (lambda (result _run)
           (push result (chat-coding-eval-suite-state-results state))
@@ -682,9 +856,42 @@ function.  ON-COMPLETE receives the immutable result and run state."
           (run-at-time 0 nil #'chat-coding-eval--suite-next state)))))))
   state)
 
+(cl-defun chat-coding-eval--run-suite-entries
+    (entries executor &key initial-results on-result on-complete
+             (cleanup chat-coding-eval-clean-workspaces)
+             result-directory result-metadata campaign-directory)
+  "Run explicit repetition/task ENTRIES with EXECUTOR.
+
+INITIAL-RESULTS are durable results loaded before a resumed run."
+  (unless (and (listp entries)
+               (seq-every-p
+                (lambda (entry)
+                  (and (consp entry)
+                       (integerp (car entry))
+                       (> (car entry) 0)
+                       (chat-coding-eval-task-p (cdr entry))))
+                entries))
+    (error "Coding evaluation entries are invalid"))
+  (unless (functionp executor)
+    (error "Coding evaluation executor must be callable"))
+  (unless (and (listp initial-results)
+               (seq-every-p #'chat-eval-result-p initial-results))
+    (error "Coding evaluation initial results are invalid"))
+  (let ((state
+         (chat-coding-eval-suite-state-create-record
+          :pending entries
+          :results (nreverse (copy-sequence initial-results))
+          :executor executor
+          :on-result on-result :on-complete on-complete
+          :cleanup-p cleanup :result-directory result-directory
+          :result-metadata result-metadata
+          :campaign-directory campaign-directory)))
+    (chat-coding-eval--suite-next state)))
+
 (cl-defun chat-coding-eval-run-suite
     (tasks executor &key (repetitions 1) on-result on-complete
-           (cleanup chat-coding-eval-clean-workspaces))
+           (cleanup chat-coding-eval-clean-workspaces)
+           result-directory result-metadata campaign-directory)
   "Run TASKS sequentially with EXECUTOR for REPETITIONS.
 
 ON-RESULT receives each result, its one-based repetition and suite state.
@@ -698,13 +905,12 @@ ON-COMPLETE receives results in execution order and the suite state."
     (dotimes (index repetitions)
       (dolist (task tasks)
         (push (cons (1+ index) task) pending)))
-    (let ((state
-           (chat-coding-eval-suite-state-create-record
-            :pending (nreverse pending)
-            :results nil :executor executor
-            :on-result on-result :on-complete on-complete
-            :cleanup-p cleanup)))
-      (chat-coding-eval--suite-next state))))
+    (chat-coding-eval--run-suite-entries
+     (nreverse pending) executor
+     :on-result on-result :on-complete on-complete
+     :cleanup cleanup :result-directory result-directory
+     :result-metadata result-metadata
+     :campaign-directory campaign-directory)))
 
 (defun chat-coding-eval-cancel-suite (state)
   "Cancel suite STATE and its current run."
@@ -716,29 +922,520 @@ ON-COMPLETE receives results in execution order and the suite state."
       (chat-coding-eval--suite-next state))
     t))
 
-(defun chat-coding-eval--capability-snapshot (provider)
-  "Return bounded resolved capability facts for PROVIDER."
-  (let ((facts (chat-model-capabilities-resolve provider)))
-    `((schemaVersion . ,(chat-model-capabilities-schema-version facts))
-      (provider . ,(symbol-name provider))
-      (source . ,(symbol-name (chat-model-capabilities-source facts)))
-      (stream . ,(chat-model-capabilities-stream facts))
-      (tools . ,(chat-model-capabilities-tools facts))
-      (toolChoice . ,(chat-model-capabilities-tool-choice facts))
-      (reasoning . ,(chat-model-capabilities-reasoning facts))
-      (structuredOutput .
-                        ,(chat-model-capabilities-structured-output facts))
-      (contextWindow . ,(chat-model-capabilities-context-window facts))
-      (maxOutputTokens .
-                       ,(chat-model-capabilities-max-output-tokens facts)))))
+(defun chat-coding-eval--capability-snapshot (provider &optional model)
+  "Return bounded resolved capability facts for PROVIDER and MODEL."
+  (let ((facts (chat-model-capabilities-resolve provider model)))
+    (chat-eval--sanitize-value
+     `((schemaVersion . ,(chat-model-capabilities-schema-version facts))
+       (provider . ,(symbol-name provider))
+       (model . ,model)
+       (source . ,(symbol-name (chat-model-capabilities-source facts)))
+       (stream . ,(chat-model-capabilities-stream facts))
+       (tools . ,(chat-model-capabilities-tools facts))
+       (toolChoice . ,(chat-model-capabilities-tool-choice facts))
+       (reasoning . ,(chat-model-capabilities-reasoning facts))
+       (structuredOutput .
+                         ,(chat-model-capabilities-structured-output facts))
+       (contextWindow . ,(chat-model-capabilities-context-window facts))
+       (maxOutputTokens .
+                        ,(chat-model-capabilities-max-output-tokens facts))))))
 
-(defun chat-coding-eval-agent-executor (model)
-  "Return a live Agent executor using MODEL."
-  (lambda (task workspace done)
-    (let* ((session
+(defun chat-coding-eval--model-name (provider requested)
+  "Resolve REQUESTED model name for PROVIDER."
+  (or requested
+      (plist-get (chat-llm-get-provider-config provider) :model)
+      (user-error "Provider %s has no configured model" provider)))
+
+(defun chat-coding-eval--campaign-id ()
+  "Return a filesystem-safe live campaign identifier."
+  (format "coding-%s-%06x"
+          (format-time-string "%Y%m%dT%H%M%S" nil t)
+          (random #x1000000)))
+
+(defun chat-coding-eval--validate-campaign-id (campaign-id)
+  "Validate and return CAMPAIGN-ID."
+  (unless (and (stringp campaign-id)
+               (string-match-p
+                "\\`[[:alnum:]][[:alnum:]_.-]*\\'" campaign-id))
+    (user-error "Campaign id must contain only letters, digits, dot, dash, or underscore"))
+  campaign-id)
+
+(defun chat-coding-eval--git-output (&rest arguments)
+  "Return trimmed Git output for ARGUMENTS at the source root."
+  (when (and chat-coding-eval--source-root
+             (file-exists-p
+              (expand-file-name ".git" chat-coding-eval--source-root)))
+    (let ((default-directory chat-coding-eval--source-root))
+      (with-temp-buffer
+        (when (zerop (apply #'process-file "git" nil t nil arguments))
+          (string-trim (buffer-string)))))))
+
+(defun chat-coding-eval--implementation-revision (&optional requested)
+  "Return trusted REQUESTED or clean checkout implementation revision."
+  (if requested
+      (progn
+        (unless (and (stringp requested) (not (string-empty-p requested)))
+          (user-error "Implementation revision cannot be empty"))
+        requested)
+    (let ((revision (chat-coding-eval--git-output "rev-parse" "HEAD"))
+          (dirty (chat-coding-eval--git-output
+                  "status" "--porcelain" "--untracked-files=no")))
+      (unless revision
+        (user-error "Cannot determine implementation revision"))
+      (unless (stringp dirty)
+        (user-error "Cannot verify whether the implementation checkout is clean"))
+      (unless (string-empty-p dirty)
+        (user-error "Live campaigns require a clean tracked checkout"))
+      revision)))
+
+(defun chat-coding-eval--write-json-exclusive (file data)
+  "Atomically write JSON DATA to new FILE."
+  (when (file-exists-p file)
+    (error "Campaign record already exists: %s" file))
+  (let ((temp (make-temp-file
+               (expand-file-name ".campaign-" (file-name-directory file)))))
+    (unwind-protect
+        (progn
+          (with-temp-file temp
+            (let ((coding-system-for-write 'utf-8))
+              (insert (json-encode data))))
+          (rename-file temp file nil))
+      (when (file-exists-p temp)
+        (delete-file temp)))))
+
+(defun chat-coding-eval--read-json-file (file)
+  "Read JSON object FILE as a symbol-keyed alist."
+  (unless (and (file-regular-p file) (not (file-symlink-p file)))
+    (error "Campaign record is missing or unsafe: %s" file))
+  (let ((json-object-type 'alist)
+        (json-array-type 'list)
+        (json-key-type 'symbol))
+    (json-read-file file)))
+
+(defun chat-coding-eval--campaign-configuration
+    (provider model capability-snapshot approval-mode repetitions task-count
+              manifest-digest implementation-revision)
+  "Return canonical campaign configuration fields."
+  `((provider . ,(if (symbolp provider) (symbol-name provider) provider))
+    (model . ,model)
+    (modelCapabilitySnapshot . ,capability-snapshot)
+    (profile . "code")
+    (transport . "stream")
+    (approvalMode . ,(if (symbolp approval-mode)
+                         (symbol-name approval-mode)
+                       approval-mode))
+    (repetitions . ,repetitions)
+    (taskCount . ,task-count)
+    (manifestDigest . ,manifest-digest)
+    (implementationRevision . ,implementation-revision)))
+
+(defun chat-coding-eval--configuration-digest (configuration)
+  "Return the stable digest for canonical CONFIGURATION."
+  (secure-hash 'sha256
+               (encode-coding-string (json-encode configuration) 'utf-8)))
+
+(defun chat-coding-eval--campaign-result-metadata (descriptor)
+  "Return per-result campaign metadata from DESCRIPTOR."
+  `((campaignId . ,(alist-get 'campaignId descriptor))
+    (campaignRole . ,(alist-get 'role descriptor))
+    (campaignConfigurationDigest .
+                                 ,(alist-get 'configurationDigest descriptor))
+    (campaignManifestDigest . ,(alist-get 'manifestDigest descriptor))
+    (implementationRevision .
+                            ,(alist-get 'implementationRevision descriptor))
+    (provider . ,(alist-get 'provider descriptor))
+    (model . ,(alist-get 'model descriptor))
+    (modelCapabilitySnapshot .
+                             ,(alist-get 'modelCapabilitySnapshot descriptor))
+    (profile . ,(alist-get 'profile descriptor))
+    (transport . ,(alist-get 'transport descriptor))
+    (approvalMode . ,(alist-get 'approvalMode descriptor))))
+
+(defun chat-coding-eval--campaign-lock-file (directory)
+  "Return the run lock path for campaign DIRECTORY."
+  (expand-file-name ".running.json" directory))
+
+(defun chat-coding-eval--campaign-lock-live-p (owner)
+  "Return non-nil when lock OWNER identifies a live local Emacs process."
+  (let ((pid (alist-get 'pid owner))
+        (host (alist-get 'host owner)))
+    (and (integerp pid) (> pid 0)
+         (equal host (system-name))
+         (ignore-errors (process-attributes pid)))))
+
+(defun chat-coding-eval--acquire-campaign-lock (directory)
+  "Acquire and return the exclusive run lock for campaign DIRECTORY."
+  (let* ((file (chat-coding-eval--campaign-lock-file directory))
+         (owner `((pid . ,(emacs-pid))
+                  (host . ,(system-name))
+                  (startedAt . ,(funcall chat-eval-clock-function))))
+         acquired)
+    (dotimes (_attempt 3)
+      (unless acquired
+        (when (file-exists-p file)
+          (let ((existing
+                 (condition-case err
+                     (chat-coding-eval--read-json-file file)
+                   (error
+                    (user-error "Campaign run lock is unreadable: %s"
+                                (error-message-string err))))))
+            (if (or (not (equal (alist-get 'host existing) (system-name)))
+                    (chat-coding-eval--campaign-lock-live-p existing))
+                (user-error "Campaign is already running: %s" directory)
+              (delete-file file))))
+        (condition-case nil
+            (with-temp-buffer
+              (insert (json-encode owner))
+              (write-region (point-min) (point-max) file nil 'silent nil 'excl)
+              (setq acquired t))
+          (file-already-exists nil))))
+    (unless acquired
+      (user-error "Could not acquire campaign run lock: %s" directory))
+    file))
+
+(defun chat-coding-eval--release-campaign-lock (directory)
+  "Release this Emacs process's run lock for campaign DIRECTORY."
+  (let ((file (chat-coding-eval--campaign-lock-file directory)))
+    (when (file-exists-p file)
+      (let ((owner (ignore-errors (chat-coding-eval--read-json-file file))))
+        (when (and owner
+                   (= (or (alist-get 'pid owner) -1) (emacs-pid))
+                   (equal (alist-get 'host owner) (system-name)))
+          (delete-file file)
+          t)))))
+
+(cl-defun chat-coding-eval-prepare-campaign
+    (campaign-id provider model repetitions manifest
+                 &key implementation-revision (role "current"))
+  "Create and return an isolated live campaign descriptor.
+
+The returned plist contains :directory, :result-metadata and :descriptor."
+  (chat-coding-eval--validate-campaign-id campaign-id)
+  (unless (symbolp provider)
+    (user-error "Campaign provider must be a symbol"))
+  (unless (and (stringp model) (not (string-empty-p model)))
+    (user-error "Campaign model cannot be empty"))
+  (unless (member role '("baseline" "current"))
+    (user-error "Campaign role must be baseline or current"))
+  (unless (and (integerp repetitions) (> repetitions 0))
+    (user-error "Campaign repetitions must be positive"))
+  (unless (file-regular-p manifest)
+    (user-error "Campaign manifest does not exist: %s" manifest))
+  (let* ((tasks (chat-coding-eval-load-suite manifest))
+         (revision
+          (chat-coding-eval--implementation-revision implementation-revision))
+         (manifest-digest (chat-coding-eval--file-digest manifest))
+         (capability-snapshot
+          (chat-coding-eval--capability-snapshot provider model))
+         (configuration
+          (chat-coding-eval--campaign-configuration
+           provider model capability-snapshot chat-coding-eval-approval-mode
+           repetitions (length tasks) manifest-digest revision))
+         (configuration-digest
+          (chat-coding-eval--configuration-digest configuration))
+         (directory
+          (expand-file-name campaign-id chat-coding-eval-campaign-directory))
+         (descriptor
+          `((schemaVersion . ,chat-coding-eval-campaign-schema-version)
+            (campaignId . ,campaign-id)
+            (role . ,role)
+            (createdAt . ,(funcall chat-eval-clock-function))
+            ,@configuration
+            (expectedResultCount . ,(* repetitions (length tasks)))
+            (configurationDigest . ,configuration-digest))))
+    (when (file-exists-p directory)
+      (user-error "Campaign directory already exists: %s" directory))
+    (make-directory directory t)
+    (condition-case err
+        (chat-coding-eval--write-json-exclusive
+         (expand-file-name "campaign.json" directory) descriptor)
+      (error
+       (delete-directory directory t)
+       (signal (car err) (cdr err))))
+    (list
+     :directory directory
+     :descriptor descriptor
+     :tasks tasks
+     :provider provider
+     :result-metadata (chat-coding-eval--campaign-result-metadata descriptor))))
+
+(defun chat-coding-eval--digest-p (value)
+  "Return non-nil when VALUE is a SHA-256 hexadecimal digest."
+  (and (stringp value)
+       (string-match-p "\\`[[:xdigit:]]\\{64\\}\\'" value)))
+
+(defun chat-coding-eval--required-string (object key)
+  "Return nonempty string KEY from OBJECT, or reject the record."
+  (let ((value (alist-get key object)))
+    (unless (and (stringp value) (not (string-empty-p value)))
+      (error "Campaign field %s must be a nonempty string" key))
+    value))
+
+(defun chat-coding-eval--load-open-campaign
+    (directory manifest &optional implementation-revision)
+  "Load and validate unfinished campaign DIRECTORY against MANIFEST."
+  (let* ((directory (file-name-as-directory (expand-file-name directory)))
+         (directory-name (directory-file-name directory)))
+    (unless (and (file-directory-p directory)
+                 (not (file-symlink-p directory-name)))
+      (user-error "Campaign directory does not exist or is unsafe: %s"
+                  directory))
+    (when (file-exists-p (expand-file-name "completion.json" directory))
+      (user-error "Campaign already has terminal completion evidence: %s"
+                  directory))
+    (unless (file-regular-p manifest)
+      (user-error "Campaign manifest does not exist: %s" manifest))
+    (let* ((descriptor
+            (chat-coding-eval--read-json-file
+             (expand-file-name "campaign.json" directory)))
+           (campaign-id
+            (chat-coding-eval--required-string descriptor 'campaignId))
+           (role (chat-coding-eval--required-string descriptor 'role))
+           (provider-name
+            (chat-coding-eval--required-string descriptor 'provider))
+           (model (chat-coding-eval--required-string descriptor 'model))
+           (profile (chat-coding-eval--required-string descriptor 'profile))
+           (transport
+            (chat-coding-eval--required-string descriptor 'transport))
+           (approval-mode
+            (chat-coding-eval--required-string descriptor 'approvalMode))
+           (capability-snapshot
+            (alist-get 'modelCapabilitySnapshot descriptor))
+           (repetitions (alist-get 'repetitions descriptor))
+           (task-count (alist-get 'taskCount descriptor))
+           (expected (alist-get 'expectedResultCount descriptor))
+           (manifest-digest
+            (chat-coding-eval--required-string descriptor 'manifestDigest))
+           (revision
+            (chat-coding-eval--required-string
+             descriptor 'implementationRevision))
+           (configuration-digest
+            (chat-coding-eval--required-string
+             descriptor 'configurationDigest))
+           (tasks (chat-coding-eval-load-suite manifest))
+           (current-revision
+            (chat-coding-eval--implementation-revision
+             implementation-revision))
+           (configuration
+            (chat-coding-eval--campaign-configuration
+             provider-name model capability-snapshot approval-mode repetitions
+             task-count manifest-digest revision)))
+      (unless (= (or (alist-get 'schemaVersion descriptor) 0)
+                 chat-coding-eval-campaign-schema-version)
+        (error "Unsupported coding evaluation campaign schema"))
+      (chat-coding-eval--validate-campaign-id campaign-id)
+      (unless (equal campaign-id
+                     (file-name-nondirectory directory-name))
+        (error "Campaign directory name does not match its descriptor"))
+      (unless (member role '("baseline" "current"))
+        (error "Campaign role is invalid: %s" role))
+      (unless (string-match-p
+               "\\`[[:alnum:]][[:alnum:]_.-]*\\'" provider-name)
+        (error "Campaign provider identity is invalid"))
+      (unless (and (integerp repetitions) (> repetitions 0)
+                   (integerp task-count) (> task-count 0)
+                   (= task-count (length tasks))
+                   (integerp expected)
+                   (= expected (* repetitions task-count)))
+        (error "Campaign task or repetition counts do not match the manifest"))
+      (unless (and (equal profile "code") (equal transport "stream"))
+        (error "Campaign execution profile or transport is unsupported"))
+      (unless (and (listp capability-snapshot)
+                   (equal capability-snapshot
+                          (chat-coding-eval--capability-snapshot
+                           (intern provider-name) model)))
+        (error "Campaign model capabilities differ from the current runtime"))
+      (unless (equal approval-mode
+                     (symbol-name chat-coding-eval-approval-mode))
+        (error "Campaign approval mode differs from the current runtime"))
+      (unless (and (chat-coding-eval--digest-p manifest-digest)
+                   (equal manifest-digest
+                          (chat-coding-eval--file-digest manifest)))
+        (error "Campaign manifest digest does not match"))
+      (unless (equal revision current-revision)
+        (error "Campaign implementation revision does not match this checkout"))
+      (unless (and (chat-coding-eval--digest-p configuration-digest)
+                   (equal configuration-digest
+                          (chat-coding-eval--configuration-digest
+                           configuration)))
+        (error "Campaign configuration digest does not match its fields"))
+      (list
+       :directory directory
+       :descriptor descriptor
+       :tasks tasks
+       :provider (intern provider-name)
+       :result-metadata
+       (chat-coding-eval--campaign-result-metadata descriptor)))))
+
+(defun chat-coding-eval--result-metadata-value (metadata key)
+  "Return validated campaign KEY from result METADATA.
+
+Older records may hold execution identity inside their executor object."
+  (unless (listp metadata)
+    (error "Campaign result metadata is not an object"))
+  (let* ((executor (alist-get 'executor metadata))
+         (top (assq key metadata))
+         (nested (and (listp executor) (assq key executor))))
+    (when (and top nested (not (equal (cdr top) (cdr nested))))
+      (error "Campaign result has conflicting %s metadata" key))
+    (cond (top (cdr top))
+          (nested (cdr nested)))))
+
+(defun chat-coding-eval--task-table (tasks)
+  "Return scenario-id to task table for TASKS."
+  (let ((table (make-hash-table :test 'equal)))
+    (dolist (task tasks table)
+      (let ((scenario-id (concat "coding/" (chat-coding-eval-task-id task))))
+        (when (gethash scenario-id table)
+          (error "Campaign manifest has duplicate task id: %s" scenario-id))
+        (puthash scenario-id task table)))))
+
+(defun chat-coding-eval--validate-campaign-result
+    (result descriptor task-table)
+  "Validate RESULT identity for DESCRIPTOR and TASK-TABLE.
+
+Return the unique repetition/scenario key."
+  (unless (chat-eval-result-p result)
+    (error "Campaign result record is invalid"))
+  (let* ((metadata (chat-eval-result-metadata result))
+         (scenario-id (chat-eval-result-scenario-id result))
+         (task (and (stringp scenario-id)
+                    (gethash scenario-id task-table)))
+         (repetition
+          (chat-coding-eval--result-metadata-value metadata 'repetition)))
+    (unless task
+      (error "Campaign result has unknown scenario: %s" scenario-id))
+    (unless (= (or (chat-eval-result-scenario-revision result) 0)
+               (chat-coding-eval-task-revision task))
+      (error "Campaign result scenario revision does not match: %s"
+             scenario-id))
+    (unless (equal (alist-get 'taskId metadata)
+                   (chat-coding-eval-task-id task))
+      (error "Campaign result task identity does not match: %s" scenario-id))
+    (unless (and (integerp repetition) (> repetition 0)
+                 (<= repetition (alist-get 'repetitions descriptor)))
+      (error "Campaign result repetition is invalid: %s" scenario-id))
+    (dolist
+        (field
+         `((campaignId . ,(alist-get 'campaignId descriptor))
+           (campaignRole . ,(alist-get 'role descriptor))
+           (campaignConfigurationDigest .
+                                        ,(alist-get 'configurationDigest
+                                                    descriptor))
+           (campaignManifestDigest . ,(alist-get 'manifestDigest descriptor))
+           (implementationRevision .
+                                   ,(alist-get 'implementationRevision
+                                               descriptor))
+           (provider . ,(alist-get 'provider descriptor))
+           (model . ,(alist-get 'model descriptor))
+           (modelCapabilitySnapshot .
+                                    ,(alist-get 'modelCapabilitySnapshot
+                                                descriptor))
+           (profile . ,(alist-get 'profile descriptor))
+           (transport . ,(alist-get 'transport descriptor))
+           (approvalMode . ,(alist-get 'approvalMode descriptor))))
+      (unless (equal (chat-coding-eval--result-metadata-value
+                      metadata (car field))
+                     (cdr field))
+        (error "Campaign result %s metadata does not match: %s"
+               (car field) scenario-id)))
+    (cons repetition scenario-id)))
+
+(defun chat-coding-eval--load-campaign-results (campaign)
+  "Load and validate durable results for CAMPAIGN."
+  (let* ((directory (plist-get campaign :directory))
+         (descriptor (plist-get campaign :descriptor))
+         (task-table (chat-coding-eval--task-table
+                      (plist-get campaign :tasks)))
+         (keys (make-hash-table :test 'equal))
+         (ids (make-hash-table :test 'equal))
+         indexed)
+    (dolist (file (sort (directory-files directory t "\\`eval-.*\\.json\\'")
+                        #'string<))
+      (unless (and (file-regular-p file) (not (file-symlink-p file)))
+        (error "Campaign result file is missing or unsafe: %s" file))
+      (let* ((result (chat-eval-load-result file))
+             (id (chat-eval-result-id result))
+             (key (chat-coding-eval--validate-campaign-result
+                   result descriptor task-table)))
+        (unless (and (stringp id) (not (string-empty-p id)))
+          (error "Campaign result id cannot be empty: %s" file))
+        (unless (equal (file-name-nondirectory file) (concat id ".json"))
+          (error "Campaign result file name does not match its id: %s" file))
+        (when (gethash id ids)
+          (error "Campaign has duplicate result id: %s" id))
+        (when (gethash key keys)
+          (error "Campaign has duplicate repetition/scenario result: %S" key))
+        (puthash id t ids)
+        (puthash key t keys)
+        (push (cons key result) indexed)))
+    (setq indexed
+          (sort indexed
+                (lambda (left right)
+                  (let ((left-key (car left))
+                        (right-key (car right)))
+                    (if (= (car left-key) (car right-key))
+                        (string< (cdr left-key) (cdr right-key))
+                      (< (car left-key) (car right-key)))))))
+    (list :results (mapcar #'cdr indexed) :keys keys)))
+
+(defun chat-coding-eval--campaign-work (campaign)
+  "Return durable results and missing entries for CAMPAIGN."
+  (let* ((loaded (chat-coding-eval--load-campaign-results campaign))
+         (keys (plist-get loaded :keys))
+         (tasks (plist-get campaign :tasks))
+         (repetitions
+          (alist-get 'repetitions (plist-get campaign :descriptor)))
+         pending)
+    (dotimes (index repetitions)
+      (dolist (task tasks)
+        (let ((key (cons (1+ index)
+                         (concat "coding/"
+                                 (chat-coding-eval-task-id task)))))
+          (unless (gethash key keys)
+            (push (cons (1+ index) task) pending)))))
+    (list :results (plist-get loaded :results)
+          :pending (nreverse pending))))
+
+(defun chat-coding-eval--complete-campaign (campaign results)
+  "Write terminal evidence for CAMPAIGN and RESULTS."
+  (let* ((directory (plist-get campaign :directory))
+         (descriptor (plist-get campaign :descriptor))
+         (durable-descriptor
+          (chat-coding-eval--read-json-file
+           (expand-file-name "campaign.json" directory)))
+         (expected (alist-get 'expectedResultCount descriptor))
+         (durable (plist-get (chat-coding-eval--load-campaign-results campaign)
+                             :results))
+         (durable-ids
+          (sort (mapcar #'chat-eval-result-id durable) #'string<))
+         (reported-ids
+          (sort (mapcar #'chat-eval-result-id results) #'string<))
+         (passed (cl-count 'passed durable :key #'chat-eval-result-status)))
+    (unless (and (equal descriptor durable-descriptor)
+                 (= expected (length durable))
+                 (= expected (length results))
+                 (equal durable-ids reported-ids))
+      (error "Campaign cannot complete without every unique durable result"))
+    (chat-coding-eval--write-json-exclusive
+     (expand-file-name "completion.json" directory)
+     `((schemaVersion . ,chat-coding-eval-campaign-schema-version)
+       (campaignId . ,(alist-get 'campaignId descriptor))
+       (configurationDigest . ,(alist-get 'configurationDigest descriptor))
+       (completedAt . ,(funcall chat-eval-clock-function))
+       (expectedResultCount . ,expected)
+       (resultCount . ,(length durable))
+       (passedCount . ,passed)
+       (complete . t)))))
+
+(defun chat-coding-eval-agent-executor (provider &optional model-name)
+  "Return a live Agent executor using PROVIDER and MODEL-NAME."
+  (let ((resolved-model (chat-coding-eval--model-name provider model-name)))
+    (lambda (task workspace done)
+      (let* ((session
             (chat-session-create
              (format "Evaluation: %s" (chat-coding-eval-task-id task))
-             model (symbol-name model)))
+             provider resolved-model))
            (prompt
             (format
              (concat "%s\n\nWork only inside the current workspace. "
@@ -746,19 +1443,21 @@ ON-COMPLETE receives results in execution order and the suite state."
                      "Finish with a concise answer describing the result.")
              (chat-coding-eval-task-prompt task)
              (string-join (chat-coding-eval-task-allowed-paths task) ", ")))
-           (capabilities (chat-coding-eval--capability-snapshot model))
+           (capabilities
+            (chat-coding-eval--capability-snapshot provider resolved-model))
            usage
            (tool-errors 0)
            (approvals 0)
            (stale-writes 0)
            run)
       (chat-session-set-working-directory session workspace)
+      (chat-code-enable session workspace)
       (setf (chat-session-approval-mode session) chat-coding-eval-approval-mode)
       (setq
        run
        (chat-agent-start
         (list
-         :model model
+         :model provider
          :messages
          (list (make-chat-message
                 :id (chat-session-new-message-id "coding-eval")
@@ -774,17 +1473,27 @@ ON-COMPLETE receives results in execution order and the suite state."
          (lambda (event)
            (when (plist-member event :usage)
              (setq usage (plist-get event :usage)))
-           (pcase (plist-get event :type)
-             ((or 'tool-error 'execution-error) (cl-incf tool-errors))
-             ((or 'approval-requested 'approval-decided) (cl-incf approvals))
-             ('stale-file (cl-incf stale-writes)))
+           (let ((type (plist-get event :type))
+                 (tool-type (and (eq (plist-get event :type) 'tool-event)
+                                 (plist-get (plist-get event :event) :type))))
+             (when (memq (or tool-type type) '(tool-error execution-error))
+               (cl-incf tool-errors))
+             (when (memq (or tool-type type)
+                         '(approval-guard-pending approval-pending approval))
+               (cl-incf approvals))
+             (when (eq (or tool-type type) 'stale-file)
+               (cl-incf stale-writes)))
            (when (eq (plist-get event :type) 'agent-end)
              (funcall
               done
               (plist-get event :status)
               (or (plist-get event :content) "")
-              `((model . ,(symbol-name model))
+              `((provider . ,(symbol-name provider))
+                (model . ,resolved-model)
                 (modelCapabilitySnapshot . ,capabilities)
+                (profile . "code")
+                (transport . "stream")
+                (approvalMode . ,(symbol-name chat-coding-eval-approval-mode))
                 (tokenUsage . ,usage)
                 (sessionId . ,(chat-session-id session))
                 (runtimeTaskId . ,(and run
@@ -800,30 +1509,101 @@ ON-COMPLETE receives results in execution order and the suite state."
                 (approvalCount . ,approvals)
                 (staleWriteCount . ,stale-writes)
                 (verificationRetryCount . 0))))))))
-      (lambda () (chat-agent-cancel run)))))
+        (lambda () (chat-agent-cancel run))))))
 
-(defun chat-coding-eval-run-live (model repetitions &optional manifest)
-  "Run the development coding suite with MODEL for REPETITIONS."
+(defun chat-coding-eval--start-campaign (campaign provider model)
+  "Start or resume CAMPAIGN with exact PROVIDER and MODEL identity."
+  (unless chat-eval-auto-save
+    (user-error "Live campaigns require durable evaluation results"))
+  (unless (chat-llm-provider-configured-p provider)
+    (user-error "Evaluation provider is not configured: %s" provider))
+  (let* ((directory (plist-get campaign :directory))
+         (work (chat-coding-eval--campaign-work campaign))
+         (initial-results (plist-get work :results))
+         (pending (plist-get work :pending)))
+    (chat-coding-eval--acquire-campaign-lock directory)
+    (condition-case err
+        (chat-coding-eval--run-suite-entries
+         pending
+         (chat-coding-eval-agent-executor provider model)
+         :initial-results initial-results
+         :result-directory directory
+         :result-metadata (plist-get campaign :result-metadata)
+         :campaign-directory directory
+         :on-result
+         (lambda (result repetition _state)
+           (message "Coding eval %s repeat %d: %s"
+                    (chat-eval-result-scenario-id result) repetition
+                    (chat-eval-result-status result)))
+         :on-complete
+         (lambda (results state)
+           (unwind-protect
+               (if (chat-coding-eval-suite-state-cancelled-p state)
+                   (message
+                    "Coding evaluation paused with %d durable result(s) in %s"
+                    (length results) directory)
+                 (chat-coding-eval--complete-campaign campaign results)
+                 (message "Coding evaluation completed: %d result(s) in %s"
+                          (length results) directory))
+             (chat-coding-eval--release-campaign-lock directory))))
+      (error
+       (chat-coding-eval--release-campaign-lock directory)
+       (signal (car err) (cdr err))))))
+
+(defun chat-coding-eval-resume-live
+    (campaign-directory &optional manifest implementation-revision)
+  "Resume missing trials in CAMPAIGN-DIRECTORY.
+
+The immutable descriptor, MANIFEST, current runtime configuration and every
+durable result must agree before any missing trial is scheduled."
   (interactive
-   (list (intern (read-string "Evaluation model: "
-                              (symbol-name chat-default-model)))
-         (read-number "Repetitions: " 3)
+   (list (read-directory-name "Campaign directory: "
+                              chat-coding-eval-campaign-directory nil t)
          chat-coding-eval-default-manifest))
   (let ((file (or manifest chat-coding-eval-default-manifest)))
     (unless (and file (file-exists-p file))
       (user-error "No coding evaluation manifest is available"))
-    (chat-coding-eval-run-suite
-     (chat-coding-eval-load-suite file)
-     (chat-coding-eval-agent-executor model)
-     :repetitions repetitions
-     :on-result
-     (lambda (result repetition _state)
-       (message "Coding eval %s repeat %d: %s"
-                (chat-eval-result-scenario-id result) repetition
-                (chat-eval-result-status result)))
-     :on-complete
-     (lambda (results _state)
-       (message "Coding evaluation completed: %d result(s)" (length results))))))
+    (let* ((campaign
+            (chat-coding-eval--load-open-campaign
+             campaign-directory file implementation-revision))
+           (descriptor (plist-get campaign :descriptor)))
+      (chat-coding-eval--start-campaign
+       campaign
+       (plist-get campaign :provider)
+       (alist-get 'model descriptor)))))
+
+(defun chat-coding-eval-run-live
+    (provider repetitions &optional manifest model-name campaign-id
+              implementation-revision role)
+  "Run the coding suite with PROVIDER for REPETITIONS.
+
+MODEL-NAME defaults to PROVIDER's registered model."
+  (interactive
+   (let* ((provider
+           (intern (read-string "Evaluation provider: "
+                                (symbol-name chat-default-model))))
+          (default-model (chat-coding-eval--model-name provider nil)))
+     (list provider
+           (read-number "Repetitions: " 3)
+           chat-coding-eval-default-manifest
+           (read-string "Model name: " default-model)
+           (read-string "Campaign id: " (chat-coding-eval--campaign-id))
+           nil
+           (completing-read "Campaign role: " '("baseline" "current")
+                            nil t nil nil "current"))))
+  (let* ((file (or manifest chat-coding-eval-default-manifest))
+         (resolved-model (chat-coding-eval--model-name provider model-name)))
+    (unless (and file (file-exists-p file))
+      (user-error "No coding evaluation manifest is available"))
+    (unless (chat-llm-provider-configured-p provider)
+      (user-error "Evaluation provider is not configured: %s" provider))
+    (let ((campaign
+           (chat-coding-eval-prepare-campaign
+            (or campaign-id (chat-coding-eval--campaign-id))
+            provider resolved-model repetitions file
+            :implementation-revision implementation-revision
+            :role (or role "current"))))
+      (chat-coding-eval--start-campaign campaign provider resolved-model))))
 
 (provide 'chat-coding-eval)
 ;;; chat-coding-eval.el ends here
