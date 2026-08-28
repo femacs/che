@@ -68,6 +68,33 @@ car collects the messages of every request."
       (should (= (length (car calls)) 1))
       (should (chat-agent-run-state-done run)))))
 
+(ert-deftest chat-agent-final-answer-appends-current-turn-verification-facts ()
+  "A coding verification conclusion is projected from runtime evidence."
+  (let ((events nil)
+        (session (make-chat-session :id "verified-session" :model-id 'kimi)))
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport
+                '((:content "Work complete")) (list nil)))
+              ((symbol-function 'chat-code-verify-latest-for-session)
+               (lambda (session-id turn-id)
+                 (should (equal session-id "verified-session"))
+                 (should (= turn-id 1))
+                 'verification-evidence))
+              ((symbol-function 'chat-code-verify-summary)
+               (lambda (result)
+                 (should (eq result 'verification-evidence))
+                 "Verification: failed (0/1 steps passed)")))
+      (chat-agent-start
+       (list :model 'kimi :session session
+             :messages (list (chat-agent-test--user-message))
+             :on-event (lambda (event) (push event events)))))
+    (let ((end (seq-find (lambda (event)
+                           (eq (plist-get event :type) 'agent-end))
+                         events)))
+      (should (string-match-p
+               "Verification: failed"
+               (plist-get end :content))))))
+
 (ert-deftest chat-agent-cancelled-result-returns-from-completion-cleanly ()
   "A transport cancellation finishes without falling through or throwing."
   (let ((run (chat-agent--run-create))
@@ -78,6 +105,35 @@ car collects the messages of every request."
       (should-not
        (chat-agent--complete-result run nil '(:cancelled t) nil)))
     (should (equal finished (list run 'cancelled nil)))))
+
+(ert-deftest chat-agent-runs-own-isolated-read-sets ()
+  "Every foreground or child run starts with an independent read set."
+  (let ((calls-a (list nil))
+        (calls-b (list nil))
+        run-a
+        run-b)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport '((:content "done")) calls-a)))
+      (setq run-a
+            (chat-agent-start
+             (list :model 'kimi
+                   :messages (list (chat-agent-test--user-message))))))
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport '((:content "done")) calls-b)))
+      (setq run-b
+            (chat-agent-start
+             (list :model 'kimi
+                   :messages (list (chat-agent-test--user-message))))))
+    (let ((read-set-a (chat-agent-run-state-read-set run-a))
+          (read-set-b (chat-agent-run-state-read-set run-b)))
+      (should (hash-table-p read-set-a))
+      (should (hash-table-p read-set-b))
+      (should-not (eq read-set-a read-set-b))
+      (should (stringp (chat-agent-run-state-run-id run-a)))
+      (should-not (equal (chat-agent-run-state-run-id run-a)
+                         (chat-agent-run-state-run-id run-b)))
+      (puthash "/tmp/only-a" 'observed read-set-a)
+      (should-not (gethash "/tmp/only-a" read-set-b)))))
 
 (ert-deftest chat-agent-tracked-run-is-a-durable-foreground-task ()
   "A UI-style run records one terminal task and clears its live marker."
@@ -997,6 +1053,63 @@ budget chatter in the saved history."
       (should-not (chat-agent-test--budget-notes
                    (chat-agent-run-state-messages run))))))
 
+(ert-deftest chat-agent-rebuilds-scoped-context-without-persisting-projections ()
+  "Rules and notes survive reload but request projections stay ephemeral."
+  (chat-test-with-temp-dir
+   (let* ((chat-work-context-directory (expand-file-name "context/" temp-dir))
+          (chat-work-context--stores (make-hash-table :test 'equal))
+          (session (make-chat-session :id "context-session" :model-id 'kimi))
+          (instruction
+           (chat-context-fragment-create
+            :id "rule-1" :kind 'instruction :authority 'project
+            :source-kind 'agents-file :source-id "AGENTS.md"
+            :scope 'directory :scope-id temp-dir :priority 1
+            :residency 'protected :budget-policy 'preserve
+            :payload "Keep the table aligned." :status 'active))
+          (calls (list nil))
+          run)
+     (chat-session-set-working-directory session temp-dir)
+     (chat-work-note-upsert
+      "context-session" "next-step" "Run the focused tests."
+      :kind 'next-step :scope 'session :source-id "turn:1")
+     ;; Simulate a fresh Emacs process: durable bytes, not the process cache,
+     ;; are the source used for the request.
+     (clrhash chat-work-context--stores)
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport '((:content "done")) calls)))
+       (setq run
+             (chat-agent-start
+              (list :model 'kimi :session session
+                    :messages (list (chat-agent-test--user-message))
+                    :project-root temp-dir :context-target-path temp-dir
+                    :context-fragments (list instruction)))))
+     (let* ((sent (car (car calls)))
+            (context-messages
+             (seq-filter
+              (lambda (message)
+                (plist-get (chat-message-metadata message) :ephemeral))
+              sent)))
+       (should (= (length context-messages) 2))
+       (should (seq-some
+                (lambda (message)
+                  (string-match-p "Keep the table aligned"
+                                  (chat-message-content message)))
+                context-messages))
+       (should (seq-some
+                (lambda (message)
+                  (string-match-p "Run the focused tests"
+                                  (chat-message-content message)))
+                context-messages))
+       (should-not
+        (seq-some
+         (lambda (message)
+           (plist-get (chat-message-metadata message) :ephemeral))
+         (chat-agent-run-state-messages run)))
+       (should (= (length
+                   (chat-context-bundle-fragments
+                    (chat-agent-run-state-last-context-bundle run)))
+                  2))))))
+
 (ert-deftest chat-agent-runs-with-an-unlimited-budget ()
   "An unlimited ceiling is a symbol, and the loop must not compare it as a number."
   (let ((calls (list nil))
@@ -1220,6 +1333,99 @@ per piece for that to stop being true."
                :messages (list (chat-agent-test--user-message)))))
       (should (= before-count 1))
       (should (= complete-count (cdr case))))))
+
+(ert-deftest chat-agent-plan-gate-refuses-write-before-tool-execution ()
+  "A code run feeds a plan refusal back without invoking the write tool."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-llm-providers '((kimi :context-window 100000)))
+         (chat-approval-required-effects nil)
+         (session (chat-session-create "Plan gate" 'kimi))
+         (calls (list nil))
+         (executions 0)
+         run)
+     (chat-session-metadata-set session 'code-enabled t)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'mutating-demo :name "Mutating Demo" :language 'elisp
+       :effects '(write)
+       :compiled-function (lambda () (cl-incf executions) "changed")
+       :is-active t :usage-count 0))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 '((:content "" :tool-calls
+                             ((:id "write-1" :name "mutating-demo"
+                               :arguments nil)))
+                   (:content "I need a plan first."))
+                 calls)))
+       (setq run
+             (chat-agent-start
+              (list :model 'kimi :session session
+                    :messages (list (chat-agent-test--user-message))))))
+     (ert-info ((format "calls=%S results=%S status=%S reason=%S"
+                        (car calls) (chat-agent-run-state-tool-results run)
+                        (chat-agent-run-state-status run)
+                        (chat-agent-run-state-reason run)))
+       (should (= executions 0))
+       (should (= 2 (length (car calls)))))
+     (let ((tool-result (car (last (cadr (car calls))))))
+       (should (eq :tool (chat-message-role tool-result)))
+       (should (string-match-p "Plan required"
+                               (chat-message-content tool-result)))))))
+
+(ert-deftest chat-agent-active-plan-allows-write-and-projects-active-slice ()
+  "An active plan admits the write and appears only in request context."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-llm-providers '((kimi :context-window 100000)))
+         (chat-approval-required-effects nil)
+         (session (chat-session-create "Planned write" 'kimi))
+         (calls (list nil))
+         (executions 0)
+         run)
+     (chat-session-metadata-set session 'code-enabled t)
+     (chat-work-plan-create
+      session "Make the requested change"
+      '(((id . "change") (title . "Change behavior")
+         (acceptance . "Focused test passes"))))
+     (let ((plan (chat-work-plan-current session nil)))
+       (chat-work-plan-transition-item
+        session (chat-work-plan-id plan) (chat-work-plan-revision plan)
+        "change" 'in-progress))
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'mutating-demo :name "Mutating Demo" :language 'elisp
+       :effects '(write)
+       :compiled-function (lambda () (cl-incf executions) "changed")
+       :is-active t :usage-count 0))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 '((:content "" :tool-calls
+                             ((:id "write-1" :name "mutating-demo"
+                               :arguments nil)))
+                   (:content "done"))
+                 calls)))
+       (setq run
+             (chat-agent-start
+              (list :model 'kimi :session session
+                    :messages (list (chat-agent-test--user-message)))))
+       (should-not
+        (seq-some
+         (lambda (message)
+           (plist-get (chat-message-metadata message) :ephemeral))
+         (chat-agent-run-state-messages run))))
+     (ert-info ((format "calls=%S results=%S status=%S reason=%S"
+                        (car calls) (chat-agent-run-state-tool-results run)
+                        (chat-agent-run-state-status run)
+                        (chat-agent-run-state-reason run)))
+       (should (= executions 1)))
+     (should
+      (seq-some
+       (lambda (message)
+         (and (plist-get (chat-message-metadata message) :ephemeral)
+              (string-match-p "Current item 1/1: Change behavior"
+                              (chat-message-content message))))
+       (car (car calls)))))))
 
 (provide 'test-chat-agent)
 ;;; test-chat-agent.el ends here

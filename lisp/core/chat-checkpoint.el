@@ -16,6 +16,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'chat-event)
+(require 'chat-files)
 (require 'chat-session)
 
 (declare-function chat-code-session-project-root "chat-code" (session))
@@ -159,10 +160,7 @@
 
 (defun chat-checkpoint--file-digest (file)
   "Return SHA-256 digest for regular FILE bytes."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally file)
-    (secure-hash 'sha256 (current-buffer))))
+  (chat-files--digest-file file))
 
 (defun chat-checkpoint--path-state (path)
   "Return the recoverable current state of PATH."
@@ -421,8 +419,9 @@
            :git-status (cadr git)
            :metadata metadata)))
     (chat-checkpoint-save checkpoint)
-    (let ((ids (copy-sequence
-                (or (chat-session-metadata-get session 'checkpoint-ids) nil))))
+    (let ((ids (append
+                (or (chat-session-metadata-get session 'checkpoint-ids) nil)
+                nil)))
       (unless (member (chat-checkpoint-id checkpoint) ids)
         (setq ids (append ids (list (chat-checkpoint-id checkpoint)))))
       (chat-session-metadata-set session 'checkpoint-ids ids)

@@ -105,6 +105,10 @@ CONFIG is a plist with these keys:
   :session         session passed to tool execution
   :profile         optional agent profile id
   :project-root    root used for trusted project extension discovery
+  :context-target-path
+                   target path used for scoped context selection
+  :context-fragments
+                   typed standing context retained until request projection
   :track-task      non-nil records this run as a durable runtime task
   :task-id         optional stable id for the tracked task
   :parent-task-id  optional parent id for the tracked task
@@ -150,6 +154,11 @@ Events are delivered synchronously through :on-event.  The final
               :execution-session (plist-get config :execution-session)
               :profile (plist-get config :profile-resolved)
               :task-id (and task (chat-task-id task))
+              :run-id (or (plist-get config :run-id)
+                          (chat-session-new-message-id "agent-run"))
+              :project-root (plist-get config :project-root)
+              :context-target-path (plist-get config :context-target-path)
+              :context-fragments (plist-get config :context-fragments)
               :transport (or (plist-get config :transport) 'sync)
               :on-event
               (lambda (event)
@@ -172,6 +181,7 @@ Events are delivered synchronously through :on-event.  The final
               :followup-request-options
               (plist-get config :followup-request-options)
               :queue-mode (or (plist-get config :queue-mode) 'fifo)
+              :read-set (make-hash-table :test 'equal)
               :native-tools (if (plist-member config :native-tools)
                                 (plist-get config :native-tools)
                               chat-agent-native-tools))))

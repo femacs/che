@@ -25,6 +25,7 @@
 (require 'chat-session)
 (require 'chat-tool-forge)
 (require 'chat-work)
+(require 'chat-work-plan)
 
 (defvar chat-capability-mail-drafts nil
   "Local mail draft records.  Sending is intentionally not implemented.")
@@ -34,6 +35,25 @@
     programming_flymake_diagnostics
     programming_compile_task
     programming_completion_at_point
+    programming_verification_plan
+    programming_verification_run
+    programming_verification_read_result
+    programming_work_note_upsert
+    programming_work_note_query
+    programming_work_note_resolve
+    programming_work_note_supersede
+    programming_work_note_archive
+    programming_work_note_delete
+    programming_context_inspect
+    programming_plan_create
+    programming_plan_read
+    programming_plan_list
+    programming_plan_update
+    programming_plan_transition
+    programming_plan_resume
+    programming_plan_cancel
+    programming_plan_skip
+    programming_plan_mode
     web_eww_read
     files_read files_read_lines files_list files_grep open_file
     files_write files_replace files_patch apply_patch
@@ -180,6 +200,268 @@
 (defun chat-capability-programming-compile-task (command &optional directory)
   "Start compile/test COMMAND as a background task."
   (chat-work-task-start command (or directory default-directory)))
+
+(defun chat-capability--json-string-list (value label)
+  "Decode VALUE as a JSON string list named LABEL."
+  (if (or (null value) (string-empty-p value))
+      nil
+    (let ((items (json-parse-string value :array-type 'list)))
+      (unless (and (listp items) (cl-every #'stringp items))
+        (error "%s must be a JSON string array" label))
+      items)))
+
+(defun chat-capability-programming-verification-plan
+    (project-root &optional changed-files-json)
+  "Plan project verification without running it."
+  (require 'chat-code-verify)
+  (chat-code-verify-profile-to-alist
+   (chat-code-verify-plan
+    project-root
+    (chat-capability--json-string-list changed-files-json "changed_files_json")
+    (chat-capability--verification-context))))
+
+(defun chat-capability--verification-context ()
+  "Return correlation fields for the current capability session."
+  (let* ((session (ignore-errors (chat-capability--current-session)))
+         (context (copy-sequence
+                   (and (boundp 'chat-tool-caller-current-execution-context)
+                        chat-tool-caller-current-execution-context))))
+    (when session
+      (setq context
+            (plist-put context :session-id (chat-session-id session))))
+    context))
+
+(defun chat-capability-programming-verification-run (profile-id)
+  "Run cached verification PROFILE-ID synchronously."
+  (require 'chat-code-verify)
+  (let ((profile (chat-code-verify-get-profile profile-id)))
+    (unless profile (error "Unknown verification profile: %s" profile-id))
+    (chat-code-verify-result-data
+     (chat-code-verify-run-sync
+      profile (chat-capability--verification-context)))))
+
+(defun chat-capability-programming-verification-run-async
+    (argv success error-callback)
+  "Run a verification profile from tool ARGV asynchronously."
+  (require 'chat-code-verify)
+  (let* ((profile-id (car argv))
+         (profile (chat-code-verify-get-profile profile-id))
+         (context (chat-capability--verification-context)))
+    (if (not profile)
+        (progn
+          (funcall error-callback
+                   (format "Unknown verification profile: %s" profile-id))
+          nil)
+      (apply
+       #'chat-code-verify-run profile
+       (append
+        context
+        (list :on-complete
+              (lambda (result)
+                (funcall success
+                         (chat-code-verify-result-data result)))))))))
+
+(defun chat-capability-programming-verification-read-result (verification-id)
+  "Read typed verification result VERIFICATION-ID."
+  (require 'chat-code-verify)
+  (if-let* ((result (chat-code-verify-get verification-id)))
+      (chat-code-verify-result-data result)
+    (error "Unknown verification result: %s" verification-id)))
+
+(defun chat-capability--work-context-identity ()
+  "Return current session and task identity for work-context tools."
+  (let* ((session (chat-capability--current-session))
+         (context (and (boundp 'chat-tool-caller-current-execution-context)
+                       chat-tool-caller-current-execution-context)))
+    (list :session-id (chat-session-id session)
+          :task-id (plist-get context :task-id)
+          :turn-id (plist-get context :turn-id)
+          :project-root (chat-session-working-directory session))))
+
+(defun chat-capability-programming-work-note-upsert
+    (key kind value-json &optional expected-revision tags-json)
+  "Create or update one structured working note."
+  (require 'chat-work-context)
+  (let* ((identity (chat-capability--work-context-identity))
+         (session-id (plist-get identity :session-id))
+         (task-id (plist-get identity :task-id))
+         (value (json-parse-string value-json :object-type 'alist
+                                   :array-type 'list :null-object nil
+                                   :false-object :json-false))
+         (tags (mapcar #'intern
+                       (chat-capability--json-string-list tags-json "tags_json"))))
+    (chat-work-note-to-alist
+     (chat-work-note-upsert
+      session-id key value :expected-revision expected-revision
+      :task-id task-id :kind (intern kind) :tags tags
+      :scope (if task-id 'task 'session) :scope-id (or task-id session-id)
+      :source-kind 'agent
+      :source-id (format "turn:%s" (or (plist-get identity :turn-id) "unknown"))))))
+
+(defun chat-capability-programming-work-note-query (&optional kind tag)
+  "Query current session working notes by optional KIND and TAG."
+  (require 'chat-work-context)
+  (let* ((identity (chat-capability--work-context-identity))
+         (notes (chat-work-note-list
+                 (plist-get identity :session-id)
+                 :task-id (plist-get identity :task-id)
+                 :kind (and kind (not (string-empty-p kind)) (intern kind))
+                 :tag (and tag (not (string-empty-p tag)) (intern tag))
+                 :status 'active)))
+    (vconcat (mapcar #'chat-work-note-to-alist notes))))
+
+(defun chat-capability-programming-work-note-archive (note-id revision)
+  "Archive NOTE-ID at REVISION."
+  (require 'chat-work-context)
+  (let ((identity (chat-capability--work-context-identity)))
+    (chat-work-note-to-alist
+     (chat-work-note-set-status
+      (plist-get identity :session-id) note-id revision 'archived))))
+
+(defun chat-capability-programming-work-note-resolve (note-id revision)
+  "Resolve NOTE-ID at REVISION."
+  (require 'chat-work-context)
+  (let ((identity (chat-capability--work-context-identity)))
+    (chat-work-note-to-alist
+     (chat-work-note-resolve
+      (plist-get identity :session-id) note-id revision))))
+
+(defun chat-capability-programming-work-note-supersede
+    (note-id revision key value-json &optional kind tags-json)
+  "Replace NOTE-ID with a distinct note derived from VALUE-JSON."
+  (require 'chat-work-context)
+  (let* ((identity (chat-capability--work-context-identity))
+         (value (json-parse-string value-json :object-type 'alist
+                                   :array-type 'list :null-object nil
+                                   :false-object :json-false))
+         (tags (mapcar #'intern
+                       (chat-capability--json-string-list tags-json "tags_json"))))
+    (chat-work-note-to-alist
+     (chat-work-note-supersede
+      (plist-get identity :session-id) note-id revision key value
+      :kind (and kind (not (string-empty-p kind)) (intern kind))
+      :tags tags :source-kind 'agent
+      :source-id (format "turn:%s"
+                         (or (plist-get identity :turn-id) "unknown"))))))
+
+(defun chat-capability-programming-work-note-delete (note-id revision)
+  "Delete NOTE-ID at REVISION."
+  (require 'chat-work-context)
+  (let ((identity (chat-capability--work-context-identity)))
+    `((id . ,note-id)
+      (deleted . ,(chat-work-note-delete
+                   (plist-get identity :session-id) note-id revision)))))
+
+(defun chat-capability-programming-context-inspect (&optional target-path)
+  "Inspect scoped project instruction sources for TARGET-PATH."
+  (require 'chat-project)
+  (let* ((identity (chat-capability--work-context-identity))
+         (project (or (plist-get identity :project-root) default-directory))
+         (candidate (expand-file-name (or target-path project)))
+         (target (if (file-regular-p candidate)
+                     (file-name-directory candidate)
+                   candidate)))
+    (unless (chat-work-context--inside-p target project)
+      (error "Context target is outside the current project: %s" target))
+    (let ((graph (chat-project-instruction-graph target)))
+      `((projectRoot . ,(plist-get graph :project-root))
+        (sources . ,(vconcat
+                      (mapcar
+                       (lambda (fragment)
+                         `((id . ,(chat-context-fragment-id fragment))
+                           (path . ,(chat-context-fragment-source-path fragment))
+                           (scope . ,(symbol-name
+                                      (chat-context-fragment-scope fragment)))
+                           (scopeId . ,(chat-context-fragment-scope-id fragment))
+                           (digest . ,(chat-context-fragment-digest fragment))))
+                       (plist-get graph :fragments))))
+        (diagnostics . ,(vconcat (plist-get graph :diagnostics)))))))
+
+(defun chat-capability--work-plan-session ()
+  "Return the current execution session for plan tools."
+  (or (chat-capability--current-session)
+      (error "A current session is required")))
+
+(defun chat-capability-programming-plan-create (objective items-json &optional mode)
+  "Create a durable work plan from ITEMS-JSON."
+  (let ((items (json-parse-string items-json :object-type 'alist
+                                  :array-type 'list :null-object nil
+                                  :false-object :json-false)))
+    (chat-work-plan-to-alist
+     (chat-work-plan-create
+      (chat-capability--work-plan-session) objective items
+      :mode (and mode (not (string-empty-p mode)) (intern mode))))))
+
+(defun chat-capability-programming-plan-read (&optional plan-id)
+  "Read PLAN-ID or the selected work plan."
+  (let* ((session (chat-capability--work-plan-session))
+         (plan (if (and plan-id (not (string-empty-p plan-id)))
+                   (chat-work-plan-find session plan-id)
+                 (chat-work-plan-current session t))))
+    (if plan (chat-work-plan-to-alist plan)
+      (error "Work plan not found"))))
+
+(defun chat-capability-programming-plan-list ()
+  "List bounded durable plans for the current session."
+  (vconcat
+   (mapcar #'chat-work-plan-to-alist
+           (chat-work-plan-list (chat-capability--work-plan-session)))))
+
+(defun chat-capability-programming-plan-update
+    (plan-id revision items-json &optional objective)
+  "Replace a plan's unstarted future items from ITEMS-JSON."
+  (let ((items (json-parse-string items-json :object-type 'alist
+                                  :array-type 'list :null-object nil
+                                  :false-object :json-false)))
+    (chat-work-plan-to-alist
+     (chat-work-plan-update-future
+      (chat-capability--work-plan-session) plan-id revision items
+      :objective objective))))
+
+(defun chat-capability-programming-plan-transition
+    (plan-id revision item-id status &optional evidence-json blocker-reason)
+  "Transition one plan item with optional EVIDENCE-JSON."
+  (let ((evidence (and evidence-json
+                       (not (string-empty-p evidence-json))
+                       (chat-capability--json-string-list
+                        evidence-json "evidence_json"))))
+    (chat-work-plan-to-alist
+     (chat-work-plan-transition-item
+      (chat-capability--work-plan-session) plan-id revision item-id
+      (intern status) :evidence evidence :blocker-reason blocker-reason))))
+
+(defun chat-capability-programming-plan-resume (plan-id revision)
+  "Resume a blocked plan."
+  (chat-work-plan-to-alist
+   (chat-work-plan-resume
+    (chat-capability--work-plan-session) plan-id revision)))
+
+(defun chat-capability-programming-plan-cancel (plan-id revision)
+  "Cancel an active or blocked plan."
+  (chat-work-plan-to-alist
+   (chat-work-plan-cancel
+    (chat-capability--work-plan-session) plan-id revision)))
+
+(defun chat-capability-programming-plan-skip
+    (reason &optional tool-name action-facts-json)
+  "Record one audited simple-task plan skip."
+  (let ((facts (and action-facts-json
+                    (not (string-empty-p action-facts-json))
+                    (json-parse-string action-facts-json :object-type 'alist
+                                       :array-type 'list :null-object nil
+                                       :false-object :json-false))))
+    (chat-work-plan-to-alist
+     (chat-work-plan-skip
+      (chat-capability--work-plan-session) (intern reason)
+      :tool-name tool-name :action-facts facts))))
+
+(defun chat-capability-programming-plan-mode (&optional mode)
+  "Read or set the current session plan MODE."
+  (let ((session (chat-capability--work-plan-session)))
+    (when (and mode (not (string-empty-p mode)))
+      (chat-work-plan-set-mode session (intern mode)))
+    `((mode . ,(symbol-name
+                (chat-work-plan-enforcement-mode session))))))
 
 (defun chat-capability-programming-completion-at-point
     (path line column &optional limit)
@@ -579,6 +861,137 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
      (:name "column" :type "integer" :required t)
      (:name "limit" :type "integer" :required nil))
    #'chat-capability-programming-completion-at-point 'project '(read))
+  (chat-capability--register-tool
+   'programming_verification_plan "Programming Verification Plan"
+   "Resolve deterministic project checks without executing them."
+   '((:name "project_root" :type "string" :required t)
+     (:name "changed_files_json" :type "string" :required nil))
+   #'chat-capability-programming-verification-plan 'project '(read))
+  (chat-capability--register-tool
+   'programming_verification_run "Programming Verification Run"
+   "Run an existing verification plan with bounded output and timeout."
+   '((:name "profile_id" :type "string" :required t))
+   #'chat-capability-programming-verification-run 'project '(read)
+   #'chat-capability-programming-verification-run-async)
+  (chat-capability--register-tool
+   'programming_verification_read_result "Programming Verification Result"
+   "Read the structured evidence for a verification run."
+   '((:name "verification_id" :type "string" :required t))
+   #'chat-capability-programming-verification-read-result 'project '(read))
+  (chat-capability--register-tool
+   'programming_work_note_upsert "Programming Work Note Upsert"
+   "Create or revision-update a scoped structured note for the current work."
+   '((:name "key" :type "string" :required t)
+     (:name "kind" :type "string" :required t
+            :enum ("fact" "decision" "constraint" "hypothesis" "artifact"
+                   "blocker" "next-step" "note"))
+     (:name "value_json" :type "string" :required t)
+     (:name "expected_revision" :type "integer" :required nil)
+     (:name "tags_json" :type "string" :required nil))
+   #'chat-capability-programming-work-note-upsert 'project '(write))
+  (chat-capability--register-tool
+   'programming_work_note_query "Programming Work Note Query"
+   "Query active structured notes for the current task."
+   '((:name "kind" :type "string" :required nil)
+     (:name "tag" :type "string" :required nil))
+   #'chat-capability-programming-work-note-query 'project '(read))
+  (chat-capability--register-tool
+   'programming_work_note_resolve "Programming Work Note Resolve"
+   "Resolve a current work note using its observed revision."
+   '((:name "note_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t))
+   #'chat-capability-programming-work-note-resolve 'project '(write))
+  (chat-capability--register-tool
+   'programming_work_note_supersede "Programming Work Note Supersede"
+   "Supersede a work note with a distinct revisioned replacement."
+   '((:name "note_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t)
+     (:name "key" :type "string" :required t)
+     (:name "value_json" :type "string" :required t)
+     (:name "kind" :type "string" :required nil
+            :enum ("fact" "decision" "constraint" "hypothesis" "artifact"
+                   "blocker" "next-step" "note"))
+     (:name "tags_json" :type "string" :required nil))
+   #'chat-capability-programming-work-note-supersede 'project '(write))
+  (chat-capability--register-tool
+   'programming_work_note_archive "Programming Work Note Archive"
+   "Archive a current work note using its observed revision."
+   '((:name "note_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t))
+   #'chat-capability-programming-work-note-archive 'project '(write))
+  (chat-capability--register-tool
+   'programming_work_note_delete "Programming Work Note Delete"
+   "Delete a current work note using its observed revision."
+   '((:name "note_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t))
+   #'chat-capability-programming-work-note-delete 'project '(write))
+  (chat-capability--register-tool
+   'programming_context_inspect "Programming Context Inspect"
+   "Inspect scoped project instruction sources and dependency diagnostics."
+   '((:name "target_path" :type "string" :required nil))
+   #'chat-capability-programming-context-inspect 'project '(read))
+  (chat-capability--register-tool
+   'programming_plan_create "Programming Plan Create"
+   "Create a durable ordered plan before substantial coding work."
+   '((:name "objective" :type "string" :required t)
+     (:name "items_json" :type "string" :required t)
+     (:name "mode" :type "string" :required nil
+      :enum ("auto" "required" "off")))
+   #'chat-capability-programming-plan-create 'project '(write))
+  (chat-capability--register-tool
+   'programming_plan_read "Programming Plan Read"
+   "Read the selected durable plan or one known plan id."
+   '((:name "plan_id" :type "string" :required nil))
+   #'chat-capability-programming-plan-read 'project '(read))
+  (chat-capability--register-tool
+   'programming_plan_list "Programming Plan List"
+   "List the bounded durable plan history for the current session."
+   nil #'chat-capability-programming-plan-list 'project '(read))
+  (chat-capability--register-tool
+   'programming_plan_update "Programming Plan Update"
+   "Replace only the unstarted future tail of a plan using the observed revision. Started and terminal items remain immutable."
+   '((:name "plan_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t)
+     (:name "items_json" :type "string" :required t)
+     (:name "objective" :type "string" :required nil))
+   #'chat-capability-programming-plan-update 'project '(write))
+  (chat-capability--register-tool
+   'programming_plan_transition "Programming Plan Transition"
+   "Start, complete, block, or skip one plan item using the observed revision. Completion requires known evidence ids."
+   '((:name "plan_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t)
+     (:name "item_id" :type "string" :required t)
+     (:name "status" :type "string" :required t
+      :enum ("in-progress" "completed" "blocked" "skipped"))
+     (:name "evidence_json" :type "string" :required nil)
+     (:name "blocker_reason" :type "string" :required nil))
+   #'chat-capability-programming-plan-transition 'project '(write))
+  (chat-capability--register-tool
+   'programming_plan_resume "Programming Plan Resume"
+   "Explicitly resume a blocked or interrupted plan."
+   '((:name "plan_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t))
+   #'chat-capability-programming-plan-resume 'project '(write))
+  (chat-capability--register-tool
+   'programming_plan_cancel "Programming Plan Cancel"
+   "Cancel a durable plan using the observed revision."
+   '((:name "plan_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t))
+   #'chat-capability-programming-plan-cancel 'project '(write))
+  (chat-capability--register-tool
+   'programming_plan_skip "Programming Plan Skip"
+   "Audit an allowed simple-task skip. A single bounded mutation must name files_write, files_replace, or files_patch."
+   '((:name "reason" :type "string" :required t
+      :enum ("answer-only" "read-only" "single-bounded-action"))
+     (:name "tool_name" :type "string" :required nil)
+     (:name "action_facts_json" :type "string" :required nil))
+   #'chat-capability-programming-plan-skip 'project '(write))
+  (chat-capability--register-tool
+   'programming_plan_mode "Programming Plan Mode"
+   "Read or explicitly set auto, required, or off plan enforcement."
+   '((:name "mode" :type "string" :required nil
+      :enum ("auto" "required" "off")))
+   #'chat-capability-programming-plan-mode 'project '(write))
   (chat-capability--register-tool
    'web_eww_read "Web EWW Read"
    "Retrieve and render an HTTP(S) page with the Emacs web stack."
