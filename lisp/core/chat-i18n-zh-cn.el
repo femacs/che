@@ -82,6 +82,11 @@
   /save                 - 保存当前会话
   /clear                - 丢掉本会话的对话内容，会话本身保留
   M-x chat-session-tree-open - 以树形浏览已保存会话
+  M-x chat-ui-checkpoint-list - 查看当前会话可恢复的检查点
+  M-x chat-ui-checkpoint-create - 手动建立一个检查点
+  M-x chat-ui-checkpoint-rollback-code - 恢复运行时拥有的文件修改
+  M-x chat-ui-checkpoint-rollback-conversation - 从检查点分支对话
+  M-x chat-ui-checkpoint-rollback-both - 先恢复文件，再分支对话
 
 快捷 Shell（混合模式）：
   !<命令>               - 直接执行 shell 命令
@@ -93,6 +98,9 @@
   \\<文本>              - 原样发送，即使开头是 ! 或 /
 
 工作目录属于会话，重开会话时会恢复，AI 工具也在该目录下运行。
+  M-x chat-ui-workspace-enable - 把当前会话移入独立 worktree
+  M-x chat-ui-workspace-status - 查看并核对工作区归属状态
+  M-x chat-ui-workspace-release - 返回来源 checkout
 
 命令语法处的全角标点一律有效：！ ？ ／ 和全角空格都能走到同一个命令。
 命令参数不会被改写，所以 shell 命令体和问题内容保留你自己的标点。
@@ -105,6 +113,8 @@
   C-c C-m               - 切换模型
   C-c C-e / C-c C-g     - 编辑上一条消息 / 重新生成上一条回复
   C-c C-s / C-c C-p     - 请求状态 / 请求面板
+  C-c C-o / C-c C-y     - 添加文件 / 粘贴剪贴板图片
+  C-c C-x                - 移除待发送附件
   C-c C-t               - 切换本会话的自动批准
   C-c C-q / C-c C-SPC   - 引用选区 / 就选区提问
   C-c C-d               - 展开或折叠全部细节

@@ -67,6 +67,44 @@
                    :tool-results '("patched demo.el"))))
     (should (> (chat-context-message-tokens message) 4))))
 
+(ert-deftest chat-context-message-tokens-counts-typed-attachments ()
+  "Images and files consume budget even though compatibility text is short."
+  (let* ((image-digest (make-string 64 ?a))
+         (file-digest (make-string 64 ?b))
+         (chat-context-image-token-estimate 900)
+         (image (chat-content-part-create
+                 :type 'image :attachment-id image-digest :name "screen.png"
+                 :mime-type "image/png" :size 100 :sha256 image-digest))
+         (file (chat-content-part-create
+                :type 'file :attachment-id file-digest :name "notes.txt"
+                :mime-type "text/plain" :size 3000 :sha256 file-digest))
+         (message (make-chat-message
+                   :role :user :content "read"
+                   :content-parts
+                   (list (chat-content-text-part "read") image file))))
+    (should (> (chat-context-message-tokens message) 1900))))
+
+(ert-deftest chat-context-compaction-keeps-latest-attachment-part ()
+  "Preparing an over-budget request preserves typed parts on the latest turn."
+  (let* ((digest (make-string 64 ?c))
+         (attachment
+          (chat-content-part-create
+           :type 'image :attachment-id digest :name "latest.png"
+           :mime-type "image/png" :size 100 :sha256 digest))
+         (messages
+          (list (make-chat-message :role :user :content (make-string 500 ?a))
+                (make-chat-message :role :assistant :content (make-string 500 ?b))
+                (make-chat-message
+                 :id "latest" :role :user :content "what is this"
+                 :content-parts
+                 (list (chat-content-text-part "what is this") attachment))))
+         (prepared (chat-context-prepare-messages messages 400))
+         (latest (car (last prepared))))
+    (should (equal "latest" (chat-message-id latest)))
+    (should (eq 'image
+                (chat-content-part-type
+                 (car (last (chat-message-parts latest))))))))
+
 (ert-deftest chat-context-auto-compaction-persists-and-reuses-summary ()
   "Test over-budget preparation stores and applies a durable summary."
   (let* ((chat-session-auto-save nil)
@@ -120,6 +158,66 @@
     (should (equal (cdr (assoc 'kind
                                (cdr (assoc 'metadata stored))))
                    "llm"))))
+
+(ert-deftest chat-context-pre-compact-policy-can-refuse-with-an-audit-record ()
+  "A refused compaction leaves history unchanged and records why."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-session-wire-enabled t)
+          (chat-event-blocking-types '(pre-compact))
+          (chat-event-failure-policies '((pre-compact . fail-closed)))
+          (chat-event-blocker-functions
+           (list (lambda (_event)
+                   '(:decision block :reason "keep full history"))))
+          (session (make-chat-session :id "compact-blocked" :model-id 'kimi))
+          (messages
+           (cl-loop for index from 1 to 8
+                    collect
+                    (make-chat-message
+                     :id (format "blocked-%d" index)
+                     :role (if (cl-oddp index) :user :assistant)
+                     :content (make-string 180 ?x)))))
+     (setf (chat-session-messages session) messages)
+     (should-not (chat-context-compact-session session 100))
+     (should-not (chat-session-summaries session))
+     (let* ((records (chat-session-wire-read "compact-blocked"))
+            (pre (seq-find
+                  (lambda (record)
+                    (equal (alist-get 'kind record) "pre-compact"))
+                  records)))
+       (should pre)
+       (should (equal "block" (alist-get 'event_decision pre)))
+       (should (equal "keep full history" (alist-get 'event_reason pre)))
+       (should-not
+        (seq-find (lambda (record)
+                    (equal (alist-get 'kind record) "post-compact"))
+                  records))))))
+
+(ert-deftest chat-context-llm-compaction-refusal-never-dispatches ()
+  "A pre-compact refusal reports through the callback before transport."
+  (let* ((chat-event-blocking-types '(pre-compact))
+         (chat-event-failure-policies '((pre-compact . fail-closed)))
+         (chat-event-blocker-functions
+          (list (lambda (_event)
+                  '(:decision block :reason "summary disabled"))))
+         (session (make-chat-session :id "llm-blocked" :model-id 'kimi))
+         (messages
+          (cl-loop for index from 1 to 8
+                   collect
+                   (make-chat-message
+                    :id (format "llm-blocked-%d" index)
+                    :role (if (cl-oddp index) :user :assistant)
+                    :content (make-string 180 ?x))))
+         error)
+    (setf (chat-session-messages session) messages)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (lambda (&rest _args)
+                 (ert-fail "blocked compaction must not dispatch"))))
+      (chat-context-compact-session-with-llm
+       session #'ignore (lambda (message) (setq error message)) 100))
+    (should (string-match-p "summary disabled" error))))
 
 (ert-deftest chat-context-a-tool-result-is-counted-as-it-is-sent ()
   "The estimate was taken from the snippet a summary would show.

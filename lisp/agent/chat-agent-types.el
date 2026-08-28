@@ -11,8 +11,11 @@
 ;;
 ;; Event types delivered through :on-event:
 ;;
-;;   agent-start  context-transformed  turn-start  stream-chunk
-;;   stream-reasoning  stream-result  tool-batch-start  tool-event  tool-batch-end
+;;   agent-start  profile-resolved  context-transformed
+;;   turn-start  turn-ended  turn-failed
+;;   stream-chunk
+;;   stream-reasoning  stream-result  model-tool-call-delta  model-usage
+;;   tool-batch-start  tool-event  tool-batch-end
 ;;   message-appended  truncated  response  followup  steering
 ;;   prepared-next-turn  error  agent-end
 ;;
@@ -38,7 +41,8 @@
 (cl-defstruct (chat-agent-run-state
                (:constructor chat-agent--run-create)
                (:copier nil))
-  model messages session transport on-event should-stop-fn steering-fn
+  model messages session execution-session profile transport task-id
+  on-event should-stop-fn steering-fn
   followup-fn transform-context-fn prepare-next-turn-fn
   max-steps request-options followup-request-options
   ;; What a single input is worth, kept apart from `max-steps' so that a
@@ -52,6 +56,7 @@
   ;; steering adds a user message mid-run and counting them again would
   ;; report the later steps of one turn as belonging to the next.
   turn
+  turn-open
   content tool-events tool-calls tool-results
   raw-request raw-response
   handle cancelled done status reason
@@ -60,6 +65,11 @@
   (queue-mode 'fifo)
   (cancel-functions nil)
   (native-tools t))
+
+(defun chat-agent-run-execution-session (run)
+  "Return RUN's transient policy session, or its original session."
+  (or (chat-agent-run-state-execution-session run)
+      (chat-agent-run-state-session run)))
 
 (defun chat-agent-tool-call-id (call &optional _index)
   "Return the id of CALL, minting one when it arrived without.

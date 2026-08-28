@@ -23,9 +23,11 @@
 (require 'chat-session)
 (require 'chat-transcript)
 (require 'chat-context-budget)
+(require 'chat-event)
+(require 'chat-checkpoint)
 (require 'chat-tool-caller)
 (require 'chat-llm)
-(require 'chat-stream)
+(require 'chat-model-runtime)
 
 (defvar chat-plugin-before-tool-call-functions nil)
 (defvar chat-plugin-after-tool-call-functions nil)
@@ -88,6 +90,7 @@ watching a run must not be able to change what the run does.")
     (chat-log-timing-mark "steer")
     (chat-agent--transform-context run)
     (chat-log-timing-mark "transform")
+    (setf (chat-agent-run-state-turn-open run) t)
     (chat-agent--emit run 'turn-start)
     (chat-agent--dispatch run))))
 
@@ -168,6 +171,7 @@ on screen, where the marker would be noise.  It belongs on the wire only."
 (defun chat-agent--finish (run status reason)
   "Finish RUN once with STATUS and REASON and emit the final event."
   (unless (chat-agent-run-state-done run)
+    (chat-agent--close-turn run status reason)
     (setf (chat-agent-run-state-done run) t
           (chat-agent-run-state-status run) status
           (chat-agent-run-state-reason run) reason)
@@ -182,6 +186,51 @@ on screen, where the marker would be noise.  It belongs on the wire only."
      :raw-request (chat-agent-run-state-raw-request run)
      :raw-response (chat-agent-run-state-raw-response run)
      :steps (chat-agent-run-state-step run))))
+
+(defun chat-agent--close-turn (run status &optional reason)
+  "Close RUN's current turn once with STATUS and REASON."
+  (when (chat-agent-run-state-turn-open run)
+    (setf (chat-agent-run-state-turn-open run) nil)
+    (if (eq status 'error)
+        (chat-agent--emit run 'turn-failed
+                          :status status
+                          :reason reason)
+      (chat-agent--emit run 'turn-ended
+                        :status status
+                        :reason reason))))
+
+(defun chat-agent--event-session-id (run)
+  "Return RUN's session id, or nil."
+  (when-let* ((session (chat-agent-run-state-session run)))
+    (chat-session-id session)))
+
+(defun chat-agent--tool-event-payload (call &optional result)
+  "Return bounded lifecycle facts for CALL and optional RESULT."
+  (let ((arguments (plist-get call :arguments)))
+    (delq nil
+          (list
+           (cons 'tool (format "%s" (plist-get call :name)))
+           (when-let* ((id (plist-get call :id)))
+             (cons 'tool_call_id id))
+           (cons 'argument_count (if (listp arguments)
+                                     (length arguments)
+                                   (if arguments 1 0)))
+           (when (stringp result)
+             (cons 'result_chars (length result)))))))
+
+(defun chat-agent--publish-tool-event (run type call &optional result)
+  "Publish lifecycle TYPE for CALL in RUN with optional RESULT."
+  (let ((event
+         (chat-event-create
+          :type type
+          :session-id (chat-agent--event-session-id run)
+          :turn-id (chat-agent-run-state-turn run)
+          :task-id (plist-get call :id)
+          :source 'tool
+          :payload (chat-agent--tool-event-payload call result)
+          :subject call
+          :context (list (cons 'step (chat-agent-run-state-step run))))))
+    (cons event (chat-event-publish event))))
 
 (defun chat-agent--prepare-next-turn (run processed)
   "Let RUN append messages before a continued turn after PROCESSED."
@@ -209,9 +258,22 @@ on screen, where the marker would be noise.  It belongs on the wire only."
         (setq base (plist-put base :tools nil))
       (when (and (chat-agent-run-state-native-tools run)
                  (null (plist-get base :tools))
+                 (not
+                  (null
+                   (chat-model-capabilities-tools
+                    (chat-model-capabilities-resolve
+                     (chat-agent-run-state-model run)
+                     (or (plist-get base :model)
+                         (and (chat-agent-run-execution-session run)
+                              (chat-session-model-name
+                               (chat-agent-run-execution-session run)))
+                         (plist-get
+                          (chat-llm-get-provider-config
+                           (chat-agent-run-state-model run))
+                          :model))))))
                  (fboundp 'chat-tool-caller-provider-tools))
         (let* ((chat-tool-caller-current-session
-                (chat-agent-run-state-session run))
+                (chat-agent-run-execution-session run))
                (tools (chat-tool-caller-provider-tools)))
           (when tools
             (setq base (plist-put base :tools tools))))))
@@ -262,18 +324,7 @@ last because that is where a short instruction is actually noticed."
 
 (defun chat-agent--dispatch-sync (run)
   "Dispatch RUN through the request-response transport."
-  (setf (chat-agent-run-state-handle run)
-        (chat-llm-request-async
-         (chat-agent-run-state-model run)
-         (chat-agent--request-messages run)
-         (lambda (result)
-           (unless (chat-agent-run-state-cancelled run)
-             (chat-agent--handle-result run result)))
-         (lambda (err-message)
-           (unless (chat-agent-run-state-cancelled run)
-             (chat-agent--emit run 'error :message err-message)
-             (chat-agent--finish run 'error err-message)))
-         (chat-agent--options-for-turn run))))
+  (chat-agent--dispatch-model run nil))
 
 ;; ------------------------------------------------------------------
 ;; Stream Accumulation
@@ -348,72 +399,69 @@ single pending piece becomes the delta without being copied."
 
 (defun chat-agent--dispatch-stream (run)
   "Dispatch RUN through the streaming transport."
+  (chat-agent--dispatch-model run t))
+
+(defun chat-agent--publish-model-delta (run type text-state piece)
+  "Publish PIECE for RUN as TYPE using TEXT-STATE batching."
+  (when (and (stringp piece) (not (string-empty-p piece))
+             (chat-agent--stream-add text-state piece))
+    (let ((published (chat-agent--stream-publish text-state)))
+      (if (eq type 'stream-reasoning)
+          (chat-agent--emit run type
+                            :text (car published)
+                            :reasoning (cdr published))
+        (chat-agent--emit run type
+                          :text (car published)
+                          :content (cdr published))))))
+
+(defun chat-agent--dispatch-model (run stream)
+  "Dispatch RUN through the unified model runtime using STREAM when non-nil."
   (let ((content (chat-agent--stream-text-create))
-        (reasoning (chat-agent--stream-text-create)))
-    (let* ((request-messages
-            (prog1 (chat-agent--request-messages run)
-              (chat-log-timing-mark "budget")))
-           (proc
-           (chat-stream-request
-            (chat-agent-run-state-model run)
-            request-messages
-            (lambda (piece)
-              (when (and piece (> (length piece) 0))
-                (when (chat-agent--stream-add content piece)
-                  (let ((published (chat-agent--stream-publish content)))
-                    (chat-agent--emit run 'stream-chunk
-                                      :text (car published)
-                                      :content (cdr published))))))
-            (append (list :stream t
-                          :on-reasoning
-                          (lambda (piece)
-                            (when (and piece (> (length piece) 0))
-                              (when (chat-agent--stream-add reasoning piece)
-                                (let ((published
-                                       (chat-agent--stream-publish reasoning)))
-                                  (chat-agent--emit
-                                   run 'stream-reasoning
-                                   :text (car published)
-                                   :reasoning (cdr published)))))))
-                    (chat-agent--options-for-turn run)))))
-      (setf (chat-agent-run-state-handle run) proc)
-      (let ((inner (process-sentinel proc)))
-        (set-process-sentinel
-         proc
-         (lambda (p event)
-           (when (and inner (not (chat-agent-run-state-cancelled run)))
-             (condition-case nil
-                 (funcall inner p event)
-               (error nil)))
-           (cond
-            ((chat-agent-run-state-cancelled run)
-             nil)
-            ((string-match-p "abnormally\\|failed\\|killed\\|deleted" event)
-             (let ((message (string-trim event)))
-               (chat-agent--emit run 'error :message message)
-               (chat-agent--finish run 'error message)))
-            ((string-match-p "finished\\|exited" event)
-             (let ((stream-error (process-get p 'chat-stream-http-error)))
-               (if stream-error
-                   (progn
-                     (chat-agent--emit run 'error :message stream-error)
-                     (chat-agent--finish run 'error stream-error))
-                 (chat-agent--handle-result
-                  run
-                  ;; Whatever was still unpublished lands here, so a reply
-                  ;; whose tail never reached the publishing threshold is
-                  ;; still complete by the time it is recorded.
-                  (let ((native (chat-stream-native-result p))
-                        (all (chat-agent--stream-all content)))
-                    (chat-agent--emit run 'stream-result
-                                      :content all
-                                      :reasoning (chat-agent--stream-all
-                                                  reasoning)
-                                      :native native)
-                    (append (list :content all
-                                  :raw-request nil
-                                  :raw-response nil)
-                            native)))))))))))))
+        (reasoning (chat-agent--stream-text-create))
+        (request-messages
+         (prog1 (chat-agent--request-messages run)
+           (chat-log-timing-mark "budget"))))
+    (setf
+     (chat-agent-run-state-handle run)
+     (chat-model-request-events
+      (chat-agent-run-state-model run)
+      request-messages
+      (lambda (event)
+        (unless (chat-agent-run-state-cancelled run)
+          (let ((payload (chat-model-event-payload event)))
+            (pcase (chat-model-event-type event)
+              ('text-delta
+               (when stream
+                 (chat-agent--publish-model-delta
+                  run 'stream-chunk content (plist-get payload :delta))))
+              ('reasoning-delta
+               (when stream
+                 (chat-agent--publish-model-delta
+                  run 'stream-reasoning reasoning
+                  (plist-get payload :delta))))
+              ('tool-call-delta
+               (chat-agent--emit run 'model-tool-call-delta
+                                 :delta payload))
+              ('usage
+               (chat-agent--emit run 'model-usage :usage payload))
+              ('completed
+               (let ((result (plist-get payload :result)))
+                 (when stream
+                   ;; Flush any tail that did not reach the adaptive publish
+                   ;; threshold before recording the complete provider result.
+                   (chat-agent--stream-all content)
+                   (chat-agent--stream-all reasoning)
+                   (chat-agent--emit
+                    run 'stream-result
+                    :content (plist-get result :content)
+                    :reasoning (plist-get result :reasoning)
+                    :native result))
+                 (chat-agent--handle-result run result)))
+              ('error
+               (let ((message (plist-get payload :message)))
+                 (chat-agent--emit run 'error :message message)
+                 (chat-agent--finish run 'error message)))))))
+      (plist-put (chat-agent--options-for-turn run) :stream stream)))))
 
 (defun chat-agent--collect-tool-calls (result content)
   "Return tool calls from native RESULT or JSON-in-text CONTENT."
@@ -546,11 +594,24 @@ need approval carry exclusive accesses and therefore remain serialized."
           running)
          conflict))
      complete-fn
-     (lambda (index call result)
+     (lambda (index call result &optional failed)
+       (unless (or failed
+                   (null (chat-agent-run-state-session run)))
+         (condition-case err
+             (chat-checkpoint-complete-tool
+              (chat-agent-run-state-session run)
+              (chat-agent-run-state-turn run)
+              call)
+           (error
+            (setq failed t
+                  result
+                  (format "Tool changed files but checkpoint ownership failed: %s"
+                          (error-message-string err))))))
        (unless (aref results index)
          (aset results index result)
          (remhash index running)
          (cl-incf finished)
+         (chat-agent--publish-tool-event run 'post-tool call result)
          (chat-agent--hook-all
           'chat-plugin-after-tool-call-functions run call result))
        (cond
@@ -562,34 +623,71 @@ need approval carry exclusive accesses and therefore remain serialized."
         ((not pumping)
          (funcall pump-fn))))
      launch-fn
-     (lambda (entry accesses)
+     (lambda (entry)
        (let* ((index (car entry))
               (call (cdr entry))
               (display-index (1+ index))
+              (lifecycle (chat-agent--publish-tool-event
+                          run 'pre-tool call))
+              (lifecycle-event (car lifecycle))
+              (lifecycle-outcome (cdr lifecycle))
+              (call (chat-event-subject lifecycle-event))
+              (accesses (chat-tool-caller-call-resource-accesses call))
               (blocked (chat-agent--hook-until
                         'chat-plugin-before-tool-call-functions
                         run call)))
          (puthash index (list :call call :accesses accesses :handle nil)
                   running)
-         (if (and (listp blocked) (plist-get blocked :block))
-             (funcall complete-fn index call
-                      (or (plist-get blocked :reason)
-                          "Tool execution was blocked"))
-           (let ((handle
-                  (chat-tool-caller-execute-async
-                   call
-                   (chat-agent-run-state-session run)
-                   (lambda (event)
-                     (let ((indexed (copy-tree event)))
-                       (setq indexed
-                             (plist-put indexed :index display-index))
-                       (funcall observer indexed)))
-                   (lambda (result)
-                     (funcall complete-fn index call result))
-                   (lambda (result)
-                     (funcall complete-fn index call result)))))
-             (when-let ((job (gethash index running)))
-               (puthash index (plist-put job :handle handle) running))))))
+         (cond
+          ((not (chat-event-allowed-p lifecycle-outcome))
+           (funcall complete-fn index call
+                    (or (plist-get lifecycle-outcome :reason)
+                        "Tool execution was blocked by runtime policy")
+                    t))
+          ((and (listp blocked) (plist-get blocked :block))
+           (funcall complete-fn index call
+                    (or (plist-get blocked :reason)
+                        "Tool execution was blocked")
+                    t))
+          (t
+           (condition-case err
+               (progn
+                 (when (chat-agent-run-state-session run)
+                   (chat-checkpoint-before-tool
+                    (chat-agent-run-state-session run)
+                    (chat-agent-run-state-turn run)
+                    call))
+                 (let ((handle
+                        (chat-tool-caller-execute-async
+                         call
+                         (chat-agent-run-execution-session run)
+                         (lambda (event)
+                           (let ((indexed (copy-tree event)))
+                             (setq indexed
+                                   (plist-put indexed :index display-index))
+                             (funcall observer indexed)))
+                         (lambda (result)
+                           (funcall
+                            complete-fn index call result
+                            (and (stringp result)
+                                 (string-match-p
+                                  "\\`\\(?:Error\\|Denied\\):" result))))
+                         (lambda (result)
+                           (funcall complete-fn index call result t))
+                         (list
+                          :session-id
+                          (and (chat-agent-run-state-session run)
+                               (chat-session-id
+                                (chat-agent-run-state-session run)))
+                          :turn-id (chat-agent-run-state-turn run)
+                          :task-id (chat-agent-run-state-task-id run)))))
+                   (when-let* ((job (gethash index running)))
+                     (puthash index (plist-put job :handle handle) running))))
+             (error
+              (funcall complete-fn index call
+                       (format "Tool checkpoint failed: %s"
+                               (error-message-string err))
+                       t)))))))
      pump-fn
      (lambda ()
        (unless (or reported cancelled)
@@ -609,7 +707,7 @@ need approval carry exclusive accesses and therefore remain serialized."
                                (setq rest (cdr rest))
                              (setq pending (delq entry pending)
                                    launched t)
-                             (funcall launch-fn entry accesses))))
+                             (funcall launch-fn entry))))
                        launched)))
                (when (and (null pending)
                           (zerop (hash-table-count running))
@@ -630,7 +728,7 @@ need approval carry exclusive accesses and therefore remain serialized."
         (funcall report-fn)
       (funcall pump-fn))))
 
-(defun chat-agent--complete-result (run result processed truncated)
+(cl-defun chat-agent--complete-result (run result processed truncated)
   "Commit PROCESSED transport RESULT for RUN.
 TRUNCATED is non-nil when tool calls were refused for length."
   (when (plist-get processed :cancelled)
@@ -677,6 +775,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
         (append (chat-agent-run-state-tool-events run)
                 (plist-get processed :tool-events)))
   (chat-agent--emit run 'response :processed processed)
+  (chat-agent--close-turn run 'completed)
   (chat-agent--hook-all 'chat-plugin-post-turn-functions run processed)
   (chat-agent--prepare-next-turn run processed)
   (cond
@@ -750,7 +849,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
        run result
        (chat-tool-caller-process-response-data
         content
-        (chat-agent-run-state-session run)
+        (chat-agent-run-execution-session run)
         (lambda (event)
           (chat-agent--emit run 'tool-event :event event)))
        nil)))))

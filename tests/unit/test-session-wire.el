@@ -112,6 +112,55 @@ event rather than an oversized one."
                         (chat-session-wire-read "s1"))))
      (should (member "wire-archived" kinds)))))
 
+(ert-deftest chat-wire-read-all-crosses-every-archive-in-sequence ()
+  "Complete reading reconstructs one history across numbered files."
+  (chat-test-with-wire
+   (let ((chat-session-wire-max-bytes 400))
+     (dotimes (i 30)
+       (chat-session-wire-record "s1" 'turn-start `((i . ,i)))))
+   (let ((records (chat-session-wire-read-all "s1")))
+     (should (> (length (chat-session-wire--archive-files "s1")) 1))
+     (should (equal (number-sequence 1 (length records))
+                    (mapcar (lambda (record) (alist-get 'seq record))
+                            records))))))
+
+(ert-deftest chat-wire-read-all-sorts-archive-indices-numerically ()
+  "Archive ten follows archive nine instead of archive one."
+  (chat-test-with-wire
+   (make-directory (chat-session-wire--directory) t)
+   (dolist (pair '((10 . 10) (2 . 2) (1 . 1)))
+     (with-temp-file (chat-session-wire--archive-file "s.1" (car pair))
+       (insert (json-encode
+                `((schema_version . 1)
+                  (seq . ,(cdr pair))
+                  (session_id . "s.1")
+                  (kind . "turn-start")
+                  (payload . nil)))
+               "\n")))
+   (should (equal '(1 2 10)
+                  (mapcar (lambda (record) (alist-get 'seq record))
+                          (chat-session-wire-read-all "s.1"))))))
+
+(ert-deftest chat-wire-read-all-filters-after-cross-file-ordering ()
+  "Kind filtering keeps the same sequence order across archives."
+  (chat-test-with-wire
+   (let ((chat-session-wire-max-bytes 360))
+     (dotimes (i 20)
+       (chat-session-wire-record
+        "s1" (if (zerop (% i 2)) 'turn-start 'model-usage)
+        `((i . ,i)))))
+   (let ((records (chat-session-wire-read-all "s1" '(model-usage))))
+     (should records)
+     (should (equal records
+                    (sort (copy-sequence records)
+                          (lambda (left right)
+                            (< (alist-get 'seq left)
+                               (alist-get 'seq right))))))
+     (should (cl-every
+              (lambda (record)
+                (equal "model-usage" (alist-get 'kind record)))
+              records)))))
+
 (ert-deftest chat-wire-recording-off-writes-nothing ()
   "Turning it off leaves no file, not an empty one."
   (chat-test-with-wire
@@ -240,10 +289,18 @@ answer it."
                            (chat-session-id session)))))
        (should (member "agent-start" kinds))
        (should (member "turn-start" kinds))
+       (should (member "turn-ended" kinds))
        (should (member "tool-event" kinds))
        (should (member "agent-end" kinds))
        ;; Two turns, because the tool result had to go back.
-       (should (= 2 (cl-count "turn-start" kinds :test #'equal))))
+       (should (= 2 (cl-count "turn-start" kinds :test #'equal)))
+       (should (= 2 (cl-count "turn-ended" kinds :test #'equal)))
+       (should-not (member "turn-failed" kinds)))
+     (dolist (record (chat-session-wire-read (chat-session-id session)))
+       (when (member (alist-get 'kind record) '("turn-start" "turn-ended"))
+         (should (equal chat-event-schema-version
+                        (alist-get 'event_schema_version record)))
+         (should (equal "agent" (alist-get 'source record)))))
      ;; And nothing in it is anywhere near the size of a conversation.
      (let ((size (file-attribute-size
                   (file-attributes (chat-session-wire-file
@@ -269,6 +326,54 @@ answer it."
                                  (chat-session-id session))))))
        (should turns)
        (should (cl-every #'integerp turns))))))
+
+(ert-deftest chat-wire-a-failed-turn-closes-once-with-its-reason ()
+  "A transport failure leaves one terminal turn record before agent end."
+  (chat-test-with-wire
+   (let* ((session (chat-session-create "failed turn"))
+          (chat-agent-event-functions (list #'chat-agent-wire-observe)))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (lambda (_model _messages _success error _options)
+                  (funcall error "transport unavailable")
+                  'stub-handle)))
+       (chat-agent-start
+        (list :model 'kimi
+              :session session
+              :messages (list (chat-agent-test--user-message)))))
+     (let* ((records (chat-session-wire-read (chat-session-id session)))
+            (failed (seq-filter
+                     (lambda (record)
+                       (equal (alist-get 'kind record) "turn-failed"))
+                     records)))
+       (should (= 1 (length failed)))
+       (should (equal "transport unavailable"
+                      (alist-get 'reason (alist-get 'payload (car failed)))))
+       (should (< (alist-get 'seq (car failed))
+                  (alist-get 'seq (car (last records)))))))))
+
+(ert-deftest chat-wire-a-cancelled-turn-closes-once ()
+  "Cancelling an active request writes one terminal turn before agent end."
+  (chat-test-with-wire
+   (let* ((session (chat-session-create "cancelled turn"))
+          (chat-agent-event-functions (list #'chat-agent-wire-observe))
+          run)
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (lambda (&rest _args) 'stub-handle)))
+       (setq run
+             (chat-agent-start
+              (list :model 'kimi
+                    :session session
+                    :messages (list (chat-agent-test--user-message))))))
+     (should (chat-agent-cancel run))
+     (let* ((records (chat-session-wire-read (chat-session-id session)))
+            (ended (seq-filter
+                    (lambda (record)
+                      (equal (alist-get 'kind record) "turn-ended"))
+                    records)))
+       (should (= 1 (length ended)))
+       (should (equal "cancelled"
+                      (alist-get 'status (alist-get 'payload (car ended)))))
+       (should (equal "agent-end" (alist-get 'kind (car (last records)))))))))
 
 (provide 'test-session-wire)
 ;;; test-session-wire.el ends here

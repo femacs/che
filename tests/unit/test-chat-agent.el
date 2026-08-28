@@ -68,6 +68,68 @@ car collects the messages of every request."
       (should (= (length (car calls)) 1))
       (should (chat-agent-run-state-done run)))))
 
+(ert-deftest chat-agent-cancelled-result-returns-from-completion-cleanly ()
+  "A transport cancellation finishes without falling through or throwing."
+  (let ((run (chat-agent--run-create))
+        finished)
+    (cl-letf (((symbol-function 'chat-agent--finish)
+               (lambda (seen status reason)
+                 (setq finished (list seen status reason)))))
+      (should-not
+       (chat-agent--complete-result run nil '(:cancelled t) nil)))
+    (should (equal finished (list run 'cancelled nil)))))
+
+(ert-deftest chat-agent-tracked-run-is-a-durable-foreground-task ()
+  "A UI-style run records one terminal task and clears its live marker."
+  (chat-test-with-temp-dir
+   (let* ((chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (chat-task-auto-save t)
+          (session (make-chat-session :id "tracked-session"
+                                      :name "Tracked run"
+                                      :model-id 'kimi))
+          run)
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 '((:content "done")) (list nil))))
+       (setq run
+             (chat-agent-start
+              (list :model 'kimi
+                    :messages (list (chat-agent-test--user-message))
+                    :session session
+                    :track-task t))))
+     (let ((task (chat-task-get (chat-agent-run-state-task-id run))))
+       (should (eq (chat-task-kind task) 'agent))
+       (should (eq (chat-task-status task) 'completed))
+       (should (string= (chat-task-result task) "done"))
+       (should-not (assoc 'activeTaskId (chat-session-metadata session)))))))
+
+(ert-deftest chat-agent-runtime-task-cancels-the-live-run-once ()
+  "Cancelling a foreground task cancels its attached agent run."
+  (chat-test-with-temp-dir
+   (let* ((chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (session (make-chat-session :id "cancel-session"
+                                      :name "Cancelable run"
+                                      :model-id 'kimi))
+          run)
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport nil (list nil))))
+       (setq run
+             (chat-agent-start
+              (list :model 'kimi
+                    :messages (list (chat-agent-test--user-message))
+                    :session session
+                    :track-task t))))
+     (chat-task-cancel (chat-agent-run-state-task-id run) "stop")
+     (should (chat-agent-run-state-done run))
+     (should (eq (chat-agent-run-state-status run) 'cancelled))
+     (should (eq (chat-task-status
+                  (chat-task-get (chat-agent-run-state-task-id run)))
+                 'canceled)))))
+
 (ert-deftest chat-agent-executes-tool-and-feeds-result-back ()
   "Test a tool call is executed and its result drives a follow-up turn."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
@@ -698,6 +760,82 @@ steps spent on the question left the correction two."
       (should (equal (mapcar #'car callbacks) '("one" "two")))
       (funcall (cdr (cadr callbacks)) "second"))))
 
+(ert-deftest chat-agent-pre-tool-policy-blocks-execution-and-returns-a-result ()
+  "A runtime refusal is fed back to the model without invoking the tool."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+        (chat-event-blocking-types '(pre-tool))
+        (chat-event-blocker-functions
+         (list (lambda (event)
+                 (when (eq (chat-event-type event) 'pre-tool)
+                   '(:decision block :reason "test policy refused")))))
+        (exec-counter (list 0))
+        (calls (list nil))
+        run)
+    (chat-agent-test--register-demo-tool exec-counter)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport
+                (list (list :content chat-agent-test--tool-call-json)
+                      '(:content "used another route"))
+                calls)))
+      (setq run
+            (chat-agent-start
+             (list :model 'kimi
+                   :messages (list (chat-agent-test--user-message))))))
+    (should (= 0 (car exec-counter)))
+    (should (equal '("test policy refused")
+                   (chat-agent-run-state-tool-results run)))
+    (should (equal "used another route"
+                   (chat-agent-run-state-content run)))))
+
+(ert-deftest chat-agent-policy-modification-recomputes-resource-conflicts ()
+  "A modified call is scheduled by its new resources, not stale ones."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+        (chat-event-blocking-types '(pre-tool))
+        (chat-event-blocker-functions
+         (list
+          (lambda (event)
+            (let ((call (chat-event-subject event)))
+              (when (equal (plist-get call :id) "read-1")
+                (list :decision 'modify
+                      :subject
+                      (plist-put (copy-tree call) :arguments
+                                 '(("key" . "shared")))))))))
+        callbacks
+        (transport-calls (list nil)))
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'async-read :name "Async Read" :language 'elisp
+      :parameters '((:name "key" :type "string" :required t))
+      :effects '(read)
+      :resource-function
+      (lambda (call)
+        (list (list :resource
+                    (cdr (assoc "key" (plist-get call :arguments)))
+                    :mode 'write)))
+      :async-function
+      (lambda (argv success _error)
+        (setq callbacks (append callbacks (list (cons (car argv) success))))
+        #'ignore)
+      :is-active t :usage-count 0))
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport
+                (list
+                 (list :content ""
+                       :tool-calls
+                       '((:id "read-1" :name "async-read"
+                          :arguments (("key" . "one")))
+                         (:id "read-2" :name "async-read"
+                          :arguments (("key" . "shared")))))
+                 '(:content "done"))
+                transport-calls)))
+      (chat-agent-start
+       (list :model 'kimi
+             :messages (list (chat-agent-test--user-message)))))
+    (should (equal (mapcar #'car callbacks) '("shared")))
+    (funcall (cdr (car callbacks)) "first")
+    (should (equal (mapcar #'car callbacks) '("shared" "shared")))
+    (funcall (cdr (cadr callbacks)) "second")))
+
 (ert-deftest chat-agent-cancellation-propagates-to-async-tools ()
   "Test cancelling a run invokes every active async tool handle."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
@@ -1049,6 +1187,39 @@ per piece for that to stop being true."
          (pieces (make-list 50 "0123456789"))
          (published (chat-agent-test--publish-all pieces)))
     (should (= (length (car published)) 50))))
+
+(ert-deftest chat-agent-checkpoint-ownership-requires-tool-success ()
+  "Denied results never claim file ownership; successful results do."
+  (dolist (case '(("Denied: policy refused" . 0)
+                  ("written" . 1)))
+    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+          (session (make-chat-session :id "checkpoint-agent"
+                                      :name "Checkpoint agent"
+                                      :model-id 'kimi))
+          (calls (list nil))
+          (before-count 0)
+          (complete-count 0)
+          (tool-result (car case)))
+      (chat-agent-test--register-demo-tool (list 0))
+      (cl-letf (((symbol-function 'chat-llm-request-async)
+                 (chat-agent-test--stub-transport
+                  (list (list :content chat-agent-test--tool-call-json)
+                        '(:content "done"))
+                  calls))
+                ((symbol-function 'chat-checkpoint-before-tool)
+                 (lambda (&rest _args) (cl-incf before-count)))
+                ((symbol-function 'chat-checkpoint-complete-tool)
+                 (lambda (&rest _args) (cl-incf complete-count)))
+                ((symbol-function 'chat-tool-caller-execute-async)
+                 (lambda (_call _session _observer success _error &optional _context)
+                   (funcall success tool-result)
+                   'done)))
+        (chat-agent-start
+         (list :model 'kimi
+               :session session
+               :messages (list (chat-agent-test--user-message)))))
+      (should (= before-count 1))
+      (should (= complete-count (cdr case))))))
 
 (provide 'test-chat-agent)
 ;;; test-chat-agent.el ends here

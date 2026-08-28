@@ -90,6 +90,45 @@ that back."
   ;; And a provider we simply have no colour for inherits instead.
   (should-not (cdr (chat-mark-for-provider 'qwen "Qwen"))))
 
+(ert-deftest chat-mark-every-catalogued-vendor-has-a-packaged-logo ()
+  "Every vendor in the built-in logo catalogue has a readable image mark."
+  (dolist (provider chat-mark-packaged-logo-identities)
+    (let* ((file (chat-mark--logo-file provider))
+           (extension (and file (file-name-extension file))))
+      (should file)
+      (should (file-readable-p file))
+      (should (member extension chat-mark--logo-extensions))
+      (should (string-equal (symbol-name provider)
+                            (file-name-base file)))
+      (if (string-equal extension "svg")
+          (with-temp-buffer
+            (insert-file-contents file)
+            (should (search-forward "<svg" nil t))
+            (should (search-forward "currentColor" nil t)))
+        ;; Qwen publishes its current compact product mark as a colour PNG.
+        (should (eq provider 'qwen))
+        (should (> (file-attribute-size (file-attributes file)) 100))))))
+
+(ert-deftest chat-mark-provider-aliases-resolve-to-canonical-products ()
+  "Transport, company and former names must resolve to product identities."
+  (dolist (entry chat-mark-provider-logo-aliases)
+    (let ((alias (car entry))
+          (product (cdr entry)))
+      (should (memq product chat-mark-packaged-logo-identities))
+      (should (memq alias chat-mark-packaged-provider-logos))
+      (should (equal (chat-mark--logo-file product)
+                     (chat-mark--logo-file alias))))))
+
+(ert-deftest chat-mark-model-products-do-not-collapse-into-company-marks ()
+  "The prompt names Qwen, Gemini, GLM and MiMo rather than parent companies."
+  (dolist (entry '((alibaba-qwen . qwen)
+                   (google-gemini . gemini)
+                   (zhipu-ai . glm)
+                   (xiaomi-mimo . mimo)))
+    (should (string-equal
+             (symbol-name (cdr entry))
+             (file-name-base (chat-mark--logo-file (car entry)))))))
+
 (ert-deftest chat-mark-a-known-brand-colour-is-given-for-both-backgrounds ()
   "A brand colour unreadable on a dark theme is worse than no colour."
   (dolist (face '(chat-mark-brand-kimi
@@ -194,10 +233,29 @@ the glyph, which is a working prompt."
 The four listed glyphs were chosen because each looks like the logo it
 stands for.  Boxing them for the sake of every provider having a picture
 would replace a resemblance with a decoration."
-  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
-    (dolist (provider (mapcar #'car chat-mark-provider-marks))
-      (should-not
-       (chat-mark-provider-image provider "\u2733" 'chat-mark-brand-claude)))))
+  (chat-test-with-temp-dir
+   (let ((chat-mark-logo-directory temp-dir)
+         (chat-mark-packaged-logo-directory temp-dir))
+     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+       (clrhash chat-mark--image-cache)
+       (dolist (provider (mapcar #'car chat-mark-provider-marks))
+         (should-not
+          (chat-mark-provider-image
+           provider "\u2733" 'chat-mark-brand-claude)))))))
+
+(ert-deftest chat-mark-a-packaged-logo-follows-the-theme-foreground ()
+  "Monochrome logos remain visible on both light and dark backgrounds."
+  (skip-unless (image-type-available-p 'svg))
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+            ((symbol-function 'default-font-height) (lambda (&rest _) 19))
+            ((symbol-function 'face-foreground)
+             (lambda (&rest _) "#ABCDEF")))
+    (clrhash chat-mark--image-cache)
+    (let* ((image (chat-mark-provider-image 'deepseek "D" nil))
+           (data (and image (plist-get (cdr image) :data))))
+      (should data)
+      (should (string-match-p "#ABCDEF" data))
+      (should-not (string-match-p "currentColor" data)))))
 
 (ert-deftest chat-mark-a-real-logo-file-wins-over-anything-generated ()
   "Including over a listed glyph: the file is the reader saying which mark."
@@ -236,6 +294,27 @@ to clear the cache."
       (should first)
       (should (eq first again))
       (should (= 1 (hash-table-count chat-mark--image-cache))))))
+
+(ert-deftest chat-mark-changing-a-logo-invalidates-its-image-cache ()
+  "Replacing a wrong logo must take effect without restarting Emacs."
+  (chat-test-with-temp-dir
+   (let* ((chat-mark-logo-directory temp-dir)
+          (chat-mark-packaged-logo-directory temp-dir)
+          (file (expand-file-name "deepseek.svg" temp-dir))
+          (calls 0))
+     (with-temp-file file
+       (insert "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"))
+     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+               ((symbol-function 'default-font-height) (lambda (&rest _) 19))
+               ((symbol-function 'face-foreground)
+                (lambda (&rest _) "#ABCDEF"))
+               ((symbol-function 'chat-mark--build-image)
+                (lambda (&rest _) (cl-incf calls))))
+       (clrhash chat-mark--image-cache)
+       (should (= 1 (chat-mark-provider-image 'deepseek "D" nil)))
+       (should (= 1 (chat-mark-provider-image 'deepseek "D" nil)))
+       (set-file-times file (time-add (current-time) 2))
+       (should (= 2 (chat-mark-provider-image 'deepseek "D" nil)))))))
 
 (ert-deftest chat-mark-the-cache-has-a-ceiling ()
   "A cache with no bound is a leak that happens slowly."

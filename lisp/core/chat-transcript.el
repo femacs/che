@@ -220,8 +220,9 @@ the display from having to guess later."
   "Return the reasoning text recorded on MESSAGE, or nil.
 
 Reasoning lives on the step that produced it rather than in a record of
-its own: it is an attribute of that step, and keeping it there means no
-request path can leak it by forgetting to filter a separate row."
+its own.  A transport may replay it only when the same assistant step
+also produced tool calls and the selected model explicitly supports the
+provider's reasoning continuation field."
   (let ((value (chat-transcript--field message :reasoning)))
     (and (stringp value)
          (not (string-empty-p (string-trim value)))
@@ -231,7 +232,8 @@ request path can leak it by forgetting to filter a separate row."
   "Record REASONING on MESSAGE and return MESSAGE.
 
 Reasoning rides along with the step that produced it rather than
-becoming its own message, so it never enters the request context."
+becoming its own message.  Request adapters decide whether the selected
+model requires it for a tool-call continuation."
   (when (and message (stringp reasoning)
              (not (string-empty-p (string-trim reasoning))))
     (setf (chat-message-metadata message)
@@ -320,6 +322,29 @@ through; a reader wants to see which file."
             parts))
     (nreverse parts)))
 
+(defun chat-transcript--attachment-summary (message)
+  "Return the durable attachment summary shown with user MESSAGE."
+  (let (lines)
+    (dolist (part (chat-message-parts message))
+      (when (memq (chat-content-part-type part) '(image file))
+        (push (format "[%s] %s (%s)"
+                      (symbol-name (chat-content-part-type part))
+                      (chat-content-part-name part)
+                      (chat-content-part-mime-type part))
+              lines)))
+    (when lines
+      (concat "Attachments:\n" (string-join (nreverse lines) "\n")))))
+
+(defun chat-transcript--user-text (message)
+  "Return MESSAGE text followed by its attachment references."
+  (let ((text (chat-message-text message))
+        (attachments (chat-transcript--attachment-summary message)))
+    (cond
+     ((and (not (chat-transcript--blank-p text)) attachments)
+      (concat text "\n\n" attachments))
+     (attachments attachments)
+     (t text))))
+
 (defun chat-transcript-message-parts (message)
   "Return the ordered parts MESSAGE contributes to a transcript."
   (let ((parts
@@ -331,7 +356,9 @@ through; a reader wants to see which file."
            (list (chat-transcript--part message
                                         (chat-transcript-category message)
                                         (chat-transcript-work message)
-                                        (chat-message-content message)))))
+                                        (if (eq (chat-message-role message) :user)
+                                            (chat-transcript--user-text message)
+                                          (chat-message-text message))))))
         (index -1))
     ;; A message can contribute several parts, so a part needs a key of its
     ;; own for fold groups to stay put while later parts stream in.

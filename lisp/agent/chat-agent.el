@@ -19,12 +19,81 @@
 (require 'cl-lib)
 (require 'chat-agent-types)
 (require 'chat-agent-loop)
+(require 'chat-agent-profile)
 (require 'chat-llm)
+(require 'chat-task)
 
 (defun chat-agent-active-p (run)
   "Return non-nil while RUN is still in flight."
   (and (chat-agent-run-state-p run)
        (not (chat-agent-run-state-done run))))
+
+(defun chat-agent--parent-task-id (session explicit-id)
+  "Return a running parent task from EXPLICIT-ID or SESSION metadata."
+  (let* ((metadata (and session (chat-session-metadata session)))
+         (id (or explicit-id
+                 (cdr (assoc 'activeTaskId metadata))
+                 (cdr (assoc 'parentTaskId metadata))))
+         (task (and id (chat-task-get id))))
+    (and task (eq (chat-task-status task) 'running) id)))
+
+(defun chat-agent--set-active-task-id (session id)
+  "Set SESSION's transient active task marker to ID."
+  (when session
+    (let ((metadata (assq-delete-all
+                     'activeTaskId
+                     (copy-tree (chat-session-metadata session)))))
+      (setf (chat-session-metadata session)
+            (if id (cons (cons 'activeTaskId id) metadata) metadata)))))
+
+(defun chat-agent--task-result (value)
+  "Return VALUE bounded for durable task storage."
+  (when value
+    (truncate-string-to-width
+     (if (stringp value) value (format "%S" value))
+     8000 nil nil t)))
+
+(defun chat-agent--finish-task (task event)
+  "Finish tracked TASK from an agent-end EVENT."
+  (unless (chat-task-terminal-p task)
+    (let ((status (plist-get event :status))
+          (content (chat-agent--task-result (plist-get event :content)))
+          (reason (chat-agent--task-result (plist-get event :reason))))
+      (pcase status
+        ((or 'completed 'stopped)
+         (chat-task-transition task 'completed :result content))
+        ('cancelled
+         (chat-task-transition task 'canceled :error reason))
+        (_
+         (chat-task-transition task 'failed
+                               :error (or reason content "Agent failed")))))))
+
+(defun chat-agent--create-task (config)
+  "Create the foreground runtime task requested by CONFIG."
+  (let* ((session (plist-get config :session))
+         (model (plist-get config :model))
+         (task
+          (chat-task-adopt
+           :id (or (plist-get config :task-id)
+                   (chat-session-new-message-id "agent-task"))
+           :parent-id
+           (chat-agent--parent-task-id
+            session (plist-get config :parent-task-id))
+           :kind (or (plist-get config :task-kind) 'agent)
+           :title (or (plist-get config :task-title)
+                      (and session (chat-session-name session))
+                      "Agent run")
+           :status 'queued
+           :session-id (and session (chat-session-id session))
+           :source 'agent
+           :payload
+           `((model . ,(and model (symbol-name model)))
+             (transport . ,(symbol-name
+                            (or (plist-get config :transport) 'sync))))
+           :metadata '((adapter . "agent"))
+           :child-policy 'cancel)))
+    (chat-task-transition task 'running)
+    task))
 
 (defun chat-agent-start (config)
   "Start an agent run from CONFIG and return the run state.
@@ -34,6 +103,13 @@ CONFIG is a plist with these keys:
   :model           provider symbol (required)
   :messages        initial list of chat-message structs (required)
   :session         session passed to tool execution
+  :profile         optional agent profile id
+  :project-root    root used for trusted project extension discovery
+  :track-task      non-nil records this run as a durable runtime task
+  :task-id         optional stable id for the tracked task
+  :parent-task-id  optional parent id for the tracked task
+  :task-title      optional display title for the tracked task
+  :task-kind       optional task kind, default `agent'
   :transport       `sync' (default) or `stream'
   :on-event        event callback (lambda (event))
   :should-stop-fn  optional stop predicate (lambda (run processed))
@@ -58,12 +134,31 @@ Events are delivered synchronously through :on-event.  The final
 `agent-end' event carries :status one of `completed', `stopped',
 `error', or `cancelled', plus accumulated :content, :tool-calls,
 :tool-results, :tool-events, :raw-request, :raw-response, and :steps."
-  (let ((run (chat-agent--run-create
+  (setq config (chat-agent-profile-prepare-config config))
+  (let* ((session (plist-get config :session))
+         (previous-active-id
+          (and session
+               (cdr (assoc 'activeTaskId
+                           (chat-session-metadata session)))))
+         (task (and (plist-get config :track-task)
+                    (chat-agent--create-task config)))
+         (on-event (plist-get config :on-event))
+         (run (chat-agent--run-create
               :model (plist-get config :model)
               :messages (plist-get config :messages)
-              :session (plist-get config :session)
+              :session session
+              :execution-session (plist-get config :execution-session)
+              :profile (plist-get config :profile-resolved)
+              :task-id (and task (chat-task-id task))
               :transport (or (plist-get config :transport) 'sync)
-              :on-event (plist-get config :on-event)
+              :on-event
+              (lambda (event)
+                (when (and task (eq (plist-get event :type) 'agent-end))
+                  (chat-agent--finish-task task event)
+                  (chat-agent--set-active-task-id
+                   session previous-active-id))
+                (when on-event
+                  (funcall on-event event)))
               :should-stop-fn (plist-get config :should-stop-fn)
               :steering-fn (plist-get config :steering-fn)
               :followup-fn (plist-get config :followup-fn)
@@ -80,9 +175,26 @@ Events are delivered synchronously through :on-event.  The final
               :native-tools (if (plist-member config :native-tools)
                                 (plist-get config :native-tools)
                               chat-agent-native-tools))))
-    (chat-agent--emit run 'agent-start)
-    (chat-agent--turn run)
-    run))
+    (when task
+      (chat-agent--set-active-task-id session (chat-task-id task))
+      (setf (chat-task-cancel-function task)
+            (lambda (_task _reason)
+              (when (chat-agent-active-p run)
+                (chat-agent-cancel run)))))
+    (condition-case err
+        (progn
+          (chat-agent--emit run 'agent-start)
+          (when (chat-agent-run-state-profile run)
+            (chat-agent--emit run 'profile-resolved
+                              :profile (chat-agent-run-state-profile run)))
+          (chat-agent--turn run)
+          run)
+      (error
+       (when (and task (not (chat-task-terminal-p task)))
+         (chat-task-transition task 'failed
+                               :error (error-message-string err)))
+       (chat-agent--set-active-task-id session previous-active-id)
+       (signal (car err) (cdr err))))))
 
 (defun chat-agent-cancel (run)
   "Cancel RUN and return non-nil when a live run was cancelled."

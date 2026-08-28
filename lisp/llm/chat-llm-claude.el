@@ -47,10 +47,41 @@
     (:tool "user")
     (_ "user")))
 
+(defun chat-llm-claude--input-part (part)
+  "Encode typed PART for an Anthropic-compatible user message."
+  (pcase (chat-content-part-type part)
+    ('text
+     `((type . "text") (text . ,(chat-content-part-text part))))
+    ('image
+     `((type . "image")
+       (source . ((type . "base64")
+                  (media_type . ,(chat-content-part-mime-type part))
+                  (data . ,(chat-content-part-base64 part))))))
+    ('file
+     (cond
+      ((chat-content-part-text-file-p part)
+       `((type . "document")
+         (source . ((type . "text")
+                    (media_type . ,(chat-content-part-mime-type part))
+                    (data . ,(chat-content-part-file-text part))))
+         (title . ,(chat-content-part-name part))))
+      ((equal (chat-content-part-mime-type part) "application/pdf")
+       `((type . "document")
+         (source . ((type . "base64")
+                    (media_type . "application/pdf")
+                    (data . ,(chat-content-part-base64 part))))
+         (title . ,(chat-content-part-name part))))
+      (t
+       (error "Anthropic-compatible messages cannot inline file: %s"
+              (chat-content-part-name part)))))
+    (_
+     (error "Content part %s is not valid user input"
+            (chat-content-part-type part)))))
+
 (defun chat-llm-claude--content-for (msg)
   "Build Claude content for MSG, including tool_use / tool_result blocks."
   (let ((role (chat-message-role msg))
-        (content (or (chat-message-content msg) ""))
+        (content (or (chat-message-text msg) ""))
         (calls (chat-message-tool-calls msg))
         (metadata (chat-message-metadata msg)))
     (cond
@@ -72,6 +103,13 @@
              (name . ,(plist-get call :name))
              (input . ,(or (plist-get call :arguments) (make-hash-table)))))
          calls))))
+     ((seq-some (lambda (part)
+                  (not (eq (chat-content-part-type part) 'text)))
+                (chat-message-parts msg))
+      (unless (eq role :user)
+        (error "Only user messages may contain input attachments"))
+      (vconcat (mapcar #'chat-llm-claude--input-part
+                       (chat-message-parts msg))))
      (t content))))
 
 (defun chat-llm-claude--build-request (provider messages options)
@@ -82,7 +120,7 @@
          (tools (plist-get options :tools)))
     (dolist (msg messages)
       (let ((role (chat-message-role msg))
-            (content (or (chat-message-content msg) "")))
+            (content (or (chat-message-text msg) "")))
         (cond
          ((eq role :system)
           (unless (string-empty-p content)
@@ -153,28 +191,37 @@ MODEL is the default remote model name.
 OPTIONS are appended to the provider plist; useful keys include
 `:request-path' (default `/v1/messages'), `:anthropic-version', and
 `:api-key-fn'."
-  (apply #'chat-llm-register-provider
-         symbol
-         :name name
-         :base-url base-url
-         :request-path "/v1/messages"
-         :model model
-         ;; The factory knows the protocol, so no registration has to
-         ;; remember to say it.
-         :protocol 'anthropic
-         :auth-headers-fn #'chat-llm-claude--auth-headers
-         :request-fn (lambda (messages request-options)
-                       (chat-llm-claude--build-request
-                        symbol messages request-options))
-         :response-fn #'chat-llm-claude--parse-response
-         :stream-fn #'chat-llm-claude--parse-stream-chunk
-         options))
+  (let ((capabilities
+         (if (plist-member options :capabilities)
+             (plist-get options :capabilities)
+           '(:stream t :tools t :tool-choice nil
+             :reasoning unknown :input-modalities (text)
+             :structured-output nil
+             :supported-options (:temperature :max-tokens)))))
+    (apply #'chat-llm-register-provider
+           symbol
+           :name name
+           :base-url base-url
+           :request-path "/v1/messages"
+           :model model
+           :protocol 'anthropic
+           :capabilities capabilities
+           :auth-headers-fn #'chat-llm-claude--auth-headers
+           :request-fn (lambda (messages request-options)
+                         (chat-llm-claude--build-request
+                          symbol messages request-options))
+           :response-fn #'chat-llm-claude--parse-response
+           :stream-fn #'chat-llm-claude--parse-stream-chunk
+           options)))
 
 (chat-llm-register-anthropic-compatible-provider
  'claude
  "Claude"
  "https://api.anthropic.com"
  chat-llm-claude-default-model
- :api-key-fn #'chat-llm-claude--get-api-key)
+ :api-key-fn #'chat-llm-claude--get-api-key
+ :model-capabilities
+ (list (cons chat-llm-claude-default-model
+             '(:input-modalities (text image file)))))
 (provide 'chat-llm-claude)
 ;;; chat-llm-claude.el ends here

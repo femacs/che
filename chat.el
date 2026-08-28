@@ -93,8 +93,18 @@ Returns the list of files that were loaded."
 (require 'chat-log)
 (require 'chat-request-diagnostics)
 (require 'chat-command)
+(require 'chat-content)
 (require 'chat-session)
 (require 'chat-session-wire)
+(require 'chat-event)
+(require 'chat-trace)
+(require 'chat-eval)
+(require 'chat-execution)
+(require 'chat-checkpoint)
+(require 'chat-workspace)
+(require 'chat-task)
+(require 'chat-extension-trust)
+(require 'chat-runtime-hook)
 (require 'chat-session-index)
 (chat-session-index-install)
 (require 'chat-session-tree)
@@ -127,6 +137,11 @@ Returns the list of files that were loaded."
 (require 'chat-llm-claude)
 (require 'chat-llm-gemini)
 (require 'chat-llm-ark)
+(require 'chat-model-runtime)
+
+;; Load declarative agent extensions before built-in profiles.
+(require 'chat-skill)
+(require 'chat-agent-profile)
 
 ;; Load tool modules.
 (require 'chat-command-gate)
@@ -152,6 +167,9 @@ Returns the list of files that were loaded."
 ;; local policy can tighten capability exposure on first registration.
 (chat-load-config-files chat-root-directory)
 
+(chat-execution-initialize)
+(chat-checkpoint-install)
+
 (chat-tool-forge-load-all)
 (chat-files-register-built-in-tools)
 (chat-work-load-tasks)
@@ -170,6 +188,8 @@ Returns the list of files that were loaded."
 ;; Load UI after tooling has been registered.
 (require 'chat-request-panel)
 (require 'chat-mdp-view)
+(require 'chat-task-view)
+(require 'chat-observability-view)
 (require 'chat-ui)
 
 ;; Load code capability (optional)
@@ -184,6 +204,10 @@ Returns the list of files that were loaded."
   (require 'chat-code-git)
   (require 'chat-code-perf)
   (require 'chat-code))
+
+(require 'chat-eval-scenarios)
+
+(chat-workspace-initialize)
 
 ;; ------------------------------------------------------------------
 ;; Customization
@@ -231,6 +255,11 @@ Sessions:
   /save                 - Save current session
   /clear                - Discard this conversation, keeping the session
   M-x chat-session-tree-open - Browse saved sessions as a tree
+  M-x chat-ui-checkpoint-list - Inspect recoverable session checkpoints
+  M-x chat-ui-checkpoint-create - Create an explicit checkpoint
+  M-x chat-ui-checkpoint-rollback-code - Restore runtime-owned files
+  M-x chat-ui-checkpoint-rollback-conversation - Branch conversation history
+  M-x chat-ui-checkpoint-rollback-both - Restore files, then branch history
 
 Quick Shell (Hybrid Mode):
   !<cmd>                - Execute shell command directly
@@ -243,6 +272,9 @@ Quick Shell (Hybrid Mode):
 
 The working directory belongs to the session, so it is restored when the
 session is reopened, and the AI tools run there too.
+  M-x chat-ui-workspace-enable - Move this session into an owned worktree
+  M-x chat-ui-workspace-status - Inspect and reconcile workspace ownership
+  M-x chat-ui-workspace-release - Return to the source checkout
 
 Fullwidth punctuation works wherever command syntax appears, so ！ ？ ／
 and an ideographic space all reach the same commands.  A command argument
@@ -257,6 +289,8 @@ Keys:
   C-c C-m               - Switch model
   C-c C-e / C-c C-g     - Edit last message / regenerate last response
   C-c C-s / C-c C-p     - Request status / request panel
+  C-c C-o / C-c C-y     - Attach a file / paste a clipboard image
+  C-c C-x                - Remove a staged attachment
   C-c C-t               - Toggle auto-approval for this session
   C-c C-q / C-c C-SPC   - Quote active region / ask about it
   C-c C-d               - Show or fold all detail
@@ -455,6 +489,39 @@ project's own instructions, a plain one reformatted code blocks
 incorrectly mid-stream -- so each fix only ever landed on one side."
   (chat--open-chat-session session))
 
+(defvar-local chat--session-event-open nil
+  "Session id whose open lifecycle event belongs to this buffer.")
+
+(defun chat--record-session-ended ()
+  "Record that this buffer no longer presents its current session."
+  (when (and chat--session-event-open chat--current-session)
+    (chat-event-emit
+     'session-ended
+     :session-id chat--session-event-open
+     :source 'ui
+     :subject chat--current-session
+     :payload
+     (list (cons 'reason "buffer-closed")
+           (cons 'name (chat-session-name chat--current-session))))
+    (setq chat--session-event-open nil)))
+
+(defun chat--record-session-started (session)
+  "Record that this buffer now presents SESSION."
+  (setq chat--session-event-open (chat-session-id session))
+  (chat-event-emit
+   'session-started
+   :session-id chat--session-event-open
+   :source 'ui
+   :subject session
+   :payload
+   (delq nil
+         (list (cons 'reason "buffer-opened")
+               (cons 'name (chat-session-name session))
+               (when-let* ((model (chat-session-model-id session)))
+                 (cons 'model (format "%s" model))))))
+  (add-hook 'kill-buffer-hook #'chat--record-session-ended nil t)
+  (add-hook 'change-major-mode-hook #'chat--record-session-ended nil t))
+
 (defun chat-prepare-session-buffer (session)
   "Apply the session-level setup every chat surface needs to SESSION.
 
@@ -462,6 +529,7 @@ Called from both surfaces so neither can drift out of the other's
 behaviour.  Everything here is a property of the session rather than of
 how it is drawn, which is why it does not belong in either display."
   (setq-local chat--current-session session)
+  (chat--record-session-started session)
   ;; Without this the buffer would inherit the directory of whatever
   ;; buffer happened to be current, discarding the directory this
   ;; session was pointed at.
@@ -546,6 +614,12 @@ somewhere else is the same as advice that is wrong."
     ;; Watching a run.
     (define-key map (kbd "C-c C-s") 'chat-show-current-request-status)
     (define-key map (kbd "C-c C-p") 'chat-ui-toggle-request-panel)
+    ;; Typed attachments stay beside the draft until a recorded send owns
+    ;; them.  Preview remains an M-x command because it prompts for any
+    ;; staged or recorded attachment rather than acting on point.
+    (define-key map (kbd "C-c C-o") 'chat-ui-attach-file)
+    (define-key map (kbd "C-c C-y") 'chat-ui-paste-image)
+    (define-key map (kbd "C-c C-x") 'chat-ui-remove-attachment)
     ;; Approval.  Auto-approve moves off C-c C-a, which the code surface
     ;; used for accepting an edit; on one keymap only one of them could
     ;; keep it, and accepting an edit is the riskier thing to fire by
@@ -674,6 +748,11 @@ the header and in which commands do anything."
   :group 'chat
   (setq buffer-read-only nil)
   (setq truncate-lines nil)
+  ;; A live reply inserts above the input point.  Once that point leaves
+  ;; the window, Emacs normally recenters it; the resulting jump makes a
+  ;; stationary prompt appear halfway up the frame.  Values above 100
+  ;; keep the point visible by the smallest possible scroll instead.
+  (setq-local scroll-conservatively 101)
   ;; Wrapping at word boundaries, and Markdown markers hidden.  Not
   ;; `visual-line-mode', which would rebind C-a away from
   ;; `chat-ui-beginning-of-input'.

@@ -23,13 +23,16 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'chat-session-wire)
+(require 'chat-event)
+(require 'chat-agent-profile)
 
 (declare-function chat-agent-run-state-session "chat-agent-types" (run))
 (declare-function chat-agent-run-state-model "chat-agent-types" (run))
 (declare-function chat-agent-run-state-transport "chat-agent-types" (run))
 (declare-function chat-agent-run-state-max-steps "chat-agent-types" (run))
 (declare-function chat-agent-run-state-messages "chat-agent-types" (run))
+(declare-function chat-agent-run-state-profile "chat-agent-types" (run))
+(declare-function chat-agent-run-execution-session "chat-agent-types" (run))
 (declare-function chat-session-id "chat-session" (session))
 (declare-function chat-session-p "chat-session" (object))
 (declare-function chat-message-p "chat-session" (object))
@@ -107,12 +110,26 @@ a run that worked into a run that failed while being watched."
                (cons 'max_steps (chat-agent-run-state-max-steps run))
                (cons 'message_count
                      (length (chat-agent-run-state-messages run))))))
+      ('profile-resolved
+       (chat-agent-profile-snapshot
+        (plist-get event :profile)
+        (and run (chat-agent-run-execution-session run))))
       ('context-transformed
        (list (cons 'message_count (plist-get event :message-count))))
       ;; The turn's start time, which is what makes the delay before the
       ;; first chunk a subtraction between two records rather than a
       ;; number someone has to remember to measure.
       ('turn-start nil)
+      ('turn-ended
+       (list (cons 'status (chat-agent-wire--name
+                            (plist-get event :status)))
+             (cons 'reason (chat-agent-wire--short
+                            (plist-get event :reason)))))
+      ('turn-failed
+       (list (cons 'status (chat-agent-wire--name
+                            (plist-get event :status)))
+             (cons 'reason (chat-agent-wire--short
+                            (plist-get event :reason)))))
       ('stream-chunk
        (list (cons 'delta_chars (chat-agent-wire--chars
                                  (plist-get event :text)))
@@ -127,6 +144,24 @@ a run that worked into a run that failed while being watched."
        (list (cons 'chars (chat-agent-wire--chars (plist-get event :content)))
              (cons 'reasoning_chars (chat-agent-wire--chars
                                      (plist-get event :reasoning)))))
+      ('model-tool-call-delta
+       (let ((delta (plist-get event :delta)))
+         (list (cons 'index (plist-get delta :index))
+               (cons 'id (chat-agent-wire--short (plist-get delta :id)))
+               (cons 'name (chat-agent-wire--short (plist-get delta :name)))
+               (cons 'arguments_chars
+                     (chat-agent-wire--chars
+                      (or (plist-get delta :arguments-delta)
+                          (plist-get delta :arguments)))))))
+      ('model-usage
+       (let ((usage (plist-get event :usage)))
+         (list (cons 'input_tokens (plist-get usage :input-tokens))
+               (cons 'output_tokens (plist-get usage :output-tokens))
+               (cons 'total_tokens (plist-get usage :total-tokens))
+               (cons 'cache_read_tokens
+                     (plist-get usage :cache-read-tokens))
+               (cons 'cache_write_tokens
+                     (plist-get usage :cache-write-tokens)))))
       ('tool-batch-start
        (list (cons 'count (plist-get event :count))))
       ('tool-event
@@ -177,21 +212,23 @@ a run that worked into a run that failed while being watched."
     (and (chat-session-p session) (chat-session-id session))))
 
 (defun chat-agent-wire-observe (event)
-  "Record EVENT in its session's event stream."
+  "Project agent EVENT and publish it through the runtime event bus."
   (when-let ((session-id (chat-agent-wire--session-id event)))
     (let ((payload (chat-agent-wire-payload event)))
       (unless (eq payload 'unprojected)
-        (chat-session-wire-record
-         session-id
-         (plist-get event :type)
-         ;; Nils dropped rather than written: a record saying a field was
-         ;; absent costs bytes on every event to say nothing.
-         (cl-remove-if (lambda (pair) (null (cdr pair))) payload)
-         (delq nil
-               (list (when-let ((turn (plist-get event :turn)))
-                       (cons 'turn_id turn))
-                     (when-let ((step (plist-get event :step)))
-                       (cons 'step step)))))))))
+        (chat-event-publish
+         (chat-event-create
+          :type (plist-get event :type)
+          :session-id session-id
+          :turn-id (plist-get event :turn)
+          :source 'agent
+          ;; Nils dropped rather than written: a record saying a field was
+          ;; absent costs bytes on every event to say nothing.
+          :payload (cl-remove-if (lambda (pair) (null (cdr pair))) payload)
+          :context
+          (delq nil
+                (list (when-let ((step (plist-get event :step)))
+                        (cons 'step step))))))))))
 
 ;;;###autoload
 (defun chat-agent-wire-install ()

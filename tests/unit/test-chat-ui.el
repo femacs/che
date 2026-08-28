@@ -1439,6 +1439,26 @@ symbol and not its display name."
       (should (string-prefix-p "K " (chat-ui--input-prompt)))
       (should-not (string-match-p "send" (chat-ui--input-prompt))))))
 
+(ert-deftest chat-ui-the-prompt-draws-the-vendor-not-the-protocol-alias ()
+  "Two transports for one vendor must select the same packaged logo."
+  (let (drawn-provider)
+    (cl-letf (((symbol-function 'chat-ui--session-provider)
+               (lambda () 'deepseek-anthropic))
+              ((symbol-function 'chat-ui--session-model-name)
+               (lambda (&optional _session) "deepseek-v4-flash"))
+              ((symbol-function 'chat-llm-get-provider-config)
+               (lambda (_provider) '(:name "DeepSeek (Anthropic)")))
+              ((symbol-function 'chat-llm-provider-vendor)
+               (lambda (_provider) 'deepseek))
+              ((symbol-function 'chat-ui--model-choice-count)
+               (lambda () 1))
+              ((symbol-function 'chat-mark-provider-image)
+               (lambda (provider _glyph _face)
+                 (setq drawn-provider provider)
+                 nil)))
+      (chat-ui--prompt-model-segment)
+      (should (eq drawn-provider 'deepseek)))))
+
 (ert-deftest chat-ui-a-shell-line-does-not-advertise-a-model ()
   "RET there does not reach one, and naming it would train the eye to skip."
   (chat-ui-auto-test--with-session
@@ -2321,6 +2341,122 @@ recorded Markdown."
                  (lambda (_w pos) (setq moved pos))))
         (chat-ui--follow-live-output (current-buffer))
         (should-not moved)))))
+
+(ert-deftest chat-ui-attachment-draft-is-visible-and-sends-without-text ()
+  "A staged file is visible at the prompt and can form a message by itself."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments" temp-dir))
+          (file (expand-file-name "screen.png" temp-dir))
+          (session (chat-session-create "attachments" 'kimi)))
+     (with-temp-file file
+       (set-buffer-multibyte nil)
+       (insert "not-a-real-png"))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-test-silently (chat-ui-attach-file file))
+       (let ((prompt (chat-ui--pending-attachments-prompt)))
+         (should (string-match-p "Attachments (1)" prompt))
+         (should (string-match-p "screen.png" prompt)))
+       (cl-letf (((symbol-function 'chat-ui--get-response) #'ignore))
+         (chat-test-silently (chat-ui-send-message)))
+       (let* ((message (car (chat-session-messages session)))
+              (parts (chat-message-parts message)))
+         (should (string-empty-p (chat-message-text message)))
+         (should (= 1 (length parts)))
+         (should (eq 'image (chat-content-part-type (car parts))))
+         (should-not chat-ui--pending-content-parts))))))
+
+(ert-deftest chat-ui-control-command-keeps-staged-attachments ()
+  "A command beside a draft does not silently consume its attachment."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments" temp-dir))
+          (file (expand-file-name "notes.txt" temp-dir))
+          (session (chat-session-create "attachments" 'kimi)))
+     (with-temp-file file (insert "notes"))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-test-silently (chat-ui-attach-file file))
+       (goto-char (point-max))
+       (insert "/pwd")
+       (chat-test-silently (chat-ui-send-message))
+       (should (= 1 (length chat-ui--pending-content-parts)))))))
+
+(ert-deftest chat-ui-edit-resend-restores-message-attachments ()
+  "Editing a user turn restores both its text and its attachment draft."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments" temp-dir))
+          (file (expand-file-name "design.txt" temp-dir))
+          (session (chat-session-create "edit attachment" 'kimi)))
+     (with-temp-file file (insert "design"))
+     (let ((part (chat-content-attach-file file)))
+       (chat-session-add-message
+        session
+        (make-chat-message
+         :id "user-with-file" :role :user :content "review this"
+         :content-parts (list (chat-content-text-part "review this") part))))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-ui-edit-last-user-message)
+       (should (= 1 (length chat-ui--pending-content-parts)))
+       (should (equal "design.txt"
+                      (chat-content-part-name
+                       (car chat-ui--pending-content-parts))))
+       (should (string= "review this"
+                        (buffer-substring-no-properties
+                         (marker-position chat-ui--input-overlay)
+                         (point-max))))))))
+
+(ert-deftest chat-ui-user-message-checkpoints-before-session-write ()
+  "An accepted user Turn is recoverable before it enters session history."
+  (chat-test-with-temp-dir
+   (let* ((chat-checkpoint-directory
+           (expand-file-name "checkpoints/" temp-dir))
+          (chat-checkpoint--registry (make-hash-table :test 'equal))
+          (session (chat-session-create "Checkpoint send" 'kimi))
+          response-started)
+     (chat-session-set-working-directory session temp-dir)
+     (with-temp-buffer
+       (let ((default-directory (file-name-as-directory temp-dir)))
+         (setq-local chat--current-session session)
+         (chat-ui-setup-buffer session)
+         (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+                   ((symbol-function 'chat-ui--get-response)
+                    (lambda () (setq response-started t))))
+           (chat-ui--send-user-message "recover me"))))
+     (let* ((messages (chat-session-messages session))
+            (message (car messages))
+            (checkpoint (car (chat-checkpoint-list
+                              (chat-session-id session)))))
+       (should response-started)
+       (should (= (length messages) 1))
+       (should checkpoint)
+       (should-not (chat-checkpoint-conversation-head-id checkpoint))
+       (should (equal (plist-get (chat-message-metadata message)
+                                 :checkpoint-id)
+                      (chat-checkpoint-id checkpoint)))))))
+
+(ert-deftest chat-ui-checkpoint-failure-blocks-message-and-response ()
+  "A failed pre-Turn checkpoint cannot leave an unprotected user message."
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Checkpoint failure" 'kimi))
+         response-started)
+     (chat-session-set-working-directory session temp-dir)
+     (with-temp-buffer
+       (let ((default-directory (file-name-as-directory temp-dir)))
+         (setq-local chat--current-session session)
+         (chat-ui-setup-buffer session)
+         (cl-letf (((symbol-function 'chat-checkpoint-create)
+                    (lambda (&rest _args) (error "snapshot unavailable")))
+                   ((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+                   ((symbol-function 'chat-ui--get-response)
+                    (lambda () (setq response-started t))))
+           (chat-test-silently
+            (chat-ui--send-user-message "must not send")))))
+     (should-not response-started)
+     (should-not (chat-session-messages session)))))
 
 (provide 'test-chat-ui)
 ;;; test-chat-ui.el ends here
