@@ -1475,7 +1475,11 @@ Return the unique repetition/scenario key."
     (if commands
         (concat
          "\n\nVerification commands (run these exact targeted checks):\n"
-         (mapconcat (lambda (command) (concat "- " command)) commands "\n"))
+         (mapconcat (lambda (command) (concat "- " command)) commands "\n")
+         "\nThese commands are the complete task verification contract. "
+         "Run each exact command. Once they pass, inspect the changed files "
+         "and finish; do not run a broader test suite. File-local format "
+         "checks are allowed.")
       "")))
 
 (defun chat-coding-eval-agent-executor (provider &optional model-name)
@@ -1565,11 +1569,13 @@ Return the unique repetition/scenario key."
 
 (defconst chat-coding-eval--campaign-pause-error-pattern
   (concat
-   "\\(?:http error \\(?:429\\|50[234]\\)\\b"
+   "\\(?:exited abnormally with code "
+   "\\(?:6\\|7\\|16\\|18\\|28\\|35\\|52\\|55\\|56\\|92\\)\\b"
+   "\\|http error \\(?:429\\|50[234]\\)\\b"
    "\\|rate limit\\|too many requests\\|usage limit\\|quota"
    "\\|service unavailable\\|temporarily unavailable"
    "\\|overloaded\\|capacity\\)")
-  "Provider availability failures that pause a live campaign.")
+  "Transport and provider failures that pause a live campaign.")
 
 (defun chat-coding-eval--transient-infrastructure-result-p (result)
   "Return non-nil when RESULT should pause without claiming its trial.
