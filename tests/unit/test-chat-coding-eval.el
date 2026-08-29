@@ -111,19 +111,35 @@
     (cl-letf (((symbol-function 'chat-llm-request)
                (lambda (provider messages options)
                  (setq observed (list provider messages options))
-                 "READY")))
+                 '(:content "READY"
+                   :reasoning "Checked the requested response."
+                   :usage (:total-tokens 12)))))
       (should (equal "READY"
                      (chat-campaign-runner--provider-readiness
                       'provider-a "model-a"))))
     (should (eq 'provider-a (car observed)))
     (should (= 1 (length (cadr observed))))
     (should (equal "model-a" (plist-get (caddr observed) :model)))
-    (should (= 64 (plist-get (caddr observed) :max-tokens)))
+    (should (= 512 (plist-get (caddr observed) :max-tokens)))
     (cl-letf (((symbol-function 'chat-llm-request)
-               (lambda (&rest _arguments) "")))
+               (lambda (&rest _arguments) '(:content "  \n"))))
       (should-error
        (chat-campaign-runner--provider-readiness
         'provider-a "model-a")))))
+
+(ert-deftest chat-campaign-runner-runtime-home-keeps-an-absolute-directory ()
+  "Changing HOME cannot leave subprocesses resolving an obsolete ~/ path."
+  (chat-test-with-temp-dir
+   (let* ((process-environment (copy-sequence process-environment))
+          (harness (file-name-as-directory (expand-file-name "harness" temp-dir)))
+          (home (expand-file-name "home" temp-dir))
+          (chat-campaign-runner--harness-root harness)
+          (default-directory "~/project/"))
+     (make-directory harness t)
+     (should (equal (file-name-as-directory home)
+                    (chat-campaign-runner--install-runtime-home home)))
+     (should (equal (file-name-as-directory home) (getenv "HOME")))
+     (should (equal harness default-directory)))))
 
 (ert-deftest chat-coding-eval-suite-has-fixed-balanced-coverage ()
   "The baseline contains thirty tasks with balanced category coverage."
