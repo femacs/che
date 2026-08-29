@@ -132,14 +132,53 @@
   (chat-test-with-temp-dir
    (let* ((process-environment (copy-sequence process-environment))
           (harness (file-name-as-directory (expand-file-name "harness" temp-dir)))
+          (developer-home (expand-file-name "developer" temp-dir))
+          (rustup-home (expand-file-name ".rustup" developer-home))
           (home (expand-file-name "home" temp-dir))
           (chat-campaign-runner--harness-root harness)
           (default-directory "~/project/"))
      (make-directory harness t)
+     (make-directory rustup-home t)
+     (setenv "HOME" developer-home)
+     (setenv "RUSTUP_HOME" nil)
      (should (equal (file-name-as-directory home)
                     (chat-campaign-runner--install-runtime-home home)))
      (should (equal (file-name-as-directory home) (getenv "HOME")))
+     (should (equal (file-truename rustup-home) (getenv "RUSTUP_HOME")))
      (should (equal harness default-directory)))))
+
+(ert-deftest chat-campaign-runner-starts-new-and-resumes-existing-campaigns ()
+  "The batch runner resumes only an existing validated campaign directory."
+  (chat-test-with-temp-dir
+   (let ((existing (expand-file-name "existing" temp-dir))
+         (new (expand-file-name "new" temp-dir))
+         calls)
+     (make-directory existing)
+     (cl-letf (((symbol-function 'chat-coding-eval-resume-live)
+                (lambda (&rest arguments)
+                  (push (cons 'resume arguments) calls)
+                  'resumed))
+               ((symbol-function 'chat-coding-eval-run-live)
+                (lambda (&rest arguments)
+                  (push (cons 'start arguments) calls)
+                  'started)))
+       (should
+        (eq 'resumed
+            (chat-campaign-runner--start-or-resume
+             existing 'provider-a 5 "/manifest.json" "model-a" "campaign-a"
+             "revision-a" "current")))
+       (should
+        (equal (list 'resume existing "/manifest.json" "revision-a")
+               (car calls)))
+       (should
+        (eq 'started
+            (chat-campaign-runner--start-or-resume
+             new 'provider-a 5 "/manifest.json" "model-a" "campaign-b"
+             "revision-a" "baseline")))
+       (should
+        (equal (list 'start 'provider-a 5 "/manifest.json" "model-a"
+                     "campaign-b" "revision-a" "baseline")
+               (car calls)))))))
 
 (ert-deftest chat-coding-eval-suite-has-fixed-balanced-coverage ()
   "The baseline contains thirty tasks with balanced category coverage."
@@ -171,6 +210,26 @@
                     (chat-coding-eval-task-fixture-directory task))))
         (should (= 64 (length left)))
         (should (equal left right))))))
+
+(ert-deftest chat-coding-eval-suite-declares-language-build-artifacts ()
+  "Executable fixtures separate generated caches from writable source scope."
+  (let ((tasks (chat-coding-eval-load-suite
+                chat-coding-eval-test-manifest)))
+    (dolist (task tasks)
+      (let ((category (chat-coding-eval-task-category task))
+            (language (chat-coding-eval-task-language task))
+            (generated (chat-coding-eval-task-generated-paths task)))
+        (when (member category '("single-file-fix" "multi-file-change"
+                                 "refactor" "failing-test-fix"))
+          (pcase language
+            ("python"
+             (should (equal '("__pycache__" ".pytest_cache") generated))
+             (should-not (member "__pycache__"
+                                 (chat-coding-eval-task-allowed-paths task))))
+            ("go"
+             (should (equal '(".gocache" ".gotmp") generated))
+             (should-not (member ".gocache"
+                                 (chat-coding-eval-task-allowed-paths task))))))))))
 
 (ert-deftest chat-coding-eval-generator-materializes-bounded-source-files ()
   "A generator creates deterministic files and records their measured count."

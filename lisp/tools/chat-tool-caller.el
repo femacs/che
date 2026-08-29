@@ -192,6 +192,8 @@ The vector is empty when tool calling is disabled."
      "- `apply_patch` is for targeted multi-hunk edits to existing files using structured patch text."
      "- `files_patch` is a legacy structured search/replace tool. Prefer `apply_patch` for complex existing-file edits."
      "- `shell_execute` is only for lightweight readonly inspection when file tools are not enough."
+     "- After code edits, prefer `programming_verification_plan` followed by `programming_verification_run`; use `programming_compile_task` only for an exact check the resolved profile does not contain."
+     "- Build and test tools use an isolated temporary HOME and TMPDIR. Do not move caches into the project or clean generated caches unless they are tracked or the user asked for cleanup."
      "- If a write tool needs approval, wait for approval instead of printing the intended file body in chat.")
    "\n"))
 
@@ -206,6 +208,7 @@ The vector is empty when tool calling is disabled."
      '("Programming plan boundaries:"
        "- Use `programming_plan_create` as the durable TODO list for substantial coding, then advance its items while implementing."
        "- Successful tools return an exact Evidence ID. Pass that ID in `evidence` when completing a plan item or recording Goal evidence; never invent one."
+       "- Plan transitions are revisioned and only one item may be active. Never batch dependent transitions; wait for each result and use its returned revision for the next transition."
        "- Do not enter Plan Mode merely to create or use that TODO list."
        "- Call `programming_plan_mode_enter` only when the user explicitly asks for read-only planning before implementation.")
      "\n")))
