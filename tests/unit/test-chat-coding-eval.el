@@ -4,6 +4,15 @@
 (require 'test-helper)
 (require 'chat-coding-eval)
 
+(let ((previous (getenv "CHAT_CAMPAIGN_RUNNER_LIBRARY_ONLY")))
+  (unwind-protect
+      (progn
+        (setenv "CHAT_CAMPAIGN_RUNNER_LIBRARY_ONLY" "1")
+        (load (expand-file-name "tests/live/run-coding-campaign.el"
+                                chat-test-root-dir)
+              nil t))
+    (setenv "CHAT_CAMPAIGN_RUNNER_LIBRARY_ONLY" previous)))
+
 (defconst chat-coding-eval-test-manifest
   (expand-file-name "coding-eval/manifest.json" chat-test-fixtures-dir))
 
@@ -62,6 +71,59 @@
                (judges . [((type . "no-change")
                             (name . "unchanged"))]))])))))
     manifest))
+
+(ert-deftest chat-campaign-runner-rejects-ambiguous-integers ()
+  "Campaign numeric configuration accepts only canonical positive integers."
+  (let ((process-environment (copy-sequence process-environment)))
+    (setenv "CHAT_TEST_INTEGER" "5")
+    (should (= 5 (chat-campaign-runner--positive-integer
+                  "CHAT_TEST_INTEGER" 1)))
+    (dolist (value '("0" "-1" "5x" " 5" ""))
+      (setenv "CHAT_TEST_INTEGER" value)
+      (should-error
+       (chat-campaign-runner--positive-integer "CHAT_TEST_INTEGER" 1)))))
+
+(ert-deftest chat-campaign-runner-freezes-revision-and-worktree ()
+  "Only the expected clean checkout is eligible for an actual campaign."
+  (let (dirty)
+    (cl-letf (((symbol-function 'chat-campaign-runner--git-output)
+               (lambda (_root &rest arguments)
+                 (if (equal arguments '("rev-parse" "HEAD"))
+                     "revision-a"
+                   (if dirty " M changed.el" "")))))
+      (should
+       (chat-campaign-runner--validate-checkout
+        "/repo" "revision-a" "Implementation" nil))
+      (should-error
+       (chat-campaign-runner--validate-checkout
+        "/repo" "revision-b" "Implementation" nil))
+      (setq dirty t)
+      (should-error
+       (chat-campaign-runner--validate-checkout
+        "/repo" "revision-a" "Implementation" nil))
+      (should-not
+       (chat-campaign-runner--validate-checkout
+        "/repo" "revision-a" "Implementation" t)))))
+
+(ert-deftest chat-campaign-runner-readiness-is-bounded-and-model-specific ()
+  "Readiness sends one short request to the exact provider and model."
+  (let (observed)
+    (cl-letf (((symbol-function 'chat-llm-request)
+               (lambda (provider messages options)
+                 (setq observed (list provider messages options))
+                 "READY")))
+      (should (equal "READY"
+                     (chat-campaign-runner--provider-readiness
+                      'provider-a "model-a"))))
+    (should (eq 'provider-a (car observed)))
+    (should (= 1 (length (cadr observed))))
+    (should (equal "model-a" (plist-get (caddr observed) :model)))
+    (should (= 64 (plist-get (caddr observed) :max-tokens)))
+    (cl-letf (((symbol-function 'chat-llm-request)
+               (lambda (&rest _arguments) "")))
+      (should-error
+       (chat-campaign-runner--provider-readiness
+        'provider-a "model-a")))))
 
 (ert-deftest chat-coding-eval-suite-has-fixed-balanced-coverage ()
   "The baseline contains thirty tasks with balanced category coverage."
@@ -187,6 +249,38 @@
      (should (= 15 (plist-get (alist-get 'tokenUsage metadata)
                               :total-tokens))))))
 
+(ert-deftest chat-coding-eval-agent-projects-exact-command-judges ()
+  "The live agent sees the same targeted argv that judges its result."
+  (chat-test-with-temp-dir
+   (let* ((task
+           (chat-coding-eval-test--task
+            temp-dir
+            '(((type . "command") (name . "targeted")
+               (command . ("emacs" "-Q" "--eval"
+                           "(ert-run-tests-batch-and-exit 'sample-test)"))))))
+          config)
+     (cl-letf (((symbol-function 'chat-agent-start)
+                (lambda (value) (setq config value) nil)))
+       (funcall (chat-coding-eval-agent-executor 'eval-provider "model")
+                task temp-dir #'ignore))
+     (let ((prompt (chat-message-content
+                    (car (plist-get config :messages)))))
+       (should (string-match-p
+                (regexp-quote "Verification commands (run these exact targeted checks):")
+                prompt))
+       (should (string-match-p
+                (regexp-quote
+                 "emacs -Q --eval \\(ert-run-tests-batch-and-exit\\ \\'sample-test\\)")
+                prompt))))))
+
+(ert-deftest chat-coding-eval-agent-omits-guidance-without-command-judge ()
+  "Non-command judges do not invent an executable verification step."
+  (let ((task (chat-coding-eval-test--task
+               default-directory
+               '(((type . "no-change") (name . "unchanged"))))))
+    (should (string-empty-p
+             (chat-coding-eval--verification-guidance task)))))
+
 (ert-deftest chat-coding-eval-campaign-is-isolated-and-immutable ()
   "A live campaign records one reproducible configuration in a fresh directory."
   (chat-test-with-temp-dir
@@ -242,6 +336,25 @@
      (should (= 1 (length (directory-files campaign-directory nil
                                            "\\.json\\'"))))
      (should-not (file-directory-p chat-eval-directory)))))
+
+(ert-deftest chat-coding-eval-suite-completion-keeps-state-results-intact ()
+  "Completion ordering cannot destructively shorten the suite state."
+  (chat-coding-eval-test-with-runtime
+   (let* ((task (car (chat-coding-eval-load-suite
+                      chat-coding-eval-test-manifest)))
+          state completed)
+     (setf (chat-coding-eval-task-judges task)
+           '(((type . "no-change") (name . "unchanged"))))
+     (setq state
+           (chat-coding-eval-run-suite
+            (list task)
+            (lambda (_task _workspace done)
+              (funcall done 'completed "done" nil))
+            :repetitions 2
+            :on-complete (lambda (results _state) (setq completed results))))
+     (should (chat-coding-eval-test--wait (lambda () completed)))
+     (should (= 2 (length completed)))
+     (should (= 2 (length (chat-coding-eval-suite-state-results state)))))))
 
 (ert-deftest chat-coding-eval-resume-runs-only-missing-trials ()
   "Resume validates disk state, fills missing identities and completes once."
@@ -398,6 +511,98 @@
             (chat-eval-result-status
              (car (plist-get work :results)))))))))
 
+(ert-deftest chat-coding-eval-transient-failure-pauses-without-claiming-trial ()
+  "A transport outage is archived and leaves its trial resumable."
+  (chat-coding-eval-test-with-runtime
+   (let* ((chat-coding-eval-campaign-directory
+           (expand-file-name "campaigns/" temp-dir))
+          (manifest (chat-coding-eval-test--small-manifest temp-dir))
+          (campaign
+           (chat-coding-eval-prepare-campaign
+            "transient-001" 'provider-a "model-a" 1 manifest
+            :implementation-revision "transient-revision"))
+          (directory (plist-get campaign :directory)))
+     (cl-letf (((symbol-function 'chat-llm-provider-configured-p)
+                (lambda (_provider) t))
+               ((symbol-function 'chat-coding-eval-agent-executor)
+                (lambda (_provider _model)
+                  (lambda (_task _workspace done)
+                    (funcall done 'error "" '((failureReason .
+                                                "exited abnormally with code 6")))))))
+       (chat-coding-eval--start-campaign campaign 'provider-a "model-a")
+       (should
+        (chat-coding-eval-test--wait
+         (lambda ()
+           (not (file-exists-p
+                 (chat-coding-eval--campaign-lock-file directory)))))))
+     (should-not
+      (file-exists-p (expand-file-name "completion.json" directory)))
+     (should (= 1 (length (directory-files
+                           (expand-file-name "attempts/" directory)
+                           nil "\\`eval-.*\\.json\\'"))))
+     (let ((work (chat-coding-eval--campaign-work campaign)))
+       (should-not (plist-get work :results))
+       (should (= 2 (length (plist-get work :pending))))))))
+
+(ert-deftest chat-coding-eval-usage-quota-pauses-without-claiming-trial ()
+  "An exhausted provider quota archives one attempt and preserves all work."
+  (chat-coding-eval-test-with-runtime
+   (let* ((chat-coding-eval-campaign-directory
+           (expand-file-name "campaigns/" temp-dir))
+          (manifest (chat-coding-eval-test--small-manifest temp-dir))
+          (campaign
+           (chat-coding-eval-prepare-campaign
+            "quota-001" 'provider-a "model-a" 1 manifest
+            :implementation-revision "quota-revision"))
+          (directory (plist-get campaign :directory))
+          messages)
+     (cl-letf (((symbol-function 'chat-llm-provider-configured-p)
+                (lambda (_provider) t))
+               ((symbol-function 'message)
+                (lambda (format-string &rest arguments)
+                  (push (apply #'format format-string arguments) messages)))
+               ((symbol-function 'chat-coding-eval-agent-executor)
+                (lambda (_provider _model)
+                  (lambda (_task _workspace done)
+                    (funcall
+                     done 'error ""
+                     '((failureReason .
+                                      "HTTP error 403: weekly usage limit; quota exhausted")))))))
+       (chat-coding-eval--start-campaign campaign 'provider-a "model-a")
+       (should
+        (chat-coding-eval-test--wait
+         (lambda ()
+           (not (file-exists-p
+                 (chat-coding-eval--campaign-lock-file directory)))))))
+     (should-not
+      (file-exists-p (expand-file-name "completion.json" directory)))
+     (should (= 1 (length (directory-files
+                           (expand-file-name "attempts/" directory)
+                           nil "\\`eval-.*\\.json\\'"))))
+     (should (seq-some
+              (lambda (text)
+                (string-match-p "paused with 0 durable result" text))
+              messages))
+     (let ((work (chat-coding-eval--campaign-work campaign)))
+       (should-not (plist-get work :results))
+       (should (= 2 (length (plist-get work :pending))))))))
+
+(ert-deftest chat-coding-eval-campaign-pause-errors-are-bounded ()
+  "Only transport and provider availability failures pause campaigns."
+  (dolist (reason '("HTTP error 429: too many requests"
+                    "HTTP error 503: service unavailable"
+                    "provider capacity is temporarily unavailable"))
+    (should
+     (chat-coding-eval--transient-infrastructure-result-p
+      (chat-eval-result-create-record
+       :status 'error
+       :metadata `((executor . ((failureReason . ,reason))))))))
+  (should-not
+   (chat-coding-eval--transient-infrastructure-result-p
+    (chat-eval-result-create-record
+     :status 'error
+     :metadata '((executor . ((failureReason . "HTTP error 403: forbidden"))))))))
+
 (ert-deftest chat-coding-eval-rejects-unsafe-allowed-and-judge-paths ()
   "Fixture policy rejects traversal before an executor can run."
   (let* ((fixture (expand-file-name "coding-eval/python"
@@ -410,6 +615,17 @@
           (chat-coding-eval-task-judges task)
           '(((type . "file-regexp") (name . "unsafe")
              (path . "../outside") (regexp . "x"))))
+    (should-error (chat-coding-eval--validate-task task))))
+
+(ert-deftest chat-coding-eval-rejects-unsafe-or-overlapping-generated-paths ()
+  "Generated output policy cannot escape or hide an allowed source path."
+  (let* ((fixture (expand-file-name "coding-eval/python"
+                                    chat-test-fixtures-dir))
+         (task (chat-coding-eval-test--task
+                fixture '(((type . "no-change") (name . "safe"))))))
+    (setf (chat-coding-eval-task-generated-paths task) '("../outside"))
+    (should-error (chat-coding-eval--validate-task task))
+    (setf (chat-coding-eval-task-generated-paths task) '("sample.py/cache"))
     (should-error (chat-coding-eval--validate-task task))))
 
 (ert-deftest chat-coding-eval-read-only-run-is-traced-and-cleaned ()
@@ -510,6 +726,39 @@
      (should (equal '("unexpected.txt")
                     (alist-get 'outOfScopeFiles
                                (chat-eval-result-metadata result)))))))
+
+(ert-deftest chat-coding-eval-separates-declared-build-artifacts-from-source ()
+  "Declared build outputs are audited without becoming source scope failures."
+  (chat-coding-eval-test-with-runtime
+   (let* ((fixture (expand-file-name "coding-eval/python"
+                                     chat-test-fixtures-dir))
+          (task (chat-coding-eval-test--task
+                 fixture '(((type . "file-regexp") (name . "fixed")
+                            (path . "sample.py") (regexp . "fixed")))))
+          result)
+     (setf (chat-coding-eval-task-generated-paths task)
+           '("build" "generated.lock"))
+     (chat-coding-eval-run
+      task
+      (lambda (_task workspace done)
+        (write-region "fixed\n" nil (expand-file-name "sample.py" workspace)
+                      nil 'silent)
+        (make-directory (expand-file-name "build/cache" workspace) t)
+        (write-region "artifact" nil
+                      (expand-file-name "build/cache/output" workspace)
+                      nil 'silent)
+        (write-region "lock" nil
+                      (expand-file-name "generated.lock" workspace)
+                      nil 'silent)
+        (funcall done 'completed "done" nil))
+      :on-complete (lambda (value _state) (setq result value)))
+     (should result)
+     (should (eq 'passed (chat-eval-result-status result)))
+     (should (equal '("build/cache/output" "generated.lock")
+                    (alist-get 'generatedFiles
+                               (chat-eval-result-metadata result))))
+     (should-not (alist-get 'outOfScopeFiles
+                            (chat-eval-result-metadata result))))))
 
 (ert-deftest chat-coding-eval-records-crash-cancel-and-timeout ()
   "Every executor terminal path produces evidence and removes its workspace."

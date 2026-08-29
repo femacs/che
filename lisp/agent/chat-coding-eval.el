@@ -76,7 +76,7 @@
 (cl-defstruct (chat-coding-eval-task
                (:constructor chat-coding-eval-task-create-record))
   schema-version id revision category language description fixture-id
-  fixture-directory prompt allowed-paths timeout-seconds judges tags
+  fixture-directory prompt allowed-paths generated-paths timeout-seconds judges tags
   fixture-generator fixture-generator-digest)
 
 (cl-defstruct (chat-coding-eval-run-state
@@ -85,7 +85,7 @@
   fixture-file-count fixture-indexed-file-count
   started-at setup-duration-ms agent-duration-ms judge-started-at
   judge-duration-ms answer metadata
-  changed-files out-of-scope-files checks executor-cancel process timer
+  changed-files generated-files out-of-scope-files checks executor-cancel process timer
   on-complete cleanup-p result-directory result-metadata done-p)
 
 (cl-defstruct (chat-coding-eval-suite-state
@@ -256,6 +256,19 @@
                (seq-every-p #'chat-coding-eval--safe-relative-path-p
                             (chat-coding-eval-task-allowed-paths task)))
     (error "Coding evaluation task requires safe allowed paths"))
+  (unless (and (listp (chat-coding-eval-task-generated-paths task))
+               (seq-every-p #'chat-coding-eval--safe-relative-path-p
+                            (chat-coding-eval-task-generated-paths task)))
+    (error "Coding evaluation generated paths must be safe relative paths"))
+  (when (seq-some
+         (lambda (generated)
+           (seq-some
+            (lambda (allowed)
+              (or (chat-coding-eval--allowed-path-p generated (list allowed))
+                  (chat-coding-eval--allowed-path-p allowed (list generated))))
+            (chat-coding-eval-task-allowed-paths task)))
+         (chat-coding-eval-task-generated-paths task))
+    (error "Coding evaluation generated paths cannot overlap allowed paths"))
   (unless (and (numberp (chat-coding-eval-task-timeout-seconds task))
                (> (chat-coding-eval-task-timeout-seconds task) 0))
     (error "Coding evaluation task timeout must be positive"))
@@ -293,6 +306,8 @@
                       manifest-directory)
     :prompt (chat-coding-eval--json-value data 'prompt)
     :allowed-paths (chat-coding-eval--json-value data 'allowedPaths)
+    :generated-paths (or (chat-coding-eval--json-value data 'generatedPaths)
+                         nil)
     :timeout-seconds (or (chat-coding-eval--json-value data 'timeoutSeconds)
                          120)
       :judges (chat-coding-eval--json-value data 'judges)
@@ -578,6 +593,9 @@
                                         ,(chat-coding-eval-run-state-judge-duration-ms
                                           state))))
                (changedFiles . ,(chat-coding-eval-run-state-changed-files state))
+               (generatedFiles .
+                               ,(chat-coding-eval-run-state-generated-files
+                                 state))
                (outOfScopeFiles .
                                 ,(chat-coding-eval-run-state-out-of-scope-files
                                   state))
@@ -696,13 +714,22 @@
              (chat-coding-eval-run-state-baseline state)
              (chat-coding-eval--snapshot
               (chat-coding-eval-run-state-workspace state))))
+           (generated
+            (seq-filter
+             (lambda (path)
+               (chat-coding-eval--allowed-path-p
+                path (chat-coding-eval-task-generated-paths task)))
+             changed))
+           (source-changed
+            (seq-remove (lambda (path) (member path generated)) changed))
            (out-of-scope
             (seq-remove
              (lambda (path)
                (chat-coding-eval--allowed-path-p
                 path (chat-coding-eval-task-allowed-paths task)))
-             changed)))
-      (setf (chat-coding-eval-run-state-changed-files state) changed
+             source-changed)))
+      (setf (chat-coding-eval-run-state-changed-files state) source-changed
+            (chat-coding-eval-run-state-generated-files state) generated
             (chat-coding-eval-run-state-out-of-scope-files state) out-of-scope
             (chat-coding-eval-run-state-checks state)
             (list
@@ -819,12 +846,18 @@ function.  ON-COMPLETE receives the immutable result and run state."
    ((chat-coding-eval-suite-state-cancelled-p state)
     (setf (chat-coding-eval-suite-state-current state) nil)
     (when-let ((callback (chat-coding-eval-suite-state-on-complete state)))
-      (funcall callback (nreverse (chat-coding-eval-suite-state-results state))
+      (funcall callback
+               (nreverse
+                (copy-sequence
+                 (chat-coding-eval-suite-state-results state)))
                state)))
    ((null (chat-coding-eval-suite-state-pending state))
     (setf (chat-coding-eval-suite-state-current state) nil)
     (when-let ((callback (chat-coding-eval-suite-state-on-complete state)))
-      (funcall callback (nreverse (chat-coding-eval-suite-state-results state))
+      (funcall callback
+               (nreverse
+                (copy-sequence
+                 (chat-coding-eval-suite-state-results state)))
                state)))
    (t
     (let* ((entry (pop (chat-coding-eval-suite-state-pending state)))
@@ -1428,6 +1461,23 @@ Return the unique repetition/scenario key."
        (passedCount . ,passed)
        (complete . t)))))
 
+(defun chat-coding-eval--verification-guidance (task)
+  "Return exact command-judge guidance for TASK, or an empty string."
+  (let ((commands
+         (seq-keep
+          (lambda (judge)
+            (when (equal (chat-coding-eval--json-value judge 'type)
+                         "command")
+              (mapconcat #'shell-quote-argument
+                         (chat-coding-eval--json-value judge 'command)
+                         " ")))
+          (chat-coding-eval-task-judges task))))
+    (if commands
+        (concat
+         "\n\nVerification commands (run these exact targeted checks):\n"
+         (mapconcat (lambda (command) (concat "- " command)) commands "\n"))
+      "")))
+
 (defun chat-coding-eval-agent-executor (provider &optional model-name)
   "Return a live Agent executor using PROVIDER and MODEL-NAME."
   (let ((resolved-model (chat-coding-eval--model-name provider model-name)))
@@ -1440,9 +1490,10 @@ Return the unique repetition/scenario key."
             (format
              (concat "%s\n\nWork only inside the current workspace. "
                      "The only paths you may change are: %s. "
-                     "Finish with a concise answer describing the result.")
+                     "Finish with a concise answer describing the result.%s")
              (chat-coding-eval-task-prompt task)
-             (string-join (chat-coding-eval-task-allowed-paths task) ", ")))
+             (string-join (chat-coding-eval-task-allowed-paths task) ", ")
+             (chat-coding-eval--verification-guidance task)))
            (capabilities
             (chat-coding-eval--capability-snapshot provider resolved-model))
            usage
@@ -1494,6 +1545,7 @@ Return the unique repetition/scenario key."
                 (profile . "code")
                 (transport . "stream")
                 (approvalMode . ,(symbol-name chat-coding-eval-approval-mode))
+                (failureReason . ,(plist-get event :reason))
                 (tokenUsage . ,usage)
                 (sessionId . ,(chat-session-id session))
                 (runtimeTaskId . ,(and run
@@ -1510,6 +1562,42 @@ Return the unique repetition/scenario key."
                 (staleWriteCount . ,stale-writes)
                 (verificationRetryCount . 0))))))))
         (lambda () (chat-agent-cancel run))))))
+
+(defconst chat-coding-eval--campaign-pause-error-pattern
+  (concat
+   "\\(?:http error \\(?:429\\|50[234]\\)\\b"
+   "\\|rate limit\\|too many requests\\|usage limit\\|quota"
+   "\\|service unavailable\\|temporarily unavailable"
+   "\\|overloaded\\|capacity\\)")
+  "Provider availability failures that pause a live campaign.")
+
+(defun chat-coding-eval--transient-infrastructure-result-p (result)
+  "Return non-nil when RESULT should pause without claiming its trial.
+
+Agent transport retries remain deliberately narrower.  A campaign also pauses
+for provider availability failures that cannot improve by scheduling another
+task immediately, including rate limits and exhausted usage quotas."
+  (let* ((metadata (chat-eval-result-metadata result))
+         (executor (and (listp metadata) (alist-get 'executor metadata)))
+         (reason (and (listp executor) (alist-get 'failureReason executor))))
+    (and (eq (chat-eval-result-status result) 'error)
+         (or (chat-agent--transient-model-error-p reason)
+             (and (stringp reason)
+                  (string-match-p
+                   chat-coding-eval--campaign-pause-error-pattern
+                   (downcase reason)))))))
+
+(defun chat-coding-eval--quarantine-result (result directory)
+  "Move transient RESULT from DIRECTORY into its immutable attempts archive."
+  (let* ((attempt-directory (expand-file-name "attempts/" directory))
+         (name (concat (chat-eval-result-id result) ".json"))
+         (source (expand-file-name name directory))
+         (target (expand-file-name name attempt-directory)))
+    (unless (and (file-regular-p source) (not (file-symlink-p source)))
+      (error "Transient campaign result is missing or unsafe: %s" source))
+    (make-directory attempt-directory t)
+    (rename-file source target nil)
+    target))
 
 (defun chat-coding-eval--start-campaign (campaign provider model)
   "Start or resume CAMPAIGN with exact PROVIDER and MODEL identity."
@@ -1531,17 +1619,28 @@ Return the unique repetition/scenario key."
          :result-metadata (plist-get campaign :result-metadata)
          :campaign-directory directory
          :on-result
-         (lambda (result repetition _state)
-           (message "Coding eval %s repeat %d: %s"
-                    (chat-eval-result-scenario-id result) repetition
-                    (chat-eval-result-status result)))
+         (lambda (result repetition state)
+           (if (chat-coding-eval--transient-infrastructure-result-p result)
+               (progn
+                 (chat-coding-eval--quarantine-result result directory)
+                 (message
+                  "Coding eval paused after provider availability failure: %s repeat %d"
+                  (chat-eval-result-scenario-id result) repetition)
+                 (chat-coding-eval-cancel-suite state))
+             (message "Coding eval %s repeat %d: %s"
+                      (chat-eval-result-scenario-id result) repetition
+                      (chat-eval-result-status result))))
          :on-complete
          (lambda (results state)
            (unwind-protect
                (if (chat-coding-eval-suite-state-cancelled-p state)
-                   (message
-                    "Coding evaluation paused with %d durable result(s) in %s"
-                    (length results) directory)
+                   (let ((durable
+                          (plist-get
+                           (chat-coding-eval--campaign-work campaign)
+                           :results)))
+                     (message
+                      "Coding evaluation paused with %d durable result(s) in %s"
+                      (length durable) directory))
                  (chat-coding-eval--complete-campaign campaign results)
                  (message "Coding evaluation completed: %d result(s) in %s"
                           (length results) directory))

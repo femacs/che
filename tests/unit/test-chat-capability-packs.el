@@ -86,6 +86,16 @@
        (should (equal captured
                       (cons "make test" (file-name-as-directory temp-dir))))))))
 
+(ert-deftest chat-capability-programming-profile-exposes-task-output ()
+  "The code profile can inspect the result of its own compile task."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (chat-capability-register-tools)
+    (should (memq 'programming_task_output
+                  chat-capability-programming-tools))
+    (let ((tool (chat-tool-forge-get 'programming_task_output)))
+      (should tool)
+      (should (equal (chat-forged-tool-effects tool) '(read))))))
+
 (ert-deftest chat-capability-web-reader-renders-html-with-shr ()
   "Test the shared web tool returns rendered page text."
   (cl-letf (((symbol-function 'url-retrieve-synchronously)
@@ -274,7 +284,9 @@
           (chat-tool-caller-current-state-session execution))
       (chat-capability-programming-plan-create
        "Execution plan"
-       "[{\"id\":\"step\",\"title\":\"Run in execution session\"}]"))
+       '(((id . "step")
+          (title . "Run in execution session")
+          (acceptance . "Execution session contains the plan.")))))
     (should (chat-work-plan-current execution))
     (should-not (chat-work-plan-current ambient))))
 
@@ -291,6 +303,57 @@
                   programming_plan_skip programming_plan_mode))
       (should (chat-tool-forge-get id))
       (should (memq id chat-capability-programming-tools)))))
+
+(ert-deftest chat-capability-plan-tools-advertise-native-item-schema ()
+  "Plan calls expose item structure instead of asking for encoded JSON."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (chat-capability-register-tools)
+    (dolist (id '(programming_plan_create programming_plan_update))
+      (let* ((tool (chat-tool-forge-get id))
+             (params (chat-forged-tool-parameters tool))
+             (items (seq-find (lambda (param)
+                                (equal (plist-get param :name) "items"))
+                              params))
+             (schema (plist-get items :items))
+             (required (cdr (assoc 'required schema))))
+        (should items)
+        (should (equal "array" (plist-get items :type)))
+        (should (= 1 (plist-get items :min-items)))
+        (should (equal '("title" "acceptance")
+                       (append required nil)))
+        (should-not (seq-find
+                     (lambda (param)
+                       (equal (plist-get param :name) "items_json"))
+                     params))))))
+
+(ert-deftest chat-capability-progress-tools-advertise-native-evidence-schema ()
+  "Plan and Goal progress accept Evidence IDs without encoded JSON."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (chat-capability-register-tools)
+    (dolist (id '(programming_plan_transition programming_goal_progress))
+      (let* ((tool (chat-tool-forge-get id))
+             (params (chat-forged-tool-parameters tool))
+             (evidence (seq-find (lambda (param)
+                                   (equal (plist-get param :name) "evidence"))
+                                 params)))
+        (should evidence)
+        (should (equal "array" (plist-get evidence :type)))
+        (should (equal '("string")
+                       (plist-get evidence :accepted-types)))
+        (should (equal "string"
+                       (cdr (assoc 'type (plist-get evidence :items)))))
+        (should-not (seq-find
+                     (lambda (param)
+                       (equal (plist-get param :name) "evidence_json"))
+                     params))))
+    (should (equal '("event-one" "verification-two")
+                   (chat-capability--string-list
+                    ["event-one" "verification-two"] "evidence")))
+    (should (equal '("legacy-event")
+                   (chat-capability--string-list
+                    "[\"legacy-event\"]" "evidence")))
+    (should-error
+     (chat-capability--string-list '((id . "not-a-string")) "evidence"))))
 
 (ert-deftest chat-capability-registers-bounded-goal-tool-surface ()
   "The Agent can advance Goals but cannot pause, resume or clear them."
