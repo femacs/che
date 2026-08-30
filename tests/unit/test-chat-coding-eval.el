@@ -16,6 +16,84 @@
 (defconst chat-coding-eval-test-manifest
   (expand-file-name "coding-eval/manifest.json" chat-test-fixtures-dir))
 
+(defconst chat-coding-eval-test-language-registry
+  (expand-file-name "coding-eval/language-registry.json"
+                    chat-test-fixtures-dir))
+
+(defun chat-coding-eval-test--read-json (path)
+  "Read PATH as an alist with lists for JSON arrays."
+  (with-temp-buffer
+    (insert-file-contents path)
+    (let ((json-object-type 'alist)
+          (json-array-type 'list)
+          (json-key-type 'symbol))
+      (json-read))))
+
+(ert-deftest chat-coding-eval-language-registry-matches-core-manifest ()
+  "The reusable language inventory stays balanced and matches core tasks."
+  (let* ((registry
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-language-registry))
+         (manifest
+          (chat-coding-eval-test--read-json chat-coding-eval-test-manifest))
+         (categories (alist-get 'categories registry))
+         (cohorts (alist-get 'cohorts registry))
+         (languages (alist-get 'languages registry))
+         (core-languages
+          (seq-filter
+           (lambda (language)
+             (equal "core" (alist-get 'cohort language)))
+           languages))
+         (extended-languages
+          (seq-filter
+           (lambda (language)
+             (equal "extended" (alist-get 'cohort language)))
+           languages))
+         (manifest-languages
+          (delete-dups
+           (mapcar (lambda (task) (alist-get 'language task))
+                   (alist-get 'tasks manifest))))
+         (manifest-categories
+          (delete-dups
+           (mapcar (lambda (task) (alist-get 'category task))
+                   (alist-get 'tasks manifest))))
+         (language-ids (mapcar (lambda (language)
+                                 (alist-get 'id language))
+                               languages)))
+    (should (= 1 (alist-get 'schemaVersion registry)))
+    (should (= 6 (length categories)))
+    (should (= 12 (length languages)))
+    (should (= (length language-ids)
+               (length (delete-dups (copy-sequence language-ids)))))
+    (should (= 5 (length core-languages)))
+    (should (= 7 (length extended-languages)))
+    (should (equal (sort (copy-sequence categories) #'string<)
+                   (sort manifest-categories #'string<)))
+    (should
+     (equal
+      (sort (mapcar (lambda (language) (alist-get 'id language))
+                    core-languages)
+            #'string<)
+      (sort manifest-languages #'string<)))
+    (should
+     (seq-every-p (lambda (language)
+                    (equal "executable" (alist-get 'state language)))
+                  core-languages))
+    (should
+     (seq-every-p (lambda (language)
+                    (equal "planned" (alist-get 'state language)))
+                  extended-languages))
+    (dolist (cohort cohorts)
+      (let* ((id (alist-get 'id cohort))
+             (members
+              (seq-filter (lambda (language)
+                            (equal id (alist-get 'cohort language)))
+                          languages)))
+        (should (= (alist-get 'expectedLanguages cohort)
+                   (length members)))
+        (should (= (alist-get 'expectedTasks cohort)
+                   (* (length members) (length categories))))))))
+
 (defmacro chat-coding-eval-test-with-runtime (&rest body)
   "Run BODY with isolated evaluation records and workspaces."
   `(chat-test-with-temp-dir
@@ -222,6 +300,10 @@
         (when (member category '("single-file-fix" "multi-file-change"
                                  "refactor" "failing-test-fix"))
           (pcase language
+            ("elisp"
+             (should (equal '("sample.elc") generated))
+             (should-not (member "sample.elc"
+                                 (chat-coding-eval-task-allowed-paths task))))
             ("python"
              (should (equal '("__pycache__" ".pytest_cache") generated))
              (should-not (member "__pycache__"
@@ -313,16 +395,36 @@
                 '(:type tool-event :event (:type approval)))
        (funcall on-event
                 '(:type tool-event :event (:type tool-error)))
+       (funcall on-event '(:type turn-start))
        (funcall on-event
                 '(:type model-usage
                   :usage (:input-tokens 11 :output-tokens 4 :total-tokens 15)))
+       (funcall on-event '(:type turn-start))
+       (funcall on-event
+                '(:type model-usage
+                  :usage (:input-tokens 21 :output-tokens 8 :total-tokens 29)))
        (funcall on-event
                 '(:type agent-end :status completed :content "done"
                   :steps 1 :tool-calls nil :tool-results nil)))
      (should (= 1 (alist-get 'toolErrorCount metadata)))
      (should (= 2 (alist-get 'approvalCount metadata)))
-     (should (= 15 (plist-get (alist-get 'tokenUsage metadata)
-                              :total-tokens))))))
+     (should (= 11 (plist-get (alist-get 'firstRequestTokenUsage metadata)
+                              :input-tokens)))
+     (should (= 29 (plist-get (alist-get 'finalRequestTokenUsage metadata)
+                              :total-tokens)))
+     (should (= 44 (plist-get (alist-get 'totalTokenUsage metadata)
+                              :total-tokens)))
+     (should (= 2 (alist-get 'requestCount metadata)))
+     (should (= 2 (alist-get 'usageSampleCount metadata))))))
+
+(ert-deftest chat-coding-eval-total-usage-never-fills-a-missing-counter ()
+  "A partial provider usage field is omitted instead of counted as zero."
+  (let ((total
+         (chat-coding-eval--sum-token-usage
+          '((:input-tokens 10 :output-tokens 3)
+            (:input-tokens 20)))))
+    (should (= 30 (plist-get total :input-tokens)))
+    (should-not (plist-member total :output-tokens))))
 
 (ert-deftest chat-coding-eval-agent-projects-exact-command-judges ()
   "The live agent sees the same targeted argv that judges its result."
@@ -670,10 +772,10 @@
        (should (= 2 (length (plist-get work :pending))))))))
 
 (ert-deftest chat-coding-eval-campaign-pause-errors-are-bounded ()
-  "Only transport and provider availability failures pause campaigns."
-  (cl-letf (((symbol-function 'chat-agent--transient-model-error-p)
-             (lambda (_reason) nil)))
+  "Campaign classification works without a historical Agent classifier."
+  (cl-letf (((symbol-function 'chat-agent--transient-model-error-p) nil))
     (dolist (reason '("exited abnormally with code 16"
+                      "exited abnormally with code 18"
                       "HTTP error 429: too many requests"
                       "HTTP error 503: service unavailable"
                       "provider capacity is temporarily unavailable"))

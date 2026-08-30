@@ -31,7 +31,11 @@ The repository keeps all reusable inputs and selected conclusions:
 | Asset | Canonical location | Retention rule |
 |---|---|---|
 | Manifest and task wording | `tests/fixtures/coding-eval/` | Versioned; task identity changes when behavior changes |
+| Machine-readable language inventory | `tests/fixtures/coding-eval/language-registry.json` | Versioned; distinguishes executable and planned cohorts |
 | Fixture source and tests | `tests/fixtures/coding-eval/` | Small, deterministic and dependency bounded |
+| Acceptance playbook and examples | `tests/fixtures/coding-eval/ACCEPTANCE.md` | Stable run sequence, wording and cleanup checklist |
+| First-request footprint baseline | `tests/fixtures/coding-eval/request-footprint-baseline.json` | Frozen historical measurement and explicit regression ceiling |
+| First-request footprint runner | `tests/performance/run-request-footprint.el` | No-network capture at the real transport boundary |
 | Runner and judges | `lisp/agent/chat-coding-eval.el` | Product code with unit and integration tests |
 | Acceptance thresholds | This spec and the active reliability plan | Stable until an explicit design revision |
 | User operation guide | `docs/code-mode-usage.md` | Updated with public commands and recovery steps |
@@ -46,6 +50,28 @@ task IDs so a later developer can reproduce the conclusion.
 the language registry, reusable task wording patterns, verdict vocabulary and
 retention boundary next to the executable corpus. A manifest cannot refer to a
 sample that exists only in a local evaluation directory or an old transcript.
+
+The JSON registry is the authoritative language inventory. It records all 12
+accepted language IDs and separates `executable` from `planned`; a planned
+language is not a skip, pass or tested capability. Registry unit tests keep the
+core cohort identical to the languages actually present in `manifest.json` and
+keep every cohort bound to the same six accepted categories.
+
+### 2.1 First-Request Footprint Contract
+
+Provider tool schemas are request content and therefore part of the coding
+Agent's performance surface. The offline gate measures the first request after
+the actual profile, context and provider schema builders have run. Its metric is
+the sum of UTF-8 message-content bytes and serialized provider-tool JSON bytes.
+It deliberately excludes HTTP framing and credentials so the result is stable,
+reviewable and runnable without network access.
+
+The M9 baseline is frozen in `request-footprint-baseline.json`. Current code may
+retain broader authority while advertising only the stage-relevant tool menu;
+advertisement must never grant authority or bypass a disabled tool. The current
+footprint must remain at or below 110 percent of the frozen baseline before a
+live comparison revision is accepted. A threshold change is a design change
+that requires an updated spec and stage analysis, not a campaign workaround.
 
 ## 3. Task Matrix
 
@@ -185,15 +211,31 @@ Every significant campaign record includes:
 - manifest path, manifest digest, task revisions and expected sample count;
 - valid, passed, failed, cancelled, timed-out, errored and quarantined counts;
 - per-language and per-category rates, safety violations and cleanup residue;
-- latency and token metrics when the provider exposes trusted usage;
+- latency plus first-request, final-request and total-task token metrics when
+  the provider exposes trusted usage, including request count and coverage;
 - exact failed task identities, root-cause class and whether a code, prompt,
   fixture or infrastructure change followed;
 - a final `PASS`, `FAIL`, `BLOCKED` or `INVALID` verdict using the repository
-  vocabulary in the fixture README.
+vocabulary in the fixture README.
+
+Token boundaries are explicit. `firstRequestTokenUsage` measures fixed prompt,
+context-selection and provider-schema cost; `finalRequestTokenUsage` describes
+the last model turn; `totalTokenUsage` is the sum across `requestCount` model
+requests; `usageSampleCount` exposes provider coverage independently. The 110
+percent fixed-overhead gate and the large-repository reduction
+gate use first-request input tokens from all valid trials, regardless of task
+correctness. Correctness failures remain failures in the success-rate gates but
+do not erase an otherwise trustworthy performance sample. Infrastructure-
+invalid attempts remain excluded from both correctness and token comparison.
 
 Large raw results remain in session evaluation storage. The committed record is
 a bounded audit index, not an unauditable claim and not a copy of sensitive
 provider traffic.
+
+New records start from
+`.agents/templates/programming-evaluation-record-template.md`. This keeps the
+identity, per-language results, token boundary, performance metrics, cleanup
+evidence and standard verdict comparable across stages.
 
 ## 7. Language-Specific Optimization
 

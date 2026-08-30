@@ -5,6 +5,16 @@ evaluation inputs. A task is eligible for a live campaign only when its prompt,
 project fixture, deterministic judges, mutation boundary and cleanup contract
 are all committed here.
 
+Stable entry points:
+
+- `language-registry.json` lists all 12 accepted languages, cohort, state,
+  extensions and required toolchains in a machine-readable form;
+- `manifest.json` defines the executable 30-task core corpus;
+- `request-footprint-baseline.json` freezes the M9 first-request byte baseline
+  and its 110 percent regression ceiling;
+- `ACCEPTANCE.md` contains the repeatable run sequence, representative smoke
+  cases, project fragments, cleanup checklist and standard verdict wording.
+
 ## Corpus Registry
 
 | Manifest | Languages | Categories per language | Tasks | State |
@@ -16,6 +26,11 @@ The six categories are `locate-explain`, `single-file-fix`,
 `multi-file-change`, `refactor`, `failing-test-fix` and `read-only-review`.
 The two manifests keep independent digests so the 30-task historical comparison
 cannot silently change when the extended corpus lands.
+
+The sidecar language registry may describe a `planned` cohort whose manifest is
+not present yet. Only an `executable` cohort is eligible for preflight or live
+campaign accounting. Changing a language ID, cohort or task category is a
+versioned corpus-design change and requires registry tests plus a stage record.
 
 ## Reusable Task Shape
 
@@ -57,6 +72,11 @@ hold:
 - no undeclared generated file or owned process remains;
 - infrastructure failures are quarantined and do not claim a trial identity.
 
+Standard compiler output belongs in `generatedPaths`, not in `allowedPaths` and
+not in a prompt that discourages normal verification. For example, Emacs Lisp
+mutation tasks declare `sample.elc`: it is audited and removed, while only the
+source and explicitly requested documentation may count as product edits.
+
 Campaign reports use one of these bounded verdict forms:
 
 ```text
@@ -93,6 +113,8 @@ Commit small reusable assets and curated conclusions:
 
 - manifests, generators, fixture sources, tests and bounded wrappers;
 - schema tests, acceptance thresholds and public run instructions;
+- first-request baselines and offline measurement runners that execute the real
+  request builder immediately before transport;
 - significant stage records with campaign identity, revision, configuration
   digest, sample counts, per-language/category metrics and failure analysis;
 - accepted prompt, rule or implementation adjustments with before/after task IDs.
