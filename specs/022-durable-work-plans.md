@@ -64,8 +64,24 @@ allows an audited skip only for:
 
 The runtime checks again at the tool boundary before a mutating tool, child
 task, project verification or repair action. An applicable active plan must
-also have one dependency-ready `in-progress` item; merely creating a plan does
-not authorize work. Otherwise the action is blocked with `plan-required`; the
+also have one dependency-ready `in-progress` item. The provider-facing
+`programming_plan_create` operation is present in the initial programming menu
+and atomically starts the earliest dependency-ready item for ordinary coding;
+the initial menu otherwise contains only inspection operations. Successful
+ordinary creation exposes every file mutation operation, including structured
+multi-file patching, and compile operations for the next model turn, while a
+restored ordinary plan exposes them when the run starts. No separate capability
+activation may expose a mutating operation before that point.
+Once a plan exists, the provider menu removes `programming_plan_create` and
+exposes the existing plan lifecycle instead. A second plan cannot be proposed
+until the current plan reaches a terminal state.
+Read-only Plan Mode never exposes those execution operations. This staged
+surface prevents a model from spending a failed tool round discovering the
+plan requirement and makes plan-before-mutation structural rather than merely
+prompt-guided.
+The lower-level store primitive still treats creation and execution as separate
+state transitions. In read-only Plan Mode creation leaves every item pending
+for user approval. Otherwise the action is blocked with `plan-required`; the
 Agent can create or advance the plan and retry. A prompt request alone is not
 considered enforcement.
 
@@ -112,6 +128,13 @@ repeated in every prompt. The projection is a typed context fragment, has an
 independent 2,000-character hard limit and is rebuilt after compaction. Each
 run records the last projected plan revision, so later turns include only
 evidence added after that revision.
+
+The provider prompt keeps lifecycle guidance for as long as plan transition
+tools are exposed. Before creation it explains the one atomic create step.
+After creation it states that the existing plan is authoritative, forbids a
+second create call, and tells the Agent to complete the active item with exact
+evidence before advancing with the returned revision. Removing the create tool
+must not also remove the instructions needed to close the active plan.
 
 ## Recovery
 

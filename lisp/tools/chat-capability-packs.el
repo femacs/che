@@ -34,11 +34,14 @@
 
 (defconst chat-capability-programming-base-tools
   '(programming_capability_activate
+    programming_plan_create
     programming_git_status
-    programming_compile_task
-    files_read files_read_lines files_list files_grep open_file
-    files_write files_replace apply_patch)
-  "Small tool menu advertised at the start of a programming run.")
+    files_read files_read_lines files_list files_grep open_file)
+  "Read-only tool menu advertised before a programming plan exists.")
+
+(defconst chat-capability-programming-execution-tools
+  '(programming_compile_task files_write files_replace files_patch apply_patch)
+  "Mutating tools advertised only after an ordinary work plan starts.")
 
 (defconst chat-capability-programming-exploration-tools
   '(programming_flymake_diagnostics
@@ -62,10 +65,6 @@
   '(programming_context_inspect)
   "Programming tools advertised for scoped context inspection.")
 
-(defconst chat-capability-programming-batch-edit-tools
-  '(files_patch)
-  "Programming tools advertised for structured multi-replacement edits.")
-
 (defconst chat-capability-programming-goal-tools
   '(programming_goal_create programming_goal_read programming_goal_list
     programming_goal_progress programming_goal_block programming_goal_complete)
@@ -84,14 +83,14 @@
     (goal . ,chat-capability-programming-goal-tools)
     (notes . ,chat-capability-programming-work-note-tools)
     (verification . ,chat-capability-programming-verification-tools)
-    (context . ,chat-capability-programming-context-tools)
-    (batch-edit . ,chat-capability-programming-batch-edit-tools))
+    (context . ,chat-capability-programming-context-tools))
   "On-demand programming tool groups keyed by activation name.")
 
 (defconst chat-capability-programming-tools
   (delete-dups
    (apply #'append
           (copy-sequence chat-capability-programming-base-tools)
+          (copy-sequence chat-capability-programming-execution-tools)
           (mapcar (lambda (entry) (copy-sequence (cdr entry)))
                   chat-capability-programming-tool-groups)))
   "Complete programming authority; only a stage-relevant subset is advertised.")
@@ -191,13 +190,26 @@
     (session profile authorized-tools)
   "Select the stage-relevant programming tools for SESSION and PROFILE."
   (when (eq (chat-agent-profile-id profile) 'code)
-    (let ((advertised (copy-sequence chat-capability-programming-base-tools)))
-      (when (and session
-                 (or (ignore-errors (chat-work-plan-current session))
-                     (ignore-errors (chat-plan-mode-active-p session))))
+    (let* ((advertised
+            (copy-sequence chat-capability-programming-base-tools))
+           (plan (and session
+                      (ignore-errors (chat-work-plan-current session))))
+           (plan-mode (and session
+                           (ignore-errors (chat-plan-mode-active-p session)))))
+      (when (or plan plan-mode)
         (setq advertised
               (chat-capability--ordered-tool-union
                advertised chat-capability-programming-plan-tools)))
+      (when plan
+        (setq advertised (delq 'programming_plan_create advertised)))
+      (when (and plan (not plan-mode)
+                 (seq-some
+                  (lambda (item)
+                    (eq (chat-work-plan-item-status item) 'in-progress))
+                  (chat-work-plan-items plan)))
+        (setq advertised
+              (chat-capability--ordered-tool-union
+               advertised chat-capability-programming-execution-tools)))
       (when (and session (ignore-errors (chat-goal-current session)))
         (setq advertised
               (chat-capability--ordered-tool-union
@@ -255,6 +267,17 @@
       (setf (chat-session-tool-config session)
             (plist-put config :advertised-tools advertised))
       allowed)))
+
+(defun chat-capability--unadvertise-tools (tools)
+  "Remove TOOLS from the current run's provider-facing menu."
+  (when-let ((session (chat-capability--execution-session)))
+    (let* ((config (copy-tree (chat-session-tool-config session)))
+           (current (plist-get config :advertised-tools)))
+      (when current
+        (setf (chat-session-tool-config session)
+              (plist-put
+               config :advertised-tools
+               (seq-remove (lambda (tool) (memq tool tools)) current)))))))
 
 (defun chat-capability-programming-capability-activate (capability)
   "Advertise the programming tool group named CAPABILITY for this run."
@@ -403,9 +426,14 @@
 (defun chat-capability--verification-context ()
   "Return correlation fields for the current capability session."
   (let* ((session (ignore-errors (chat-capability--current-session)))
-         (context (copy-sequence
-                   (and (boundp 'chat-tool-caller-current-execution-context)
-                        chat-tool-caller-current-execution-context))))
+         (source
+          (and (boundp 'chat-tool-caller-current-execution-context)
+               chat-tool-caller-current-execution-context))
+         context)
+    (dolist (key '(:session-id :turn-id :task-id :run-id :parent-id
+                   :checkpoint-id :changed-files :preflight-fingerprints))
+      (when (plist-member source key)
+        (setq context (plist-put context key (plist-get source key)))))
     (when session
       (setq context
             (plist-put context :session-id (chat-session-id session))))
@@ -628,12 +656,21 @@
     (chat-capability--work-plan-session) goal-id revision)))
 
 (defun chat-capability-programming-plan-create (objective items &optional mode)
-  "Create a durable work plan from structured ITEMS."
-  (let ((items (chat-capability--work-plan-items items "items")))
-    (chat-work-plan-to-alist
-     (chat-work-plan-create
-      (chat-capability--work-plan-session) objective items
-      :mode (and mode (not (string-empty-p mode)) (intern mode))))))
+  "Create a durable plan and, outside Plan Mode, start its first item."
+  (let* ((items (chat-capability--work-plan-items items "items"))
+         (session (chat-capability--work-plan-session))
+         (plan
+         (chat-work-plan-create
+           session objective items
+           :mode (and mode (not (string-empty-p mode)) (intern mode)))))
+    (chat-capability--unadvertise-tools '(programming_plan_create))
+    (unless (chat-plan-mode-active-p session)
+      (setq plan
+            (chat-work-plan-start-first-ready
+             session (chat-work-plan-id plan) (chat-work-plan-revision plan)))
+      (chat-capability--advertise-tools
+       chat-capability-programming-execution-tools))
+    (chat-work-plan-to-alist plan)))
 
 (defun chat-capability-programming-plan-read (&optional plan-id)
   "Read PLAN-ID or the selected work plan."
@@ -1089,13 +1126,15 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
   "Register programming, office, and daily capability tools."
   (chat-capability--register-tool
    'programming_capability_activate "Programming Capability Activate"
-   (concat "Expose a stage tool group for this run. Use plan before substantial "
-           "work, exploration for editor semantics or web lookup, goal only when "
-           "explicitly requested, and batch-edit only for structured "
-           "multi-replacement; apply_patch is already available.")
+   (concat "Expose a stage tool group for this run. programming_plan_create is "
+           "already visible and starts the first item for ordinary coding; "
+           "activate plan only for read-only Plan Mode or lifecycle operations "
+           "before a plan exists. Use exploration for editor semantics or web "
+           "lookup, and goal only when explicitly requested. Ordinary plan "
+           "creation exposes all file mutation and compile tools.")
    '((:name "capability" :type "string" :required t
       :enum ("exploration" "plan" "goal" "notes" "verification"
-             "context" "batch-edit")))
+             "context")))
    #'chat-capability-programming-capability-activate 'project '(state))
   (chat-capability--register-tool
    'programming_git_status "Programming Git Status"
@@ -1269,7 +1308,14 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
    nil #'chat-capability-programming-plan-mode-enter 'project '(state))
   (chat-capability--register-tool
    'programming_plan_create "Programming Plan Create"
-   "Create the durable TODO plan for substantial coding. This does not enter read-only Plan Mode. Each item needs a concrete title and observable acceptance evidence."
+   (concat "Create the durable TODO plan for substantial coding. In ordinary "
+           "coding the first dependency-ready item starts atomically; do not issue "
+           "a separate start transition. In read-only Plan Mode items remain "
+           "pending for user approval. TODO items are control points, not a transcript: "
+           "use the fewest items that preserve real dependencies, approvals, and "
+           "distinct acceptance outcomes. Combine related edits and their "
+           "verification when one observable result closes both. Each item needs "
+           "a concrete title and observable acceptance evidence.")
    `((:name "objective" :type "string" :required t
       :description "The bounded outcome this work plan must achieve.")
      (:name "items" :type "array" :required t :min-items 1
@@ -1307,7 +1353,9 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
   (chat-capability--register-tool
    'programming_plan_transition "Programming Plan Transition"
    (concat "Start, complete, block, or skip one plan item using the observed "
-           "revision. Completion requires known evidence ids. Transitions are "
+           "revision. The first item is already active after ordinary plan "
+           "creation; complete only that active item, then start the next pending "
+           "item. Completion requires known evidence ids. Transitions are "
            "serial: wait for each result and use its returned revision before "
            "requesting the next transition.")
    '((:name "plan_id" :type "string" :required t)

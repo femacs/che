@@ -29,9 +29,15 @@
          (config (chat-agent-profile--effective-tool-config session profile)))
     (should (equal chat-capability-programming-tools
                    (plist-get config :enabled-tools)))
+    (dolist (tool chat-capability-programming-execution-tools)
+      (should (memq tool (plist-get config :enabled-tools))))
     (should (equal chat-capability-programming-base-tools
                    (plist-get config :advertised-tools)))
-    (should-not (memq 'programming_plan_create
+    (should (memq 'programming_plan_create
+                  (plist-get config :advertised-tools)))
+    (dolist (tool chat-capability-programming-execution-tools)
+      (should-not (memq tool (plist-get config :advertised-tools))))
+    (should-not (memq 'programming_plan_transition
                       (plist-get config :advertised-tools)))))
 
 (ert-deftest chat-capability-activation-expands-only-the-execution-menu ()
@@ -46,11 +52,12 @@
      execution
      (list :enabled-tools chat-capability-programming-tools
            :advertised-tools chat-capability-programming-base-tools))
-    (should-not
-     (member "programming_plan_create"
-             (mapcar (lambda (definition)
-                       (alist-get 'name (alist-get 'function definition)))
-                     (append (chat-tool-caller-provider-tools) nil))))
+    (let ((names
+           (mapcar (lambda (definition)
+                     (alist-get 'name (alist-get 'function definition)))
+                   (append (chat-tool-caller-provider-tools) nil))))
+      (should (member "programming_plan_create" names))
+      (should-not (member "programming_plan_transition" names)))
     (chat-capability-programming-capability-activate "plan")
     (should (memq 'programming_plan_create
                   (plist-get (chat-session-tool-config execution)
@@ -62,22 +69,51 @@
                      (append (chat-tool-caller-provider-tools) nil))))
     (should-not (chat-session-tool-config state))))
 
-(ert-deftest chat-capability-batch-edit-is-explicitly-staged ()
-  "Structured batch editing is authorized but absent until requested."
+(ert-deftest chat-capability-batch-edit-follows-the-work-plan-stage ()
+  "Structured batch editing cannot bypass the ordinary Plan gate."
   (let* ((execution (make-chat-session :id "batch-edit-execution"))
-         (chat-tool-caller-current-session execution))
+         (chat-tool-caller-current-session execution)
+         (chat-tool-caller-current-state-session execution))
     (chat-session-set-tool-config
      execution
      (list :enabled-tools chat-capability-programming-tools
            :advertised-tools chat-capability-programming-base-tools))
-    (should (memq 'files_patch chat-capability-programming-tools))
+    (should (memq 'files_patch chat-capability-programming-execution-tools))
     (should-not (memq 'files_patch
                       (plist-get (chat-session-tool-config execution)
                                  :advertised-tools)))
-    (chat-capability-programming-capability-activate "batch-edit")
+    (should-error
+     (chat-capability-programming-capability-activate "batch-edit"))
+    (should-not (memq 'files_patch
+                      (plist-get (chat-session-tool-config execution)
+                                 :advertised-tools)))
+    (chat-capability-programming-plan-create
+     "Batch edit"
+     '(((id . "edit") (title . "Apply structured edits")
+        (acceptance . "The intended replacements are present."))))
+    (should-not
+     (memq 'programming_plan_create
+           (plist-get (chat-session-tool-config execution)
+                      :advertised-tools)))
     (should (memq 'files_patch
                   (plist-get (chat-session-tool-config execution)
                              :advertised-tools)))))
+
+(ert-deftest chat-capability-verification-context-excludes-agent-private-state ()
+  "Verification receives correlation facts but not the Agent's read set."
+  (let* ((session (make-chat-session :id "verification-context"))
+         (chat-tool-caller-current-state-session session)
+         (chat-tool-caller-current-execution-context
+          (list :session-id "stale" :turn-id 4 :task-id "task-4"
+                :run-id "run-4" :read-set (make-hash-table :test 'equal)
+                :allowed-paths '("sample.js")))
+         (context (chat-capability--verification-context)))
+    (should (equal "verification-context" (plist-get context :session-id)))
+    (should (= 4 (plist-get context :turn-id)))
+    (should (equal "task-4" (plist-get context :task-id)))
+    (should (equal "run-4" (plist-get context :run-id)))
+    (should-not (plist-member context :read-set))
+    (should-not (plist-member context :allowed-paths))))
 
 (ert-deftest chat-capability-exploration-is-explicitly-staged ()
   "Editor-semantic and web tools stay available without taxing turn one."
@@ -376,8 +412,55 @@
        '(((id . "step")
           (title . "Run in execution session")
           (acceptance . "Execution session contains the plan.")))))
-    (should (chat-work-plan-current execution))
+    (let ((plan (chat-work-plan-current execution)))
+      (should (= 2 (chat-work-plan-revision plan)))
+      (should (eq 'in-progress
+                  (chat-work-plan-item-status
+                   (car (chat-work-plan-items plan))))))
+    (dolist (tool chat-capability-programming-execution-tools)
+      (should (memq tool
+                    (plist-get (chat-session-tool-config execution)
+                               :advertised-tools))))
     (should-not (chat-work-plan-current ambient))))
+
+(ert-deftest chat-capability-plan-mode-create-keeps-items-pending ()
+  "Read-only Plan Mode never turns proposal creation into execution."
+  (let* ((session (make-chat-session :id "planning-only"))
+         (chat-tool-caller-current-session session)
+         (chat-tool-caller-current-state-session session))
+    (chat-plan-mode-enter session)
+    (chat-capability-programming-plan-create
+     "Proposal"
+     '(((id . "step") (title . "Propose")
+        (acceptance . "The user can review it."))))
+    (let ((plan (chat-work-plan-current session)))
+      (should (= 1 (chat-work-plan-revision plan)))
+      (should (eq 'pending
+                  (chat-work-plan-item-status
+                   (car (chat-work-plan-items plan))))))
+    (dolist (tool chat-capability-programming-execution-tools)
+      (should-not (memq tool
+                        (plist-get (chat-session-tool-config session)
+                                   :advertised-tools))))))
+
+(ert-deftest chat-capability-active-plan-advertises-execution-tools ()
+  "A restored ordinary plan exposes mutation without another activation call."
+  (chat-test-with-temp-dir
+   (let* ((session (make-chat-session :id "active-plan-execution"))
+          (profile (chat-agent-profile-resolve 'code)))
+     (chat-session-set-working-directory session temp-dir)
+     (let ((plan
+            (chat-work-plan-create
+             session "Plan"
+             '(((id . "step") (title . "Implement")
+                (acceptance . "Tests pass"))))))
+       (chat-work-plan-start-first-ready
+        session (chat-work-plan-id plan) (chat-work-plan-revision plan)))
+     (let ((config (chat-agent-profile--effective-tool-config session profile)))
+       (should-not (memq 'programming_plan_create
+                         (plist-get config :advertised-tools)))
+       (dolist (tool chat-capability-programming-execution-tools)
+         (should (memq tool (plist-get config :advertised-tools))))))))
 
 (ert-deftest chat-capability-registers-complete-plan-tool-surface ()
   "The programming profile exposes every durable plan operation."
@@ -453,6 +536,24 @@
             (chat-tool-forge-get 'programming_plan_transition))))
       (should (string-match-p "Transitions are serial" description))
       (should (string-match-p "returned revision" description)))))
+
+(ert-deftest chat-capability-plan-tools-front-load-minimal-planning ()
+  "Initial and staged contracts avoid a rejected probe and narrative TODOs."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (chat-capability-register-tools)
+    (let ((activation
+           (chat-forged-tool-description
+            (chat-tool-forge-get 'programming_capability_activate)))
+          (creation
+           (chat-forged-tool-description
+            (chat-tool-forge-get 'programming_plan_create))))
+      (should (string-match-p "programming_plan_create is already visible"
+                              activation))
+      (should (string-match-p "starts the first item" activation))
+      (should (string-match-p "starts atomically" creation))
+      (should (string-match-p "remain pending for user approval" creation))
+      (should (string-match-p "control points, not a transcript" creation))
+      (should (string-match-p "Combine related edits" creation)))))
 
 (ert-deftest chat-capability-registers-bounded-goal-tool-surface ()
   "The Agent can advance Goals but cannot pause, resume or clear them."
