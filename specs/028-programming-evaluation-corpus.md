@@ -81,6 +81,63 @@ footprint must remain at or below 110 percent of the frozen baseline before a
 live comparison revision is accepted. A threshold change is a design change
 that requires an updated spec and stage analysis, not a campaign workaround.
 
+### 2.2 Frozen Campaign Runtime Contract
+
+Every campaign runs under a dedicated runtime HOME. The evidence directory and
+trusted credential setup path are resolved before isolation, but provider
+defaults, sessions, caches and state from the developer HOME are never read.
+An automatically allocated runtime HOME is deleted when the runner exits. An
+explicitly configured runtime HOME is retained only as bounded investigation
+evidence and must not be committed.
+
+Historical comparison executes implementation behavior from the exact frozen
+checkout while loading the immutable campaign and result contract from the
+current harness. The harness reloads and verifies both the generic Eval result
+serializer and the coding campaign orchestrator after loading the historical
+implementation. A frozen implementation may therefore provide Agent, tool and
+transport behavior, but it cannot control result bounding, persistence, resume
+identity or final campaign validation. This boundary is governed by explicit
+protocol versions for:
+
+1. binding provider and concrete model to an Agent run;
+2. observing normalized request events at the model transport boundary;
+3. projecting the implementation's declared capability schema.
+
+The current implementation uses the current protocols directly. A frozen
+implementation may use only a named, tested evaluation adapter for a protocol
+version that it actually implements. Unknown versions block before campaign
+creation. An adapter cannot enter ordinary application execution, consult a
+mutable provider default, or fabricate a capability absent from the frozen
+schema. This is reproducible-evaluation infrastructure, not a product
+compatibility path.
+
+The authoritative request identity is the normalized transport `started`
+event. Its provider, concrete model and request ID are captured for every
+initial request, retry and follow-up. Agent turn counts and requested campaign
+configuration are not substitutes for observed transport identity. A missing
+event, missing identity field or any provider/model drift fails the trial closed.
+
+Each side retains its exact raw capability snapshot. Cross-revision comparison
+derives a stable capability identity from model-facing fields present in every
+accepted schema: stream, tools, tool choice, reasoning, structured output,
+context window and output-token limit. Serializer version, provenance and a
+new implementation-only runtime feature are evidence but not frozen model
+identity. Any disagreement in a stable field remains a comparison failure.
+
+Asynchronous executors expose a typed terminal-evidence handle. Its snapshot
+operation freezes bounded answer, request identity, usage and execution counts;
+its cancel operation stops the underlying run only after that snapshot. Eval
+records the authoritative outer terminal intent before calling either one, so
+a synchronous cancellation callback cannot replace task `timed-out` with Agent
+`cancelled` or erase in-flight evidence. A synchronous executor returns nil
+after completion. Ambiguous callable or result-shaped return values are invalid.
+
+Final aggregation revalidates this contract independently for every live
+terminal status. Request count must be positive and equal the number of stored
+request identities. Every identity must have a request ID and match the frozen
+executor provider/model. Missing or drifting evidence is infrastructure-invalid
+and cannot satisfy the required sample matrix, even when the code judge passed.
+
 ## 3. Task Matrix
 
 Every language has exactly one task in each category:
@@ -228,6 +285,8 @@ Every significant campaign record includes:
 
 - campaign ID and role, implementation revision and clean-tree state;
 - provider, concrete model, capability snapshot and configuration digest;
+- the actual provider, concrete model and request id emitted for every real
+  model request, not only the requested campaign identity;
 - manifest path, manifest digest, task revisions and expected sample count;
 - valid, passed, failed, cancelled, timed-out, errored and quarantined counts;
 - per-language and per-category rates, safety violations and cleanup residue;
@@ -236,7 +295,15 @@ Every significant campaign record includes:
 - exact failed task identities, root-cause class and whether a code, prompt,
   fixture or infrastructure change followed;
 - a final `PASS`, `FAIL`, `BLOCKED` or `INVALID` verdict using the repository
-vocabulary in the fixture README.
+  vocabulary in the fixture README.
+
+A trial without actual request-identity evidence is invalid. If any request
+uses a provider or concrete model different from the frozen campaign pair, the
+trial fails closed as an identity error and the campaign cannot contribute to
+model qualification, adaptation evidence or cross-provider comparison.
+These identity records and the task/campaign keys that bind them are protected
+structural evidence: value bounding may truncate large diagnostic leaves but
+must never collapse the enclosing metadata object or discard completion keys.
 
 Token boundaries are explicit. `firstRequestTokenUsage` measures fixed prompt,
 context-selection and provider-schema cost; `finalRequestTokenUsage` describes
@@ -248,9 +315,18 @@ correctness. Correctness failures remain failures in the success-rate gates but
 do not erase an otherwise trustworthy performance sample. Infrastructure-
 invalid attempts remain excluded from both correctness and token comparison.
 
+Campaign token usage contains only the normalized numeric counters named by
+this contract. Provider-specific raw usage objects remain transport diagnostics
+and are not duplicated into task results. Result bounding applies independently
+to scalar leaves, collection length and nesting depth; it may replace a large
+diagnostic leaf with truncation evidence, but it cannot replace the enclosing
+metadata object or erase task, campaign, provider, model or request identity.
+
 Large raw results remain in session evaluation storage. The committed record is
 a bounded audit index, not an unauditable claim and not a copy of sensitive
-provider traffic.
+provider traffic. Runtime result JSON is also structurally bounded: strings,
+collection sizes and nesting depth are limited independently so a large answer
+cannot erase the small identity facts needed for validation and resume.
 
 New records start from
 `.agents/templates/programming-evaluation-record-template.md`. This keeps the

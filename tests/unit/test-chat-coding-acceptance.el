@@ -75,6 +75,37 @@
     (should (= 2 (length (chat-coding-acceptance--valid-results
                           (list errored cancelled)))))))
 
+(ert-deftest chat-coding-acceptance-requires-live-terminal-request-identity ()
+  "Every live terminal status keeps exact observed request identity evidence."
+  (let* ((check (chat-eval-check "executor-status" nil 'completed 'timed-out))
+         (valid
+          (chat-coding-acceptance-test--result
+           'timed-out (list check)
+           '((provider . "provider") (model . "model")
+             (requestCount . 1)
+             (requestModels . (((provider . "provider") (model . "model")
+                                (requestId . "request-1")))))))
+         (missing
+          (chat-coding-acceptance-test--result
+           'timed-out (list check)
+           '((provider . "provider") (model . "model")
+             (requestCount . 0) (requestModels . nil)))))
+    (setf (chat-eval-result-metadata valid)
+          (cons '(campaignId . "campaign")
+                (chat-eval-result-metadata valid))
+          (chat-eval-result-metadata missing)
+          (cons '(campaignId . "campaign")
+                (chat-eval-result-metadata missing)))
+    (should (chat-coding-acceptance--live-request-identity-valid-p valid))
+    (should-not (chat-coding-acceptance--live-request-identity-valid-p missing))
+    (should (eq 'model-ability
+                (chat-coding-acceptance-classify-failure valid)))
+    (should (eq 'infrastructure
+                (chat-coding-acceptance-classify-failure missing)))
+    (should (equal (list valid)
+                   (chat-coding-acceptance--valid-results
+                    (list valid missing))))))
+
 (ert-deftest chat-coding-acceptance-reads-json-round-tripped-first-request-usage ()
   "First-request usage remains measurable after JSON round trip."
   (let ((result
@@ -85,8 +116,31 @@
     (should (= 4321
                (chat-coding-acceptance--first-request-input-tokens result)))))
 
-(ert-deftest chat-coding-acceptance-normalizes-redundant-snapshot-model ()
-  "Adding the outer model to a capability snapshot does not break identity."
+(ert-deftest chat-coding-acceptance-normalizes-capability-schema-evolution ()
+  "Serializer and implementation-only capability fields do not break identity."
+  (let* ((check (chat-eval-check "judge" t t t))
+         (baseline
+          (chat-coding-acceptance-test--result
+           'passed (list check)
+           '((provider . "provider") (model . "model")
+             (modelCapabilitySnapshot . ((schemaVersion . 1)
+                                         (tools . t)
+                                         (reasoning . t))))))
+         (current
+          (chat-coding-acceptance-test--result
+           'passed (list check)
+           '((provider . "provider") (model . "model")
+             (modelCapabilitySnapshot . ((schemaVersion . 2)
+                                         (provider . "provider")
+                                         (model . "model")
+                                         (tools . t)
+                                         (reasoning . t)
+                                         (reasoningReplay . required)))))))
+    (should (chat-coding-acceptance--compatible-identities-p
+             (list baseline) (list current)))))
+
+(ert-deftest chat-coding-acceptance-rejects-common-capability-drift ()
+  "A real difference in the stable capability identity remains incomparable."
   (let* ((check (chat-eval-check "judge" t t t))
          (baseline
           (chat-coding-acceptance-test--result
@@ -97,9 +151,9 @@
           (chat-coding-acceptance-test--result
            'passed (list check)
            '((provider . "provider") (model . "model")
-             (modelCapabilitySnapshot . ((model . "model") (tools . t)))))))
-    (should (chat-coding-acceptance--compatible-identities-p
-             (list baseline) (list current)))))
+             (modelCapabilitySnapshot . ((tools . :json-false)))))))
+    (should-not (chat-coding-acceptance--compatible-identities-p
+                 (list baseline) (list current)))))
 
 (ert-deftest chat-coding-acceptance-never-passes-a-missing-live-comparison ()
   "Absent M9 or M19 trials produce a blocked gate, never an invented score."
@@ -660,7 +714,11 @@
 (ert-deftest chat-coding-acceptance-large-repo-evidence-matches-core-revisions ()
   "Dedicated token trials must preserve core task and implementation identity."
   (let* ((judge (chat-eval-check "judge" t t t))
-         (executor '((provider . fixed-provider) (model . fixed-model)
+         (executor '((provider . "fixed-provider") (model . "fixed-model")
+                     (requestCount . 1)
+                     (requestModels . (((provider . "fixed-provider")
+                                        (model . "fixed-model")
+                                        (requestId . "request-1"))))
                      (profile . code) (transport . openai)
                      (approvalMode . guarded)))
          (core-baseline
