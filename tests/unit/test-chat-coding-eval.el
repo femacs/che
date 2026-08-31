@@ -16,6 +16,14 @@
 (defconst chat-coding-eval-test-manifest
   (expand-file-name "coding-eval/manifest.json" chat-test-fixtures-dir))
 
+(defconst chat-coding-eval-test-extended-manifest
+  (expand-file-name "coding-eval/manifest-extended.json"
+                    chat-test-fixtures-dir))
+
+(defconst chat-coding-eval-test-extended-mutation-smoke-manifest
+  (expand-file-name "coding-eval/manifest-extended-mutation-smoke.json"
+                    chat-test-fixtures-dir))
+
 (defconst chat-coding-eval-test-large-repo-manifest
   (expand-file-name "coding-eval/manifest-large-repo.json"
                     chat-test-fixtures-dir))
@@ -32,6 +40,51 @@
           (json-array-type 'list)
           (json-key-type 'symbol))
       (json-read))))
+
+(ert-deftest chat-coding-eval-agent-snapshot-preserves-live-run-progress ()
+  "A timeout snapshot reports work accumulated before `agent-end'."
+  (chat-coding-eval-test-with-runtime
+   (let* ((task
+           (chat-coding-eval-task-create-record
+            :id "snapshot-progress"
+            :prompt "Inspect and fix the sample."
+            :allowed-paths '("sample.c")))
+          (workspace (expand-file-name "workspace/" temp-dir))
+          (chat-coding-eval-agent-config-function
+           (lambda (_provider _model config) config))
+          handle)
+     (make-directory workspace t)
+     (cl-letf (((symbol-function 'chat-code-enable) #'ignore)
+               ((symbol-function 'chat-coding-eval--capability-snapshot)
+                (lambda (_provider _model) '((schemaVersion . 2))))
+               ((symbol-function 'chat-agent-start)
+                (lambda (config)
+                  (funcall
+                   (plist-get (plist-get config :request-options)
+                              :event-observer)
+                   (chat-model-event-make
+                    'started 'deepseek "deepseek-v4-flash"
+                    "request-snapshot" 1))
+                  (chat-agent--run-create
+                   :provider 'deepseek
+                   :model "deepseek-v4-flash"
+                   :task-id "agent-task-snapshot"
+                   :step 7
+                   :tool-calls '((:id "call-1") (:id "call-2"))
+                   :tool-results '("result-1" "result-2")))))
+       (setq handle
+             (funcall
+              (chat-coding-eval-agent-executor
+               'deepseek "deepseek-v4-flash")
+              task workspace #'ignore)))
+     (let* ((snapshot
+             (funcall (chat-coding-eval-executor-handle-snapshot handle)))
+            (metadata (plist-get snapshot :metadata)))
+       (should (= 7 (alist-get 'steps metadata)))
+       (should (= 2 (alist-get 'toolCallCount metadata)))
+       (should (= 2 (alist-get 'toolResultCount metadata)))
+       (should (equal "evaluation terminated before agent-end"
+                      (alist-get 'failureReason metadata)))))))
 
 (ert-deftest chat-coding-eval-language-registry-matches-core-manifest ()
   "The reusable language inventory stays balanced and matches core tasks."
@@ -85,7 +138,7 @@
                   core-languages))
     (should
      (seq-every-p (lambda (language)
-                    (equal "planned" (alist-get 'state language)))
+                    (equal "executable" (alist-get 'state language)))
                   extended-languages))
     (dolist (cohort cohorts)
       (let* ((id (alist-get 'id cohort))
@@ -97,6 +150,92 @@
                    (length members)))
         (should (= (alist-get 'expectedTasks cohort)
                    (* (length members) (length categories))))))))
+
+(ert-deftest chat-coding-eval-extended-manifest-is-complete-and-balanced ()
+  "The M20 corpus has one safe executable task per language and category."
+  (let* ((registry
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-language-registry))
+         (categories (alist-get 'categories registry))
+         (extended-languages
+          (mapcar
+           (lambda (language) (alist-get 'id language))
+           (seq-filter
+            (lambda (language)
+              (equal "extended" (alist-get 'cohort language)))
+            (alist-get 'languages registry))))
+         (raw-manifest
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-extended-manifest))
+         (raw-tasks (alist-get 'tasks raw-manifest))
+         (preflight-checks (alist-get 'preflightChecks raw-manifest))
+         (required-executables
+          (alist-get 'requiredExecutables raw-manifest))
+         (tasks (chat-coding-eval-load-suite
+                 chat-coding-eval-test-extended-manifest))
+         (coverage (chat-coding-eval-suite-coverage tasks)))
+    (should (= 42 (length tasks)))
+    (should
+     (equal '(((name . "extended-fixture-offline-gate")
+               (command "sh" "verify-extended-fixtures.sh")
+               (timeoutSeconds . 240)))
+            preflight-checks))
+    (should
+     (equal '("clang" "clang++" "java" "javac" "lein" "node" "sqlite3"
+              "tsc" "zig")
+            (sort (copy-sequence required-executables) #'string<)))
+    (should (= 42 (alist-get 'taskCount coverage)))
+    (should
+     (equal (sort (copy-sequence extended-languages) #'string<)
+            (mapcar #'car (alist-get 'languages coverage))))
+    (dolist (language extended-languages)
+      (let ((language-tasks
+             (seq-filter
+              (lambda (task)
+                (equal language (chat-coding-eval-task-language task)))
+              tasks)))
+        (should (= 6 (length language-tasks)))
+        (should
+         (equal (sort (copy-sequence categories) #'string<)
+                (sort
+                 (mapcar #'chat-coding-eval-task-category language-tasks)
+                 #'string<)))
+        (should (= 1 (length
+                      (delete-dups
+                       (mapcar #'chat-coding-eval-task-fixture-id
+                               language-tasks)))))))
+    (dolist (task tasks)
+      (should (file-directory-p
+               (chat-coding-eval-task-fixture-directory task)))
+      (should
+       (stringp
+        (chat-coding-eval-fixture-digest
+         (chat-coding-eval-task-fixture-directory task))))
+      (should (> (chat-coding-eval-task-declared-indexed-file-count task)
+                 0)))
+    (dolist (task raw-tasks)
+      (when (seq-some (lambda (judge)
+                        (equal "command" (alist-get 'type judge)))
+                      (alist-get 'judges task))
+        (should (assq 'generatedPaths task))))))
+
+(ert-deftest chat-coding-eval-clojure-fixture-is-strictly-offline ()
+  "Clojure fixture judging excludes implicit interactive dependencies."
+  (let ((script
+         (expand-file-name "coding-eval/clojure/test-one"
+                           chat-test-fixtures-dir)))
+    (with-temp-buffer
+      (insert-file-contents script)
+      (let ((contents (buffer-string)))
+        (should (string-match-p
+                 "export LEIN_OFFLINE=true"
+                 contents))
+        (should (string-match-p
+                 "lein with-profile -base test :only"
+                 contents))
+        (should-not (string-match-p
+                     "\\nlein test :only"
+                     contents))))))
 
 (ert-deftest chat-coding-eval-large-repo-manifest-is-an-exact-core-subset ()
   "The focused performance campaign cannot drift from its core task."
@@ -113,6 +252,36 @@
     (should (= 1 (length tasks)))
     (should (equal core-task (car tasks)))
     (should (member "large-repo" (alist-get 'tags (car tasks))))))
+
+(ert-deftest chat-coding-eval-mutation-smoke-is-an-exact-extended-subset ()
+  "The focused mutation campaign cannot drift from extended task identity."
+  (let* ((extended
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-extended-manifest))
+         (smoke
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-extended-mutation-smoke-manifest))
+         (extended-tasks (alist-get 'tasks extended))
+         (smoke-tasks (alist-get 'tasks smoke))
+         (expected
+          (seq-filter
+           (lambda (task)
+             (equal "failing-test-fix" (alist-get 'category task)))
+           extended-tasks)))
+    (should (= 1 (alist-get 'schemaVersion smoke)))
+    (should (equal "coding-extended-mutation-smoke-v1"
+                   (alist-get 'corpusId smoke)))
+    (should (= 7 (length smoke-tasks)))
+    (should (equal expected smoke-tasks))
+    (should (equal (alist-get 'requiredExecutables extended)
+                   (alist-get 'requiredExecutables smoke)))
+    (should (equal (alist-get 'preflightChecks extended)
+                   (alist-get 'preflightChecks smoke)))
+    (should
+     (equal '("c" "clojure" "cpp" "java" "sql" "typescript" "zig")
+            (sort
+             (mapcar (lambda (task) (alist-get 'language task)) smoke-tasks)
+             #'string<)))))
 
 (defmacro chat-coding-eval-test-with-runtime (&rest body)
   "Run BODY with isolated evaluation records and workspaces."
@@ -259,15 +428,114 @@
            fixture
            '(((type . "command") (name . "missing")
               (command . ("chat-campaign-tool-that-does-not-exist")))))))
-    (should
-     (equal (file-truename (executable-find "emacs"))
-            (alist-get "emacs"
-                       (chat-campaign-runner--validate-judge-executables
-                        (list available))
-                       nil nil #'equal)))
+    (let ((entry
+           (car (chat-campaign-runner--validate-judge-executables
+                 (list available)))))
+      (should (equal "emacs" (alist-get 'name entry)))
+      (should
+       (equal (file-truename (executable-find "emacs"))
+              (alist-get 'target entry)))
+      (should
+       (equal (expand-file-name (executable-find "emacs"))
+              (alist-get 'path entry)))
+      (should-not (string-empty-p (alist-get 'version entry))))
+    (should-error
+     (chat-campaign-runner--validate-judge-executables (list missing))
+     :type 'error)
+    (setf (chat-coding-eval-task-judges missing)
+          '(((type . "command") (name . "wrapper")
+             (command . ("sh" "test-one"))))
+          (chat-coding-eval-task-required-executables missing)
+          '("chat-campaign-hidden-tool-that-does-not-exist"))
     (should-error
      (chat-campaign-runner--validate-judge-executables (list missing))
      :type 'error)))
+
+(ert-deftest chat-campaign-runner-manifest-preflight-is-bounded-and-versioned ()
+  "Manifest setup is proven with its recorded toolchain before provider use."
+  (chat-test-with-temp-dir
+   (let* ((manifest (expand-file-name "manifest.json" temp-dir))
+          (default-directory temp-dir)
+          (success
+           '(((name . "success")
+              (command "sh" "-c" "printf ready")
+              (timeoutSeconds . 1))))
+          (timeout
+           '(((name . "timeout")
+              (command "sleep" "1")
+              (timeoutSeconds . 0.01)))))
+     (write-region "{}" nil manifest nil 'silent)
+     (should
+      (equal '("success")
+             (chat-campaign-runner--run-manifest-preflight-checks
+              manifest success '(((name . "sh"))))))
+     (should-error
+      (chat-campaign-runner--run-manifest-preflight-checks
+       manifest success nil))
+     (should-error
+      (chat-campaign-runner--run-manifest-preflight-checks
+       manifest timeout '(((name . "sleep")))))
+     (should-not (get-process "chat-manifest-preflight-1")))))
+
+(ert-deftest chat-coding-eval-toolchain-is-versioned-and-deterministic ()
+  "Toolchain evidence includes hidden and direct dependencies in stable order."
+  (let ((task
+         (chat-coding-eval-test--task
+          default-directory
+          '(((type . "command") (name . "wrapped")
+             (command . ("sh" "test-one")))))))
+    (setf (chat-coding-eval-task-required-executables task)
+          '("fake-compiler"))
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (name) (format "/tools/%s" name)))
+              ((symbol-function 'file-truename)
+               (lambda (path) (concat path ".target")))
+              ((symbol-function 'chat-coding-eval--probe-executable-version)
+               (lambda (name path)
+                 (format "%s@%s" name path))))
+      (should
+       (equal
+        '(((name . "fake-compiler")
+           (path . "/tools/fake-compiler")
+           (target . "/tools/fake-compiler.target")
+           (version . "fake-compiler@/tools/fake-compiler"))
+          ((name . "sh")
+           (path . "/tools/sh")
+           (target . "/tools/sh.target")
+           (version . "sh@/tools/sh")))
+        (chat-coding-eval-resolve-toolchain (list task)))))))
+
+(ert-deftest chat-coding-eval-toolchain-probe-records-real-shell ()
+  "The bounded version probe records the resolved local shell identity."
+  (let* ((task
+          (chat-coding-eval-test--task
+           default-directory
+           '(((type . "command") (name . "shell")
+              (command . ("sh" "-c" "exit 0"))))))
+         (toolchain (chat-coding-eval-resolve-toolchain (list task)))
+         (entry (car toolchain)))
+    (should (equal "sh" (alist-get 'name entry)))
+    (should (file-name-absolute-p (alist-get 'path entry)))
+    (should (file-name-absolute-p (alist-get 'target entry)))
+    (should (stringp (alist-get 'version entry)))
+    (should (string-match-p "\\`shell=" (alist-get 'version entry)))
+    (should-not (string-match-p "\\bProcess\\b"
+                                (alist-get 'version entry)))))
+
+(ert-deftest chat-coding-eval-toolchain-rejects-unknown-and-timed-out-probes ()
+  "Tool identity cannot be guessed or allowed to leave a live probe."
+  (let ((task
+         (chat-coding-eval-test--task
+          default-directory
+          '(((type . "no-change") (name . "unchanged"))))))
+    (setf (chat-coding-eval-task-required-executables task) '("true"))
+    (should-error (chat-coding-eval-resolve-toolchain (list task)))
+    (let ((chat-coding-eval--tool-version-probes
+           (cons '("sleep" "1") chat-coding-eval--tool-version-probes))
+          (chat-coding-eval-tool-version-timeout-seconds 0.01))
+      (setf (chat-coding-eval-task-required-executables task) '("sleep"))
+      (should-error (chat-coding-eval-resolve-toolchain (list task)))
+      (should-not (get-process "chat-tool-version-sleep")))))
 
 (ert-deftest chat-campaign-runner-runtime-home-keeps-an-absolute-directory ()
   "Changing HOME cannot leave subprocesses resolving an obsolete ~/ path."
@@ -363,6 +631,9 @@
   (chat-test-with-temp-dir
    (let ((existing (expand-file-name "existing" temp-dir))
          (new (expand-file-name "new" temp-dir))
+         (toolchain '(((name . "fixture") (path . "/tools/fixture")
+                       (target . "/tools/fixture")
+                       (version . "fixture 1"))))
          calls)
      (make-directory existing)
      (cl-letf (((symbol-function 'chat-coding-eval-resume-live)
@@ -377,18 +648,18 @@
         (eq 'resumed
             (chat-campaign-runner--start-or-resume
              existing 'provider-a 5 "/manifest.json" "model-a" "campaign-a"
-             "revision-a" "current")))
+             "revision-a" "current" toolchain)))
        (should
-        (equal (list 'resume existing "/manifest.json" "revision-a")
+        (equal (list 'resume existing "/manifest.json" "revision-a" toolchain)
                (car calls)))
        (should
         (eq 'started
             (chat-campaign-runner--start-or-resume
              new 'provider-a 5 "/manifest.json" "model-a" "campaign-b"
-             "revision-a" "baseline")))
+             "revision-a" "baseline" toolchain)))
        (should
         (equal (list 'start 'provider-a 5 "/manifest.json" "model-a"
-                     "campaign-b" "revision-a" "baseline")
+                     "campaign-b" "revision-a" "baseline" toolchain)
                (car calls)))))))
 
 (ert-deftest chat-coding-eval-suite-has-fixed-balanced-coverage ()
@@ -725,8 +996,41 @@
                  "These commands are the complete task verification contract.")
                 prompt))
        (should (string-match-p
+                (regexp-quote
+                 "This is an intentionally bounded single-file repair.")
+                prompt))
+       (should (string-match-p
+                (regexp-quote
+                 "programming_plan_skip")
+                prompt))
+       (should (string-match-p
                 (regexp-quote "do not run a broader test suite")
                 prompt))))))
+
+(ert-deftest chat-coding-eval-execution-guidance-is-shape-specific ()
+  "Only a bounded one-file repair receives the audited skip workflow."
+  (let ((task
+         (chat-coding-eval-test--task
+          default-directory
+          '(((type . "command") (name . "targeted")
+             (command . ("sh" "test-one")))))))
+    (should (string-match-p
+             "single-bounded-action"
+             (chat-coding-eval--execution-guidance task)))
+    (should (string-match-p
+             "only once for this task"
+             (chat-coding-eval--execution-guidance task)))
+    (should (string-match-p
+             "create a durable TODO plan"
+             (chat-coding-eval--execution-guidance task)))
+    (setf (chat-coding-eval-task-allowed-paths task)
+          '("sample.py" "helper.py"))
+    (should (string-empty-p
+             (chat-coding-eval--execution-guidance task)))
+    (setf (chat-coding-eval-task-allowed-paths task) '("sample.py")
+          (chat-coding-eval-task-category task) "refactor")
+    (should (string-empty-p
+             (chat-coding-eval--execution-guidance task)))))
 
 (ert-deftest chat-coding-eval-agent-omits-guidance-without-command-judge ()
   "Non-command judges do not invent an executable verification step."
@@ -746,7 +1050,11 @@
             "baseline-001" 'provider-a "model-a" 5
             chat-coding-eval-test-manifest
             :implementation-revision "baseline-revision"
-            :role "baseline"))
+            :role "baseline"
+            :toolchain
+            '(((name . "emacs") (path . "/tools/emacs")
+               (target . "/tools/emacs")
+               (version . "GNU Emacs test")))))
           (directory (plist-get campaign :directory))
           (descriptor (plist-get campaign :descriptor)))
      (should (file-exists-p (expand-file-name "campaign.json" directory)))
@@ -754,6 +1062,10 @@
      (should (= 64 (length (alist-get 'configurationDigest descriptor))))
      (should (equal "baseline-revision"
                     (alist-get 'implementationRevision descriptor)))
+     (should
+      (equal "GNU Emacs test"
+             (alist-get
+              'version (car (alist-get 'toolchain descriptor)))))
      (should-error (chat-coding-eval--complete-campaign campaign nil))
      (should-not (file-exists-p
                   (expand-file-name "completion.json" directory)))
@@ -762,7 +1074,11 @@
        "baseline-001" 'provider-a "model-a" 5
        chat-coding-eval-test-manifest
        :implementation-revision "baseline-revision"
-       :role "baseline")))))
+       :role "baseline"
+       :toolchain
+       '(((name . "emacs") (path . "/tools/emacs")
+          (target . "/tools/emacs")
+          (version . "GNU Emacs test"))))))))
 
 (ert-deftest chat-coding-eval-suite-persists-only-in-its-result-directory ()
   "Suite result routing cannot mix campaign records into the global store."
@@ -903,7 +1219,11 @@
           (campaign
            (chat-coding-eval-prepare-campaign
             "drift-001" 'provider-a "model-a" 1 manifest
-            :implementation-revision "resume-revision"))
+            :implementation-revision "resume-revision"
+            :toolchain
+            '(((name . "fixture") (path . "/tools/fixture")
+               (target . "/tools/fixture")
+               (version . "fixture 1")))))
           (directory (plist-get campaign :directory)))
      (should-error
       (chat-coding-eval--load-open-campaign
@@ -911,11 +1231,23 @@
      (let ((chat-coding-eval-approval-mode 'manual))
        (should-error
         (chat-coding-eval--load-open-campaign
-         directory manifest "resume-revision")))
+         directory manifest "resume-revision"
+         '(((name . "fixture") (path . "/tools/fixture")
+            (target . "/tools/fixture")
+            (version . "fixture 1"))))))
+     (should-error
+      (chat-coding-eval--load-open-campaign
+       directory manifest "resume-revision"
+       '(((name . "fixture") (path . "/tools/fixture")
+          (target . "/tools/fixture")
+          (version . "fixture 2")))))
      (write-region "\n" nil manifest t 'silent)
      (should-error
       (chat-coding-eval--load-open-campaign
-       directory manifest "resume-revision")))))
+       directory manifest "resume-revision"
+       '(((name . "fixture") (path . "/tools/fixture")
+          (target . "/tools/fixture")
+          (version . "fixture 1"))))))))
 
 (ert-deftest chat-coding-eval-campaign-lock-is-exclusive-and-recoverable ()
   "Only one live process may schedule missing campaign trials."

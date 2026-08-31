@@ -18,13 +18,15 @@ The corpus has two independently versioned manifests:
 - the **extended language manifest** adds Zig, Clojure, Java, TypeScript, C,
   C++ and SQL, with the same six categories per language.
 
-`manifest-large-repo.json` is a measured subset, not a third behavioral corpus.
-It contains the exact `python-locate` task from the core manifest and runs it
-five times for each implementation. A unit gate requires byte-for-structure
-task equality with the core entry, while final acceptance binds both focused
-campaigns back to the core task identity, implementation revisions, provider,
-model and capability snapshot. This keeps performance sampling complete without
-rerunning 145 unrelated tasks when provider usage is missing.
+`manifest-large-repo.json` and `manifest-extended-mutation-smoke.json` are
+measured subsets, not additional behavioral corpora. The first contains the
+exact `python-locate` task from the core manifest and runs it five times for
+each implementation. The second contains exactly the seven `failing-test-fix`
+tasks from the extended manifest and runs each once per concrete model before a
+repeated campaign. Unit gates require byte-for-structure task equality with
+their source entries and equality of extended preflight/toolchain contracts.
+This keeps focused evidence reproducible without introducing a runtime task
+filter whose hidden selection could diverge from the recorded manifest digest.
 
 The combined qualification suite therefore contains 12 languages and 72 tasks.
 Keeping two manifests protects measurement identity: a result from the original
@@ -158,7 +160,7 @@ The extended language profiles use these deterministic local toolchains:
 | Language | Project shape | Targeted judge | Generated paths |
 |---|---|---|---|
 | Zig | package-free source and tests | `zig test` with a test filter | `.zig-cache`, `zig-out` |
-| Clojure | dependency-minimal Lein project | `lein test :only` | `target`, `.lein-failures`, `.cpcache` |
+| Clojure | dependency-minimal Lein project | `lein with-profile -base test :only` | `target`, `.lein-failures`, `.cpcache` |
 | Java | source plus explicit test harness | `javac -d` then `java -cp` | `.chat-eval-build/java` |
 | TypeScript | local compiler plus dependency-free Node test | `tsc --noEmit` then `node --test` on a named test | none |
 | C | C17 source plus test harness | `clang` then a named harness case | `.chat-eval-build/c` |
@@ -169,11 +171,70 @@ The manifest stores argv arrays, never shell fragments. A campaign records the
 exact executable path and version discovered by preflight. Missing tools, an
 uncached dependency or an unsupported version blocks the campaign before the
 first provider request; it is never converted to a skipped or passing task.
+The Clojure fixture removes Leiningen's implicit `:base` profile during judging
+so offline qualification depends only on the fixture project, not unrelated
+interactive-tool dependencies. Product verification continues to execute the
+project's declared `lein test` authority and does not inherit this fixture-only
+evaluation policy.
+The manifest-level `requiredExecutables` list names every external executable
+used behind a fixture wrapper. Preflight resolves the union of that list and
+the first argv item of every command judge. A wrapper such as `sh test-one`
+must never make a missing compiler, runtime or test runner appear available.
+Each supported executable has one fixed, no-network version command with a
+five-second upper bound. The resolved record is sorted by executable name and
+contains the absolute invocation path, its canonical target and bounded version
+output. The probe runs through the invocation path so multi-call binaries and
+version-manager shims preserve their command identity. Unknown
+version probes fail closed even when an executable with that name exists.
+Version evidence contains only normalized child stdout and stderr; editor
+process lifecycle messages, sentinels and buffer diagnostics are not child
+identity and must never enter the configuration digest.
+Campaign schema v2 stores this record in `campaign.json` and includes it in the
+configuration digest. Resume repeats preflight and rejects path or version
+drift before scheduling a missing trial. Earlier campaign schemas are not
+migrated or resumed.
+An optional manifest-level `preflightChecks` array declares bounded argv checks
+that run from the manifest directory after toolchain resolution and before
+provider readiness. Each check's first executable must already have versioned
+toolchain evidence. The extended corpus uses this gate to prove all seven
+fixture baselines, seeded defects, cached dependencies and cleanup behavior in
+the isolated runtime HOME. A failure or timeout blocks without creating a model
+trial.
 Every command judge start is also a terminal boundary: a process creation
 failure records the command, a `not-started` result and the underlying error.
 Any later synchronous evaluation failure records an explicit error result and
 cleans the workspace. No evaluator exception may cancel the task timer and
 leave the campaign waiting without durable terminal evidence.
+
+### 3.1 Product Verification Adapter Boundary
+
+The ordinary coding runtime and the Eval corpus share language names but not
+command authority. Eval judges are fixture-owned. Product verification resolves
+commands in this order:
+
+1. `chat-code-verify-profile-function` supplied by the embedding application;
+2. the project's `.chat-verification.json` declaration;
+3. deterministic adapters whose required project marker is present;
+4. no step, reported as `not-run`, when no authority is sufficient.
+
+The deterministic adapters use the following minimum evidence:
+
+| Ecosystem | Required authority | Generated step |
+|---|---|---|
+| Zig | `build.zig` declares a literal `test` build step | `zig build test` |
+| Clojure | `project.clj` | `lein test` |
+| Java | `pom.xml`, or a checked-in executable Gradle wrapper plus wrapper metadata | offline Maven test, or offline Gradle test |
+| TypeScript | `tsconfig.json`, unless `package.json` already declares `typecheck` | project-local `tsc` when executable, otherwise `tsc --noEmit --project tsconfig.json` |
+| C, C++, SQL | an exact top-level `test:` target in the Make authority selected by Make | `make test` |
+
+Every generated step remains an argv array, required, bounded, project-rooted
+and independently identified. A missing executable becomes `blocked` at
+execution; it is not silently omitted or treated as a model failure. Source
+suffixes, a `build.zig` without a test step, a Gradle file without a checked-in
+wrapper, any unconfigured `deps.edn`, and a Makefile without an exact test target
+do not authorize a command. C, C++ and SQL intentionally have no guessed
+compile or query command because include graphs, link inputs, schemas and
+assertion semantics are project facts.
 
 ## 4. Fixture Contract
 
@@ -192,6 +253,7 @@ Representative manifest fragment:
 
 ```json
 {
+  "requiredExecutables": ["java", "javac"],
   "id": "java-refactor",
   "revision": 1,
   "category": "refactor",
@@ -222,7 +284,10 @@ Representative manifest fragment:
 The example uses a fixture-owned bounded wrapper because compile-and-run needs
 two processes. The wrapper contains fixed argv, writes only to its declared
 build directory and accepts only an enumerated test case. It is fixture code,
-not an Agent-generated shell command.
+not an Agent-generated shell command. The actual manifest stores
+`requiredExecutables` at its top level rather than repeating it on every task;
+it is shown beside the representative task here to keep the dependency
+contract visible.
 
 Typical project fragments remain in the fixture itself rather than being copied
 into prose. A fixture should make language semantics observable: integer
@@ -260,6 +325,13 @@ Development qualification has four gates:
    fixed provider/model/capability snapshot;
 4. **repeated live gate**: all 42 extended tasks run three times for development
    and five times for final qualification.
+
+`tests/fixtures/coding-eval/verify-extended-fixtures.sh` is the reusable offline
+gate. It copies selected fixtures into a temporary workspace, verifies that the
+known-good behavior passes, verifies that each seeded defect fails for the
+expected semantic reason, and removes the workspace on every exit. Running it
+without language arguments requires all seven toolchains; named language
+arguments support bounded local diagnosis but do not satisfy the complete gate.
 
 The final extended campaign contains 210 unique trials. It reports every
 language and category separately. Overall success must reach 90% or improve at
@@ -363,12 +435,12 @@ any repeated live task is dispatched.
 
 ## 8. Completion Checklist
 
-- [ ] Extended manifest contains 42 tasks: seven languages by six categories.
-- [ ] Combined corpus contains 72 unique task IDs and 12 languages.
+- [x] Extended manifest contains 42 tasks: seven languages by six categories.
+- [x] Combined corpus contains 72 unique task IDs and 12 languages.
 - [ ] All toolchains have bounded, offline preflight and recorded versions.
 - [ ] Every writing judge declares generated paths and passes repeated cleanup.
-- [ ] File detection, language profile and verification adapters cover all 12 languages.
-- [ ] Semantic quality fixtures report each supported language independently.
+- [x] File detection, language profile and verification adapters cover all 12 languages.
+- [x] Semantic quality fixtures report each supported language independently.
 - [ ] Focused live smoke passes once per added language.
 - [ ] Baseline and current extended campaigns each contain 210 valid trials.
 - [ ] Per-language, overall, safety and cleanup thresholds all pass.
