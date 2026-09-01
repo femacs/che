@@ -24,7 +24,7 @@
 
 (defconst chat-coding-eval-fixture-generator-schema-version 1)
 
-(defconst chat-coding-eval-campaign-schema-version 2)
+(defconst chat-coding-eval-campaign-schema-version 3)
 
 (defconst chat-coding-eval--source-root
   (let ((module (or load-file-name buffer-file-name)))
@@ -46,7 +46,7 @@
     ("go" "version")
     ("java" "-version")
     ("javac" "-version")
-    ("lein" "version")
+    ("clojure" "--version")
     ("node" "--version")
     ("python3" "--version")
     ("sh" "-c" "printf 'shell=%s' \"${BASH_VERSION:-POSIX}\"")
@@ -279,15 +279,29 @@ distinct tool names omitted by `chat-coding-eval-max-tool-call-summary-records'.
    'sha256
    (encode-coding-string (prin1-to-string commands) 'utf-8)))
 
+(defun chat-coding-eval--install-verification-contract
+    (session task-id project-root commands)
+  "Install COMMANDS when the evaluated implementation supports the contract.
+
+Historical implementations predate the runtime verification contract.  The
+current harness must preserve that product boundary instead of loading current
+guard behavior into a frozen baseline."
+  (when (and commands
+             (fboundp 'chat-approval-guard-set-verification-contract))
+    (chat-approval-guard-set-verification-contract
+     session task-id project-root commands "evaluation")))
+
 (defun chat-coding-eval--verification-profile-evidence
     (session-id task-id contract-commands)
   "Return bounded verification-profile evidence for SESSION-ID and TASK-ID.
 
 CONTRACT-COMMANDS is compared with the resolved profile in exact argv order.
-The projection retains counts and digests, never raw command arguments."
-  (when-let* ((profile
-               (chat-code-verify-latest-profile-for-context
-                session-id task-id)))
+The projection retains counts and digests, never raw command arguments.
+Historical implementations without context-indexed profiles return nil."
+  (when-let* ((_supported
+               (fboundp 'chat-code-verify-latest-profile-for-context))
+              (profile
+               (chat-code-verify-latest-profile-for-context session-id task-id)))
     (let* ((profile-commands
             (mapcar
              (lambda (step)
@@ -1481,7 +1495,8 @@ portable counters it compares and never duplicates the provider-specific
 
 (defun chat-coding-eval--campaign-configuration
     (provider model capability-snapshot approval-mode repetitions task-count
-              manifest-digest implementation-revision toolchain)
+              manifest-digest implementation-revision toolchain
+              harness-revision)
   "Return canonical campaign configuration fields."
   `((provider . ,(if (symbolp provider) (symbol-name provider) provider))
     (model . ,model)
@@ -1495,6 +1510,7 @@ portable counters it compares and never duplicates the provider-specific
     (taskCount . ,task-count)
     (manifestDigest . ,manifest-digest)
     (implementationRevision . ,implementation-revision)
+    (harnessRevision . ,harness-revision)
     (toolchain . ,toolchain)))
 
 (defun chat-coding-eval--configuration-digest (configuration)
@@ -1511,6 +1527,7 @@ portable counters it compares and never duplicates the provider-specific
     (campaignManifestDigest . ,(alist-get 'manifestDigest descriptor))
     (implementationRevision .
                             ,(alist-get 'implementationRevision descriptor))
+    (harnessRevision . ,(alist-get 'harnessRevision descriptor))
     (provider . ,(alist-get 'provider descriptor))
     (model . ,(alist-get 'model descriptor))
     (modelCapabilitySnapshot .
@@ -1574,7 +1591,8 @@ portable counters it compares and never duplicates the provider-specific
 
 (cl-defun chat-coding-eval-prepare-campaign
     (campaign-id provider model repetitions manifest
-                 &key implementation-revision (role "current") toolchain)
+                 &key implementation-revision harness-revision
+                 (role "current") toolchain)
   "Create and return an isolated live campaign descriptor.
 
 The returned plist contains :directory, :result-metadata and :descriptor."
@@ -1595,6 +1613,9 @@ The returned plist contains :directory, :result-metadata and :descriptor."
            (or toolchain (chat-coding-eval-resolve-toolchain tasks))))
          (revision
           (chat-coding-eval--implementation-revision implementation-revision))
+         (harness
+          (chat-coding-eval--implementation-revision
+           (or harness-revision revision)))
          (manifest-digest (chat-coding-eval--file-digest manifest))
          (capability-snapshot
           (chat-coding-eval--capability-snapshot provider model))
@@ -1602,7 +1623,7 @@ The returned plist contains :directory, :result-metadata and :descriptor."
           (chat-coding-eval--campaign-configuration
            provider model capability-snapshot chat-coding-eval-approval-mode
            repetitions (length tasks) manifest-digest revision
-           resolved-toolchain))
+           resolved-toolchain harness))
          (configuration-digest
           (chat-coding-eval--configuration-digest configuration))
          (directory
@@ -1644,7 +1665,8 @@ The returned plist contains :directory, :result-metadata and :descriptor."
     value))
 
 (defun chat-coding-eval--load-open-campaign
-    (directory manifest &optional implementation-revision toolchain)
+    (directory manifest &optional implementation-revision toolchain
+               harness-revision)
   "Load and validate unfinished campaign DIRECTORY against MANIFEST."
   (let* ((directory (file-name-as-directory (expand-file-name directory)))
          (directory-name (directory-file-name directory)))
@@ -1681,6 +1703,8 @@ The returned plist contains :directory, :result-metadata and :descriptor."
            (revision
             (chat-coding-eval--required-string
              descriptor 'implementationRevision))
+           (harness
+            (chat-coding-eval--required-string descriptor 'harnessRevision))
            (configuration-digest
             (chat-coding-eval--required-string
              descriptor 'configurationDigest))
@@ -1694,10 +1718,14 @@ The returned plist contains :directory, :result-metadata and :descriptor."
            (current-revision
             (chat-coding-eval--implementation-revision
              implementation-revision))
+           (current-harness
+            (chat-coding-eval--implementation-revision
+             (or harness-revision current-revision)))
            (configuration
             (chat-coding-eval--campaign-configuration
              provider-name model capability-snapshot approval-mode repetitions
-             task-count manifest-digest revision descriptor-toolchain)))
+             task-count manifest-digest revision descriptor-toolchain
+             harness)))
       (unless (= (or (alist-get 'schemaVersion descriptor) 0)
                  chat-coding-eval-campaign-schema-version)
         (error "Unsupported coding evaluation campaign schema"))
@@ -1734,6 +1762,8 @@ The returned plist contains :directory, :result-metadata and :descriptor."
         (error "Campaign manifest digest does not match"))
       (unless (equal revision current-revision)
         (error "Campaign implementation revision does not match this checkout"))
+      (unless (equal harness current-harness)
+        (error "Campaign harness revision does not match this checkout"))
       (unless (and (chat-coding-eval--digest-p configuration-digest)
                    (equal configuration-digest
                           (chat-coding-eval--configuration-digest
@@ -1806,6 +1836,7 @@ Return the unique repetition/scenario key."
            (implementationRevision .
                                    ,(alist-get 'implementationRevision
                                                descriptor))
+           (harnessRevision . ,(alist-get 'harnessRevision descriptor))
            (provider . ,(alist-get 'provider descriptor))
            (model . ,(alist-get 'model descriptor))
            (modelCapabilitySnapshot .
@@ -2000,13 +2031,15 @@ ordinary application execution always uses protocol v2.")
            (tool-error-records nil)
            (approvals 0)
            (stale-writes 0)
+           (stagnation-detections 0)
+           (stagnation-recoveries 0)
+           (stagnation-stops 0)
            (run nil)
            (metadata-builder nil))
       (chat-session-set-working-directory session workspace)
       (chat-code-enable session workspace)
-      (when verification-commands
-        (chat-approval-guard-set-verification-contract
-         session runtime-task-id workspace verification-commands "evaluation"))
+      (chat-coding-eval--install-verification-contract
+       session runtime-task-id workspace verification-commands)
       (setf (chat-session-approval-mode session) chat-coding-eval-approval-mode)
       (setq
        metadata-builder
@@ -2095,6 +2128,9 @@ ordinary application execution always uses protocol v2.")
                                                    tool-error-records))))
               (approvalCount . ,approvals)
               (staleWriteCount . ,stale-writes)
+              (stagnationDetectionCount . ,stagnation-detections)
+              (stagnationRecoveryCount . ,stagnation-recoveries)
+              (stagnationStopCount . ,stagnation-stops)
               (verificationRetryCount . 0))))))
       (setq
        run
@@ -2143,7 +2179,11 @@ ordinary application execution always uses protocol v2.")
                          '(approval-guard-pending approval-pending approval))
                (cl-incf approvals))
              (when (eq (or tool-type type) 'stale-file)
-               (cl-incf stale-writes)))
+               (cl-incf stale-writes))
+             (pcase type
+               ('stagnation-detected (cl-incf stagnation-detections))
+               ('stagnation-recovered (cl-incf stagnation-recoveries))
+               ('stagnation-stopped (cl-incf stagnation-stops))))
            (when (eq (plist-get event :type) 'agent-end)
              (let ((snapshot
                     (funcall metadata-builder
@@ -2257,7 +2297,8 @@ task immediately, including rate limits and exhausted usage quotas."
        (signal (car err) (cdr err))))))
 
 (defun chat-coding-eval-resume-live
-    (campaign-directory &optional manifest implementation-revision toolchain)
+    (campaign-directory &optional manifest implementation-revision toolchain
+                        harness-revision)
   "Resume missing trials in CAMPAIGN-DIRECTORY.
 
 The immutable descriptor, MANIFEST, current runtime configuration and every
@@ -2271,7 +2312,8 @@ durable result must agree before any missing trial is scheduled."
       (user-error "No coding evaluation manifest is available"))
     (let* ((campaign
             (chat-coding-eval--load-open-campaign
-             campaign-directory file implementation-revision toolchain))
+             campaign-directory file implementation-revision toolchain
+             harness-revision))
            (descriptor (plist-get campaign :descriptor)))
       (chat-coding-eval--start-campaign
        campaign
@@ -2280,7 +2322,7 @@ durable result must agree before any missing trial is scheduled."
 
 (defun chat-coding-eval-run-live
     (provider repetitions &optional manifest model-name campaign-id
-              implementation-revision role toolchain)
+              implementation-revision role toolchain harness-revision)
   "Run the coding suite with PROVIDER for REPETITIONS.
 
 MODEL-NAME defaults to PROVIDER's registered model."
@@ -2308,6 +2350,7 @@ MODEL-NAME defaults to PROVIDER's registered model."
             (or campaign-id (chat-coding-eval--campaign-id))
             provider resolved-model repetitions file
             :implementation-revision implementation-revision
+            :harness-revision harness-revision
             :role (or role "current")
             :toolchain toolchain)))
       (chat-coding-eval--start-campaign campaign provider resolved-model))))

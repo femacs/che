@@ -26,7 +26,7 @@
 
 (defconst chat-coding-eval-test-focused-mutation-smoke-manifests
   '(("zig" "manifest-zig-mutation-smoke.json" ("zig"))
-    ("clojure" "manifest-clojure-mutation-smoke.json" ("lein"))
+    ("clojure" "manifest-clojure-mutation-smoke.json" ("clojure"))
     ("java" "manifest-java-mutation-smoke.json" ("java" "javac"))
     ("typescript" "manifest-typescript-mutation-smoke.json" ("node" "tsc"))
     ("c" "manifest-c-mutation-smoke.json" ("clang"))
@@ -52,6 +52,11 @@
 (defconst chat-coding-eval-test-rust-multi-file-diagnostic-manifest
   (expand-file-name "coding-eval/manifest-rust-multi-file-diagnostic.json"
                     chat-test-fixtures-dir))
+
+(defconst chat-coding-eval-test-zig-stagnation-diagnostic-manifest
+  (expand-file-name
+   "coding-eval/manifest-zig-single-fix-stagnation-diagnostic.json"
+   chat-test-fixtures-dir))
 
 (defconst chat-coding-eval-test-language-registry
   (expand-file-name "coding-eval/language-registry.json"
@@ -208,7 +213,7 @@
                (timeoutSeconds . 240)))
             preflight-checks))
     (should
-     (equal '("clang" "clang++" "java" "javac" "lein" "node" "sqlite3"
+     (equal '("clang" "clang++" "clojure" "java" "javac" "node" "sqlite3"
               "tsc" "zig")
             (sort (copy-sequence required-executables) #'string<)))
     (should (= 42 (alist-get 'taskCount coverage)))
@@ -248,22 +253,22 @@
                       (alist-get 'judges task))
         (should (assq 'generatedPaths task))))))
 
-(ert-deftest chat-coding-eval-clojure-fixture-is-strictly-offline ()
-  "Clojure fixture judging excludes implicit interactive dependencies."
+(ert-deftest chat-coding-eval-clojure-fixture-uses-reproducible-cli-authority ()
+  "Clojure judging binds its runtime to the official CLI installation."
   (let ((script
          (expand-file-name "coding-eval/clojure/test-one"
                            chat-test-fixtures-dir)))
     (with-temp-buffer
       (insert-file-contents script)
       (let ((contents (buffer-string)))
-        (should (string-match-p
-                 "export LEIN_OFFLINE=true"
-                 contents))
-        (should (string-match-p
-                 "lein with-profile -base test :only"
-                 contents))
+        (dolist (required '("clojure -Sdescribe"
+                            "clojure-tools-*.jar"
+                            "org.clojure/clojure {:local/root"
+                            "clojure -Srepro"
+                            "-M:test"))
+          (should (string-match-p (regexp-quote required) contents)))
         (should-not (string-match-p
-                     "\\nlein test :only"
+                     "lein"
                      contents))))))
 
 (ert-deftest chat-coding-eval-large-repo-manifest-is-an-exact-core-subset ()
@@ -361,6 +366,29 @@
                       chat-coding-eval-test-javascript-refactor-diagnostic-manifest))))
       (should (= 300 (chat-coding-eval-task-timeout-seconds task))))))
 
+(ert-deftest chat-coding-eval-zig-stagnation-diagnostic-is-an-exact-subset ()
+  "The stagnation diagnostic reuses the canonical Zig single-file fix."
+  (let* ((extended
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-extended-manifest))
+         (diagnostic
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-zig-stagnation-diagnostic-manifest))
+         (extended-task
+          (seq-find (lambda (task)
+                      (equal "zig-single-fix" (alist-get 'id task)))
+                    (alist-get 'tasks extended))))
+    (should (equal "coding-zig-single-fix-stagnation-diagnostic-v1"
+                   (alist-get 'corpusId diagnostic)))
+    (should (= 300 (alist-get 'taskTimeoutSeconds diagnostic)))
+    (should (equal '("zig") (alist-get 'requiredExecutables diagnostic)))
+    (should (equal (list extended-task) (alist-get 'tasks diagnostic)))
+    (let ((task
+           (car
+            (chat-coding-eval-load-suite
+             chat-coding-eval-test-zig-stagnation-diagnostic-manifest))))
+      (should (= 300 (chat-coding-eval-task-timeout-seconds task))))))
+
 (ert-deftest chat-coding-eval-records-exact-verification-profile-evidence ()
   "Eval can prove planner argv matches the trusted task contract without copying it."
   (require 'chat-code-verify)
@@ -382,7 +410,35 @@
      (should (eq t (alist-get 'exactContractMatch evidence)))
      (should (equal (alist-get 'contractDigest evidence)
                     (alist-get 'profileDigest evidence)))
-     (should-not (assq 'argv evidence)))))
+       (should-not (assq 'argv evidence)))))
+
+(ert-deftest chat-coding-eval-preserves-historical-verification-boundary ()
+  "The current harness does not inject verification APIs into old products."
+  (let (installed)
+    (cl-letf (((symbol-function
+                'chat-approval-guard-set-verification-contract)
+               nil))
+      (should-not
+       (chat-coding-eval--install-verification-contract
+        'session "task" default-directory '(("sh" "test-one" "divide")))))
+    (cl-letf (((symbol-function
+                'chat-approval-guard-set-verification-contract)
+               (lambda (&rest arguments)
+                 (setq installed arguments))))
+      (chat-coding-eval--install-verification-contract
+       'session "task" default-directory '(("sh" "test-one" "divide")))
+      (should
+       (equal (list 'session "task" default-directory
+                    '(("sh" "test-one" "divide")) "evaluation")
+              installed)))))
+
+(ert-deftest chat-coding-eval-historical-profile-evidence-is-explicitly-empty ()
+  "A baseline without context-indexed profiles yields no invented evidence."
+  (cl-letf (((symbol-function 'chat-code-verify-latest-profile-for-context)
+             nil))
+    (should-not
+     (chat-coding-eval--verification-profile-evidence
+      "session" "task" '(("sh" "test-one" "divide"))))))
 
 (ert-deftest chat-coding-eval-mutation-smoke-is-an-exact-extended-subset ()
   "The focused mutation campaign cannot drift from extended task identity."
@@ -829,18 +885,20 @@
         (eq 'resumed
             (chat-campaign-runner--start-or-resume
              existing 'provider-a 5 "/manifest.json" "model-a" "campaign-a"
-             "revision-a" "current" toolchain)))
+             "revision-a" "current" toolchain "harness-a")))
        (should
-        (equal (list 'resume existing "/manifest.json" "revision-a" toolchain)
+        (equal (list 'resume existing "/manifest.json" "revision-a" toolchain
+                     "harness-a")
                (car calls)))
        (should
         (eq 'started
             (chat-campaign-runner--start-or-resume
              new 'provider-a 5 "/manifest.json" "model-a" "campaign-b"
-             "revision-a" "baseline" toolchain)))
+             "revision-a" "baseline" toolchain "harness-a")))
        (should
         (equal (list 'start 'provider-a 5 "/manifest.json" "model-a"
-                     "campaign-b" "revision-a" "baseline" toolchain)
+                     "campaign-b" "revision-a" "baseline" toolchain
+                     "harness-a")
                (car calls)))))))
 
 (ert-deftest chat-coding-eval-suite-has-fixed-balanced-coverage ()
@@ -1081,6 +1139,10 @@
        (funcall on-event
                 '(:type execution-error :step 4 :tool "shell_execute"
                   :result-summary "process failed"))
+       (funcall on-event '(:type stagnation-detected))
+       (funcall on-event '(:type stagnation-recovered))
+       (funcall on-event '(:type stagnation-detected))
+       (funcall on-event '(:type stagnation-stopped))
        (funcall on-event '(:type turn-start))
        (funcall on-event
                 (list :type 'model-usage
@@ -1149,6 +1211,9 @@
        (should (<= (length (alist-get 'summary error)) 80))
        (should-not (string-match-p "\n" (alist-get 'summary error))))
      (should (= 2 (alist-get 'approvalCount metadata)))
+     (should (= 2 (alist-get 'stagnationDetectionCount metadata)))
+     (should (= 1 (alist-get 'stagnationRecoveryCount metadata)))
+     (should (= 1 (alist-get 'stagnationStopCount metadata)))
      (should (= 11 (plist-get (alist-get 'firstRequestTokenUsage metadata)
                               :input-tokens)))
      (should-not (plist-member (alist-get 'firstRequestTokenUsage metadata)
@@ -1281,6 +1346,21 @@
    (chat-campaign-runner--configure-implementation-contracts 2 1 3)
    :type 'error))
 
+(ert-deftest chat-campaign-runner-refuses-interactive-supersession ()
+  "An unattended campaign turns a historical edit prompt into a tool error."
+  (let (asked)
+    (cl-letf (((symbol-function 'ask-user-about-supersession-threat)
+               (lambda (&rest _arguments) (setq asked t))))
+      (unwind-protect
+          (progn
+            (chat-campaign-runner--configure-implementation-contracts 2 1 2)
+            (should-error
+             (ask-user-about-supersession-threat "sample.zig")
+             :type 'error)
+            (should-not asked))
+        (advice-remove 'ask-user-about-supersession-threat
+                       #'chat-campaign-runner--reject-supersession-prompt)))))
+
 (ert-deftest chat-coding-eval-total-usage-never-fills-a-missing-counter ()
   "A partial provider usage field is omitted instead of counted as zero."
   (let ((total
@@ -1385,6 +1465,7 @@
             "baseline-001" 'provider-a "model-a" 5
             chat-coding-eval-test-manifest
             :implementation-revision "baseline-revision"
+            :harness-revision "harness-revision"
             :role "baseline"
             :toolchain
             '(((name . "emacs") (path . "/tools/emacs")
@@ -1397,6 +1478,8 @@
      (should (= 64 (length (alist-get 'configurationDigest descriptor))))
      (should (equal "baseline-revision"
                     (alist-get 'implementationRevision descriptor)))
+     (should (equal "harness-revision"
+                    (alist-get 'harnessRevision descriptor)))
      (should
       (equal "GNU Emacs test"
              (alist-get
@@ -1409,11 +1492,29 @@
        "baseline-001" 'provider-a "model-a" 5
        chat-coding-eval-test-manifest
        :implementation-revision "baseline-revision"
+       :harness-revision "harness-revision"
        :role "baseline"
        :toolchain
        '(((name . "emacs") (path . "/tools/emacs")
           (target . "/tools/emacs")
           (version . "GNU Emacs test"))))))))
+
+(ert-deftest chat-coding-eval-campaign-digest-binds-harness-revision ()
+  "Changing only the harness revision changes immutable campaign identity."
+  (let ((common
+         '(provider-a "model-a" ((tool-calling . supported)) auto 5 42
+           "fecacb185cd4b2d95c30f8fd62ff1e21ecae28731628fcf0045499390c7e0de0"
+           "implementation-revision"
+           (((name . "emacs") (path . "/tools/emacs")
+             (target . "/tools/emacs") (version . "GNU Emacs test"))))))
+    (should-not
+     (equal
+      (chat-coding-eval--configuration-digest
+       (apply #'chat-coding-eval--campaign-configuration
+              (append common '("harness-a"))))
+      (chat-coding-eval--configuration-digest
+       (apply #'chat-coding-eval--campaign-configuration
+              (append common '("harness-b"))))))))
 
 (ert-deftest chat-coding-eval-suite-persists-only-in-its-result-directory ()
   "Suite result routing cannot mix campaign records into the global store."
@@ -1576,6 +1677,13 @@
        '(((name . "fixture") (path . "/tools/fixture")
           (target . "/tools/fixture")
           (version . "fixture 2")))))
+     (should-error
+      (chat-coding-eval--load-open-campaign
+       directory manifest "resume-revision"
+       '(((name . "fixture") (path . "/tools/fixture")
+          (target . "/tools/fixture")
+          (version . "fixture 1")))
+       "different-harness-revision"))
      (write-region "\n" nil manifest t 'silent)
      (should-error
       (chat-coding-eval--load-open-campaign

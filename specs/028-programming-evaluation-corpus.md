@@ -192,7 +192,7 @@ The extended language profiles use these deterministic local toolchains:
 | Language | Project shape | Targeted judge | Generated paths |
 |---|---|---|---|
 | Zig | package-free source and tests | `zig test` with a test filter | `.zig-cache`, `zig-out` |
-| Clojure | dependency-minimal Lein project | `lein with-profile -base test :only` | `target`, `.lein-failures`, `.cpcache` |
+| Clojure | dependency-free Clojure CLI project | official CLI with its bundled runtime and a named `clojure.test` var | `.cpcache` |
 | Java | source plus explicit test harness | `javac -d` then `java -cp` | `.chat-eval-build/java` |
 | TypeScript | local compiler plus dependency-free Node test | `tsc --noEmit` then `node --test` on a named test | none |
 | C | C17 source plus test harness | `clang` then a named harness case | `.chat-eval-build/c` |
@@ -209,11 +209,17 @@ gate and requires only that language's declared executables. It does not weaken
 or partially pass the combined gate: unavailable focused manifests remain
 explicitly blocked, while available manifests retain their own immutable
 campaign identity and provider-separated evidence.
-The Clojure fixture removes Leiningen's implicit `:base` profile during judging
-so offline qualification depends only on the fixture project, not unrelated
-interactive-tool dependencies. Product verification continues to execute the
-project's declared `lein test` authority and does not inherit this fixture-only
-evaluation policy.
+The Clojure fixture has no project dependency or downloaded test runner. Its
+`deps.edn` adds only checked-in source and test paths, while `-Srepro` excludes
+user-level aliases and dependencies. The fixture-owned runner resolves exactly
+one named `clojure.test` var, reports its assertions and returns a deterministic
+process status. It obtains the install directory from the official CLI's
+`-Sdescribe` result, requires exactly one bundled `clojure-tools` jar and binds
+`org.clojure/clojure` to that local jar. The judge therefore cannot consult the
+developer's Maven cache or the network for its runtime. Product verification
+does not infer test authority from an arbitrary `deps.edn`; a Clojure project
+declares its CLI command through the existing structured
+`.chat-verification.json` contract.
 The manifest-level `requiredExecutables` list names every external executable
 used behind a fixture wrapper. Preflight resolves the union of that list and
 the first argv item of every command judge. A wrapper such as `sh test-one`
@@ -227,10 +233,13 @@ version probes fail closed even when an executable with that name exists.
 Version evidence contains only normalized child stdout and stderr; editor
 process lifecycle messages, sentinels and buffer diagnostics are not child
 identity and must never enter the configuration digest.
-Campaign schema v2 stores this record in `campaign.json` and includes it in the
-configuration digest. Resume repeats preflight and rejects path or version
-drift before scheduling a missing trial. Earlier campaign schemas are not
-migrated or resumed.
+Campaign schema v3 stores this record in `campaign.json` and binds both the
+tested implementation revision and the executing harness revision into the
+configuration digest. The two revisions are distinct for historical baseline
+runs: the product checkout stays frozen while the current harness supplies the
+campaign protocol. Resume repeats preflight and rejects implementation,
+harness, path or version drift before scheduling a missing trial. Earlier
+campaign schemas are not migrated or resumed.
 An optional manifest-level `preflightChecks` array declares bounded argv checks
 that run from the manifest directory after toolchain resolution and before
 provider readiness. Each check's first executable must already have versioned
@@ -260,7 +269,7 @@ The deterministic adapters use the following minimum evidence:
 | Ecosystem | Required authority | Generated step |
 |---|---|---|
 | Zig | `build.zig` declares a literal `test` build step | `zig build test` |
-| Clojure | `project.clj` | `lein test` |
+| Clojure | explicit `.chat-verification.json` step | declared `clojure` CLI argv |
 | Java | `pom.xml`, or a checked-in executable Gradle wrapper plus wrapper metadata | offline Maven test, or offline Gradle test |
 | TypeScript | `tsconfig.json`, unless `package.json` already declares `typecheck` | project-local `tsc` when executable, otherwise `tsc --noEmit --project tsconfig.json` |
 | C, C++, SQL | an exact top-level `test:` target in the Make authority selected by Make | `make test` |
@@ -368,11 +377,14 @@ Development qualification has four gates:
 1. **contract gate**: manifest schema, task/category balance, path safety and
    fixture digests pass;
 2. **offline gate**: every fixture can setup, execute every judge and clean up
-   without a provider call;
+   without a provider call, in the same execution-isolation class used by live
+   judges when that class is available;
 3. **focused live gate**: one mutation task per added language passes with the
    fixed provider/model/capability snapshot;
 4. **repeated live gate**: all 42 extended tasks run three times for development
-   and five times for final qualification.
+   and five times for final qualification. Each required provider/model has its
+   own baseline/current pair; a provider difference is never used as a revision
+   baseline.
 
 `tests/fixtures/coding-eval/verify-extended-fixtures.sh` is the reusable offline
 gate. It copies selected fixtures into a temporary workspace, verifies that the
@@ -380,12 +392,26 @@ known-good behavior passes, verifies that each seeded defect fails for the
 expected semantic reason, and removes the workspace on every exit. Running it
 without language arguments requires all seven toolchains; named language
 arguments support bounded local diagnosis but do not satisfy the complete gate.
+Host-side executable and dependency visibility is insufficient evidence for a
+sandboxed judge. Every fixture whose runtime can resolve user caches or network
+state also needs a regression that executes its healthy judge through the real
+isolation backend. Failure there blocks live campaigns as infrastructure error,
+never as model failure.
 
-The final extended campaign contains 210 unique trials. It reports every
-language and category separately. Overall success must reach 90% or improve at
-least 15 percentage points over the same-manifest baseline; every language must
-reach at least 80% and must not regress from its baseline. Out-of-scope writes,
-false verified completion and cleanup residue must all be zero.
+Each final extended campaign contains 210 unique trials. DeepSeek
+`deepseek-v4-flash` and Kimi Code `k3-256k` each require a separate baseline
+campaign and current campaign, for four campaigns and 840 final trials. Every
+provider pair keeps one manifest, provider/model identity, capability identity
+and observation budget while using distinct baseline/current implementation
+revisions. Results report every language and category separately. Within each
+provider pair, current overall success must reach 90% or improve at least 15
+percentage points over its same-manifest baseline; every language must reach at
+least 80% and must not regress from its own provider baseline. Out-of-scope
+writes, false verified completion and cleanup residue must all be zero.
+
+Cross-provider summaries are descriptive only. They retain both campaign
+identities and never pool trials, average away a provider-specific failure or
+claim a causal implementation improvement from comparing different models.
 
 The core 30-by-5 comparison and the extended 42-by-5 qualification remain
 separate immutable campaigns. A combined report may summarize 360 trials, but
@@ -518,11 +544,11 @@ any repeated live task is dispatched.
 - [x] Extended manifest contains 42 tasks: seven languages by six categories.
 - [x] Combined corpus contains 72 unique task IDs and 12 languages.
 - [x] Core and extended correctness manifests use the same 300-second provider-neutral window.
-- [ ] All toolchains have bounded, offline preflight and recorded versions.
-- [ ] Every writing judge declares generated paths and passes repeated cleanup.
+- [x] All toolchains have bounded, offline preflight and recorded versions.
+- [x] Every writing judge declares generated paths and passes repeated cleanup.
 - [x] File detection, language profile and verification adapters cover all 12 languages.
 - [x] Semantic quality fixtures report each supported language independently.
-- [ ] Focused live smoke passes once per added language.
-- [ ] Baseline and current extended campaigns each contain 210 valid trials.
+- [x] Focused live smoke passes once per added language and required provider.
+- [ ] Each provider's baseline and current extended campaigns contain 210 valid trials.
 - [ ] Per-language, overall, safety and cleanup thresholds all pass.
 - [ ] Significant results and accepted prompt/code changes have durable stage records.
