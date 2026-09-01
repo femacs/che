@@ -73,6 +73,12 @@ contract. Repeating the same request shape after a semantic failure is not a
 strategy. Transport retries may repeat the same payload only for the explicitly
 classified transient conditions covered by the transport policy.
 
+Cross-provider correctness campaigns use one provider-neutral task timeout.
+Observed latency and request count remain model-separated performance facts.
+A timeout window that consistently terminates one exact model before mutation
+is a corpus-design bias to correct in the common layer, not evidence for a
+provider-specific success threshold.
+
 ## 4. Adaptation Layer
 
 Adaptation is declarative data resolved after the common layer. An adaptation
@@ -152,8 +158,37 @@ For each provider/model pair, run the same immutable core manifest and report:
 - results per language and task category;
 - first-request, final-request and total usage with coverage;
 - request count, latency distribution, scope and cleanup violations;
+- bounded tool-name histograms that expose successful no-progress loops without
+  retaining tool arguments or results;
 - malformed tool calls, repair attempts and unchanged retries;
 - which common or candidate adaptation policy was active.
+
+The first exact-identity M21 control at the historical 120-second digest
+produced 29/30 for DeepSeek and 25/30 for Kimi. All requests retained the exact
+declared identity and every workspace stayed in scope and cleaned. DeepSeek's
+one failure followed a string-encoded changed-file argument and a blocked work
+plan. Four of Kimi's five failures were pure pre-mutation timeouts; the fifth
+combined an unknown Evidence ID with the same deadline. These observations
+justify two common-layer corrections: native structured tool arguments with
+recoverable Evidence errors, and a shared 300-second correctness window. They
+do not justify an active model-specific rule. The committed six-task recovery
+smoke must pass both models before a full `coding-core-v2` qualification.
+
+The subsequent `coding-core-v2` qualification fixed both providers to clean
+revision `a7baa43`, one manifest digest and the shared 300-second correctness
+window. DeepSeek and Kimi each passed 30/30, with every language at 6/6 and
+every task category at 5/5. Exact request identity, runtime verification
+contracts, scope, stale-write, plan completion and cleanup gates all passed.
+This closes the common-path correctness qualification without an active
+adaptation.
+
+The remaining differences are descriptive candidates, not policy triggers.
+DeepSeek was faster but recovered from five tool-call or plan-sequencing errors.
+Kimi used fewer requests, tool calls and tokens with no tool errors, but had
+higher median and tail latency and created plans for five read-only tasks. The
+current evidence does not isolate a causal lever that improves either pattern;
+therefore no provider-specific rule is promoted. A future candidate still
+requires same-model A/B evidence under the promotion contract in Section 7.
 
 Cross-provider results diagnose portability. They are not pooled to hide one
 provider/model failure, and one provider's baseline cannot serve as another's.

@@ -13,15 +13,20 @@ conversation or a one-off successful demo is not an evaluation corpus.
 
 The corpus has two independently versioned manifests:
 
-- the **core comparison manifest** keeps the established 30 tasks: Emacs Lisp,
-  Python, JavaScript, Go and Rust, with six task categories per language;
+- the **core comparison manifest** keeps 30 tasks: Emacs Lisp, Python,
+  JavaScript, Go and Rust, with six task categories per language and a shared
+  300-second correctness window;
 - the **extended language manifest** adds Zig, Clojure, Java, TypeScript, C,
   C++ and SQL, with the same six categories per language.
 
-`manifest-large-repo.json` and the mutation-smoke manifests are measured
+`manifest-large-repo.json`, `manifest-core-reliability-smoke.json` and the
+mutation-smoke manifests are measured
 subsets, not additional behavioral corpora. The first contains the exact
 `python-locate` task from the core manifest and runs it five times for each
-implementation. `manifest-extended-mutation-smoke.json` contains exactly the
+implementation. The core reliability smoke contains exactly the six task
+identities that exposed plan-contract or 120-second timeout failures in the
+first M21 cross-provider campaign. It is an exact core subset used for bounded
+recovery A/B, not a replacement pass rate. `manifest-extended-mutation-smoke.json` contains exactly the
 seven `failing-test-fix` tasks from the extended manifest and retains their
 combined offline preflight and toolchain contract. Each
 `manifest-<language>-mutation-smoke.json` contains the same canonical task for
@@ -34,10 +39,11 @@ evidence reproducible without introducing a runtime task filter whose hidden
 selection could diverge from the recorded manifest digest.
 
 The combined qualification suite therefore contains 12 languages and 72 tasks.
-Keeping two manifests protects measurement identity: a result from the original
-30-task baseline remains directly comparable, while the 42-task extension can
-evolve under its own digest and baseline. This is an evaluation boundary, not a
-runtime compatibility path.
+Every result is comparable only to a campaign with the same manifest digest.
+The historical 120-second core results remain immutable evidence at their
+recorded revisions, but they are not pooled with the `coding-core-v2`
+300-second results. This is an evaluation identity boundary, not a runtime
+compatibility path.
 
 ## 2. Durable Assets
 
@@ -88,7 +94,28 @@ footprint must remain at or below 110 percent of the frozen baseline before a
 live comparison revision is accepted. A threshold change is a design change
 that requires an updated spec and stage analysis, not a campaign workaround.
 
-### 2.2 Frozen Campaign Runtime Contract
+Provider-facing structured arguments use native JSON arrays and objects. A
+tool must not ask a model to serialize an array into a string-valued `*_json`
+argument when the tool protocol can represent the array directly. In
+particular, review and verification accept `changed_files` as an array of
+project-relative strings. Evidence completion failures name rejected IDs and
+tell the model to reuse an exact `evidenceId` from a successful tool result;
+they never weaken the evidence resolver or infer success from prose.
+
+### 2.2 Correctness Observation Window
+
+The core and extended correctness corpora use a shared 300-second task window
+for every provider. Latency remains a separately reported metric; the larger
+window does not erase slow behavior. A timeout remains a failed trial. The
+window exists to prevent a slower but valid planning and verification path from
+being misclassified as inability before it reaches a mutation or judge.
+
+Changing this value changes manifest identity. Recovery work first reruns the
+exact observed failures through the committed core reliability smoke. A full
+core campaign is still required before release qualification or model-policy
+promotion; the focused smoke cannot be reported as overall corpus success.
+
+### 2.3 Frozen Campaign Runtime Contract
 
 Every campaign runs under a dedicated runtime HOME. The evidence directory and
 trusted credential setup path are resolved before isolation, but provider
@@ -257,6 +284,8 @@ Each fixture is a small standalone project with:
 - one pre-existing unrelated defect only when the task explicitly tests bounded
   verification; otherwise the fixture starts from a single known task defect;
 - deterministic setup and judge commands with finite timeouts;
+- one explicit positive corpus task budget, inherited by every task unless that
+  task declares a tighter positive override;
 - explicit `allowedPaths` and non-overlapping `generatedPaths`;
 - a clean workspace after success, failure, timeout and cancellation.
 
@@ -264,6 +293,7 @@ Representative manifest fragment:
 
 ```json
 {
+  "taskTimeoutSeconds": 300,
   "requiredExecutables": ["java", "javac"],
   "id": "java-refactor",
   "revision": 1,
@@ -274,7 +304,6 @@ Representative manifest fragment:
   "prompt": "Refactor normalizeName by extracting whitespace cleanup into a private helper named cleanName. Preserve behavior.",
   "allowedPaths": ["src/Sample.java"],
   "generatedPaths": [".chat-eval-build/java"],
-  "timeoutSeconds": 120,
   "judges": [
     {
       "type": "command",
@@ -299,6 +328,14 @@ not an Agent-generated shell command. The actual manifest stores
 `requiredExecutables` at its top level rather than repeating it on every task;
 it is shown beside the representative task here to keep the dependency
 contract visible.
+
+The task budget is a correctness observation window, not a performance target.
+The extended corpus uses the same 300-second window for every provider and
+model. Reports still compare latency, request count and token use separately,
+and reaching the window remains a failed trial. A task may declare a smaller
+`timeoutSeconds` only when its own contract needs a tighter bound. Hidden
+provider-specific timeout scaling is forbidden because it changes the measured
+contract without changing the manifest identity.
 
 Typical project fragments remain in the fixture itself rather than being copied
 into prose. A fixture should make language semantics observable: integer
@@ -375,6 +412,13 @@ Every significant campaign record includes:
 - per-language and per-category rates, safety violations and cleanup residue;
 - latency plus first-request, final-request and total-task token metrics when
   the provider exposes trusted usage, including request count and coverage;
+- an exact tool-call count plus a bounded, deterministic histogram containing
+  only tool names and counts; omitted distinct names are counted separately so
+  a successful no-progress loop remains diagnosable without retaining arguments;
+- an exact tool-error count plus bounded chronological records containing the
+  Agent step, tool name, stable error type and a single-line summary; record
+  and summary limits are explicit, and an omitted-record count preserves the
+  difference between no error and truncated diagnostics;
 - exact failed task identities, root-cause class and whether a code, prompt,
   fixture or infrastructure change followed;
 - a final `PASS`, `FAIL`, `BLOCKED` or `INVALID` verdict using the repository
@@ -404,6 +448,31 @@ and are not duplicated into task results. Result bounding applies independently
 to scalar leaves, collection length and nesting depth; it may replace a large
 diagnostic leaf with truncation evidence, but it cannot replace the enclosing
 metadata object or erase task, campaign, provider, model or request identity.
+
+Tool diagnostics follow the same rule. They never retain tool arguments, raw
+results or exception objects. `toolCallCount` remains exact;
+`toolCallSummary` contains stable tool-name counts and
+`toolCallSummaryTruncated` reports omitted distinct names. `toolErrorCount`
+remains exact;
+`toolErrors` retains only a bounded public projection and
+`toolErrorRecordsTruncated` reports records omitted by the collection limit.
+Together these fields distinguish repeated successful inspection without
+mutation from model recovery, infrastructure failure or a malformed tool
+contract after the disposable runtime HOME has been removed.
+
+`workPlanFinalState` records the selected plan ID, revision and terminal status
+plus each item's ID, order, status, bounded evidence identifiers and bounded
+blocker reason. It excludes objectives, titles, acceptance text and model
+content. This projection distinguishes a valid execution barrier from a model
+closure mistake without turning the result record into a context transcript.
+
+`verificationProfile` proves which resolved verification policy the Agent used.
+It records the profile ID and source, exact profile/contract counts, SHA-256
+digests of both ordered argv lists, and `exactContractMatch`. The match is true
+only for a non-empty Eval contract resolved as `runtime-contract` with exact
+ordered argv equality. Raw argv is not duplicated into result metadata; the
+frozen manifest remains its authority. A missing profile or false match cannot
+close an exact-command diagnostic even when the fixture judge later passes.
 
 Large raw results remain in session evaluation storage. The committed record is
 a bounded audit index, not an unauditable claim and not a copy of sensitive
@@ -448,6 +517,7 @@ any repeated live task is dispatched.
 
 - [x] Extended manifest contains 42 tasks: seven languages by six categories.
 - [x] Combined corpus contains 72 unique task IDs and 12 languages.
+- [x] Core and extended correctness manifests use the same 300-second provider-neutral window.
 - [ ] All toolchains have bounded, offline preflight and recorded versions.
 - [ ] Every writing judge declares generated paths and passes repeated cleanup.
 - [x] File detection, language profile and verification adapters cover all 12 languages.

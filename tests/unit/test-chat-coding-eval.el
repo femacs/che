@@ -37,6 +37,22 @@
   (expand-file-name "coding-eval/manifest-large-repo.json"
                     chat-test-fixtures-dir))
 
+(defconst chat-coding-eval-test-core-reliability-smoke-manifest
+  (expand-file-name "coding-eval/manifest-core-reliability-smoke.json"
+                    chat-test-fixtures-dir))
+
+(defconst chat-coding-eval-test-go-refactor-diagnostic-manifest
+  (expand-file-name "coding-eval/manifest-go-refactor-diagnostic.json"
+                    chat-test-fixtures-dir))
+
+(defconst chat-coding-eval-test-javascript-refactor-diagnostic-manifest
+  (expand-file-name "coding-eval/manifest-javascript-refactor-diagnostic.json"
+                    chat-test-fixtures-dir))
+
+(defconst chat-coding-eval-test-rust-multi-file-diagnostic-manifest
+  (expand-file-name "coding-eval/manifest-rust-multi-file-diagnostic.json"
+                    chat-test-fixtures-dir))
+
 (defconst chat-coding-eval-test-language-registry
   (expand-file-name "coding-eval/language-registry.json"
                     chat-test-fixtures-dir))
@@ -177,6 +193,7 @@
           (chat-coding-eval-test--read-json
            chat-coding-eval-test-extended-manifest))
          (raw-tasks (alist-get 'tasks raw-manifest))
+         (task-timeout (alist-get 'taskTimeoutSeconds raw-manifest))
          (preflight-checks (alist-get 'preflightChecks raw-manifest))
          (required-executables
           (alist-get 'requiredExecutables raw-manifest))
@@ -184,6 +201,7 @@
                  chat-coding-eval-test-extended-manifest))
          (coverage (chat-coding-eval-suite-coverage tasks)))
     (should (= 42 (length tasks)))
+    (should (= 300 task-timeout))
     (should
      (equal '(((name . "extended-fixture-offline-gate")
                (command "sh" "verify-extended-fixtures.sh")
@@ -214,6 +232,8 @@
                        (mapcar #'chat-coding-eval-task-fixture-id
                                language-tasks)))))))
     (dolist (task tasks)
+      (should (= task-timeout
+                 (chat-coding-eval-task-timeout-seconds task)))
       (should (file-directory-p
                (chat-coding-eval-task-fixture-directory task)))
       (should
@@ -262,6 +282,108 @@
     (should (equal core-task (car tasks)))
     (should (member "large-repo" (alist-get 'tags (car tasks))))))
 
+(ert-deftest chat-coding-eval-core-reliability-smoke-is-an-exact-subset ()
+  "The M21 recovery smoke reuses only the observed failing core tasks."
+  (let* ((core (chat-coding-eval-test--read-json
+                chat-coding-eval-test-manifest))
+         (focused (chat-coding-eval-test--read-json
+                   chat-coding-eval-test-core-reliability-smoke-manifest))
+         (ids '("javascript-single-fix" "go-refactor" "rust-single-fix"
+                "rust-multi-file" "rust-refactor" "rust-failing-test"))
+         (expected
+          (seq-filter (lambda (task)
+                        (member (alist-get 'id task) ids))
+                      (alist-get 'tasks core))))
+    (should (equal "coding-core-v2" (alist-get 'corpusId core)))
+    (should (= 300 (alist-get 'taskTimeoutSeconds core)))
+    (should (equal "coding-core-reliability-smoke-v1"
+                   (alist-get 'corpusId focused)))
+    (should (= 300 (alist-get 'taskTimeoutSeconds focused)))
+    (should (equal expected (alist-get 'tasks focused)))
+    (dolist (task (chat-coding-eval-load-suite
+                   chat-coding-eval-test-core-reliability-smoke-manifest))
+      (should (= 300 (chat-coding-eval-task-timeout-seconds task))))))
+
+(ert-deftest chat-coding-eval-go-refactor-diagnostic-is-an-exact-subset ()
+  "The model-progress diagnostic reuses the canonical Go refactor task."
+  (let* ((core (chat-coding-eval-test--read-json
+                chat-coding-eval-test-manifest))
+         (diagnostic
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-go-refactor-diagnostic-manifest))
+         (core-task
+          (seq-find (lambda (task)
+                      (equal "go-refactor" (alist-get 'id task)))
+                    (alist-get 'tasks core))))
+    (should (equal "coding-go-refactor-diagnostic-v1"
+                   (alist-get 'corpusId diagnostic)))
+    (should (= 300 (alist-get 'taskTimeoutSeconds diagnostic)))
+    (should (equal (list core-task) (alist-get 'tasks diagnostic)))
+    (let ((task (car (chat-coding-eval-load-suite
+                      chat-coding-eval-test-go-refactor-diagnostic-manifest))))
+      (should (= 300 (chat-coding-eval-task-timeout-seconds task))))))
+
+(ert-deftest chat-coding-eval-rust-plan-diagnostic-is-an-exact-subset ()
+  "The work-plan diagnostic reuses the canonical Rust multi-file task."
+  (let* ((core (chat-coding-eval-test--read-json
+                chat-coding-eval-test-manifest))
+         (diagnostic
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-rust-multi-file-diagnostic-manifest))
+         (core-task
+          (seq-find (lambda (task)
+                      (equal "rust-multi-file" (alist-get 'id task)))
+                    (alist-get 'tasks core))))
+    (should (equal "coding-rust-multi-file-diagnostic-v1"
+                   (alist-get 'corpusId diagnostic)))
+    (should (= 300 (alist-get 'taskTimeoutSeconds diagnostic)))
+    (should (equal (list core-task) (alist-get 'tasks diagnostic)))
+    (let ((task (car (chat-coding-eval-load-suite
+                      chat-coding-eval-test-rust-multi-file-diagnostic-manifest))))
+      (should (= 300 (chat-coding-eval-task-timeout-seconds task))))))
+
+(ert-deftest chat-coding-eval-javascript-refactor-diagnostic-is-an-exact-subset ()
+  "The exact-command diagnostic reuses the canonical JavaScript refactor task."
+  (let* ((core (chat-coding-eval-test--read-json
+                chat-coding-eval-test-manifest))
+         (diagnostic
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-javascript-refactor-diagnostic-manifest))
+         (core-task
+          (seq-find (lambda (task)
+                      (equal "javascript-refactor" (alist-get 'id task)))
+                    (alist-get 'tasks core))))
+    (should (equal "coding-javascript-refactor-diagnostic-v1"
+                   (alist-get 'corpusId diagnostic)))
+    (should (= 300 (alist-get 'taskTimeoutSeconds diagnostic)))
+    (should (equal (list core-task) (alist-get 'tasks diagnostic)))
+    (let ((task (car (chat-coding-eval-load-suite
+                      chat-coding-eval-test-javascript-refactor-diagnostic-manifest))))
+      (should (= 300 (chat-coding-eval-task-timeout-seconds task))))))
+
+(ert-deftest chat-coding-eval-records-exact-verification-profile-evidence ()
+  "Eval can prove planner argv matches the trusted task contract without copying it."
+  (require 'chat-code-verify)
+  (chat-test-with-temp-dir
+   (let* ((chat-code-verify--profiles (make-hash-table :test 'equal))
+          (chat-code-verify--profile-contexts (make-hash-table :test 'equal))
+          (commands '(("node" "test.js" "normalize")))
+          (_profile
+           (chat-code-verify-plan
+            temp-dir nil
+            (list :session-id "eval-session" :task-id "agent-task"
+                  :verification-commands commands)))
+          (evidence
+           (chat-coding-eval--verification-profile-evidence
+            "eval-session" "agent-task" commands)))
+     (should (equal "runtime-contract" (alist-get 'source evidence)))
+     (should (= 1 (alist-get 'stepCount evidence)))
+     (should (= 1 (alist-get 'contractCommandCount evidence)))
+     (should (eq t (alist-get 'exactContractMatch evidence)))
+     (should (equal (alist-get 'contractDigest evidence)
+                    (alist-get 'profileDigest evidence)))
+     (should-not (assq 'argv evidence)))))
+
 (ert-deftest chat-coding-eval-mutation-smoke-is-an-exact-extended-subset ()
   "The focused mutation campaign cannot drift from extended task identity."
   (let* ((extended
@@ -286,6 +408,8 @@
                    (alist-get 'requiredExecutables smoke)))
     (should (equal (alist-get 'preflightChecks extended)
                    (alist-get 'preflightChecks smoke)))
+    (should (= (alist-get 'taskTimeoutSeconds extended)
+               (alist-get 'taskTimeoutSeconds smoke)))
     (should
      (equal '("c" "clojure" "cpp" "java" "sql" "typescript" "zig")
             (sort
@@ -316,6 +440,13 @@
                        (alist-get 'corpusId focused)))
         (should (equal required-executables
                        (append (alist-get 'requiredExecutables focused) nil)))
+        (should (= 300 (alist-get 'taskTimeoutSeconds focused)))
+        (should (= 300
+                   (chat-coding-eval-task-timeout-seconds
+                    (car
+                     (chat-coding-eval-load-suite
+                      (expand-file-name (concat "coding-eval/" filename)
+                                        chat-test-fixtures-dir))))))
         (should-not (assq 'preflightChecks focused))
         (should (equal (list canonical) (alist-get 'tasks focused)))))))
 
@@ -593,6 +724,20 @@
      (should (equal (file-truename rustup-home) (getenv "RUSTUP_HOME")))
      (should (equal harness default-directory)))))
 
+(ert-deftest chat-campaign-runner-runtime-home-allows-missing-developer-home ()
+  "An isolated campaign can start without an inherited developer HOME."
+  (chat-test-with-temp-dir
+   (let* ((process-environment nil)
+          (harness (file-name-as-directory (expand-file-name "harness" temp-dir)))
+          (home (expand-file-name "home" temp-dir))
+          (chat-campaign-runner--harness-root harness)
+          (default-directory harness))
+     (make-directory harness t)
+     (should (equal (file-name-as-directory home)
+                    (chat-campaign-runner--install-runtime-home home)))
+     (should (equal (file-name-as-directory home) (getenv "HOME")))
+     (should-not (getenv "RUSTUP_HOME")))))
+
 (ert-deftest chat-campaign-runner-keeps-result-contracts-harness-owned ()
   "A frozen implementation cannot supply campaign persistence functions."
   (chat-test-with-temp-dir
@@ -710,6 +855,8 @@
                    (mapcar #'cdr (alist-get 'languages coverage))))
     (should (equal '(("large-repo" . 1))
                    (alist-get 'tags coverage)))
+    (dolist (task tasks)
+      (should (= 300 (chat-coding-eval-task-timeout-seconds task))))
     (let ((large
            (seq-find
             (lambda (task)
@@ -728,6 +875,43 @@
                     (chat-coding-eval-task-fixture-directory task))))
         (should (= 64 (length left)))
         (should (equal left right))))))
+
+(ert-deftest chat-coding-eval-manifest-timeout-is-inherited-and-overridable ()
+  "A corpus timeout applies uniformly unless a task declares a tighter bound."
+  (chat-test-with-temp-dir
+   (let ((fixture (expand-file-name "fixture/" temp-dir))
+         (manifest (expand-file-name "manifest.json" temp-dir)))
+     (make-directory fixture t)
+     (write-region "sample\n" nil
+                   (expand-file-name "sample.txt" fixture) nil 'silent)
+     (with-temp-file manifest
+       (insert
+        (json-encode
+         '((schemaVersion . 1)
+           (taskTimeoutSeconds . 300)
+           (tasks
+            . [((id . "default") (revision . 1)
+                (category . "read-only-review") (language . "text")
+                (description . "default") (fixtureId . "fixture")
+                (fixture . "fixture") (prompt . "Inspect the fixture.")
+                (allowedPaths . ["sample.txt"])
+                (judges . [((type . "no-change") (name . "unchanged"))]))
+               ((id . "override") (revision . 1)
+                (category . "read-only-review") (language . "text")
+                (description . "override") (fixtureId . "fixture")
+                (fixture . "fixture") (prompt . "Inspect the fixture.")
+                (allowedPaths . ["sample.txt"]) (timeoutSeconds . 30)
+                (judges . [((type . "no-change")
+                             (name . "unchanged"))]))])))))
+     (let ((tasks (chat-coding-eval-load-suite manifest)))
+       (should (= 300 (chat-coding-eval-task-timeout-seconds (car tasks))))
+       (should (= 30 (chat-coding-eval-task-timeout-seconds (cadr tasks)))))
+     (with-temp-file manifest
+       (insert
+        (json-encode
+         '((schemaVersion . 1) (taskTimeoutSeconds . 0)
+           (tasks . [])))))
+     (should-error (chat-coding-eval-load-suite manifest)))))
 
 (ert-deftest chat-coding-eval-suite-declares-language-build-artifacts ()
   "Executable fixtures separate generated caches from writable source scope."
@@ -815,7 +999,20 @@
 (ert-deftest chat-coding-eval-agent-binds-code-root-and-counts-tool-events ()
   "Live Eval uses its workspace as project context and records real events."
   (chat-test-with-temp-dir
-   (let* ((task (chat-coding-eval-test--task temp-dir nil))
+   (let* ((chat-coding-eval-max-tool-error-records 1)
+          (chat-coding-eval-max-tool-error-summary-chars 80)
+          (chat-coding-eval-max-tool-call-summary-records 2)
+          (chat-code-verify--profiles (make-hash-table :test 'equal))
+          (chat-code-verify--profile-contexts (make-hash-table :test 'equal))
+          (chat-work-plan-evidence-resolver-functions
+           (list (lambda (_candidate _task-id evidence-id)
+                   (equal evidence-id "verification:passed"))))
+          (commands '(("node" "test.js" "normalize")))
+          (task
+           (chat-coding-eval-test--task
+            temp-dir
+            `(((type . "command") (name . "targeted")
+               (command . ,(car commands))))))
           config status metadata)
      (cl-letf (((symbol-function 'chat-agent-start)
                 (lambda (value) (setq config value) nil)))
@@ -838,6 +1035,35 @@
        (should (equal (file-name-as-directory temp-dir)
                       (file-name-as-directory
                        (chat-code-session-project-root session))))
+       (chat-code-verify-plan
+        temp-dir nil
+        (list :session-id (chat-session-id session)
+              :task-id (plist-get config :task-id)
+              :verification-commands commands))
+       (let ((plan
+              (chat-work-plan-create
+               session "Diagnose the bounded task"
+               '(((id . "implement") (title . "Implement")
+                  (acceptance . "Change is present"))
+                 ((id . "verify") (title . "Verify")
+                  (acceptance . "Focused check passes")
+                  (dependencies . ["implement"]))))))
+         (setq plan
+               (chat-work-plan-transition-item
+                session (chat-work-plan-id plan) (chat-work-plan-revision plan)
+                "implement" 'in-progress))
+         (setq plan
+               (chat-work-plan-transition-item
+                session (chat-work-plan-id plan) (chat-work-plan-revision plan)
+                "implement" 'completed :evidence '("verification:passed")))
+         (setq plan
+               (chat-work-plan-transition-item
+                session (chat-work-plan-id plan) (chat-work-plan-revision plan)
+                "verify" 'in-progress))
+         (chat-work-plan-transition-item
+          session (chat-work-plan-id plan) (chat-work-plan-revision plan)
+          "verify" 'blocked
+          :blocker-reason "Declared verification remained unavailable"))
        (funcall model-observer
                 (chat-model-event-make
                  'started 'eval-provider "model" "request-1" 1 nil))
@@ -847,7 +1073,14 @@
        (funcall on-event
                 '(:type tool-event :event (:type approval)))
        (funcall on-event
-                '(:type tool-event :event (:type tool-error)))
+                `(:type tool-event :step 3
+                  :event (:type tool-error :index 2 :tool "files_write"
+                          :error-type file-not-read
+                          :result-summary
+                          ,(concat "file was not read\n" (make-string 200 ?x)))))
+       (funcall on-event
+                '(:type execution-error :step 4 :tool "shell_execute"
+                  :result-summary "process failed"))
        (funcall on-event '(:type turn-start))
        (funcall on-event
                 (list :type 'model-usage
@@ -865,9 +1098,56 @@
                             :raw `((provider_detail . ,(make-string 5000 ?y))))))
        (funcall on-event
                 '(:type agent-end :status completed :content "done"
-                  :steps 1 :tool-calls nil :tool-results nil)))
+                  :steps 1
+                  :tool-calls ((:name "files_read")
+                               (:name "shell_execute")
+                               (:name "files_read")
+                               (:name "files_patch"))
+                  :tool-results ("read" "ran" "read" "patched"))))
      (should (eq status 'completed))
-     (should (= 1 (alist-get 'toolErrorCount metadata)))
+     (should (= 4 (alist-get 'toolCallCount metadata)))
+     (should
+      (equal '(((tool . "files_patch") (count . 1))
+               ((tool . "files_read") (count . 2)))
+             (alist-get 'toolCallSummary metadata)))
+     (should (= 1 (alist-get 'toolCallSummaryTruncated metadata)))
+     (should (= 2 (alist-get 'toolErrorCount metadata)))
+     (let* ((plan (alist-get 'workPlanFinalState metadata))
+            (items (append (alist-get 'items plan) nil))
+            (implemented (seq-find (lambda (item)
+                                     (equal "implement" (alist-get 'id item)))
+                                   items))
+            (blocked (seq-find (lambda (item)
+                                 (equal "verify" (alist-get 'id item)))
+                               items)))
+       (should (stringp (alist-get 'id plan)))
+       (should (= 5 (alist-get 'revision plan)))
+       (should (equal "blocked" (alist-get 'status plan)))
+       (should-not (assq 'objective plan))
+       (should (= 2 (length items)))
+       (should (seq-every-p (lambda (item)
+                              (and (not (assq 'title item))
+                                   (not (assq 'acceptance item))))
+                            items))
+       (should (equal "completed" (alist-get 'status implemented)))
+       (should
+        (equal '("verification:passed")
+               (append (alist-get 'evidenceIds implemented) nil)))
+       (should (equal "blocked" (alist-get 'status blocked)))
+       (should
+        (equal "Declared verification remained unavailable"
+               (alist-get 'blockerReason blocked))))
+     (let* ((errors (alist-get 'toolErrors metadata))
+            (error (car errors)))
+       (should (= 1 (length errors)))
+       (should (= 1 (alist-get 'toolErrorRecordsTruncated metadata)))
+       (should (equal "tool-error" (alist-get 'eventType error)))
+       (should (= 3 (alist-get 'step error)))
+       (should (= 2 (alist-get 'index error)))
+       (should (equal "files_write" (alist-get 'tool error)))
+       (should (equal "file-not-read" (alist-get 'errorType error)))
+       (should (<= (length (alist-get 'summary error)) 80))
+       (should-not (string-match-p "\n" (alist-get 'summary error))))
      (should (= 2 (alist-get 'approvalCount metadata)))
      (should (= 11 (plist-get (alist-get 'firstRequestTokenUsage metadata)
                               :input-tokens)))
@@ -881,6 +1161,12 @@
                               :total-tokens)))
      (should (= 2 (alist-get 'requestCount metadata)))
      (should (= 2 (alist-get 'usageSampleCount metadata)))
+     (let ((profile (alist-get 'verificationProfile metadata)))
+       (should (equal "runtime-contract" (alist-get 'source profile)))
+       (should (eq t (alist-get 'exactContractMatch profile)))
+       (should (equal (alist-get 'contractDigest profile)
+                      (alist-get 'profileDigest profile)))
+       (should-not (assq 'argv profile)))
      (should
       (equal '(((provider . "eval-provider")
                 (model . "model")

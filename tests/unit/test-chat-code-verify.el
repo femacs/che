@@ -65,6 +65,39 @@
                                    (chat-verification-step-argv step)))
                        steps)))))
 
+(ert-deftest chat-code-verify-prefers-exact-runtime-contract ()
+  "A trusted task command outranks project and detected verification policy."
+  (chat-test-with-temp-dir
+   (with-temp-file (expand-file-name "test.js" temp-dir)
+     (insert ""))
+   (with-temp-file (expand-file-name ".chat-verification.json" temp-dir)
+     (insert
+      "{\"id\":\"project\",\"steps\":[{\"id\":\"generic\","
+      "\"kind\":\"test\",\"argv\":[\"node\",\"test.js\"],"
+      "\"required\":true}]}"))
+   (let* ((profile
+           (chat-code-verify-plan
+            temp-dir nil
+            '(:verification-commands (("node" "test.js" "normalize")))))
+          (steps (chat-verification-profile-steps profile))
+          (step (car steps)))
+     (should (eq (chat-verification-profile-source profile)
+                 'runtime-contract))
+     (should (= (length steps) 1))
+     (should (equal (chat-verification-step-argv step)
+                    '("node" "test.js" "normalize")))
+     (should (chat-verification-step-required-p step))
+     (should (eq (chat-verification-step-trigger step) 'always))
+     (should (equal (file-name-as-directory (file-truename temp-dir))
+                    (chat-verification-step-directory step))))))
+
+(ert-deftest chat-code-verify-rejects-malformed-runtime-contract-context ()
+  "An internal caller cannot smuggle unbounded or empty argv into a profile."
+  (chat-test-with-temp-dir
+   (should-error
+    (chat-code-verify-plan
+     temp-dir nil '(:verification-commands (("node" "")))))))
+
 (ert-deftest chat-code-verify-detects-conventional-language-tests ()
   "Conventional small projects get argv-only checks without project config."
   (dolist (case '(("test_sample.py" . ("python3" "-m" "unittest"))
@@ -468,6 +501,32 @@
                (lambda () (ert-fail "live lookup touched durable tasks"))))
       (should (eq (chat-code-verify-latest-for-session "session" 3) newer))
       (should-not (chat-code-verify-latest-for-session "session" 4)))))
+
+(ert-deftest chat-code-verify-plans-have-unique-scoped-runtime-identities ()
+  "Each resolved plan is an opaque handle owned by its session and Agent task."
+  (chat-test-with-temp-dir
+   (let ((chat-code-verify--profiles (make-hash-table :test 'equal))
+         (chat-code-verify--profile-contexts (make-hash-table :test 'equal)))
+     (with-temp-file (expand-file-name ".chat-verification.json" temp-dir)
+       (insert
+        "{\"id\":\"project\",\"steps\":[{\"id\":\"test\","
+        "\"kind\":\"test\",\"argv\":[\"sh\",\"test-one\",\"active\"],"
+        "\"required\":true}]}"))
+     (let ((first (chat-code-verify-plan
+                   temp-dir nil '(:session-id "session-a" :task-id "task-a")))
+           (second (chat-code-verify-plan
+                    temp-dir nil '(:session-id "session-b" :task-id "task-b"))))
+       (should-not (equal (chat-verification-profile-id first)
+                          (chat-verification-profile-id second)))
+       (should (eq first
+                   (chat-code-verify-latest-profile-for-context
+                    "session-a" "task-a")))
+       (should (eq second
+                   (chat-code-verify-latest-profile-for-context
+                    "session-b" "task-b")))
+       (should-not
+        (chat-code-verify-profile-owned-p
+         (chat-verification-profile-id first) "session-b" "task-b"))))))
 
 (provide 'test-chat-code-verify)
 ;;; test-chat-code-verify.el ends here

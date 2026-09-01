@@ -17,6 +17,7 @@
 (require 'chat-agent)
 (require 'chat-approval-guard)
 (require 'chat-code)
+(require 'chat-code-verify)
 (require 'chat-model-capabilities)
 
 (defconst chat-coding-eval-schema-version 1)
@@ -73,6 +74,31 @@
 
 (defcustom chat-coding-eval-max-command-output-bytes (* 64 1024)
   "Maximum command-judge output retained in a result check."
+  :type 'integer :group 'chat)
+
+(defcustom chat-coding-eval-max-tool-error-records 20
+  "Maximum structured tool error records retained by one evaluation.
+
+The total error count remains exact when this limit is exceeded."
+  :type 'integer :group 'chat)
+
+(defcustom chat-coding-eval-max-tool-error-summary-chars 240
+  "Maximum characters retained from one evaluation tool error summary."
+  :type 'integer :group 'chat)
+
+(defcustom chat-coding-eval-max-tool-call-summary-records 20
+  "Maximum distinct tool names retained in one evaluation summary.
+
+The total call count remains exact when this limit is exceeded.  Summaries
+contain only bounded tool names and counts, never arguments or results."
+  :type 'integer :group 'chat)
+
+(defcustom chat-coding-eval-max-plan-evidence-records 20
+  "Maximum evidence identifiers retained for one final work-plan item."
+  :type 'integer :group 'chat)
+
+(defcustom chat-coding-eval-max-plan-diagnostic-chars 240
+  "Maximum characters retained from one final work-plan diagnostic value."
   :type 'integer :group 'chat)
 
 (defcustom chat-coding-eval-tool-version-timeout-seconds 5
@@ -135,6 +161,158 @@
        (not (string-prefix-p "~" path))
        (not (member ".." (split-string path "/" t)))
        (equal path (directory-file-name (file-name-unquote path)))))
+
+(defun chat-coding-eval--bounded-tool-error-summary (value)
+  "Return a single-line bounded diagnostic summary from VALUE."
+  (when (stringp value)
+    (let* ((single-line
+            (string-trim
+             (replace-regexp-in-string "[[:space:]]+" " " value)))
+           (limit (max 0 chat-coding-eval-max-tool-error-summary-chars)))
+      (if (> (length single-line) limit)
+          (substring single-line 0 limit)
+        single-line))))
+
+(defun chat-coding-eval--tool-error-record (event)
+  "Return a bounded public error record for Agent EVENT, or nil."
+  (let* ((nested (and (eq (plist-get event :type) 'tool-event)
+                      (plist-get event :event)))
+         (detail (or nested event))
+         (type (plist-get detail :type)))
+    (when (memq type '(tool-error execution-error))
+      (let ((summary
+             (chat-coding-eval--bounded-tool-error-summary
+              (or (plist-get detail :result-summary)
+                  (plist-get detail :reason)
+                  (plist-get detail :message)))))
+        (delq
+         nil
+         (list
+          (cons 'eventType (symbol-name type))
+          (when-let* ((step (or (plist-get event :step)
+                                (plist-get detail :step))))
+            (cons 'step step))
+          (when-let* ((index (plist-get detail :index)))
+            (cons 'index index))
+          (when-let* ((tool (plist-get detail :tool)))
+            (cons 'tool (format "%s" tool)))
+          (when-let* ((error-type (plist-get detail :error-type)))
+            (cons 'errorType (format "%s" error-type)))
+          (and summary (not (string-empty-p summary))
+               (cons 'summary summary))))))))
+
+(defun chat-coding-eval--tool-call-summary (calls)
+  "Return bounded deterministic tool-name counts for CALLS.
+
+The result is a plist with :records and :truncated, where :truncated counts
+distinct tool names omitted by `chat-coding-eval-max-tool-call-summary-records'."
+  (let ((counts (make-hash-table :test #'equal))
+        names)
+    (dolist (call calls)
+      (let* ((raw-name (plist-get call :name))
+             (name (if raw-name
+                       (truncate-string-to-width (format "%s" raw-name) 128)
+                     "<unknown>")))
+        (puthash name (1+ (gethash name counts 0)) counts)))
+    (maphash (lambda (name _count) (push name names)) counts)
+    (setq names (sort names #'string<))
+    (let* ((limit (max 0 chat-coding-eval-max-tool-call-summary-records))
+           (retained (if (> (length names) limit)
+                         (cl-subseq names 0 limit)
+                       names)))
+      (list
+       :records
+       (mapcar (lambda (name)
+                 `((tool . ,name) (count . ,(gethash name counts))))
+               retained)
+       :truncated (max 0 (- (length names) (length retained)))))))
+
+(defun chat-coding-eval--bounded-plan-diagnostic (value)
+  "Return bounded single-line diagnostic text for work-plan VALUE."
+  (when value
+    (let* ((single-line
+            (string-trim
+             (replace-regexp-in-string
+              "[[:space:]]+" " " (format "%s" value))))
+           (limit (max 0 chat-coding-eval-max-plan-diagnostic-chars)))
+      (if (> (length single-line) limit)
+          (substring single-line 0 limit)
+        single-line))))
+
+(defun chat-coding-eval--work-plan-final-state (session)
+  "Return a bounded diagnostic projection of SESSION's selected work plan."
+  (when-let* ((plan (chat-work-plan-current session t)))
+    `((id . ,(chat-work-plan-id plan))
+      (revision . ,(chat-work-plan-revision plan))
+      (status . ,(symbol-name (chat-work-plan-status plan)))
+      (itemCount . ,(length (chat-work-plan-items plan)))
+      (items .
+             ,(vconcat
+               (mapcar
+                (lambda (item)
+                  (let* ((evidence (or (chat-work-plan-item-evidence item) nil))
+                         (limit (max 0 chat-coding-eval-max-plan-evidence-records))
+                         (retained (seq-take evidence limit)))
+                    `((id . ,(chat-work-plan-item-id item))
+                      (order . ,(chat-work-plan-item-order item))
+                      (status . ,(symbol-name
+                                  (chat-work-plan-item-status item)))
+                      (evidenceCount . ,(length evidence))
+                      (evidenceIds .
+                                   ,(vconcat
+                                     (mapcar
+                                      #'chat-coding-eval--bounded-plan-diagnostic
+                                      retained)))
+                      (evidenceIdsTruncated .
+                                            ,(max 0
+                                                  (- (length evidence)
+                                                     (length retained))))
+                      (blockerReason .
+                                     ,(chat-coding-eval--bounded-plan-diagnostic
+                                       (chat-work-plan-item-blocker-reason
+                                        item))))))
+                (chat-work-plan-items plan)))))))
+
+(defun chat-coding-eval--verification-command-digest (commands)
+  "Return a stable SHA-256 digest for argv-list COMMANDS."
+  (secure-hash
+   'sha256
+   (encode-coding-string (prin1-to-string commands) 'utf-8)))
+
+(defun chat-coding-eval--verification-profile-evidence
+    (session-id task-id contract-commands)
+  "Return bounded verification-profile evidence for SESSION-ID and TASK-ID.
+
+CONTRACT-COMMANDS is compared with the resolved profile in exact argv order.
+The projection retains counts and digests, never raw command arguments."
+  (when-let* ((profile
+               (chat-code-verify-latest-profile-for-context
+                session-id task-id)))
+    (let* ((profile-commands
+            (mapcar
+             (lambda (step)
+               (copy-sequence (chat-verification-step-argv step)))
+             (chat-verification-profile-steps profile)))
+           (source (chat-verification-profile-source profile))
+           (contract-digest
+            (chat-coding-eval--verification-command-digest
+             contract-commands))
+           (profile-digest
+            (chat-coding-eval--verification-command-digest
+             profile-commands)))
+      `((profileId . ,(chat-verification-profile-id profile))
+        (source . ,(symbol-name source))
+        (stepCount . ,(length profile-commands))
+        (contractCommandCount . ,(length contract-commands))
+        (contractDigest . ,contract-digest)
+        (profileDigest . ,profile-digest)
+        (exactContractMatch .
+                            ,(if (and contract-commands
+                                      (eq source 'runtime-contract)
+                                      (equal profile-commands
+                                             contract-commands))
+                                 t
+                               :json-false))))))
 
 (defun chat-coding-eval--read-generator (relative manifest-directory)
   "Read and validate generator RELATIVE to MANIFEST-DIRECTORY."
@@ -326,7 +504,7 @@
   task)
 
 (defun chat-coding-eval--task-from-json
-    (data manifest-directory required-executables)
+    (data manifest-directory required-executables default-timeout-seconds)
   "Decode task DATA relative to MANIFEST-DIRECTORY."
   (let ((generator
          (chat-coding-eval--read-generator
@@ -350,7 +528,7 @@
     :generated-paths (or (chat-coding-eval--json-value data 'generatedPaths)
                          nil)
     :timeout-seconds (or (chat-coding-eval--json-value data 'timeoutSeconds)
-                         120)
+                         default-timeout-seconds)
       :judges (chat-coding-eval--json-value data 'judges)
       :tags (or (chat-coding-eval--json-value data 'tags) nil)
       :required-executables required-executables
@@ -366,14 +544,20 @@
          (version (or (alist-get 'schemaVersion data) 0))
          (required-executables
           (or (alist-get 'requiredExecutables data) nil))
+         (task-timeout-seconds
+          (or (alist-get 'taskTimeoutSeconds data) 120))
          (directory (file-name-directory (expand-file-name manifest)))
          tasks
          (seen (make-hash-table :test 'equal)))
     (unless (= version chat-coding-eval-schema-version)
       (error "Unsupported coding evaluation manifest schema: %s" version))
+    (unless (and (numberp task-timeout-seconds)
+                 (> task-timeout-seconds 0))
+      (error "Coding evaluation manifest task timeout must be positive"))
     (dolist (entry (alist-get 'tasks data))
       (let ((task (chat-coding-eval--task-from-json
-                   entry directory required-executables)))
+                   entry directory required-executables
+                   task-timeout-seconds)))
         (when (gethash (chat-coding-eval-task-id task) seen)
           (error "Duplicate coding evaluation task: %s"
                  (chat-coding-eval-task-id task)))
@@ -1813,6 +1997,7 @@ ordinary application execution always uses protocol v2.")
                             :request-id (chat-model-event-request-id event))
                       request-identities))))
            (tool-errors 0)
+           (tool-error-records nil)
            (approvals 0)
            (stale-writes 0)
            (run nil)
@@ -1835,6 +2020,8 @@ ordinary application execution always uses protocol v2.")
                 (tool-results (or tool-results
                                   (and run
                                        (chat-agent-run-state-tool-results run))))
+                (tool-call-summary
+                 (chat-coding-eval--tool-call-summary tool-calls))
                 (identities (reverse request-identities))
                 (identity-valid
                  (and identities
@@ -1887,8 +2074,25 @@ ordinary application execution always uses protocol v2.")
               (traceId . nil)
               (steps . ,steps)
               (toolCallCount . ,(length tool-calls))
+              (toolCallSummary . ,(plist-get tool-call-summary :records))
+              (toolCallSummaryTruncated .
+                                        ,(plist-get tool-call-summary :truncated))
+              (workPlanFinalState .
+                                  ,(chat-coding-eval--work-plan-final-state
+                                    session))
+              (verificationProfile .
+                                   ,(chat-coding-eval--verification-profile-evidence
+                                     (chat-session-id session)
+                                     runtime-task-id
+                                     verification-commands))
               (toolResultCount . ,(length tool-results))
               (toolErrorCount . ,tool-errors)
+              (toolErrors . ,(reverse tool-error-records))
+              (toolErrorRecordsTruncated .
+                                         ,(max 0
+                                               (- tool-errors
+                                                  (length
+                                                   tool-error-records))))
               (approvalCount . ,approvals)
               (staleWriteCount . ,stale-writes)
               (verificationRetryCount . 0))))))
@@ -1929,7 +2133,12 @@ ordinary application execution always uses protocol v2.")
                  (tool-type (and (eq (plist-get event :type) 'tool-event)
                                  (plist-get (plist-get event :event) :type))))
              (when (memq (or tool-type type) '(tool-error execution-error))
-               (cl-incf tool-errors))
+               (cl-incf tool-errors)
+               (when (< (length tool-error-records)
+                        (max 0 chat-coding-eval-max-tool-error-records))
+                 (when-let* ((record
+                              (chat-coding-eval--tool-error-record event)))
+                   (push record tool-error-records))))
              (when (memq (or tool-type type)
                          '(approval-guard-pending approval-pending approval))
                (cl-incf approvals))

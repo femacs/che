@@ -10,6 +10,10 @@ Stable entry points:
 - `language-registry.json` lists all 12 accepted languages, cohort, state,
   extensions and required toolchains in a machine-readable form;
 - `manifest.json` defines the executable 30-task core corpus;
+- `manifest-core-reliability-smoke.json` keeps the exact six M21 recovery tasks;
+- `manifest-go-refactor-diagnostic.json` isolates one canonical no-progress task;
+- `manifest-javascript-refactor-diagnostic.json` isolates one exact-command task;
+- `manifest-rust-multi-file-diagnostic.json` isolates one work-plan closure task;
 - `request-footprint-baseline.json` freezes the M9 first-request byte baseline
   and its 110 percent regression ceiling;
 - `ACCEPTANCE.md` contains the repeatable run sequence, representative smoke
@@ -20,14 +24,19 @@ Stable entry points:
 | Manifest | Languages | Categories per language | Tasks | State |
 |---|---|---:|---:|---|
 | `manifest.json` | Emacs Lisp, Python, JavaScript, Go, Rust | 6 | 30 | executable core corpus |
+| `manifest-core-reliability-smoke.json` | JavaScript, Go, Rust | observed failures only | 6 | focused cross-provider recovery gate |
+| `manifest-go-refactor-diagnostic.json` | Go | refactor | 1 | successful-tool no-progress diagnosis |
+| `manifest-javascript-refactor-diagnostic.json` | JavaScript | refactor | 1 | exact verification command diagnosis |
+| `manifest-rust-multi-file-diagnostic.json` | Rust | multi-file change | 1 | work-plan closure diagnosis |
 | `manifest-extended.json` | Zig, Clojure, Java, TypeScript, C, C++, SQL | 6 | 42 | executable extended corpus |
 | `manifest-extended-mutation-smoke.json` | all extended languages | 1 | 7 | combined mutation gate |
 | `manifest-<language>-mutation-smoke.json` | one extended language | 1 | 1 | independent provider control |
 
 The six categories are `locate-explain`, `single-file-fix`,
 `multi-file-change`, `refactor`, `failing-test-fix` and `read-only-review`.
-The two manifests keep independent digests so the 30-task historical comparison
-cannot silently change when the extended corpus lands.
+The two full manifests keep independent digests. Campaigns are comparable only
+when their manifest digests match; historical 120-second core evidence is not
+pooled with the current 300-second `coding-core-v2` corpus.
 
 `verify-extended-fixtures.sh` runs copied fixtures only. With no arguments it
 preflights all seven toolchains before execution; language arguments select a
@@ -48,6 +57,33 @@ focused manifest. Each focused manifest is unit-checked as an exact copy of its
 canonical mutation task and declares only that language's executables. Passing
 one focused campaign never changes another language's `BLOCKED` result and
 cross-provider evidence remains separate.
+
+`manifest-core-reliability-smoke.json` is unit-checked as an exact subset of
+the six core tasks that failed the first exact-identity M21 control. It is the
+bounded gate for a common-layer correction. Passing it does not replace a full
+30-task core qualification.
+
+`manifest-go-refactor-diagnostic.json` is unit-checked as an exact copy of the
+canonical core `go-refactor` task. Use it only to inspect request, tool-call and
+mutation progress for one concrete model. It cannot contribute additional core
+successes or replace the six-task recovery gate.
+
+`manifest-javascript-refactor-diagnostic.json` is unit-checked as an exact copy
+of the canonical core `javascript-refactor` task. Use it to verify that the
+runtime command `node test.js normalize` reaches verification unchanged and
+that file navigation never waits for interactive input. It cannot replace the
+full core qualification.
+
+`manifest-rust-multi-file-diagnostic.json` is unit-checked as an exact copy of
+the canonical core `rust-multi-file` task. Use it only to inspect the final
+work-plan revision, item statuses, bounded evidence identifiers and blocker
+reason after a closure failure. It cannot replace the recovery gate.
+
+The core, extended and focused manifests declare a shared 300-second correctness
+observation window. The value participates in the manifest digest, is inherited
+by every task unless that task declares a tighter bound, and is identical across
+providers. Reports continue to preserve latency, request count and token use as
+separate performance evidence; a timeout is still a failed trial.
 
 ## Reusable Task Shape
 

@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "taskTimeoutSeconds": 300,
   "corpusId": "coding-java-mutation-smoke-v1",
   "description": "One bounded Java repair used as a fast cross-provider mutation control.",
   "requiredExecutables": [

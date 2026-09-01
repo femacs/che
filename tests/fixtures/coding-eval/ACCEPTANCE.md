@@ -144,6 +144,41 @@ runtime task filter or remove a missing tool from the combined manifest. Record
 each unavailable focused manifest as `BLOCKED`, then continue only with other
 independently identified manifests whose preflight passes.
 
+For an M21 common-layer recovery, use
+`manifest-core-reliability-smoke.json`. It contains the exact six task
+identities that failed the first DeepSeek/Kimi control and inherits the shared
+300-second correctness window. Run it independently with
+`deepseek/deepseek-v4-flash` and `kimi-code/k3-256k`; do not substitute aliases
+or pool their results. A passing recovery smoke proves only that the observed
+failure set closed. Full core qualification remains pending until all 30
+`coding-core-v2` tasks pass under the same manifest digest.
+
+When a recovery task times out after successful tool calls but before mutation,
+run `manifest-go-refactor-diagnostic.json` as an independent one-task campaign.
+The result must retain the exact concrete model identity, `toolCallCount`, the
+bounded `toolCallSummary`, its omitted-name count, request count, changed files
+and cleanup outcome. This diagnostic is evidence for deciding the next common
+or candidate policy; it is not a retry that can overwrite the failed recovery
+trial.
+
+When a recovery task changes all allowed files but ends with an open or blocked
+work plan, run `manifest-rust-multi-file-diagnostic.json` independently. Inspect
+`workPlanFinalState` together with the tool-call summary and deterministic
+judges. The projection must contain only plan/item identifiers, revisions,
+statuses, bounded evidence identifiers and bounded blocker text; it must not
+copy objectives, titles, acceptance text or provider content.
+
+When a task contract contains a more specific command than language detection,
+run `manifest-javascript-refactor-diagnostic.json` independently before
+restarting the full core campaign. Its verification profile must report
+`source=runtime-contract`, `exactContractMatch=true`, equal contract/profile
+digests and matching command/step counts. The result projection must not copy
+raw argv; the manifest remains the authority for `node test.js normalize`.
+The run must finish without a minibuffer prompt even when an Agent-opened file
+changed on disk. This diagnostic closes only the exact-command and
+noninteractive-open regression; it contributes no replacement trial to the
+full campaign.
+
 `manifest-large-repo.json` must remain an exact structural copy of the core
 `python-locate` task. Its baseline and current campaigns each contain exactly
 five unique repetitions. Final acceptance verifies that both focused campaigns
