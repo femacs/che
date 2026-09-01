@@ -24,6 +24,15 @@
   (expand-file-name "coding-eval/manifest-extended-mutation-smoke.json"
                     chat-test-fixtures-dir))
 
+(defconst chat-coding-eval-test-focused-mutation-smoke-manifests
+  '(("zig" "manifest-zig-mutation-smoke.json" ("zig"))
+    ("clojure" "manifest-clojure-mutation-smoke.json" ("lein"))
+    ("java" "manifest-java-mutation-smoke.json" ("java" "javac"))
+    ("typescript" "manifest-typescript-mutation-smoke.json" ("node" "tsc"))
+    ("c" "manifest-c-mutation-smoke.json" ("clang"))
+    ("cpp" "manifest-cpp-mutation-smoke.json" ("clang++"))
+    ("sql" "manifest-sql-mutation-smoke.json" ("sqlite3"))))
+
 (defconst chat-coding-eval-test-large-repo-manifest
   (expand-file-name "coding-eval/manifest-large-repo.json"
                     chat-test-fixtures-dir))
@@ -282,6 +291,33 @@
             (sort
              (mapcar (lambda (task) (alist-get 'language task)) smoke-tasks)
              #'string<)))))
+
+(ert-deftest chat-coding-eval-focused-smokes-are-exact-mutation-subsets ()
+  "Each focused smoke reuses one canonical mutation task and its own tools."
+  (let* ((extended-smoke
+          (chat-coding-eval-test--read-json
+           chat-coding-eval-test-extended-mutation-smoke-manifest))
+         (canonical-tasks (alist-get 'tasks extended-smoke)))
+    (dolist (entry chat-coding-eval-test-focused-mutation-smoke-manifests)
+      (pcase-let* ((`(,language ,filename ,required-executables) entry)
+                   (focused
+                    (chat-coding-eval-test--read-json
+                     (expand-file-name (concat "coding-eval/" filename)
+                                       chat-test-fixtures-dir)))
+                   (canonical
+                    (seq-find
+                     (lambda (task)
+                       (equal (concat language "-failing-test")
+                              (alist-get 'id task)))
+                     canonical-tasks)))
+        (should canonical)
+        (should (= 1 (alist-get 'schemaVersion focused)))
+        (should (equal (format "coding-%s-mutation-smoke-v1" language)
+                       (alist-get 'corpusId focused)))
+        (should (equal required-executables
+                       (append (alist-get 'requiredExecutables focused) nil)))
+        (should-not (assq 'preflightChecks focused))
+        (should (equal (list canonical) (alist-get 'tasks focused)))))))
 
 (defmacro chat-coding-eval-test-with-runtime (&rest body)
   "Run BODY with isolated evaluation records and workspaces."
@@ -982,8 +1018,18 @@
                 (lambda (value) (setq config value) nil)))
        (funcall (chat-coding-eval-agent-executor 'eval-provider "model")
                 task temp-dir #'ignore))
-     (let ((prompt (chat-message-content
-                    (car (plist-get config :messages)))))
+     (let* ((prompt (chat-message-content
+                     (car (plist-get config :messages))))
+            (session (plist-get config :session))
+            (task-id (plist-get config :task-id))
+            (contract
+             (chat-session-metadata-get session 'verificationContract)))
+       (should (equal task-id (alist-get 'taskId contract)))
+       (should (equal "evaluation" (alist-get 'source contract)))
+       (should
+        (equal '("emacs" "-Q" "--eval"
+                 "(ert-run-tests-batch-and-exit 'sample-test)")
+               (alist-get 'argv (car (alist-get 'commands contract)))))
        (should (string-match-p
                 (regexp-quote "Verification commands (run these exact targeted checks):")
                 prompt))
@@ -1019,6 +1065,9 @@
              (chat-coding-eval--execution-guidance task)))
     (should (string-match-p
              "only once for this task"
+             (chat-coding-eval--execution-guidance task)))
+    (should (string-match-p
+             "newly visible write tool immediately"
              (chat-coding-eval--execution-guidance task)))
     (should (string-match-p
              "create a durable TODO plan"

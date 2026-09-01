@@ -209,6 +209,7 @@ The vector is empty when tool calling is disabled."
      "- `files_patch` is a legacy structured search/replace tool. Prefer `apply_patch` for complex existing-file edits."
      "- `shell_execute` is only for lightweight readonly inspection when file tools are not enough."
      "- After code edits, prefer `programming_verification_plan` followed by `programming_verification_run`; use `programming_compile_task` only for an exact check the resolved profile does not contain."
+     "- Verification IDs are typed: pass the profile ID from `programming_verification_plan` to `programming_verification_run`, then pass the distinct verification ID returned by that run to `programming_verification_read_result`."
      "- Build and test tools use an isolated temporary HOME and TMPDIR. Do not move caches into the project or clean generated caches unless they are tracked or the user asked for cleanup."
      "- If a write tool needs approval, wait for approval instead of printing the intended file body in chat.")
    "\n"))
@@ -222,7 +223,7 @@ The vector is empty when tool calling is disabled."
        #'identity
        '("Programming plan boundaries:"
          "- Answer-only and read-only work needs no plan. For substantial coding or more than one bounded mutation, call the directly available `programming_plan_create` before the first gated action; ordinary coding creates the durable TODO list and starts its first dependency-ready item atomically."
-         "- For exactly one bounded mutation through `files_write`, `files_replace`, or `files_patch`, call `programming_plan_skip` with reason `single-bounded-action` and that exact `tool_name` instead of creating a TODO plan. The audited skip is available only once per task and permits one matching mutation plus targeted verification. If that edit fails or another mutation becomes necessary, create a durable TODO plan; never issue another skip or use a skip to hide multi-step work."
+         "- For exactly one bounded mutation through `files_write`, `files_replace`, or `files_patch`, call `programming_plan_skip` with reason `single-bounded-action` and that exact `tool_name` instead of creating a TODO plan. On the next step, call that newly visible write tool immediately; do not activate unrelated capabilities. The audited skip is available only once per task and permits one matching mutation plus targeted verification. If that edit fails or another mutation becomes necessary, create a durable TODO plan; never issue another skip or use a skip to hide multi-step work."
          "- TODO items are control points, not narration. Use the fewest items that preserve real dependencies, approvals, and distinct acceptance outcomes; combine related edits and their verification when one observable result closes both."
          "- Successful tools return an exact Evidence ID. Pass that ID in `evidence` when completing a plan item or recording Goal evidence; never invent one."
          "- The first item is already active after ordinary creation. Complete only the active item; then start the next pending item. Never batch dependent transitions: use each returned revision."

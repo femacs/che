@@ -31,12 +31,20 @@
                    (plist-get config :enabled-tools)))
     (dolist (tool chat-capability-programming-execution-tools)
       (should (memq tool (plist-get config :enabled-tools))))
+    (dolist (tool chat-capability-programming-verification-fallback-tools)
+      (should (memq tool (plist-get config :enabled-tools))))
     (should (equal chat-capability-programming-base-tools
                    (plist-get config :advertised-tools)))
     (should (memq 'programming_plan_create
                   (plist-get config :advertised-tools)))
+    (should (memq 'programming_plan_skip
+                  (plist-get config :advertised-tools)))
     (dolist (tool chat-capability-programming-execution-tools)
       (should-not (memq tool (plist-get config :advertised-tools))))
+    (dolist (tool chat-capability-programming-verification-fallback-tools)
+      (should-not (memq tool (plist-get config :advertised-tools))))
+    (should-not (memq 'programming_task_output
+                      (plist-get config :advertised-tools)))
     (should-not (memq 'programming_plan_transition
                       (plist-get config :advertised-tools)))))
 
@@ -222,7 +230,32 @@
                   chat-capability-programming-tools))
     (let ((tool (chat-tool-forge-get 'programming_task_output)))
       (should tool)
-      (should (equal (chat-forged-tool-effects tool) '(read))))))
+      (should (equal (chat-forged-tool-effects tool) '(read)))
+      (should (string-match-p
+               "Empty output is not evidence"
+               (chat-forged-tool-description tool)))
+      (should
+       (equal
+        (mapcar (lambda (parameter) (plist-get parameter :name))
+                (chat-forged-tool-parameters tool))
+        '("id" "offset" "max_bytes"))))))
+
+(ert-deftest chat-capability-task-output-appears-only-after-task-creation ()
+  "The provider cannot guess an output id before a session task exists."
+  (let* ((chat-work--tasks (make-hash-table :test 'equal))
+         (session (make-chat-session :id "task-output-stage"))
+         (profile (chat-agent-profile-resolve 'code))
+         (task (make-chat-work-task :id "task-1"
+                                    :session-id "task-output-stage")))
+    (should-not
+     (memq 'programming_task_output
+           (plist-get (chat-agent-profile--effective-tool-config session profile)
+                      :advertised-tools)))
+    (puthash "task-1" task chat-work--tasks)
+    (should
+     (memq 'programming_task_output
+           (plist-get (chat-agent-profile--effective-tool-config session profile)
+                      :advertised-tools)))))
 
 (ert-deftest chat-capability-web-reader-renders-html-with-shr ()
   "Test the shared web tool returns rendered page text."
@@ -424,6 +457,13 @@
       (should (memq tool
                     (plist-get (chat-session-tool-config execution)
                                :advertised-tools))))
+    (dolist (tool chat-capability-programming-verification-tools)
+      (should (memq tool
+                    (plist-get (chat-session-tool-config execution)
+                               :advertised-tools))))
+    (should-not
+     (memq 'programming_compile_task
+           (plist-get (chat-session-tool-config execution) :advertised-tools)))
     (dolist (tool chat-capability-programming-plan-tools)
       (unless (eq tool 'programming_plan_create)
         (should (memq tool
@@ -509,7 +549,76 @@
        (should (memq 'programming_plan_transition
                      (plist-get config :advertised-tools)))
        (dolist (tool chat-capability-programming-execution-tools)
-         (should (memq tool (plist-get config :advertised-tools))))))))
+         (should (memq tool (plist-get config :advertised-tools))))
+       (dolist (tool chat-capability-programming-verification-tools)
+         (should (memq tool (plist-get config :advertised-tools))))
+       (should-not (memq 'programming_compile_task
+                         (plist-get config :advertised-tools)))))))
+
+(ert-deftest chat-capability-generic-compile-requires-an-empty-verification-plan ()
+  "Generic commands are a durable fallback, never the first verification path."
+  (chat-test-with-temp-dir
+   (let* ((session (make-chat-session :id "verification-fallback"))
+          (profile (chat-agent-profile-resolve 'code))
+          (chat-tool-caller-current-session session)
+          (chat-tool-caller-current-state-session session)
+          (chat-tool-caller-current-execution-context
+           '(:task-id "agent-task")))
+     (chat-session-set-working-directory session temp-dir)
+     (chat-session-metadata-set session 'activeTaskId "agent-task")
+     (let ((plan
+            (chat-work-plan-create
+             session "Plan"
+             '(((id . "step") (title . "Implement")
+                (acceptance . "Tests pass"))))))
+       (chat-work-plan-start-first-ready
+        session (chat-work-plan-id plan) (chat-work-plan-revision plan)))
+     (chat-session-set-tool-config
+      session
+      (chat-agent-profile--effective-tool-config session profile))
+     (let ((planned
+            (chat-capability-programming-verification-plan temp-dir nil)))
+       (should-not (cdr (assoc 'steps planned))))
+     (should
+      (memq 'programming_compile_task
+            (plist-get
+             (chat-agent-profile--effective-tool-config session profile)
+             :advertised-tools)))
+     (let ((chat-tool-caller-current-execution-context
+            '(:task-id "other-agent-task")))
+       (should-not
+        (memq 'programming_compile_task
+              (plist-get
+               (chat-agent-profile--effective-tool-config session profile)
+               :advertised-tools))))
+     (let ((plan (chat-work-plan-current session)))
+       (chat-work-plan-cancel
+        session (chat-work-plan-id plan) (chat-work-plan-revision plan)))
+     (should-not
+      (memq 'programming_compile_task
+            (plist-get
+             (chat-agent-profile--effective-tool-config session profile)
+             :advertised-tools)))
+     (let ((plan
+            (chat-work-plan-create
+             session "Replacement plan"
+             '(((id . "replacement") (title . "Implement replacement")
+                (acceptance . "Tests pass"))))))
+       (chat-work-plan-start-first-ready
+        session (chat-work-plan-id plan) (chat-work-plan-revision plan)))
+     (with-temp-file (expand-file-name ".chat-verification.json" temp-dir)
+       (insert
+        "{\"id\":\"fixture\",\"steps\":[{\"id\":\"test\","
+        "\"kind\":\"test\",\"argv\":[\"sh\",\"test-one\",\"active\"],"
+        "\"required\":true}]}"))
+     (let ((planned
+            (chat-capability-programming-verification-plan temp-dir nil)))
+       (should (cdr (assoc 'steps planned))))
+     (should-not
+      (memq 'programming_compile_task
+            (plist-get
+             (chat-agent-profile--effective-tool-config session profile)
+             :advertised-tools))))))
 
 (ert-deftest chat-capability-bounded-skip-transitions-its-tool-menu ()
   "A bounded skip exposes one exact edit, then verification and plan upgrade."
@@ -528,9 +637,12 @@
              (chat-agent-profile--effective-tool-config session profile)
              :advertised-tools)))
        (should (memq 'programming_plan_create advertised))
-       (should (memq 'programming_plan_transition advertised))
+       (should (memq 'programming_plan_read advertised))
+       (should (memq 'programming_plan_list advertised))
        (should (memq 'files_patch advertised))
-       (dolist (tool '(files_write files_replace apply_patch
+       (dolist (tool '(programming_capability_activate
+                       programming_plan_transition programming_plan_skip
+                       files_write files_replace apply_patch
                        programming_compile_task
                        programming_verification_run))
          (should-not (memq tool advertised))))
@@ -542,11 +654,61 @@
              (chat-agent-profile--effective-tool-config session profile)
              :advertised-tools)))
        (should (memq 'programming_plan_create advertised))
-       (should (memq 'programming_compile_task advertised))
+       (should-not (memq 'programming_compile_task advertised))
        (dolist (tool chat-capability-programming-verification-tools)
          (should (memq tool advertised)))
-       (dolist (tool '(files_write files_replace files_patch apply_patch))
+       (dolist (tool '(programming_capability_activate
+                       programming_plan_transition programming_plan_skip
+                       files_write files_replace files_patch apply_patch))
          (should-not (memq tool advertised)))))))
+
+(ert-deftest chat-capability-bounded-skip-refresh-replaces-stale-runtime-menu ()
+  "Each step replaces stale activations with the bounded-skip stage menu."
+  (chat-test-with-temp-dir
+   (let* ((state (make-chat-session :id "bounded-refresh-state"))
+          (execution (make-chat-session :id "bounded-refresh-execution"))
+          (profile (chat-agent-profile-resolve 'code))
+          (run (chat-agent--run-create
+                :session state :execution-session execution :profile profile)))
+     (chat-session-set-working-directory state temp-dir)
+     (chat-session-metadata-set state 'activeTaskId "task-1")
+     (chat-session-metadata-set state 'code-enabled t)
+     (chat-session-set-tool-config
+      execution
+      (list
+       :enabled-tools chat-capability-programming-tools
+       :advertised-tools
+       (chat-capability--ordered-tool-union
+        chat-capability-programming-base-tools
+        chat-capability-programming-plan-tools
+        chat-capability-programming-work-note-tools
+        chat-capability-programming-goal-tools)))
+     (chat-work-plan-skip
+      state 'single-bounded-action
+      :tool-name "files_replace" :task-id "task-1"
+      :action-facts '((path . "sample.c")))
+     (chat-capability-programming-refresh-tool-advertisement run)
+     (let ((advertised
+            (plist-get (chat-session-tool-config execution)
+                       :advertised-tools)))
+       (should (memq 'files_replace advertised))
+       (dolist (tool '(programming_capability_activate
+                       programming_work_note_upsert programming_goal_create
+                       programming_plan_transition files_write files_patch
+                       apply_patch programming_verification_run))
+         (should-not (memq tool advertised))))
+     (should-not
+      (chat-work-plan-check-call
+       state '(:name "files_replace" :arguments nil)))
+     (chat-capability-programming-refresh-tool-advertisement run)
+     (let ((advertised
+            (plist-get (chat-session-tool-config execution)
+                       :advertised-tools)))
+       (should-not (memq 'files_replace advertised))
+       (should (memq 'programming_plan_create advertised))
+       (should-not (memq 'programming_compile_task advertised))
+       (dolist (tool chat-capability-programming-verification-tools)
+         (should (memq tool advertised)))))))
 
 (ert-deftest chat-capability-registers-complete-plan-tool-surface ()
   "The programming profile exposes every durable plan operation."

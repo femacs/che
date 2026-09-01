@@ -930,6 +930,10 @@ being a thing the reader could do when the two surfaces merged."
       (should (string-match-p "programming_plan_skip" guidance))
       (should (string-match-p "single-bounded-action" guidance))
       (should (string-match-p "one matching mutation" guidance))
+      (should (string-match-p "call that newly visible write tool immediately"
+                              guidance))
+      (should (string-match-p "do not activate unrelated capabilities"
+                              guidance))
       (should (string-match-p "only once per task" guidance))
       (should (string-match-p "create a durable TODO plan" guidance))
       (should (string-match-p "starts its first dependency-ready item atomically"
@@ -942,6 +946,13 @@ being a thing the reader could do when the two surfaces merged."
       (should (string-match-p "returned revision" guidance))
       (should (string-match-p "Do not enter Plan Mode" guidance))
       (should (string-match-p "explicitly asks" guidance)))))
+
+(ert-deftest chat-tool-caller-describes-the-typed-verification-id-chain ()
+  "Verification guidance distinguishes profiles from completed run results."
+  (let ((guidance (chat-tool-caller--tool-usage-guidance)))
+    (should (string-match-p "Verification IDs are typed" guidance))
+    (should (string-match-p "profile ID" guidance))
+    (should (string-match-p "distinct verification ID" guidance))))
 
 (ert-deftest chat-tool-caller-keeps-guidance-after-plan-creation ()
   "An active plan keeps its transition contract without re-advertising create."

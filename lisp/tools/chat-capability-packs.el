@@ -21,6 +21,7 @@
 (require 'subr-x)
 (require 'url)
 (require 'chat-files)
+(require 'chat-agent-types)
 (require 'chat-agent-profile)
 (require 'chat-session)
 (require 'chat-tool-forge)
@@ -34,14 +35,22 @@
 
 (defconst chat-capability-programming-base-tools
   '(programming_capability_activate
-    programming_plan_create
+    programming_plan_create programming_plan_skip
     programming_git_status
     files_read files_read_lines files_list files_grep open_file)
-  "Read-only tool menu advertised before a programming plan exists.")
+  "Initial tool menu advertised before a programming plan exists.")
 
 (defconst chat-capability-programming-execution-tools
-  '(programming_compile_task files_write files_replace files_patch apply_patch)
+  '(files_write files_replace files_patch apply_patch)
   "Mutating tools advertised only after an ordinary work plan starts.")
+
+(defconst chat-capability-programming-verification-fallback-tools
+  '(programming_compile_task)
+  "Generic command tools exposed only after deterministic planning finds no check.")
+
+(defconst chat-capability-programming-background-task-tools
+  '(programming_compile_task programming_task_output)
+  "Complete authority for starting and observing background checks.")
 
 (defconst chat-capability-programming-exploration-tools
   '(programming_flymake_diagnostics
@@ -52,7 +61,7 @@
 
 (defconst chat-capability-programming-verification-tools
   '(programming_verification_plan programming_verification_run
-    programming_verification_read_result programming_task_output)
+    programming_verification_read_result)
   "Programming tools advertised for verification work.")
 
 (defconst chat-capability-programming-work-note-tools
@@ -77,6 +86,10 @@
     programming_plan_skip programming_plan_mode)
   "Programming tools advertised for TODO plans and Plan Mode.")
 
+(defconst chat-capability-programming-bounded-plan-tools
+  '(programming_plan_create programming_plan_read programming_plan_list)
+  "Plan tools retained while one bounded mutation is being resolved.")
+
 (defconst chat-capability-programming-tool-groups
   `((exploration . ,chat-capability-programming-exploration-tools)
     (plan . ,chat-capability-programming-plan-tools)
@@ -91,6 +104,7 @@
    (apply #'append
           (copy-sequence chat-capability-programming-base-tools)
           (copy-sequence chat-capability-programming-execution-tools)
+          (copy-sequence chat-capability-programming-background-task-tools)
           (mapcar (lambda (entry) (copy-sequence (cdr entry)))
                   chat-capability-programming-tool-groups)))
   "Complete programming authority; only a stage-relevant subset is advertised.")
@@ -199,22 +213,41 @@
                  (ignore-errors
                    (chat-work-plan-bounded-skip-state session))))
            (plan-mode (and session
-                           (ignore-errors (chat-plan-mode-active-p session)))))
+                           (ignore-errors (chat-plan-mode-active-p session))))
+           (ordinary-execution
+            (and plan (not plan-mode)
+                 (eq (chat-work-plan-status plan) 'active)
+                 (seq-some
+                  (lambda (item)
+                    (eq (chat-work-plan-item-status item) 'in-progress))
+                  (chat-work-plan-items plan))))
+           (bounded-verification
+            (and bounded-skip
+                 (> (or (plist-get bounded-skip :consumed-count) 0) 0))))
       (when (or plan plan-mode)
         (setq advertised
               (chat-capability--ordered-tool-union
                advertised chat-capability-programming-plan-tools)))
       (when (and plan (eq (chat-work-plan-status plan) 'active))
         (setq advertised (delq 'programming_plan_create advertised)))
-      (when (and plan (not plan-mode)
-                 (seq-some
-                  (lambda (item)
-                    (eq (chat-work-plan-item-status item) 'in-progress))
-                  (chat-work-plan-items plan)))
+      (when ordinary-execution
         (setq advertised
               (chat-capability--ordered-tool-union
-               advertised chat-capability-programming-execution-tools)))
+               advertised chat-capability-programming-execution-tools
+               chat-capability-programming-verification-tools)))
       (when bounded-skip
+        (setq advertised
+              (seq-remove
+               (lambda (tool)
+                 (or (eq tool 'programming_capability_activate)
+                     (and (memq tool chat-capability-programming-plan-tools)
+                          (not (memq
+                                tool
+                                chat-capability-programming-bounded-plan-tools)))))
+               advertised))
+        (setq advertised
+              (chat-capability--ordered-tool-union
+               advertised chat-capability-programming-bounded-plan-tools))
         (let ((tool-name (plist-get bounded-skip :tool-name))
               (consumed-count
                (plist-get bounded-skip :consumed-count)))
@@ -227,8 +260,18 @@
             (setq advertised
                   (chat-capability--ordered-tool-union
                    advertised
-                   '(programming_compile_task)
                    chat-capability-programming-verification-tools)))))
+      (when (and (or ordinary-execution bounded-verification)
+                 session
+                 (chat-capability--verification-fallback-authorized-p session))
+        (setq advertised
+              (chat-capability--ordered-tool-union
+               advertised
+               chat-capability-programming-verification-fallback-tools)))
+      (when (and session (chat-work-session-has-task-p session))
+        (setq advertised
+              (chat-capability--ordered-tool-union
+               advertised '(programming_task_output))))
       (when (and session (ignore-errors (chat-goal-current session)))
         (setq advertised
               (chat-capability--ordered-tool-union
@@ -239,6 +282,42 @@
 
 (add-hook 'chat-agent-profile-tool-advertisement-functions
           #'chat-capability-programming-tool-advertisement)
+
+(defun chat-capability-programming-refresh-tool-advertisement (run)
+  "Keep bounded-skip tool menus synchronized for RUN.
+
+Capability activation is intentionally cumulative during ordinary work.  A
+bounded skip is different: it is a state-machine boundary that must replace
+any previously activated menu with the exact mutation contract, then replace
+that mutation with verification and Plan-upgrade tools after consumption."
+  (let* ((state-session (chat-agent-run-state-session run))
+         (execution-session (chat-agent-run-state-execution-session run))
+         (profile (chat-agent-run-state-profile run))
+         (bounded-skip
+          (and state-session
+               (ignore-errors
+                 (chat-work-plan-bounded-skip-state state-session)))))
+    (when (and execution-session
+               profile
+               (eq (chat-agent-profile-id profile) 'code)
+               bounded-skip)
+      (let* ((config (copy-tree
+                      (chat-session-tool-config execution-session)))
+             (enabled (plist-get config :enabled-tools))
+             (disabled (plist-get config :disabled-tools))
+             (selection
+              (chat-capability-programming-tool-advertisement
+               state-session profile enabled))
+             (advertised
+              (seq-remove
+               (lambda (tool) (memq tool disabled))
+               (plist-get selection :advertised-tools))))
+        (setf (chat-session-tool-config execution-session)
+              (plist-put config :advertised-tools advertised))
+        advertised))))
+
+(add-hook 'chat-plugin-pre-step-functions
+          #'chat-capability-programming-refresh-tool-advertisement)
 
 (defun chat-capability-apply-profile (session profile)
   "Apply capability PROFILE to SESSION using session tool overlays."
@@ -390,9 +469,10 @@
     (chat-capability--advertise-tools '(programming_task_output))
     task))
 
-(defun chat-capability-programming-task-output (id &optional max-chars)
-  "Read bounded output for compile/test task ID in the current session."
-  (chat-work-task-output id max-chars))
+(defun chat-capability-programming-task-output
+    (id &optional offset max-bytes)
+  "Read structured output for compile/test task ID in the current session."
+  (chat-work-task-output id offset max-bytes))
 
 (defun chat-capability--json-string-list (value label)
   "Decode VALUE as a JSON string list named LABEL."
@@ -432,15 +512,48 @@
       (error "%s must contain at least one plan item" label))
     items))
 
+(defun chat-capability--verification-task-id (session)
+  "Return the current Agent task identity for verification in SESSION."
+  (or (and (boundp 'chat-tool-caller-current-execution-context)
+           (plist-get chat-tool-caller-current-execution-context :task-id))
+      (and session (chat-session-metadata-get session 'activeTaskId))))
+
+(defun chat-capability--verification-fallback-authorized-p (session)
+  "Return non-nil when SESSION may use generic verification commands."
+  (let ((state (and session
+                    (chat-session-metadata-get
+                     session 'programmingVerificationFallback))))
+    (and state
+         (equal (plist-get state :task-id)
+                (chat-capability--verification-task-id session)))))
+
+(defun chat-capability--set-verification-fallback (session profile)
+  "Authorize generic verification in SESSION only when PROFILE has no steps."
+  (if (chat-verification-profile-steps profile)
+      (chat-session-metadata-set session 'programmingVerificationFallback nil)
+    (chat-session-metadata-set
+     session 'programmingVerificationFallback
+     (list :task-id (chat-capability--verification-task-id session)
+           :profile-id (chat-verification-profile-id profile)))))
+
 (defun chat-capability-programming-verification-plan
     (project-root &optional changed-files-json)
   "Plan project verification without running it."
   (require 'chat-code-verify)
-  (chat-code-verify-profile-to-alist
-   (chat-code-verify-plan
-    project-root
-    (chat-capability--json-string-list changed-files-json "changed_files_json")
-    (chat-capability--verification-context))))
+  (let* ((session (chat-capability--current-session))
+         (profile
+          (chat-code-verify-plan
+           project-root
+           (chat-capability--json-string-list
+            changed-files-json "changed_files_json")
+           (chat-capability--verification-context))))
+    (chat-capability--set-verification-fallback session profile)
+    (if (chat-verification-profile-steps profile)
+        (chat-capability--unadvertise-tools
+         chat-capability-programming-verification-fallback-tools)
+      (chat-capability--advertise-tools
+       chat-capability-programming-verification-fallback-tools))
+    (chat-code-verify-profile-to-alist profile)))
 
 (defun chat-capability--verification-context ()
   "Return correlation fields for the current capability session."
@@ -692,7 +805,9 @@
             (chat-work-plan-start-first-ready
              session (chat-work-plan-id plan) (chat-work-plan-revision plan)))
       (chat-capability--advertise-tools
-       chat-capability-programming-execution-tools))
+       (chat-capability--ordered-tool-union
+        chat-capability-programming-execution-tools
+        chat-capability-programming-verification-tools)))
     (chat-work-plan-to-alist plan)))
 
 (defun chat-capability-programming-plan-read (&optional plan-id)
@@ -1193,10 +1308,14 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
    #'chat-capability-programming-compile-task 'project '(write outbound))
   (chat-capability--register-tool
    'programming_task_output "Programming Task Output"
-   (concat "Read bounded output from a compile or test task started in "
-           "this session. Use it after the task reaches a terminal state.")
+   (concat "Read structured status and bounded output from a compile or test "
+           "task started in this session. Empty output is not evidence that "
+           "the task is still running: inspect terminal, status and exitCode. "
+           "Do not rerun a command merely because output is empty. Continue "
+           "from nextOffset when truncated.")
    '((:name "id" :type "string" :required t)
-     (:name "max_chars" :type "integer" :required nil))
+     (:name "offset" :type "integer" :required nil)
+     (:name "max_bytes" :type "integer" :required nil))
    #'chat-capability-programming-task-output 'project '(read))
   (chat-capability--register-tool
    'programming_completion_at_point "Programming Completion At Point"
@@ -1210,20 +1329,28 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
    'programming_verification_plan "Programming Verification Plan"
    (concat "Resolve deterministic, language-aware project checks without "
            "executing them. Use this after code edits before inventing a shell "
-           "command.")
+           "command. The returned id is a verification profile id: pass it "
+           "only to programming_verification_run, never to "
+           "programming_verification_read_result.")
    '((:name "project_root" :type "string" :required t)
      (:name "changed_files_json" :type "string" :required nil))
    #'chat-capability-programming-verification-plan 'project '(read))
   (chat-capability--register-tool
    'programming_verification_run "Programming Verification Run"
    (concat "Run an existing language-aware verification plan with bounded "
-           "output, timeout, isolated caches and structured evidence.")
+           "output, timeout, isolated caches and structured evidence. Pass "
+           "the profile id returned by programming_verification_plan. The "
+           "completed run returns a distinct verification id for "
+           "programming_verification_read_result.")
    '((:name "profile_id" :type "string" :required t))
    #'chat-capability-programming-verification-run 'project '(read)
    #'chat-capability-programming-verification-run-async)
   (chat-capability--register-tool
    'programming_verification_read_result "Programming Verification Result"
-   "Read the structured evidence for a verification run."
+   (concat "Read structured evidence for a completed verification run. Pass "
+           "the verification id returned by programming_verification_run; a "
+           "verification profile id from programming_verification_plan is "
+           "invalid here.")
    '((:name "verification_id" :type "string" :required t))
    #'chat-capability-programming-verification-read-result 'project '(read))
   (chat-capability--register-tool
