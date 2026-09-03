@@ -43,6 +43,8 @@
 (require 'chat-tool-forge)
 
 (declare-function chat-approval-command-consent-p "chat-approval" ())
+(declare-function chat-approval-dangerous-mode-p "chat-approval" (&optional session))
+(declare-function chat-session-get "chat-session" (session-id))
 
 (defgroup chat-work nil
   "Work orchestration for chat.el."
@@ -59,6 +61,11 @@
 
 (defcustom chat-work-task-output-max-bytes 20000
   "Maximum background task log bytes returned from one tool call."
+  :type 'integer
+  :group 'chat-work)
+
+(defcustom chat-work-task-wait-max-seconds 300
+  "Maximum seconds `chat-work-task-output' may block for `wait_seconds'."
   :type 'integer
   :group 'chat-work)
 
@@ -277,10 +284,57 @@ this tool is for, and refusing it would be refusing the tool."
                       (expand-file-name directory)))
         :mode 'write))
 
+(defun chat-work--task-approval-session (task)
+  "Return the chat session that owns TASK, when it can still be resolved."
+  (or (chat-work--current-session)
+      (when-let ((id (chat-work-task-session-id task)))
+        (and (fboundp 'chat-session-get)
+             (ignore-errors (chat-session-get id))))))
+
+(defun chat-work--execution-request (task)
+  "Build the execution request for background TASK.
+
+Dangerous approval mode uses the unrestricted local backend -- the same
+boundary `shell_execute' gets -- so `programming_compile_task' and
+`work_task_start' are not a sandboxed back door beside an open shell.
+Every other mode keeps the build sandbox: project roots only, no network."
+  (let* ((id (chat-work-task-id task))
+         (command (chat-work-task-command task))
+         (directory (chat-work-task-directory task))
+         (argv (list shell-file-name shell-command-switch command))
+         (dangerous
+          (and (fboundp 'chat-approval-dangerous-mode-p)
+               (chat-approval-dangerous-mode-p
+                (chat-work--task-approval-session task)))))
+    (if dangerous
+        (chat-execution-request-from-context
+         argv
+         :backend 'local
+         :directory directory
+         :environment process-environment
+         :policy 'local
+         :session-id (chat-work-task-session-id task)
+         :task-id id
+         :idempotency 'non-idempotent
+         :metadata '((kind . "background-task")))
+      (chat-execution-request-from-context
+       argv
+       :backend (chat-execution-backend-for-policy 'build)
+       :directory directory
+       :environment process-environment
+       :policy 'build
+       :read-roots (list directory)
+       :write-roots (list directory)
+       :network nil
+       :require-process-tree-cleanup t
+       :session-id (chat-work-task-session-id task)
+       :task-id id
+       :idempotency 'non-idempotent
+       :metadata '((kind . "background-task"))))))
+
 (defun chat-work--run-process-task (task _runtime-task complete fail)
   "Start process adapter TASK for RUNTIME-TASK and finish through callbacks."
   (let* ((id (chat-work-task-id task))
-         (command (chat-work-task-command task))
          (log-file (chat-work-task-log-file task))
          (default-directory (chat-work-task-directory task))
          (process-environment (chat-command-gate-environment))
@@ -291,20 +345,7 @@ this tool is for, and refusing it would be refusing the tool."
         (progn
           (let ((record
                  (chat-execution-start
-                 (chat-execution-request-from-context
-                   (list shell-file-name shell-command-switch command)
-                   :backend (chat-execution-backend-for-policy 'build)
-                   :directory default-directory
-                   :environment process-environment
-                   :policy 'build
-                   :read-roots (list default-directory)
-                   :write-roots (list default-directory)
-                   :network nil
-                   :require-process-tree-cleanup t
-                   :session-id (chat-work-task-session-id task)
-                   :task-id id
-                   :idempotency 'non-idempotent
-                   :metadata '((kind . "background-task")))
+                  (chat-work--execution-request task)
                   :name (concat "chat-work-" id)
                   :buffer nil
                   :noquery t
@@ -368,10 +409,20 @@ script.  A user who reads `make test' and approves it has answered the
 question the list exists to ask, and re-asking it in code only voids their
 answer.  Under `auto' the list still decides, because there nobody read
 anything."
-  (unless (and (fboundp 'chat-approval-command-consent-p)
-               (chat-approval-command-consent-p))
-    (when-let* ((refusal (chat-work-task-refusal command)))
-      (error "%s" (chat-work--task-refusal-message refusal command))))
+  (when (chat-work--delay-only-command-p command)
+    (error
+     (concat
+      "Delay-only commands cannot run as background tasks: the start call "
+      "returns immediately and the Agent never waits. Use shell_execute "
+      "with sleep to block this tool call, or start the real command and "
+      "call work_task_output / programming_task_output with wait_seconds.")))
+  (let ((session (chat-work--current-session)))
+    (unless (or (and (fboundp 'chat-approval-command-consent-p)
+                     (chat-approval-command-consent-p))
+                (and (fboundp 'chat-approval-dangerous-mode-p)
+                     (chat-approval-dangerous-mode-p session)))
+      (when-let* ((refusal (chat-work-task-refusal command)))
+        (error "%s" (chat-work--task-refusal-message refusal command)))))
   (chat-work--ensure-directory)
   (let* ((session (chat-work--current-session))
          (session-id (and session (chat-session-id session)))
@@ -434,6 +485,42 @@ anything."
   "Return non-nil when background task STATUS is terminal."
   (memq status '(succeeded failed cancelled interrupted)))
 
+(defun chat-work--delay-only-command-p (command)
+  "Return non-nil when COMMAND is only a delay such as `sleep 30'.
+
+A background `sleep' returns a task id immediately and never blocks the
+Agent turn, so models that use it to wait for CI or another process only
+busy-poll `task_output'.  Delays belong on the foreground shell tool;
+waiting for a real background command belongs on `wait_seconds'."
+  (let ((trimmed (string-trim (or command ""))))
+    (string-match-p
+     "\\`sleep[[:space:]]+[0-9]+\\(?:\\.[0-9]+\\)?[[:space:]]*\\'"
+     trimmed)))
+
+(defun chat-work--wait-for-task (task timeout-seconds)
+  "Block until TASK is terminal or TIMEOUT-SECONDS elapses.
+
+Pumps the task process and Emacs timers so sentinels can fire while this
+tool call is still open.  Return non-nil when TASK reached a terminal
+status before the deadline."
+  (let* ((timeout (min (max 0 (ceiling timeout-seconds))
+                       chat-work-task-wait-max-seconds))
+         (deadline (+ (float-time) timeout)))
+    (while (and (not (chat-work--terminal-status-p
+                      (chat-work-task-status task)))
+                (< (float-time) deadline))
+      (let* ((remaining (- deadline (float-time)))
+             (slice (min 0.5 (max 0.05 remaining)))
+             (process (chat-work-task-process task)))
+        (cond
+         ((and process (process-live-p process))
+          (accept-process-output process slice))
+         ((<= remaining 0) nil)
+         ;; Queued, starting, or the sentinel already ran between checks:
+         ;; yield so the scheduler and timers can advance.
+         (t (sit-for slice t)))))
+    (chat-work--terminal-status-p (chat-work-task-status task))))
+
 (defun chat-work--output-end (file offset limit total)
   "Return a UTF-8 boundary in FILE after OFFSET and at least LIMIT bytes.
 
@@ -469,16 +556,25 @@ the returned `nextOffset' usable without splitting a multibyte character."
             (setq text (decode-coding-string bytes coding t)))))
       (list :output text :next-offset end :total total))))
 
-(defun chat-work-task-output (id &optional offset max-bytes)
+(defun chat-work-task-output (id &optional offset max-bytes wait-seconds)
   "Return structured bounded output for task ID.
 
 OFFSET is a byte offset previously returned as `nextOffset'.  MAX-BYTES
-defaults to `chat-work-task-output-max-bytes'.  When called by a tool, ID must
-belong to the current session."
+defaults to `chat-work-task-output-max-bytes'.  When WAIT-SECONDS is a
+positive number and the task is still running, block up to that many
+seconds (capped by `chat-work-task-wait-max-seconds') until the task is
+terminal, pumping the process so Emacs stays responsive.  When called by
+a tool, ID must belong to the current session."
   (let* ((task (gethash id chat-work--tasks))
          (session (chat-work--current-session))
          (start (or offset 0))
-         (limit (or max-bytes chat-work-task-output-max-bytes)))
+         (limit (or max-bytes chat-work-task-output-max-bytes))
+         (wait (and wait-seconds
+                    (numberp wait-seconds)
+                    (> wait-seconds 0)
+                    wait-seconds))
+         (waited nil)
+         (wait-timed-out nil))
     (unless task
       (error "Task not found: %s" id))
     (unless (and (integerp start) (>= start 0))
@@ -489,23 +585,34 @@ belong to the current session."
                (not (equal (chat-work-task-session-id task)
                            (chat-session-id session))))
       (error "Task does not belong to the current session: %s" id))
+    (when (and wait
+               (not (chat-work--terminal-status-p
+                     (chat-work-task-status task))))
+      (setq waited t)
+      (setq wait-timed-out (not (chat-work--wait-for-task task wait))))
     (let* ((status (chat-work-task-status task))
            (range (chat-work--read-output-range
                    (chat-work-task-log-file task) start limit))
            (next (plist-get range :next-offset))
            (total (plist-get range :total)))
-      `((id . ,id)
-        (status . ,(symbol-name status))
-        (terminal . ,(if (chat-work--terminal-status-p status)
-                         t :json-false))
-        (exitCode . ,(chat-work-task-exit-code task))
-        (output . ,(plist-get range :output))
-        (offset . ,start)
-        (nextOffset . ,next)
-        (totalBytes . ,total)
-        (truncated . ,(if (< next total) t :json-false))
-        (startedAt . ,(chat-work-task-started-at task))
-        (endedAt . ,(chat-work-task-ended-at task))))))
+      (delq nil
+            (list
+             (cons 'id id)
+             (cons 'status (symbol-name status))
+             (cons 'terminal (if (chat-work--terminal-status-p status)
+                                 t :json-false))
+             (cons 'exitCode (chat-work-task-exit-code task))
+             (cons 'output (plist-get range :output))
+             (cons 'offset start)
+             (cons 'nextOffset next)
+             (cons 'totalBytes total)
+             (cons 'truncated (if (< next total) t :json-false))
+             (cons 'startedAt (chat-work-task-started-at task))
+             (cons 'endedAt (chat-work-task-ended-at task))
+             (when waited (cons 'waited t))
+             (when waited
+               (cons 'waitTimedOut
+                     (if wait-timed-out t :json-false))))))))
 
 (defun chat-work-task-stop (id)
   "Stop running task ID."
@@ -1059,7 +1166,10 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
    (concat "Start a cancellable background shell task. "
            "Chaining with && || ; and | is accepted and every command in "
            "the chain is checked. Redirection, background jobs and command "
-           "substitution are not accepted. "
+           "substitution are not accepted. Delay-only commands such as "
+           "`sleep 30` are refused: they return immediately and do not wait. "
+           "Use shell_execute for a blocking sleep, or wait_seconds on "
+           "work_task_output for a real background command. "
            (chat-command-gate-describe chat-work-task-allowed-commands))
    '((:name "command" :type "string" :required t)
      (:name "directory" :type "string" :required nil))
@@ -1073,10 +1183,16 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
    'work_task_output "Work Task Output"
    (concat "Read structured status and bounded output from a background task. "
            "An empty output string does not mean the task is running; inspect "
-           "terminal and status. Continue from nextOffset when truncated.")
+           "terminal and status. Continue from nextOffset when truncated. "
+           "Pass wait_seconds to block this tool call until the task is "
+           "terminal or the wait times out -- do not start a background sleep "
+           "and busy-poll.")
    '((:name "id" :type "string" :required t)
      (:name "offset" :type "integer" :required nil)
-     (:name "max_bytes" :type "integer" :required nil))
+     (:name "max_bytes" :type "integer" :required nil)
+     (:name "wait_seconds" :type "number" :required nil
+      :description
+      "Block up to this many seconds until the task finishes."))
    #'chat-work-task-output '(read))
   (chat-work--register-tool
    'work_task_stop "Work Task Stop"

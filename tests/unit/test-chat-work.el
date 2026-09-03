@@ -3,6 +3,8 @@
 (require 'ert)
 (require 'test-helper)
 (require 'chat-work)
+(require 'chat-approval)
+(require 'chat-execution)
 
 (ert-deftest chat-work-background-task-runs-and-captures-output ()
   "Test background tasks run asynchronously and keep bounded output."
@@ -76,7 +78,7 @@
      (let ((chat-work-task-finished-hook
             (list (lambda (task)
                     (setq finished (chat-work-task-id task))))))
-       (let* ((summary (chat-work-task-start "sleep 5" default-directory))
+       (let* ((summary (chat-work-task-start "sleep 5 && true" default-directory))
               (id (cdr (assoc 'id summary)))
               (task (gethash id chat-work--tasks)))
          (should (process-live-p (chat-work-task-process task)))
@@ -470,6 +472,105 @@ succeeded immediately, which is the symptom this removes the cause of."
         (should (string-match-p (regexp-quote program) description)))
       (should (string-match-p "read-only git" description))
       (should (string-match-p "&&" description)))))
+
+(ert-deftest chat-work-dangerous-mode-runs-on-the-local-backend ()
+  "Dangerous mode lifts background-task isolation, not only shell_execute.
+programming_compile_task and work_task_start used to stay on the build
+sandbox with no network, which made dangerous mode look open while cargo
+and gh still failed inside sandbox-exec."
+  (chat-test-with-temp-dir
+   (let ((captured nil)
+         (chat-approval-mode 'dangerous)
+         (chat-work-directory temp-dir)
+         (chat-work--tasks (make-hash-table :test 'equal))
+         (chat-execution-directory (expand-file-name "executions/" temp-dir))
+         (chat-execution--records (make-hash-table :test 'equal))
+         (chat-work-notify-task-completion nil))
+     (cl-letf (((symbol-function 'chat-execution-start)
+                (lambda (request &rest _options)
+                  (setq captured request)
+                  (error "stop after capture"))))
+       (ignore-errors
+         (chat-test-silently
+          (chat-work-task-start "make test" default-directory))))
+     (should (chat-execution-request-p captured))
+     (should (eq (chat-execution-request-backend captured) 'local))
+     (should (eq (chat-execution-request-policy captured) 'local)))))
+
+(ert-deftest chat-work-manual-mode-keeps-the-build-sandbox ()
+  "Modes short of dangerous keep background tasks on the build sandbox."
+  (chat-test-with-temp-dir
+   (let ((captured nil)
+         (chat-approval-mode 'manual)
+         (chat-approval-consent 'human)
+         (chat-work-directory temp-dir)
+         (chat-work--tasks (make-hash-table :test 'equal))
+         (chat-execution-directory (expand-file-name "executions/" temp-dir))
+         (chat-execution--records (make-hash-table :test 'equal))
+         (chat-work-notify-task-completion nil)
+         (chat-execution--backends (make-hash-table :test 'eq)))
+     (chat-execution-install-local-backend)
+     (chat-execution-register-backend
+      (chat-execution-backend-create
+       :id 'darwin-sandbox
+       :capabilities
+       (chat-execution-capabilities-create
+        :filesystem 'scoped :network 'controlled :environment 'explicit
+        :timeout t :process-tree-cleanup t :platform 'test
+        :availability "available")
+       :start-function #'chat-execution--local-start
+       :cancel-function #'chat-execution--local-cancel
+       :live-p-function #'chat-execution--local-live-p))
+     (cl-letf (((symbol-function 'chat-execution-start)
+                (lambda (request &rest _options)
+                  (setq captured request)
+                  (error "stop after capture"))))
+       (ignore-errors
+         (chat-test-silently
+          (chat-work-task-start "printf hi" default-directory))))
+     (should (chat-execution-request-p captured))
+     (should (eq (chat-execution-request-policy captured) 'build))
+     (should-not (eq (chat-execution-request-backend captured) 'local))
+     (should-not (chat-execution-request-network captured)))))
+
+(ert-deftest chat-work-delay-only-commands-are-refused-as-background-tasks ()
+  "A bare sleep must not become a background task the Agent can busy-poll.
+The start call returns immediately; waiting belongs on shell_execute or
+task_output wait_seconds."
+  (chat-test-with-temp-dir
+   (let ((chat-work-directory temp-dir)
+         (chat-work--tasks (make-hash-table :test 'equal))
+         (chat-work-notify-task-completion nil)
+         (chat-approval-mode 'dangerous))
+     (should-error (chat-work-task-start "sleep 120" default-directory))
+     (should-error (chat-work-task-start "  sleep 1.5  " default-directory))
+     (should (zerop (hash-table-count chat-work--tasks)))
+     ;; Chained delays remain valid background work.
+     (let ((summary (chat-work-task-start "sleep 0.05 && true"
+                                          default-directory)))
+       (should (assoc 'id summary))))))
+
+(ert-deftest chat-work-task-output-wait-seconds-blocks-until-terminal ()
+  "wait_seconds keeps the tool call open until the background task ends."
+  (chat-test-with-temp-dir
+   (let ((chat-work-directory temp-dir)
+         (chat-work--tasks (make-hash-table :test 'equal))
+         (chat-execution-directory (expand-file-name "executions/" temp-dir))
+         (chat-execution--records (make-hash-table :test 'equal))
+         (chat-work-notify-task-completion nil)
+         (chat-approval-mode 'dangerous)
+         (started (float-time)))
+     (let* ((summary (chat-work-task-start "sleep 1 && printf done"
+                                           default-directory))
+            (id (cdr (assoc 'id summary)))
+            (output (chat-work-task-output id nil nil 5))
+            (elapsed (- (float-time) started)))
+       (should (>= elapsed 0.8))
+       (should (eq (alist-get 'terminal output) t))
+       (should (equal (alist-get 'status output) "succeeded"))
+       (should (eq (alist-get 'waited output) t))
+       (should (eq (alist-get 'waitTimedOut output) :json-false))
+       (should (string-match-p "done" (alist-get 'output output)))))))
 
 (provide 'test-chat-work)
 ;;; test-chat-work.el ends here
