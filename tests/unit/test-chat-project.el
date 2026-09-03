@@ -350,12 +350,24 @@ outrank the cap or the declaration means nothing."
      (let* ((default-directory b)
             (session (make-chat-session :id "typed-project")))
        (chat-session-set-working-directory session b)
-       (let ((fragments (chat-ui--project-context session)))
-         (should (= (length fragments) 1))
-         (should (eq (chat-context-fragment-kind (car fragments)) 'instruction))
+       (let* ((fragments (chat-ui--project-context session))
+              (directories
+               (seq-find (lambda (fragment)
+                           (equal (chat-context-fragment-source-kind fragment)
+                                  'session-directories))
+                         fragments))
+              (instructions
+               (seq-remove (lambda (fragment)
+                             (equal (chat-context-fragment-source-kind fragment)
+                                    'session-directories))
+                           fragments)))
+         (should directories)
+         (should (= (length instructions) 1))
+         (should (eq (chat-context-fragment-kind (car instructions))
+                     'instruction))
          (should (string-match-p "plain chat rules"
                                  (chat-context-fragment-payload
-                                  (car fragments)))))))))
+                                  (car instructions)))))))))
 
 (ert-deftest chat-context-code-optimize-terminates-without-removable-sources ()
   "Test the context optimizer stops when nothing can be removed."
@@ -367,6 +379,27 @@ outrank the cap or the declaration means nothing."
                   :budget 10)))
     (chat-context-code--optimize context)
     (should (= (chat-code-context-total-tokens context) 10))))
+
+(ert-deftest chat-context-code-optimize-shrinks-dense-short-files ()
+  "A file of a few dense lines must still truncate.
+Line-based halving floored at ten lines, so a short file of very long
+lines came out of truncation the same size and the budget loop spun on
+it forever."
+  (let ((context (make-chat-code-context
+                  :budget 100
+                  :sources nil
+                  :symbols nil
+                  :diagnostics nil
+                  :files (list (make-chat-code-file-context
+                                :path "dense.log"
+                                :language 'text
+                                :content (make-string 5000 ?x)
+                                :line-range nil
+                                :size 5000
+                                :tokens 1250))
+                  :total-tokens 1250)))
+    (chat-context-code--optimize context)
+    (should (<= (chat-code-context-total-tokens context) 100))))
 
 (provide 'test-chat-project)
 ;;; test-chat-project.el ends here

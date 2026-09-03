@@ -626,6 +626,7 @@ design was.")
     (:name "stage"    :handler chat-ui--command-stage  :default sticky :while-busy t)
     (:name "cd"       :handler chat-ui--command-cd)
     (:name "pwd"      :handler chat-ui--command-pwd)
+    (:name "root"     :handler chat-ui--command-root)
     (:name "new"      :handler chat-ui--command-new)
     (:name "list"     :handler chat-ui--command-list)
     (:name "save"     :handler chat-ui--command-save)
@@ -2273,7 +2274,14 @@ long transcript never scans the whole conversation."
         (message "%s" (chat-i18n 'empty-message "Cannot send empty message")))
        (control
         (chat-ui--clear-input input-start input-end)
-        (funcall control (plist-get command :arg)))
+        (funcall control (plist-get command :arg))
+        ;; While-busy commands bypass `chat-ui--dispatch-command', so the
+        ;; default-command effect has to be applied here as well: an
+        ;; explicit `/send' hands plain input back to the model, and a
+        ;; `/stage' claims it, even while a run holds the surface.
+        (chat-ui--record-command-usage
+         (chat-ui--command-canonical-name (plist-get command :name)))
+        (chat-ui--note-command-default command))
        ;; Through the send path rather than straight to steering: an
        ;; explicit `/send queue ...' during a run has to be read as a
        ;; command, and this branch used to swallow it as prose.
@@ -3410,6 +3418,30 @@ had already completed were always kept; this is about the one in flight."
   "Report the working directory of this session."
   (chat-ui--insert-system-message (format "📁 %s" default-directory)))
 
+(defun chat-ui--command-root (arg)
+  "Show this session's root directory, or change it to ARG.
+
+The root is the stable anchor of the conversation: project instructions,
+goals and project scope follow it, and /cd never moves it.  Changing the
+root deliberately does not change the working directory -- the two answer
+different questions, and coupling them is how a shell wander silently
+re-rooted the project."
+  (let ((session (chat-ui--require-current-session)))
+    (if (string-empty-p arg)
+        (chat-ui--insert-system-message
+         (format "🗂 Root directory: %s\n📁 Current directory: %s"
+                 (or (chat-session-root-directory session) "(none)")
+                 default-directory))
+      (let ((expanded (expand-file-name
+                       (chat-command-fold-path (string-trim arg)))))
+        (if (not (file-directory-p expanded))
+            (chat-ui--insert-system-message
+             (chat-i18n 'directory-missing "❌ Directory not found: %s" arg))
+          (chat-session-set-root-directory session expanded)
+          (chat-ui--insert-system-message
+           (format "🗂 Root directory changed to: %s"
+                   (file-name-as-directory expanded))))))))
+
 (defun chat-ui--command-new (_arg)
   "Start a new session."
   (call-interactively #'chat-new-session))
@@ -3749,27 +3781,86 @@ context remain typed fragments until request projection."
              :metadata (list :tool-system-prompt-base prompt))
             messages))))
 
+(defun chat-ui--session-directories-fragment (session root cwd)
+  "Return the fragment naming SESSION's ROOT and CWD to the model.
+
+The two directories answer different questions, and a model that cannot
+see them conflates them: a /cd for one shell command quietly re-anchors
+the project.  The fragment also carries the standing rule that AGENTS.md
+in both directories is required reading -- injection covers the files the
+walk finds, and the rule covers the ones it cannot."
+  (chat-context-fragment-validate
+   (chat-context-fragment-create
+    :id (format "session-directories:%s" (chat-session-id session))
+    :kind 'instruction :authority 'runtime
+    :source-kind 'session-directories
+    :source-id (format "session:%s" (chat-session-id session))
+    :scope 'session :scope-id (chat-session-id session)
+    :priority 1 :residency 'protected :budget-policy 'preserve
+    :payload
+    (format
+     (concat "Session directories:\n"
+             "- Root directory (stable anchor): %s\n"
+             "- Current working directory (shell commands and relative paths; "
+             "moves with /cd): %s\n"
+             "The root directory is this conversation's project home: project "
+             "instructions, goals and file scope anchor there, and it never "
+             "follows cd. The current directory is only where commands run "
+             "right now.\n"
+             "Before making changes you MUST read and obey AGENTS.md in the "
+             "root directory and in the current directory. Their contents are "
+             "injected when the discovery walk finds them; if one exists but "
+             "is not in context, read it with the file tool before editing "
+             "anything under that directory.")
+     root cwd)
+    :status 'active
+    :metadata `((root . ,root) (cwd . ,cwd)))))
+
 (defun chat-ui--project-context (session)
-  "Return scoped project context fragments for SESSION."
+  "Return scoped project context fragments for SESSION.
+
+Instructions are discovered from both of the session's directories: the
+stable root and the current working directory.  Each graph already walks
+upward to the filesystem root, so a cwd inside the root adds nothing new;
+the merge matters when shell work has taken the cwd outside it."
   (when (fboundp 'chat-project-instruction-graph)
-    (let* ((target (or (chat-session-working-directory session)
-                       default-directory))
-           (graph (ignore-errors (chat-project-instruction-graph target))))
-      (when (and graph (fboundp 'chat-event-publish))
+    (let* ((cwd (or (chat-session-working-directory session)
+                    default-directory))
+           (root (or (chat-session-root-directory session) cwd))
+           (starts (delete-dups
+                    (mapcar #'file-truename (list root cwd))))
+           (seen (make-hash-table :test 'equal))
+           (fragments nil)
+           (source-count 0)
+           (diagnostics nil))
+      (dolist (start starts)
+        (let ((graph (ignore-errors (chat-project-instruction-graph start))))
+          (when graph
+            (setq source-count
+                  (+ source-count
+                     (length (plist-get graph :source-files)))
+                  diagnostics
+                  (append diagnostics (plist-get graph :diagnostics)))
+            (dolist (fragment (plist-get graph :fragments))
+              (unless (gethash (chat-context-fragment-id fragment) seen)
+                (puthash (chat-context-fragment-id fragment) t seen)
+                (push fragment fragments))))))
+      (when (and fragments (fboundp 'chat-event-publish))
         (chat-event-publish
          (chat-event-create
           :type 'instruction-graph-observed
           :session-id (chat-session-id session) :source 'project-context
           :payload
-          `((sourceCount . ,(length (plist-get graph :source-files)))
-            (fragmentCount . ,(length (plist-get graph :fragments)))
-            (diagnosticCount . ,(length (plist-get graph :diagnostics)))
+          `((sourceCount . ,source-count)
+            (fragmentCount . ,(length fragments))
+            (diagnosticCount . ,(length diagnostics))
             (diagnosticTypes
              . ,(vconcat
                  (delete-dups
                   (mapcar (lambda (item) (plist-get item :type))
-                          (plist-get graph :diagnostics)))))))))
-      (plist-get graph :fragments))))
+                          diagnostics))))))))
+      (cons (chat-ui--session-directories-fragment session root cwd)
+            (nreverse fragments)))))
 
 (defun chat-ui--format-tool-results (tool-results)
   "Format TOOL-RESULTS for display."
@@ -3864,14 +3955,25 @@ who is typing."
 
 This must run before output is inserted.  Inferring the state afterwards
 made a manually scrolled window look close enough to the new end and
-yanked it back down."
+yanked it back down.
+
+A window start inside the live tail cannot be kept as a marker: the
+redraw deletes the tail, the marker collapses to the tail's start, and
+its advance-on-insert type then drags it past the whole re-inserted
+reply, so the restore landed the prompt at the window top with every
+output line above it.  That start is anchored by its distance from the
+buffer end instead -- the tail grows, and the same bottom lines stay on
+screen."
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
       (let ((input-start (and (markerp chat-ui--input-overlay)
-                              (marker-position chat-ui--input-overlay))))
+                              (marker-position chat-ui--input-overlay)))
+            (live-start (and (markerp chat-ui--live-start)
+                             (marker-position chat-ui--live-start))))
         (mapcar
          (lambda (window)
-           (let ((window-point (window-point window)))
+           (let ((window-point (window-point window))
+                 (window-start (window-start window)))
              (list :window window
                    :follow
                    (chat-ui-window-follows-p
@@ -3880,7 +3982,12 @@ yanked it back down."
                    :input-point
                    (and input-start (>= window-point input-start))
                    :point (copy-marker window-point t)
-                   :start (copy-marker (window-start window) t))))
+                   :start (copy-marker window-start t)
+                   :at-bottom (>= (window-end window t) (point-max))
+                   :start-tail-lines
+                   (and live-start
+                        (>= window-start live-start)
+                        (count-lines window-start (point-max))))))
          (seq-filter #'window-live-p
                      (get-buffer-window-list ui-buffer nil t)))))))
 
@@ -3911,8 +4018,44 @@ manual reading position owns the window until the reader returns to it."
                       (when (window-live-p window)
                         (if (plist-get state :follow)
                             (set-window-point window edge)
-                          (set-window-start
-                           window (marker-position (plist-get state :start)) t)
+                          (let ((tail-lines
+                                 (plist-get state :start-tail-lines)))
+                            (cond
+                             ((plist-get state :at-bottom)
+                              ;; A window showing the buffer end rides the
+                              ;; bottom like a terminal: the tail grows,
+                              ;; the prompt stays at the bottom edge, the
+                              ;; newest output above it, and the cursor is
+                              ;; not moved out of the input to do it.
+                              (set-window-start
+                               window
+                               (save-excursion
+                                 (goto-char (point-max))
+                                 (line-beginning-position)
+                                 (forward-line
+                                  (- (1- (window-body-height window))))
+                                 (max (point-min) (line-beginning-position)))
+                               t))
+                             (tail-lines
+                              ;; A reading position inside the tail: keep
+                              ;; the same distance from the buffer end.
+                              ;; The buffer never ends with a newline (the
+                              ;; prompt trails), so count-lines includes
+                              ;; the partial last line and the walk back
+                              ;; is one line shorter than the count.
+                              (set-window-start
+                               window
+                               (save-excursion
+                                 (goto-char (point-max))
+                                 (line-beginning-position)
+                                 (forward-line (- (1- tail-lines)))
+                                 (line-beginning-position))
+                               t))
+                             (t
+                              (set-window-start
+                               window
+                               (marker-position (plist-get state :start))
+                               t))))
                           (set-window-point
                            window (marker-position
                                    (plist-get state :point)))))))
