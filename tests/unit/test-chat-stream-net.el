@@ -266,14 +266,14 @@ alive, an unusually long request is common and must not be cancelled."
                       (process-send-string p "0\r\n\r\n")
                       (run-at-time 0.2 nil #'delete-process p)))
                   proc))
-   (let ((arrivals nil)
-         (terminal nil)
-         (proc (chat-stream-net-post
-                (format "http://127.0.0.1:%d/v1/chat/completions" port)
-                nil "{}"
-                (lambda (_p chunk)
-                  (push (float-time) arrivals))
-                (lambda (_p term) (setq terminal term)))))
+   (let (arrivals terminal proc)
+     (setq proc
+           (chat-stream-net-post
+            (format "http://127.0.0.1:%d/v1/chat/completions" port)
+            nil "{}"
+            (lambda (_p chunk)
+              (push (float-time) arrivals))
+            (lambda (_p term) (setq terminal term))))
      (unwind-protect
          (progn
            (should (test-chat-stream-net--await (lambda () terminal)))
@@ -281,9 +281,12 @@ alive, an unusually long request is common and must not be cancelled."
            ;; Three lines arrived over ~1s; a lumped delivery would record
            ;; them all at the final instant.
            (should (= (length arrivals) 3))
-           (should (> (- (nth 0 (nreverse arrivals))
-                         (nth 2 (nreverse arrivals)))
-                      0.2)))
+           ;; Arrivals are newest-first; snapshot one reversal so the two
+           ;; nths do not reverse the same list twice in place.  The
+           ;; reversed list is ascending (earliest first), so the latest
+           ;; arrival minus the earliest must exceed the inter-chunk gap.
+           (let ((timestamps (nreverse arrivals)))
+             (should (> (- (nth 2 timestamps) (nth 0 timestamps)) 0.2))))
        (when (process-live-p proc)
          (delete-process proc))))))
 
@@ -366,6 +369,24 @@ chunk boundary."
                      '("https://hot/v1" "https://cold/v1"))
                     '("https://hot/v1" "https://cold/v1"))))
   (chat-stream-net-endpoint-health-clear))
+
+(ert-deftest chat-stream-net-defines-each-setting-once ()
+  "Every `defcustom' in the transport is one contract, not two.
+
+A duplicated `defcustom chat-stream-connect-timeout' survived for as long
+as the second copy shadowed the first: a reader who changed the documented
+one was changing nothing, and the two copies had already drifted apart in
+their documentation.  Naming each setting once is asserted from the source
+rather than reviewed, which is how the duplicate stayed invisible."
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name "lisp/core/chat-stream-net.el" chat-test-root-dir))
+    (let ((names nil))
+      (goto-char (point-min))
+      (while (re-search-forward "^(defcustom \\([a-z0-9-]+\\)" nil t)
+        (push (match-string 1) names))
+      (should names)
+      (should (equal (length names) (length (delete-dups (copy-sequence names))))))))
 
 (ert-deftest chat-stream-net-cooldown-doubles-with-failures ()
   "Each failure past the threshold doubles the cooldown, capped."
