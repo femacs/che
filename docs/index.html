@@ -65,7 +65,7 @@
                 <div class="feature-card fade-in">
                     <div class="feature-icon">🔌</div>
                     <h3>Two Protocol Adapters</h3>
-                    <p>Generic OpenAI-compatible and Anthropic-compatible factories. Sixteen providers onboard; a new vendor is just a base URL, a key, and a model name.</p>
+                    <p>Generic OpenAI-compatible and Anthropic-compatible factories. Seventeen providers ship registered; a new vendor is just a base URL, a key, and a model name.</p>
                 </div>
                 
                 <div class="feature-card fade-in">
@@ -87,9 +87,27 @@
                 </div>
                 
                 <div class="feature-card fade-in">
+                    <div class="feature-icon">🛰️</div>
+                    <h3>In-Process Streaming</h3>
+                    <p>TLS and HTTP/1.1 run inside Emacs — no external process, no temp-file credentials. A failing endpoint cools down and the request moves to the next line; every retry is async and cancellable, and a slow-but-alive stream is noticed, never killed.</p>
+                </div>
+
+                <div class="feature-card fade-in">
+                    <div class="feature-icon">🛡️</div>
+                    <h3>Guarded Approvals</h3>
+                    <p>An independent guard model rules on each risky tool call from labeled facts. A denial says "policy refused", so the run changes route; a hard floor on the worst actions stays outside any verdict's reach.</p>
+                </div>
+
+                <div class="feature-card fade-in">
+                    <div class="feature-icon">🗺️</div>
+                    <h3>Plans, Goals &amp; Plan Mode</h3>
+                    <p>Durable ordered plans with evidence-gated completion, versioned objectives with a stopping condition, and an independent read-only planning surface: approve before anything mutates.</p>
+                </div>
+
+                <div class="feature-card fade-in">
                     <div class="feature-icon">💾</div>
-                    <h3>Sessions & Memory</h3>
-                    <p>Append-only JSONL sessions resume instantly and survive crashes. A user-curated memory.md is injected into every conversation.</p>
+                    <h3>Sessions &amp; Memory</h3>
+                    <p>Append-only JSONL sessions resume instantly, survive crashes, and branch from any message. Curated memory, a knowledge note store, a linked wiki and per-turn checkpoints all ride the same record.</p>
                 </div>
                 
                 <div class="feature-card fade-in">
@@ -98,6 +116,12 @@
                     <p>AGENTS.md files are discovered from the filesystem root down to your file, merged root-first with a global fallback — just like the best agent CLIs.</p>
                 </div>
                 
+                <div class="feature-card fade-in">
+                    <div class="feature-icon">🌐</div>
+                    <h3>A Localized Surface</h3>
+                    <p>Role labels, fold rows, status, help and command names follow <code>chat-language</code> — <code>/auto</code> and <code>/自动</code> are one command — while the language of the answer and of the instructions stay separate switches.</p>
+                </div>
+
                 <div class="feature-card fade-in">
                     <div class="feature-icon">⚡</div>
                     <h3>Differential Streaming</h3>
@@ -159,7 +183,7 @@ Done — 3 call sites updated, diff above for review.<span class="demo-cursor"><
                 <div class="loop-step">
                     <span class="loop-num">3</span>
                     <h4>Tools run</h4>
-                    <p>Approval gates for risky actions; results feed back into the loop</p>
+                    <p>Approval gates for risky actions, a guard model ruling on the call; results feed back into the loop</p>
                 </div>
                 <span class="loop-arrow">→</span>
                 <div class="loop-step">
@@ -205,6 +229,7 @@ Done — 3 call sites updated, diff above for review.<span class="demo-cursor"><
                         <span class="badge-chip">claude</span>
                         <span class="badge-chip badge-new">kimi-code-anthropic</span>
                         <span class="badge-chip badge-new">ark-code-anthropic</span>
+                        <span class="badge-chip badge-new">deepseek-anthropic</span>
                         <span class="badge-chip">gemini*</span>
                     </div>
                     <p style="margin-top: 1rem; margin-bottom: 0;">*gemini uses its own adapter</p>
@@ -265,48 +290,60 @@ Done — 3 call sites updated, diff above for review.<span class="demo-cursor"><
                     <p>Entry point and command wiring</p>
                 </div>
                 <div class="arch-card">
-                    <h4>lisp/agent/chat-agent.el</h4>
-                    <p>Event-driven agent kernel: turns, native tools, steering, cancellation</p>
+                    <h4>lisp/agent/chat-agent-loop.el</h4>
+                    <p>The loop: turns, parallel tool batches, steering, budgets, stagnation recovery</p>
+                </div>
+                <div class="arch-card">
+                    <h4>lisp/core/chat-event.el</h4>
+                    <p>Unified event bus separating synchronous blockers from observers</p>
                 </div>
                 <div class="arch-card">
                     <h4>lisp/plugin/chat-plugin.el</h4>
-                    <p>Plugin host for Emacs-native agent tools</p>
+                    <p>Plugin host for Emacs-native agent tools, with owner-tracked rollback</p>
                 </div>
                 <div class="arch-card">
                     <h4>lisp/core/chat-session.el</h4>
-                    <p>Append-only JSONL session persistence</p>
+                    <p>Append-only JSONL persistence, stable session root, crash recovery, branching</p>
                 </div>
                 <div class="arch-card">
-                    <h4>lisp/llm/chat-llm.el</h4>
-                    <p>Provider abstraction and async request handling</p>
+                    <h4>lisp/llm/chat-model-runtime.el</h4>
+                    <p>One ordered model-event vocabulary; capabilities resolved by provenance, not name</p>
                 </div>
                 <div class="arch-card">
-                    <h4>lisp/llm/chat-llm-claude.el</h4>
-                    <p>Anthropic compatible protocol factory</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-stream.el</h4>
-                    <p>SSE parsing, chunk handling, error surfacing</p>
+                    <h4>lisp/core/chat-stream-net.el</h4>
+                    <p>In-process HTTP/1.1 + TLS transport, failure classes, endpoint health and failover</p>
                 </div>
                 <div class="arch-card">
                     <h4>lisp/tools/chat-tool-caller.el</h4>
-                    <p>Tool prompt contract, parsing, and execution</p>
+                    <p>Tool prompt contract, parsing, single-point authorization, and execution</p>
                 </div>
                 <div class="arch-card">
-                    <h4>lisp/core/chat-approval.el</h4>
-                    <p>Approval flow for risky tools and tool creation</p>
+                    <h4>lisp/core/chat-approval-guard.el</h4>
+                    <p>A guard model that rules on each risky call, bounded by an unappealable floor</p>
                 </div>
                 <div class="arch-card">
                     <h4>lisp/core/chat-files.el</h4>
-                    <p>File tools, patch engine, fuzzy replace, unified diffs</p>
+                    <p>File tools, patch engine, fuzzy replace, unified diffs, read-bound writes</p>
                 </div>
                 <div class="arch-card">
-                    <h4>lisp/core/chat-project.el</h4>
-                    <p>Stacked AGENTS.md discovery and injection</p>
+                    <h4>lisp/core/chat-work-plan.el</h4>
+                    <p>Durable ordered plans with dependencies and evidence-gated transitions</p>
                 </div>
                 <div class="arch-card">
-                    <h4>lisp/code/chat-code.el</h4>
-                    <p>Code mode entry point and programming workflow</p>
+                    <h4>lisp/core/chat-context-budget.el</h4>
+                    <p>Per-category allowances, ahead-of-fill compaction, resident spans</p>
+                </div>
+                <div class="arch-card">
+                    <h4>lisp/core/chat-transcript.el</h4>
+                    <p>Typed record: turn, step, category, channels, folding plan</p>
+                </div>
+                <div class="arch-card">
+                    <h4>lisp/ui/chat-ui.el</h4>
+                    <p>The one renderer — record-drawn history, appended live tail, command table</p>
+                </div>
+                <div class="arch-card">
+                    <h4>lisp/wiki/chat-wiki.el</h4>
+                    <p>Linked notes behind one /wiki command and three model tools</p>
                 </div>
             </div>
         </div>
@@ -318,11 +355,11 @@ Done — 3 call sites updated, diff above for review.<span class="demo-cursor"><
             <div class="stats-section fade-in">
                 <div class="stats-grid">
                     <div class="stat-item">
-                        <h3>499</h3>
+                        <h3>2,073</h3>
                         <p>Tests Passing</p>
                     </div>
                     <div class="stat-item">
-                        <h3>16</h3>
+                        <h3>17</h3>
                         <p>LLM Providers</p>
                     </div>
                     <div class="stat-item">
@@ -330,7 +367,7 @@ Done — 3 call sites updated, diff above for review.<span class="demo-cursor"><
                         <p>Protocol Adapters</p>
                     </div>
                     <div class="stat-item">
-                        <h3>38</h3>
+                        <h3>114</h3>
                         <p>Runtime Modules</p>
                     </div>
                     <div class="stat-item">

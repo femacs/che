@@ -35,18 +35,27 @@
                 <li><a href="#configuration">Configuration</a></li>
                 <li><a href="#quick-start">Quick Start</a></li>
             </ul>
-            
+
             <h3 style="margin-top: 1.5rem;">Usage</h3>
             <ul class="docs-nav">
                 <li><a href="#commands">Commands</a></li>
                 <li><a href="#providers">LLM Providers</a></li>
-                <li><a href="#tools" id="tools">Tool System</a></li>
-                <li><a href="#sessions">Session Management</a></li>
+                <li><a href="#tools">Tool System</a></li>
+                <li><a href="#approval">Approval &amp; Safety</a></li>
+                <li><a href="#sessions">Sessions &amp; Storage</a></li>
             </ul>
-            
+
+            <h3 style="margin-top: 1.5rem;">Agent Runtime</h3>
+            <ul class="docs-nav">
+                <li><a href="#loop">The Agent Loop</a></li>
+                <li><a href="#plans">Plans, Goals &amp; Plan Mode</a></li>
+                <li><a href="#context">Context Budget</a></li>
+                <li><a href="#transport">Streaming Transport</a></li>
+            </ul>
+
             <h3 style="margin-top: 1.5rem;">Reference</h3>
             <ul class="docs-nav">
-                <li><a href="#architecture" id="architecture">Architecture</a></li>
+                <li><a href="#architecture">Architecture</a></li>
                 <li><a href="#file-access">File Access</a></li>
                 <li><a href="#testing">Testing</a></li>
                 <li><a href="#troubleshooting">Troubleshooting</a></li>
@@ -56,35 +65,33 @@
         <!-- Main Content -->
         <main class="docs-content">
             <h1>Documentation</h1>
-            <p>Complete guide to installing, configuring, and using chat.el</p>
+            <p>Complete guide to installing, configuring, and using chat.el — a pure Emacs Lisp AI chat client with an event-driven agent loop, built for coding work inside one buffer.</p>
 
             <h2 id="installation">Installation</h2>
             <p>chat.el is a pure Emacs Lisp package with no external dependencies beyond Emacs 27+.</p>
-            
+
             <h3>Manual Installation</h3>
             <ol>
                 <li>Clone the repository:</li>
             </ol>
             <pre><code>git clone https://github.com/liuchong/chat.el.git</code></pre>
-            
+
             <ol start="2">
                 <li>Add to your Emacs configuration:</li>
             </ol>
             <pre><code>(add-to-list 'load-path "/path/to/chat.el")
 (require 'chat)</code></pre>
 
+            <p><code>chat.el</code> alone loads the whole chat surface. The optional app-bridge control surface is a separate entry point: loading <code>app-bridge.el</code> connects it over the versioned App Server protocol, and neither loads the other.</p>
+
             <h2 id="configuration">Configuration</h2>
-            
+
             <h3>Provider Setup</h3>
             <p>Configure your preferred LLM provider:</p>
-            
+
             <h4>Kimi Code</h4>
             <pre><code>(setq chat-default-model 'kimi-code)
 (setq chat-llm-kimi-code-api-key "sk-kimi-...")</code></pre>
-
-            <h4>Kimi</h4>
-            <pre><code>(setq chat-default-model 'kimi)
-(setq chat-llm-kimi-api-key "sk-...")</code></pre>
 
             <h4>OpenAI Compatible</h4>
             <pre><code>(setq chat-default-model 'openai)
@@ -92,24 +99,30 @@
 (setq chat-llm-openai-base-url "https://api.openai.com/v1")</code></pre>
 
             <h3>Secure Credential Storage</h3>
-            <p>Recommended: Use <code>auth-source</code> instead of hardcoding API keys:</p>
+            <p>Recommended: use <code>auth-source</code> instead of hardcoding API keys:</p>
             <pre><code># ~/.authinfo or ~/.authinfo.gpg
 machine kimi-code-api user api-key password YOUR_KEY
 machine openai-api user api-key password YOUR_KEY</code></pre>
 
             <h3>Recommended Configuration</h3>
             <pre><code>(setq chat-default-model 'kimi-code)
-(setq chat-ui-use-streaming t)
-(setq chat-session-auto-save t)
+(setq chat-ui-use-streaming t)        ; streaming is on by default
+(setq chat-session-auto-save t)       ; persist the session after every turn
+(setq chat-language 'zh-cn)           ; interface language (default follows
+                                      ; the Emacs language environment)
+(setq chat-approval-mode 'guarded)    ; let a guard model rule on tool calls
 (setq chat-files-allowed-directories
       (list default-directory "/tmp/" "/var/tmp/"))</code></pre>
 
             <h2 id="quick-start">Quick Start</h2>
             <p>Start a chat session with:</p>
             <pre><code>M-x chat</code></pre>
-            <p>This will open or resume the current chat buffer. Type your message and press <code>RET</code> to send.</p>
+            <p>This opens or resumes the current chat buffer. Type a message and press <code>RET</code>. The prompt line says what <code>RET</code> will do: which provider and model an unclaimed line reaches, or which command holds the input (shown as <code>cmd&gt;</code>). Plain input goes to the command holding it — <code>/send</code> by default.</p>
 
             <h2 id="commands">Commands</h2>
+            <p>Chat input is parsed as commands, and every command has a localized alias — <code>/auto</code> and <code>/自动</code> reach the same handler. Fullwidth punctuation folds too: <code>！ls</code> is <code>/cmd ls</code>.</p>
+
+            <h3>Slash Commands</h3>
             <table>
                 <thead>
                     <tr>
@@ -118,48 +131,59 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr>
-                        <td><code>M-x chat</code></td>
-                        <td>Open or resume the current chat buffer</td>
-                    </tr>
-                    <tr>
-                        <td><code>M-x chat-new-session</code></td>
-                        <td>Create a new session</td>
-                    </tr>
-                    <tr>
-                        <td><code>M-x chat-list-sessions</code></td>
-                        <td>Switch to an existing session</td>
-                    </tr>
-                    <tr>
-                        <td><code>M-x chat-view-raw-message</code></td>
-                        <td>Inspect the last raw API exchange</td>
-                    </tr>
-                    <tr>
-                        <td><code>M-x chat-view-last-raw-exchange</code></td>
-                        <td>Open the latest assistant request and response</td>
-                    </tr>
-                    <tr>
-                        <td><code>M-x chat-ui-cancel-response</code></td>
-                        <td>Cancel the active response</td>
-                    </tr>
+                    <tr><td><code>/send</code> <code>/queue</code></td><td>The recorded multi-step conversation; <code>/send queue</code> lines up work that starts when the run frees up</td></tr>
+                    <tr><td><code>/quick</code></td><td>An ephemeral aside that never enters the conversation record</td></tr>
+                    <tr><td><code>/cmd</code> (or <code>!cmd</code>)</td><td>Run a shell command; <code>cd</code>, <code>export</code> and friends are interpreted so their effects outlive one command</td></tr>
+                    <tr><td><code>/stage</code></td><td>Build a structured draft batch, durable until <code>/send</code> turns it into one turn</td></tr>
+                    <tr><td><code>/model</code></td><td>Pick the session's model from the registry menu</td></tr>
+                    <tr><td><code>/goal</code></td><td>Durable objective with a stopping condition, evidence-checked completion</td></tr>
+                    <tr><td><code>/plan</code></td><td>Inspect or control read-only Plan Mode (<code>on</code> · <code>approve</code> · <code>reject</code> · <code>cancel</code>)</td></tr>
+                    <tr><td><code>/approve</code></td><td>Approval mode: <code>manual</code> · <code>guarded</code> · <code>dangerous</code></td></tr>
+                    <tr><td><code>/repl</code></td><td>The session's persistent isolated REPL</td></tr>
+                    <tr><td><code>/wiki</code></td><td>Local linked-notes store, reachable by the model through tools</td></tr>
+                    <tr><td><code>/new</code> <code>/list</code> <code>/save</code> <code>/clear</code></td><td>Session lifecycle</td></tr>
+                    <tr><td><code>/cd</code> <code>/pwd</code> <code>/root</code></td><td>Session working directory and stable project root</td></tr>
+                    <tr><td><code>/help</code> (or <code>/?</code>) · <code>/cancel</code> · <code>/auto</code></td><td>Help, cancel the active run, release plain input back to the default command</td></tr>
                 </tbody>
             </table>
 
+            <h3>Emacs Commands</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Command</th>
+                        <th>Description</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr><td><code>M-x chat</code></td><td>Open or resume the current chat buffer</td></tr>
+                    <tr><td><code>M-x chat-new-session</code></td><td>Create a new session</td></tr>
+                    <tr><td><code>M-x chat-list-sessions</code></td><td>Switch to an existing session</td></tr>
+                    <tr><td><code>M-x chat-export-session</code></td><td>Export a deterministic, privacy-safe Markdown transcript</td></tr>
+                    <tr><td><code>M-x chat-edit-memory</code></td><td>Edit the curated memory injected into every conversation</td></tr>
+                    <tr><td><code>M-x chat-ui-cancel-response</code></td><td>Cancel the active response</td></tr>
+                    <tr><td><code>M-x chat-view-last-raw-exchange</code></td><td>Open the latest assistant request and response</td></tr>
+                </tbody>
+            </table>
+            <p><code>M-p</code> and <code>M-n</code> recall what was sent, persisted across restarts. Inside a fold row, <code>RET</code> toggles the fold instead of sending.</p>
+
             <h2 id="providers">LLM Providers</h2>
-            <p>chat.el supports multiple LLM providers through a unified abstraction layer.</p>
-            
-            <h3>Supported Providers</h3>
+            <p>chat.el talks to models through two protocol factories — OpenAI-compatible (<code>/v1/chat/completions</code>) and Anthropic-compatible (<code>/v1/messages</code>) — plus dedicated adapters where a vendor needs one. Which model a session uses is a session-level choice: registrations carry vendor, protocol and a model list, and the menu offers one item per model.</p>
+
+            <h3>Registered Providers</h3>
             <ul>
-                <li><strong>Kimi</strong> — Moonshot AI's general-purpose model</li>
-                <li><strong>Kimi Code</strong> — Optimized for coding tasks with China region support</li>
-                <li><strong>OpenAI Compatible</strong> — Any OpenAI-compatible API endpoint</li>
+                <li><strong>OpenAI-compatible:</strong> <code>openai</code>, <code>kimi</code>, <code>kimi-code</code>, <code>ark-code</code>, <code>deepseek</code>, <code>qwen</code>, <code>grok</code>, <code>mistral</code>, <code>glm</code>, <code>doubao</code>, <code>hunyuan</code>, <code>minimax</code></li>
+                <li><strong>Anthropic-compatible:</strong> <code>claude</code>, <code>kimi-code-anthropic</code>, <code>ark-code-anthropic</code>, <code>deepseek-anthropic</code>, and <code>gemini</code> through its own adapter</li>
             </ul>
 
             <h3>Adding Custom Providers</h3>
-            <p>Register through <code>chat-llm-register-openai-compatible-provider</code> or <code>chat-llm-register-anthropic-compatible-provider</code> — a new vendor needs only a base URL, a key function, and a model name. See <code>lisp/llm/chat-llm-ark.el</code> for a dual-protocol example.</p>
+            <p>Register through <code>chat-llm-register-openai-compatible-provider</code> or <code>chat-llm-register-anthropic-compatible-provider</code> — a new vendor needs only a base URL, a key, and a model name. A provider may declare several <code>:base-urls</code>; the transport failovers between them (see <a href="#transport">Streaming Transport</a>). See <code>lisp/llm/chat-llm-ark.el</code> for a dual-protocol example.</p>
+
+            <h3>Capabilities, Not Names</h3>
+            <p>Whether a model streams, calls tools, or replays reasoning is resolved from declared, discovered and user-supplied facts by provenance — never by guessing from the model's name. Unknown is kept distinct from false.</p>
 
             <h2 id="tools">Tool System</h2>
-            <p>chat.el includes a powerful tool calling system that allows the AI to interact with your filesystem and execute commands.</p>
+            <p>The agent uses tools through the provider's native tool-calling protocol when the model supports it, and through one JSON text contract otherwise. Malformed or truncated calls are refused and looped back to the model for a corrected call, never executed.</p>
 
             <h3>Built-in Tools</h3>
             <table>
@@ -171,85 +195,79 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr>
-                        <td><code>files_read</code></td>
-                        <td>Read file contents</td>
-                        <td>Low</td>
-                    </tr>
-                    <tr>
-                        <td><code>files_read_lines</code></td>
-                        <td>Read specific line ranges</td>
-                        <td>Low</td>
-                    </tr>
-                    <tr>
-                        <td><code>files_list</code></td>
-                        <td>List directory contents</td>
-                        <td>Low</td>
-                    </tr>
-                    <tr>
-                        <td><code>files_grep</code></td>
-                        <td>Search file contents</td>
-                        <td>Low</td>
-                    </tr>
-                    <tr>
-                        <td><code>files_write</code></td>
-                        <td>Write file contents</td>
-                        <td>High</td>
-                    </tr>
-                    <tr>
-                        <td><code>files_replace</code></td>
-                        <td>Replace file contents</td>
-                        <td>High</td>
-                    </tr>
-                    <tr>
-                        <td><code>files_patch</code></td>
-                        <td>Apply patches to files</td>
-                        <td>High</td>
-                    </tr>
-                    <tr>
-                        <td><code>apply_patch</code></td>
-                        <td>Apply unified diff patches</td>
-                        <td>High</td>
-                    </tr>
+                    <tr><td><code>files_read</code> · <code>files_read_lines</code></td><td>Read file contents, whole or by line range</td><td>Low</td></tr>
+                    <tr><td><code>files_list</code> · <code>files_grep</code></td><td>Directory listings and content search</td><td>Low</td></tr>
+                    <tr><td><code>files_write</code> · <code>files_replace</code></td><td>Write and replace inside boundaried paths</td><td>High</td></tr>
+                    <tr><td><code>files_patch</code> · <code>apply_patch</code></td><td>Fuzzy-matched patches and structured-style unified diffs, with atomic multi-file edits</td><td>High</td></tr>
+                    <tr><td><code>shell_execute</code></td><td>Async subprocess with timeout and output spill-to-file; Emacs stays responsive</td><td>High</td></tr>
+                    <tr><td><code>session_log</code> · <code>knowledge_*</code> · <code>wiki_*</code></td><td>The run's own transcript, the note store, the wiki</td><td>Low</td></tr>
+                    <tr><td><code>web_*</code> · <code>emacs_*</code></td><td>Rendered web reading and project-scoped Emacs tools (buffers, imenu, xref)</td><td>Low–Medium</td></tr>
                 </tbody>
             </table>
 
-            <h3>Approval System</h3>
-            <p>High-risk tools require explicit user approval before execution. The approval flow:</p>
-            <ol>
-                <li>AI requests to use a risky tool</li>
-                <li>User reviews the proposed action</li>
-                <li>User approves or denies</li>
-                <li>Result is fed back to the AI</li>
-            </ol>
+            <h3>Capability Packs and Profiles</h3>
+            <p>Each surface advertises only relevant tools through session overlays: <code>programming</code>, <code>office</code> and <code>daily</code> packs, and named agent profiles resolved against a project root. Tool authority can only narrow; approval can only tighten. MCP servers and sub-agents run under the same contracts, projected as summarized state rather than dumped into the parent's context.</p>
 
             <h3>AI-Generated Tools</h3>
-            <p>chat.el can generate custom tools through AI assistance. Generated tools:</p>
+            <p>chat.el can forge custom tools through AI assistance. Generated tools:</p>
             <ul>
                 <li>Must be a single top-level <code>lambda</code> form</li>
                 <li>Require approval before registration</li>
-                <li>Are saved to disk for persistence</li>
-                <li>Are compiled and loaded dynamically</li>
+                <li>Are saved to disk for persistence and recompiled on load</li>
+                <li>Roll back cleanly when their owning plugin stops</li>
             </ul>
 
-            <h2 id="sessions">Session Management</h2>
-            <p>Sessions are automatically saved to disk, allowing you to resume conversations across Emacs restarts.</p>
+            <h2 id="approval">Approval &amp; Safety</h2>
+            <p>Three approval modes decide whether a risky tool call runs:</p>
+            <ul>
+                <li><code>manual</code> (default) — a standing grant lets it through, otherwise the user is asked</li>
+                <li><code>guarded</code> — an independent guard model rules on each call from labeled facts and no narrative; a denial says <em>policy</em> refused, not the user, so the run changes route instead of looping</li>
+                <li><code>dangerous</code> — everything runs and execution isolation is lifted; an explicit opt-in</li>
+            </ul>
+            <p>Under <code>guarded</code> a floor is checked before any request and no verdict can move it: writes outside the boundary, deleting a home or project root, rewriting published history, sending a credential over the network, and edits to the approval records themselves. Grants are durable and matched per tool; shadow-running can record guard verdicts without acting on them.</p>
+
+            <h2 id="sessions">Sessions &amp; Storage</h2>
+            <p>Sessions are append-only JSONL under a stable session root (default <code>~/.chat</code>, configurable), resume instantly, and survive crashes. Each session names its own transcript file, and the model can read it back through <code>session_log</code>, grouped by turn.</p>
 
             <h3>Session Features</h3>
             <ul>
-                <li><strong>Auto-save</strong> — Sessions persist automatically</li>
-                <li><strong>Context trimming</strong> — Long conversations are intelligently trimmed</li>
-                <li><strong>System message preservation</strong> — Important context is retained</li>
-                <li><strong>Summary generation</strong> — Conversation summaries for long threads</li>
+                <li><strong>Auto-save</strong> — every step lands on disk, stamped with turn, step, category and timestamp</li>
+                <li><strong>Context compaction</strong> — history summarizes itself ahead of the window, per-category budgets decide what stays</li>
+                <li><strong>Branching</strong> — fork a session tree from any message; parents, children and leaves stay readable</li>
+                <li><strong>Checkpoints</strong> — a pre-turn checkpoint bounds every run, and agent file edits roll back from it</li>
+                <li><strong>Memory &amp; knowledge</strong> — a curated <code>memory.md</code> rides every conversation; a global Markdown knowledge store contributes its index, not its bodies</li>
+                <li><strong>Scratch</strong> — each session gets a pruned scratch directory the file tools can reach</li>
+                <li><strong>Export</strong> — a deterministic, privacy-safe Markdown projection through an explicit field allowlist</li>
             </ul>
 
-            <h3>Session Commands</h3>
-            <pre><code>M-x chat-new-session        ; Create new session
-M-x chat-list-sessions      ; List and switch sessions
-M-x chat-view-raw-message   ; Inspect API exchanges</code></pre>
+            <h2 id="loop">The Agent Loop</h2>
+            <p>One event-driven kernel drives every surface: a turn dispatches to the model, tool calls run (in parallel when their resource accesses do not conflict), results continue the turn, and the answer lands. Every step emits typed events the UI folds, persists and replays identically.</p>
+            <ul>
+                <li><strong>Steering</strong> — messages sent mid-run are injected at the next step, each new input getting its own step budget</li>
+                <li><strong>Queued sends</strong> — <code>/send queue</code> work starts automatically when the run frees up</li>
+                <li><strong>Step budget</strong> — tiered disclosure, and the final step withdraws tools so a ceiling produces a handoff, not a death mid-call</li>
+                <li><strong>Stagnation detection</strong> — repeated inspection churn warns, then stops explicitly, rather than spinning until the timeout</li>
+                <li><strong>Terminal markers</strong> — completed, stopped, cancelled and error states are recorded and shown where they happened</li>
+            </ul>
+
+            <h2 id="plans">Plans, Goals &amp; Plan Mode</h2>
+            <p>Substantial work can be tracked as a durable ordered plan: items with acceptance text, dependencies and evidence IDs that completion must cite. The UI shows the live slice above the prompt. A <strong>Goal</strong> is the versioned completion contract around it — an objective with a stopping condition, evidence-checked and scope-kept. <strong>Plan Mode</strong> is independent and read-only: enter it with <code>/plan on</code>, submit a plan, approve or reject with feedback, and no mutating tool runs before approval.</p>
+
+            <h2 id="context">Context Budget</h2>
+            <p>The default context window is 256k tokens when a provider does not declare one; a declared <code>:context-window</code> wins. Compaction fires <em>ahead of</em> the usable ceiling, so history summarizes while there is still working room. Per-category allowances (tool schemas, instructions, history, …) each carry a residency class and an overflow policy, and instruction files can mark spans that must never be summarized. The prompt is told how full the window is, and running out is survivable rather than fatal.</p>
+
+            <h2 id="transport">Streaming Transport</h2>
+            <p>Requests run entirely inside Emacs: GnuTLS over HTTP/1.1 with <code>Connection: close</code>, chunked decoding, and line-aligned delivery so a multibyte character is never split mid-stream. There is no external process and no credential in a temp file.</p>
+            <ul>
+                <li><strong>Failure classes at the transport</strong> — dns, connect, tls, http, mid-stream-close — named in the message, not guessed at call sites</li>
+                <li><strong>Endpoint health</strong> — repeated failures cool an endpoint down (60s, doubling, capped at 30 minutes); with several <code>:base-urls</code> the request moves to the next line, and a half-open trial restores it</li>
+                <li><strong>Bounded retries</strong> — 2/5/10/20s backoff before the first byte, a couple of resumptions when a stream breaks mid-answer; every wait is asynchronous and cancellable</li>
+                <li><strong>Never cancels a slow stream</strong> — slowness is noticed and shown, because a reasoning model prefilling a large context is legitimate; only a connection that never opened times out</li>
+                <li><strong>Differential rendering</strong> — committed history redraws from the record; the live tail appends and re-lays out only its unfinished block</li>
+            </ul>
 
             <h2 id="architecture">Architecture</h2>
-            <p>chat.el follows a modular architecture with clear separation of concerns. Runtime modules now live under <code>lisp/agent</code>, <code>lisp/core</code>, <code>lisp/llm</code>, <code>lisp/tools</code>, <code>lisp/plugin</code>, <code>lisp/ui</code>, and <code>lisp/code</code>.</p>
+            <p>chat.el follows a modular architecture with a strict one-way direction: <code>ui → core</code>, providers and tools behind runtime boundaries. There is one chat surface; code capability is a property of a session, not a second buffer. Runtime modules live under <code>lisp/agent</code>, <code>lisp/core</code>, <code>lisp/llm</code>, <code>lisp/tools</code>, <code>lisp/plugin</code>, <code>lisp/ui</code>, <code>lisp/code</code> and <code>lisp/wiki</code>.</p>
 
             <table>
                 <thead>
@@ -259,92 +277,57 @@ M-x chat-view-raw-message   ; Inspect API exchanges</code></pre>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr>
-                        <td><code>chat.el</code></td>
-                        <td>Entry point and command wiring</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/agent/chat-agent.el</code></td>
-                        <td>Event-driven agent kernel and tool loop</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/plugin/chat-plugin.el</code></td>
-                        <td>Plugin host for Emacs-native tools</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/ui/chat-ui.el</code></td>
-                        <td>Chat buffer rendering and response lifecycle</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/core/chat-session.el</code></td>
-                        <td>Session and message persistence</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/llm/chat-llm.el</code></td>
-                        <td>Provider abstraction and async request handling</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/core/chat-stream.el</code></td>
-                        <td>SSE parsing and chunk handling</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/tools/chat-tool-caller.el</code></td>
-                        <td>Tool prompt contract, parsing, and execution</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/core/chat-approval.el</code></td>
-                        <td>Approval flow for risky tools</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/core/chat-files.el</code></td>
-                        <td>Built-in file tools and path safety</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/core/chat-context.el</code></td>
-                        <td>Context trimming and summary generation</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/tools/chat-tool-forge.el</code></td>
-                        <td>Tool registry, compilation, loading</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/tools/chat-tool-forge-ai.el</code></td>
-                        <td>AI-assisted tool generation</td>
-                    </tr>
-                    <tr>
-                        <td><code>lisp/code/chat-code.el</code></td>
-                        <td>Code mode entry point and programming workflow</td>
-                    </tr>
+                    <tr><td><code>chat.el</code> · <code>app-bridge.el</code></td><td>Entry points: chat surface wiring; optional app-bridge bridge over the App Server protocol</td></tr>
+                    <tr><td><code>lisp/agent/chat-agent-loop.el</code></td><td>The loop: turns, tool batches, steering, budgets, stagnation</td></tr>
+                    <tr><td><code>lisp/core/chat-event.el</code></td><td>Unified event bus separating blockers from observers</td></tr>
+                    <tr><td><code>lisp/llm/chat-model-runtime.el</code></td><td>One ordered model-event vocabulary across providers</td></tr>
+                    <tr><td><code>lisp/core/chat-stream-net.el</code></td><td>In-process HTTP/1.1 + TLS streaming transport and endpoint health</td></tr>
+                    <tr><td><code>lisp/core/chat-transcript.el</code></td><td>Typed transcript: turn, step, category, channels, folding plan</td></tr>
+                    <tr><td><code>lisp/core/chat-markdown.el</code></td><td>The built-in display engine — Markdown to an Org-like buffer view</td></tr>
+                    <tr><td><code>lisp/core/chat-mdp.el</code></td><td>MDP codec: the data-transport protocol tool results ride</td></tr>
+                    <tr><td><code>lisp/core/chat-session.el</code></td><td>Append-only JSONL persistence, stable session root, recovery</td></tr>
+                    <tr><td><code>lisp/core/chat-context-budget.el</code></td><td>Context allowances, compaction, resident spans</td></tr>
+                    <tr><td><code>lisp/core/chat-work-plan.el</code></td><td>Durable ordered plans with evidence-gated transitions</td></tr>
+                    <tr><td><code>lisp/core/chat-plan-mode.el</code> · <code>chat-goal.el</code></td><td>Read-only Plan Mode; durable Goal completion contract</td></tr>
+                    <tr><td><code>lisp/core/chat-approval.el</code> · <code>chat-approval-guard.el</code></td><td>Approvals, grants, and the guard model with its floor</td></tr>
+                    <tr><td><code>lisp/tools/chat-tool-caller.el</code> · <code>chat-tool-forge.el</code></td><td>Tool contract, parsing, execution, registry and forging</td></tr>
+                    <tr><td><code>lisp/tools/chat-capability-packs.el</code></td><td>Profiles, packs, session tool overlays</td></tr>
+                    <tr><td><code>lisp/tools/chat-work.el</code> · <code>chat-mcp.el</code> · <code>chat-subagent.el</code></td><td>Work orchestration, background tasks, MCP, sub-agents</td></tr>
+                    <tr><td><code>lisp/core/chat-task.el</code> · <code>chat-checkpoint.el</code></td><td>Unified task identity; checkpoints and rollback</td></tr>
+                    <tr><td><code>lisp/core/chat-i18n.el</code> (+ <code>chat-i18n-zh-cn.el</code>)</td><td>Surface localization and the reply/prompt-language switches</td></tr>
+                    <tr><td><code>lisp/ui/chat-ui.el</code></td><td>The one renderer: record-drawn conversation, live tail, command table</td></tr>
+                    <tr><td><code>lisp/wiki/chat-wiki.el</code></td><td>Linked notes: one <code>/wiki</code> command and three model tools</td></tr>
                 </tbody>
             </table>
 
             <h2 id="file-access">File Access</h2>
-            <p>By default, file tools can only access:</p>
+            <p>File tools are path-validated against a directory boundary — the session's root and working directory, plus temp dirs by default:</p>
             <ul>
-                <li>The current project directory</li>
-                <li><code>/tmp/</code></li>
-                <li><code>/var/tmp/</code></li>
+                <li>The session root — a stable anchor that <code>/cd</code> never moves</li>
+                <li>The current working directory — where relative paths and commands run</li>
+                <li><code>/tmp/</code> and <code>/var/tmp/</code></li>
             </ul>
-            
+
             <p>Override with:</p>
             <pre><code>(setq chat-files-allowed-directories
       (list default-directory "/tmp/" "/var/tmp/" "/custom/path/"))</code></pre>
+            <p>Every agent write is bound to a runtime-observed read of the same file; a patch whose target drifted since it was read is refused, not guessed.</p>
 
             <h2 id="testing">Testing</h2>
             <p>Run the test suite:</p>
             <pre><code>emacs -Q -batch -l tests/run-tests.el -f ert-run-tests-batch-and-exit</code></pre>
-            
+
             <p>Current baseline:</p>
             <ul>
-                <li>183 tests discovered</li>
-                <li>181 passing</li>
-                <li>2 skipped (provider integration tests)</li>
+                <li>2,000+ tests in the canonical offline suite, zero skipped except environment-gated Rust isolation checks</li>
+                <li>Unit, integration, end-to-end and probe layers under <code>tests/</code>; offline evaluation scenarios exercise the runtime</li>
+                <li>Event-contract tests fail if the agent emits an event the UI neither handles nor names</li>
             </ul>
 
             <h2 id="troubleshooting">Troubleshooting</h2>
-            
+
             <h3>Common Issues</h3>
-            
+
             <h4>API Key Not Found</h4>
             <p>Ensure your API key is set or use <code>auth-source</code>:</p>
             <pre><code>(setq chat-llm-kimi-code-api-key "your-key")
@@ -352,16 +335,19 @@ M-x chat-view-raw-message   ; Inspect API exchanges</code></pre>
 (machine kimi-code-api user api-key password YOUR_KEY)</code></pre>
 
             <h4>File Access Denied</h4>
-            <p>Check <code>chat-files-allowed-directories</code> includes your target path.</p>
+            <p>Check <code>chat-files-allowed-directories</code> includes your target path, and remember the session root is stable across <code>/cd</code>.</p>
 
-            <h4>Streaming Not Working</h4>
-            <p>Ensure <code>chat-ui-use-streaming</code> is enabled and your provider supports SSE.</p>
+            <h4>Requests Hang or Loop at "Connecting"</h4>
+            <p>The transport classifies and names the failure in the status line: a connect that never opened times out at 30s and cools the endpoint; a stream that goes quiet is <em>not</em> cancelled — the elapsed counter says it is slow. Check the provider's endpoint, or add a second <code>:base-url</code> for failover.</p>
+
+            <h4>The Model Cannot Use a Tool ("unavailable for this turn")</h4>
+            <p>The session's capability profile or approval overlay is hiding it — check <code>/approve</code> mode and which profile the session carries. A plan or guard refusal says so in the tool result, with the reason; pick another route rather than retrying the identical call.</p>
 
             <h3>Getting Help</h3>
             <ul>
                 <li>Check <a href="https://github.com/liuchong/chat.el/issues">GitHub Issues</a></li>
                 <li>Review <code>M-x chat-view-last-raw-exchange</code> for API debugging</li>
-                <li>Read <code>docs/troubleshooting-pitfalls.md</code> in the repository</li>
+                <li>Read <code>docs/troubleshooting-pitfalls.md</code> in the repository — the failure modes found in real sessions, each with its cause and fix</li>
             </ul>
 
             <div style="margin-top: 4rem; padding-top: 2rem; border-top: 2px solid var(--gray-light);">
