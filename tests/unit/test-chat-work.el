@@ -91,6 +91,7 @@
   (chat-test-with-temp-dir
    (let* ((log-file (expand-file-name "task.log" temp-dir))
           (chat-work--tasks (make-hash-table :test 'equal))
+          (chat-work-notify-task-completion nil)
           (owner (make-chat-session :id "owner"))
           (other (make-chat-session :id "other"))
           (task (make-chat-work-task
@@ -536,7 +537,7 @@ and gh still failed inside sandbox-exec."
 (ert-deftest chat-work-delay-only-commands-are-refused-as-background-tasks ()
   "A bare sleep must not become a background task the Agent can busy-poll.
 The start call returns immediately; waiting belongs on shell_execute or
-task_output wait_seconds."
+the event-driven task await operation."
   (chat-test-with-temp-dir
    (let ((chat-work-directory temp-dir)
          (chat-work--tasks (make-hash-table :test 'equal))
@@ -550,27 +551,95 @@ task_output wait_seconds."
                                           default-directory)))
        (should (assoc 'id summary))))))
 
-(ert-deftest chat-work-task-output-wait-seconds-blocks-until-terminal ()
-  "wait_seconds keeps the tool call open until the background task ends."
+(ert-deftest chat-work-task-await-suspends-only-owner-continuation ()
+  "Await pauses its Agent task while the Emacs event loop remains live."
   (chat-test-with-temp-dir
-   (let ((chat-work-directory temp-dir)
-         (chat-work--tasks (make-hash-table :test 'equal))
-         (chat-execution-directory (expand-file-name "executions/" temp-dir))
-         (chat-execution--records (make-hash-table :test 'equal))
-         (chat-work-notify-task-completion nil)
-         (chat-approval-mode 'dangerous)
-         (started (float-time)))
-     (let* ((summary (chat-work-task-start "sleep 1 && printf done"
-                                           default-directory))
-            (id (cdr (assoc 'id summary)))
-            (output (chat-work-task-output id nil nil 5))
-            (elapsed (- (float-time) started)))
-       (should (>= elapsed 0.8))
-       (should (eq (alist-get 'terminal output) t))
-       (should (equal (alist-get 'status output) "succeeded"))
-       (should (eq (alist-get 'waited output) t))
-       (should (eq (alist-get 'waitTimedOut output) :json-false))
-       (should (string-match-p "done" (alist-get 'output output)))))))
+   (let* ((chat-work-directory temp-dir)
+          (chat-work--tasks (make-hash-table :test 'equal))
+          (chat-work-notify-task-completion nil)
+          (chat-timer-heartbeat-interval nil)
+          (session (make-chat-session :id "await-session"))
+          (log-file (expand-file-name "target.log" temp-dir))
+          (target (make-chat-work-task
+                   :id "target" :session-id "await-session"
+                   :status 'running :log-file log-file))
+          (owner
+           (chat-task-register
+            (chat-task-create
+             :id "owner" :kind 'agent :status 'queued
+             :session-id "await-session" :payload '((runId . "run")))))
+          (chat-tool-caller-current-session session)
+          (chat-tool-caller-current-execution-context
+           '(:task-id "owner" :run-id "run" :run-revision 4))
+          result)
+     (with-temp-file log-file)
+     (puthash "target" target chat-work--tasks)
+     (chat-task-transition owner 'running)
+     (let ((handle
+             (cl-letf (((symbol-function 'accept-process-output)
+                        (lambda (&rest _args)
+                          (ert-fail "await pumped process output")))
+                       ((symbol-function 'sit-for)
+                        (lambda (&rest _args)
+                          (ert-fail "await entered a UI wait"))))
+               (chat-work-task-await-async
+                (list "target" 600000 nil nil)
+                (lambda (value) (setq result value))
+                (lambda (message) (ert-fail message))))))
+       (should (eq (chat-task-status owner) 'waiting))
+       (should-not result)
+       (write-region "done" nil log-file nil 'silent)
+       (setf (chat-work-task-status target) 'succeeded
+             (chat-work-task-exit-code target) 0)
+       (chat-timer-notify-target "target")
+       (should (eq (chat-task-status owner) 'running))
+       (should (equal (alist-get 'awaitStatus result) "target-terminal"))
+       (should (equal (alist-get 'output result) "done"))
+       (funcall (plist-get handle :cancel))))))
+
+(ert-deftest chat-work-task-await-cancels-without-model-polling ()
+  "Ten simulated minutes need one timer, zero model calls and fast cancel."
+  (chat-test-with-temp-dir
+   (let* ((now 1000)
+          scheduled
+          (model-calls 0)
+          (chat-timer-heartbeat-interval nil)
+          (chat-timer-now-function (lambda () now))
+          (chat-timer-schedule-function
+           (lambda (delay function &rest args)
+             (setq scheduled (list delay function args))
+             'deadline-handle))
+          (chat-timer-cancel-function #'ignore)
+          (chat-work--tasks (make-hash-table :test 'equal))
+          (session (make-chat-session :id "await-session"))
+          (chat-tool-caller-current-session session)
+          (chat-tool-caller-current-execution-context
+           '(:task-id "owner" :run-id "run" :run-revision 1))
+          (target-log (expand-file-name "target.log" temp-dir))
+          (target (make-chat-work-task
+                   :id "target" :session-id "await-session"
+                   :status 'running :log-file target-log))
+          (owner
+           (chat-task-register
+            (chat-task-create
+             :id "owner" :kind 'agent :status 'queued
+             :session-id "await-session" :payload '((runId . "run"))))))
+     (with-temp-file target-log)
+     (puthash "target" target chat-work--tasks)
+     (chat-task-transition owner 'running)
+     (let ((handle
+            (chat-work-task-await-async
+             '("target" 600000 nil nil)
+             (lambda (_value) (cl-incf model-calls))
+             (lambda (_message) (cl-incf model-calls)))))
+       (should (= (car scheduled) 600.0))
+       (should (zerop model-calls))
+       (let ((started (float-time)))
+         (funcall (plist-get handle :cancel))
+         (should (< (- (float-time) started) 0.2)))
+       (should (zerop model-calls))
+       (should (eq (chat-runtime-timer-status (car (chat-timer-list)))
+                   'canceled))))))
 
 (provide 'test-chat-work)
 ;;; test-chat-work.el ends here

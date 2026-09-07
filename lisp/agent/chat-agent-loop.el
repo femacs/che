@@ -1095,6 +1095,7 @@ need approval carry exclusive accesses and therefore remain serialized."
                           :turn-id (chat-agent-run-state-turn run)
                           :task-id (chat-agent-run-state-task-id run)
                           :run-id (chat-agent-run-state-run-id run)
+                          :run-revision (chat-agent-run-state-step run)
                           :read-set (chat-agent-run-state-read-set run))
                          (chat-agent-run-state-session run))))
                    (when-let* ((job (gethash index running)))

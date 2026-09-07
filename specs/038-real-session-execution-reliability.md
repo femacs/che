@@ -1,6 +1,6 @@
 # Real Session Execution Reliability
 
-Status: planned
+Status: active; M22.1 runtime implemented, bounded live gate next
 Date: 2026-09-07
 Roadmap: M22
 Product gate: Spec 042 P1
@@ -131,15 +131,51 @@ changed fields and starts a new run revision; it never guesses.
 Replace synchronous `wait_seconds` behavior with two clean operations:
 
 - `task_output(task_id, offset, limit)` returns an immediate bounded snapshot.
-- `task_await(task_id, deadline_ms)` registers a waiter and suspends the Agent
-  run. Completion, failure, cancellation or deadline resumes the same run with
-  one terminal observation. It consumes no model step while suspended.
+- `task_await(task_id, timeout_ms)` registers a waiter and suspends the Agent
+  run. The runtime converts the relative timeout to a durable wall-clock
+  deadline. Completion, failure, cancellation or deadline resumes the same run
+  with one terminal observation. It consumes no model step while suspended.
 
 The waiter is owned by task and run ids, is cancellable from the chat UI and is
 removed exactly once. Timers and process sentinels enqueue completion; no
 public callback blocks the Emacs main loop. A progress heartbeat is projected
 to the UI from runtime events at a bounded interval without sending a model
 request or appending repetitive transcript prose.
+
+#### Timer continuation modes
+
+An Agent-facing timer is a runtime-owned durable deadline, not a raw Emacs timer,
+Lisp closure or shell sleep. It has one of two explicit continuation modes:
+
+- `await` blocks the owning Agent task/run continuation until the deadline event
+  is committed. The task enters `waiting`, releases its execution slice and does
+  not consume a model step. This is the supported meaning of a timer that must
+  block the current operation: the owning task cannot advance, while the Emacs
+  main loop, other sessions, process sentinels and UI input remain responsive.
+- `callback` records a typed continuation descriptor and returns immediately.
+  When the deadline event is committed, the task scheduler dispatches that
+  continuation in the owning session and run; no persisted state contains a Lisp
+  closure, live timer object, buffer or process handle.
+
+Both modes bind `timer_id`, owner session/task/run ids, run revision, deadline,
+creation time, cancellation state and continuation kind. A timer fire, cancel,
+stop and restart reconciliation compete through one revisioned state transition.
+The winning transition is durable; stale Emacs callbacks are ignored. Callback
+continuations must be idempotent and use the timer event id as their deduplication
+key, so a crash between dispatch and acknowledgement cannot duplicate an effect.
+
+On restart, future deadlines are re-armed from durable intent. An overdue timer
+emits one event with lateness metadata rather than replaying every missed clock
+tick. A canceled or terminal owner never resumes. Callback failure becomes a
+visible correlated task event and an Agent observation; it is not swallowed by
+`message` or treated as successful completion. Timer ownership cleanup removes
+the live handle on fire, cancel, stop and every terminal task transition.
+
+Elapsed in-process timing uses a monotonic clock. Persisted recovery uses the
+wall-clock deadline plus the recorded creation instant, and records detected
+clock discontinuity instead of silently extending or shortening the wait. P1
+requires one-shot deadlines. Repeating schedules belong to a later scheduler
+contract and must not be synthesized by recursively registering callbacks.
 
 When this stage is implemented, it replaces the blocking `wait_seconds`
 paragraph in Spec 016. The old field and synchronous implementation are
@@ -298,7 +334,7 @@ must show both facts instead of flattening them into success or failure.
 
 ## Construction Plan
 
-### M22.0: Freeze Anonymized Replays
+### M22.0: Freeze Anonymized Replays (complete)
 
 1. Build sanitized replay fixtures for RS-001 and RS-002 from normalized event
    shapes, never from copied transcript text.
@@ -306,12 +342,38 @@ must show both facts instead of flattening them into success or failure.
    state transitions, context bytes, wire bytes and cleanup postconditions.
 3. Record current-revision results before changing behavior.
 
-### M22.1: Replace Waiting
+The deterministic replay fixtures, strict aggregate-event parser, metrics
+extractor and intentionally failing pre-runtime baseline are implemented under
+`tests/fixtures/real-session-replay/` and
+`lisp/agent/chat-real-session-replay.el`. The baseline is bound to source
+revision `63480968c9cbcbdda274e27c0ceef02f031d481a`. It contains only allowlisted
+event shapes, counters and generalized fingerprints; source identities and
+transcript text are not retained.
 
-1. Add the asynchronous waiter registry and `task_await` operation.
-2. Suspend/resume Agent runs through callbacks and timers.
-3. Wire cancellation and bounded UI heartbeat.
-4. Delete synchronous waiting and the old field.
+### M22.1: Replace Waiting (runtime implemented; live gate pending)
+
+1. Add the durable timer/waiter registry and `task_await` operation.
+2. Implement `await` continuation suspension and typed `callback` dispatch
+   through committed timer events.
+3. Wire cancellation, stop, restart reconciliation, deduplication, callback
+   failure reporting and bounded UI heartbeat.
+4. Prove an awaited task blocks only its own continuation while other sessions,
+   process sentinels and UI input continue to run.
+5. Delete synchronous waiting and the old field.
+
+The runtime now implements this contract in `chat-timer.el`, the unified task
+state machine and the work/programming capability projections. `task_output`
+is immediate; `task_await` accepts a relative `timeout_ms`, persists the derived
+absolute deadline and suspends only the owning Agent task. Await and callback
+timers bind session/task/run/revision identity, commit a stable event before
+dispatch, resolve cancel/fire races through timer revision, re-arm future intent
+after restart and expose overdue or callback-failure state. The old
+`wait_seconds` field and synchronous event-pumping implementation are deleted.
+
+Deterministic implementation tests are complete. M22.1 remains the foreground
+stage until one bounded live Agent task on each required exact provider proves
+that the model selects the new await operation, receives the resumed observation
+and completes without polling or external correction.
 
 ### M22.2: Freeze Capabilities And Structured Commands
 
@@ -437,7 +499,7 @@ directories and workspaces must be empty after every gate.
 | Area | Primary modules | Required tests |
 |---|---|---|
 | Run snapshot | `lisp/agent/chat-agent-types.el`, `lisp/agent/chat-agent-loop.el` | snapshot identity, drift, continuation |
-| Await | `lisp/core/chat-task.el`, `lisp/tools/chat-work.el` | timer/process completion, deadline, cancel, UI responsiveness |
+| Timer/await | `lisp/core/chat-task.el`, `lisp/tools/chat-work.el`, Agent scheduler | await suspension, callback dispatch, timer/process completion, deadline, cancel/fire race, restart, dedupe, failure visibility, UI responsiveness |
 | Commands | `lisp/tools/chat-command-gate.el`, `lisp/tools/chat-tool-shell.el`, new structured process module | argv, pipeline, redirects, effects, human shell separation |
 | Authorization | `lisp/core/chat-approval-grants.el`, `lisp/core/chat-approval.el`, `lisp/core/chat-approval-guard.el` | scope matrix, expiry, use count, never-allow floor, audit |
 | Workspace | `lisp/core/chat-workspace.el`, capability packs, checkpoint integration | create/inspect/reconcile/release state matrix |

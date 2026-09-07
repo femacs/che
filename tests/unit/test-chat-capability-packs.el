@@ -77,6 +77,38 @@
                      (append (chat-tool-caller-provider-tools) nil))))
     (should-not (chat-session-tool-config state))))
 
+(ert-deftest chat-capability-background-activation-opens-one-start-operation ()
+  "An explicit background request stages start, then observation and await."
+  (let* ((execution (make-chat-session :id "background-execution"))
+         (chat-tool-caller-current-session execution)
+         (chat-tool-caller-current-state-session execution))
+    (chat-session-set-tool-config
+     execution
+     (list :enabled-tools chat-capability-programming-tools
+           :advertised-tools chat-capability-programming-base-tools))
+    (let ((activated
+           (append
+            (cdr
+             (assoc 'tools
+                    (chat-capability-programming-capability-activate
+                     "background")))
+            nil)))
+      (should (equal '(programming_compile_task) activated)))
+    (should (memq 'programming_compile_task
+                  (plist-get (chat-session-tool-config execution)
+                             :advertised-tools)))
+    (should-not (memq 'programming_task_output
+                      (plist-get (chat-session-tool-config execution)
+                                 :advertised-tools)))
+    (cl-letf (((symbol-function 'chat-work-task-start)
+               (lambda (&rest _arguments) 'started)))
+      (should (eq 'started
+                  (chat-capability-programming-compile-task "node verify.js"))))
+    (dolist (tool '(programming_task_output programming_task_await))
+      (should (memq tool
+                    (plist-get (chat-session-tool-config execution)
+                               :advertised-tools))))))
+
 (ert-deftest chat-capability-batch-edit-follows-the-work-plan-stage ()
   "Structured batch editing cannot bypass the ordinary Plan gate."
   (let* ((execution (make-chat-session :id "batch-edit-execution"))
@@ -222,8 +254,8 @@
        (should (equal captured
                       (cons "make test" (file-name-as-directory temp-dir))))))))
 
-(ert-deftest chat-capability-programming-profile-exposes-task-output ()
-  "The code profile can inspect the result of its own compile task."
+(ert-deftest chat-capability-programming-profile-exposes-task-observation ()
+  "The code profile can inspect or await its own compile task."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
     (chat-capability-register-tools)
     (should (memq 'programming_task_output
@@ -235,13 +267,19 @@
                "Empty output is not evidence"
                (chat-forged-tool-description tool)))
       (should (string-match-p
-               "wait_seconds"
+               "immediate"
                (chat-forged-tool-description tool)))
       (should
        (equal
         (mapcar (lambda (parameter) (plist-get parameter :name))
                 (chat-forged-tool-parameters tool))
-        '("id" "offset" "max_bytes" "wait_seconds"))))))
+        '("id" "offset" "max_bytes"))))
+    (let ((tool (chat-tool-forge-get 'programming_task_await)))
+      (should (chat-forged-tool-async-function tool))
+      (should (equal
+               (mapcar (lambda (parameter) (plist-get parameter :name))
+                       (chat-forged-tool-parameters tool))
+               '("id" "timeout_ms" "offset" "max_bytes"))))))
 
 (ert-deftest chat-capability-task-output-appears-only-after-task-creation ()
   "The provider cannot guess an output id before a session task exists."
@@ -257,6 +295,10 @@
     (puthash "task-1" task chat-work--tasks)
     (should
      (memq 'programming_task_output
+           (plist-get (chat-agent-profile--effective-tool-config session profile)
+                      :advertised-tools)))
+    (should
+     (memq 'programming_task_await
            (plist-get (chat-agent-profile--effective-tool-config session profile)
                       :advertised-tools)))))
 

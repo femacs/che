@@ -79,12 +79,15 @@ identical to the active reliability plan:
 > 当前一期生产目标：完整关闭 P1 的传统对话式编程生产就绪，使用户能够仅在一个普通
 > session 中可靠完成项目识别、上下文与规则加载、文件读取修改、多工具调用、验证修复、
 > 运行中追加要求、权限处理、暂停恢复、强行终止、准确收尾和重启续接。按 M22 到 M26
-> 顺序施工：M22 先以 RS-001/RS-002 确定性 replay 修复事件续接、capability/effect、
-> workspace、wire 和失败呈现；M23 完成持久干预、直接强停与 `append` 当前合同；M24
+> 顺序施工：M22 先以 RS-001/RS-002 确定性 replay 修复 timer/waiter 事件续接、
+> capability/effect、workspace、wire 和失败呈现；M23 完成持久干预、直接强停与
+> `append` 当前合同；M24
 > 完成 session 工作拓扑、Context 详情和用户个性化/通用 Agent 规则设置；M25 固化精确
 > provider/model、代理、思考与连接行为；M26 关闭稳定滚动、角色与提示符、Markdown、
 > 文件图片和长内容展示。最近实战中发现的只思考无终答、权限拒绝未说明、人工翻页被拉回、
 > 角色颜色或提示符丢失、停止不可达、多工具结果丢失及 workspace 清理错误都必须有回归。
+> Agent 定时等待必须暂停当前 task 的续接而不阻塞 Emacs 主循环；需要回调的 timer 必须
+> 通过持久事件和幂等 continuation 恢复，取消、停止、重启、迟到和回调失败都可追溯。
 > 只有相关确定性测试、全量离线测试、两个精确 provider 的独立受限验收和一个无需外部补救
 > 的代表性真实项目工作流全部通过，且没有遗留自有资源，P1 才能完成。Spec 049 多 Session
 > 协同转移与 Roadmap 共享运行时在本目标内只保持设计一致，不进入 P1 实现，也不得打断
@@ -212,6 +215,9 @@ failures before spending more model calls.
   without widening authority or creating a second prompt builder;
 - all current command, UI, persistence and test surfaces use `append`/“追加任务”
   for active-run continuation and expose no replaced mode alias;
+- an awaited timer suspends only its owning Agent continuation, a callback timer
+  resumes through one durable deduplicated event, and fire/cancel/stop/restart
+  races plus callback failures remain visible and deterministic;
 - no owned process, timer, task waiter, scratch artifact or workspace remains
   after the acceptance gate;
 - the acceptance report binds revision, exact models, scenarios, judges, results,

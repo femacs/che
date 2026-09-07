@@ -27,7 +27,7 @@
   "Current durable task schema version.")
 
 (defconst chat-task-statuses
-  '(queued running waiting-approval needs-attention
+  '(queued running waiting waiting-approval needs-attention
     completed failed canceled interrupted)
   "Canonical task states.")
 
@@ -37,8 +37,9 @@
 
 (defconst chat-task--transition-table
   '((queued . (running needs-attention canceled interrupted))
-    (running . (waiting-approval needs-attention completed failed
+    (running . (waiting waiting-approval needs-attention completed failed
                 canceled interrupted))
+    (waiting . (running needs-attention failed canceled interrupted))
     (waiting-approval . (queued running canceled interrupted))
     (needs-attention . (queued running failed canceled interrupted)))
   "Allowed non-idempotent task state transitions.")
@@ -503,8 +504,9 @@ with every descendant, while unrelated siblings remain parallel."
             (chat-task-updated-at task) (chat-task--timestamp))
       (when (eq to 'running)
         (setf (chat-task-started-at task)
-              (or (chat-task-started-at task) (chat-task--timestamp))
-              (chat-task-attempt task) (1+ (chat-task-attempt task))))
+              (or (chat-task-started-at task) (chat-task--timestamp)))
+        (unless (eq from 'waiting)
+          (setf (chat-task-attempt task) (1+ (chat-task-attempt task)))))
       (when (chat-task-terminal-p to)
         (setf (chat-task-ended-at task) (chat-task--timestamp))))
     (when result-supplied-p
@@ -512,7 +514,7 @@ with every descendant, while unrelated siblings remain parallel."
     (when error-supplied-p
       (setf (chat-task-error task) error))
     (when (or checkpoint-supplied-p
-              (memq to '(waiting-approval needs-attention)))
+              (memq to '(waiting waiting-approval needs-attention)))
       (setf (chat-task-checkpoint task) checkpoint))
     (when (and data-updated-p (not state-changed-p))
       (setf (chat-task-updated-at task) (chat-task--timestamp)))
@@ -520,7 +522,8 @@ with every descendant, while unrelated siblings remain parallel."
     (cond
      (state-changed-p
       (cond
-       ((eq to 'running) (chat-task--emit task 'task-started))
+       ((and (eq to 'running) (not (eq from 'waiting)))
+        (chat-task--emit task 'task-started))
        ((chat-task-terminal-p to)
         (unless (chat-task-terminal-event-p task)
           (setf (chat-task-terminal-event-p task) t)
@@ -528,7 +531,10 @@ with every descendant, while unrelated siblings remain parallel."
        (t (chat-task--emit task 'task-updated))))
      ((and data-updated-p (not (chat-task-terminal-p to)))
       (chat-task--emit task 'task-updated)))
-    (when (and (chat-task-terminal-p to)
+    (when (and (or (chat-task-terminal-p to)
+                   (and (eq from 'running)
+                        (memq to '(waiting waiting-approval
+                                   needs-attention))))
                (not chat-task--scheduling-p))
       (chat-task-schedule))
     task))

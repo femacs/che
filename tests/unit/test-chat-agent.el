@@ -68,6 +68,48 @@ car collects the messages of every request."
       (should (= (length (car calls)) 1))
       (should (chat-agent-run-state-done run)))))
 
+(ert-deftest chat-agent-binds-durable-task-and-tool-context-to-one-run ()
+  "Tracked task payload and tool context use the run's stable identity."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+        (transport-calls (list nil))
+        captured-context
+        run)
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'capture-context
+      :name "Capture Context"
+      :language 'elisp
+      :parameters nil
+      :effects '(read)
+      :async-function
+      (lambda (_argv success _error)
+        (setq captured-context
+              (copy-sequence chat-tool-caller-current-execution-context))
+        (funcall success "captured")
+        #'ignore)
+      :is-active t
+      :usage-count 0))
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport
+                (list
+                 '(:content "" :tool-calls
+                   ((:id "context-1" :name "capture-context"
+                     :arguments nil)))
+                 '(:content "done"))
+                transport-calls)))
+      (setq run
+            (chat-agent-start
+             (list :provider 'kimi :model "k3-256k" :track-task t
+                   :messages (list (chat-agent-test--user-message))))))
+    (let ((task (chat-task-get (chat-agent-run-state-task-id run))))
+      (should (equal (alist-get 'runId (chat-task-payload task))
+                     (chat-agent-run-state-run-id run)))
+      (should (equal (plist-get captured-context :task-id)
+                     (chat-task-id task)))
+      (should (equal (plist-get captured-context :run-id)
+                     (chat-agent-run-state-run-id run)))
+      (should (= (plist-get captured-context :run-revision) 1)))))
+
 (ert-deftest chat-agent-final-answer-appends-current-turn-verification-facts ()
   "A coding verification conclusion is projected from runtime evidence."
   (let ((events nil)

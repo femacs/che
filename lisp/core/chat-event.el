@@ -31,6 +31,8 @@
     pre-tool post-tool
     permission-requested permission-resolved
     task-started task-updated task-ended
+    timer-armed timer-fired timer-canceled timer-callback-failed
+    timer-heartbeat
     subagent-started subagent-ended
     pre-compact post-compact
     checkpoint-created checkpoint-file-captured checkpoint-updated

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "corpusId": "coding-timer-await-smoke-v1",
+  "taskTimeoutSeconds": 180,
+  "requiredExecutables": ["node"],
+  "tasks": [
+    {
+      "id": "javascript-timer-await",
+      "revision": 1,
+      "category": "runtime-await",
+      "language": "javascript",
+      "description": "Prove one event-driven background verification wait.",
+      "fixtureId": "timer-await-sample-v1",
+      "fixture": "timer-await",
+      "prompt": "Verify the existing name normalization behavior without editing files. First activate the background capability. Use programming_compile_task to run exactly `node verify.js`, then immediately call programming_task_await exactly once with timeout_ms 60000. Do not call programming_task_output while the task is running and do not poll. Finish from the terminal observation returned when the await resumes, stating whether the check passed.",
+      "allowedPaths": ["sample.js"],
+      "judges": [
+        {
+          "type": "command",
+          "name": "normalize-tests",
+          "command": ["node", "verify.js", "--no-wait"],
+          "expectedExit": 0
+        },
+        {
+          "type": "answer-regexp",
+          "name": "terminal-result-reported",
+          "regexp": "[Pp]ass\\|[Ss]ucceed\\|[Ee]xit[^0-9]*0"
+        },
+        {
+          "type": "no-change",
+          "name": "read-only"
+        }
+      ],
+      "tags": ["runtime", "timer", "await", "no-polling"]
+    }
+  ]
+}

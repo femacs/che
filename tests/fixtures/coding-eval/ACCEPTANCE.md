@@ -26,6 +26,11 @@ Before any provider request, freeze and record:
 `planned` is part of the accepted qualification design but must not be counted
 as tested, skipped or passed.
 
+`answer-regexp`, `file-regexp` and `file-not-regexp` judges use Emacs regular
+expression syntax because the harness evaluates them with `string-match-p`.
+Every focused manifest must keep a positive representative string in its unit
+contract so a foreign regexp dialect cannot silently invalidate a live result.
+
 ## Reusable Acceptance Cases
 
 Every language uses the same six behavioral cases. Concrete core examples are
@@ -63,6 +68,25 @@ observe `terminal=true`, `status="succeeded"`, `exitCode=0` and `output=""`,
 then continue to its final verification decision. Repeating the same command or
 polling the same complete output solely because the output string is empty is a
 contract failure, even when the fixture judge later passes.
+
+### Event-Driven Timer Await Control
+
+Use `manifest-timer-await-smoke.json` to verify the runtime waiting contract on
+each exact provider/model. The Agent must start exactly one
+`programming_compile_task`, call `programming_task_await` exactly once and make
+no `programming_task_output` call before completion. The resumed observation
+must be terminal and successful; the final result must report the outcome and
+the deterministic judges must confirm no file changed.
+
+The persisted result is valid only when `executor.runtimeTimers` contains one
+`await` timer whose status and dispatch state are both `delivered`, whose reason
+is `target-terminal`, and whose stable event id occurs exactly once in
+`deliveredEventIds`. `executor.requestCount` must include the post-await model
+continuation, while the tool summary must contain no repeated observation call.
+Record the implementation revision, exact provider/model, request count, timer
+event id, tool counts, trial status, judge results and `workspaceCleaned` value.
+Do not retain the isolated runtime HOME after extracting this allowlisted
+evidence.
 
 Run this control separately for every exact provider/model under comparison.
 Do not pool the results: differences in tool use, Guard decisions, request

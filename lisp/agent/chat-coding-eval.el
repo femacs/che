@@ -19,6 +19,7 @@
 (require 'chat-code)
 (require 'chat-code-verify)
 (require 'chat-model-capabilities)
+(require 'chat-timer)
 
 (defconst chat-coding-eval-schema-version 1)
 
@@ -226,6 +227,40 @@ distinct tool names omitted by `chat-coding-eval-max-tool-call-summary-records'.
                  `((tool . ,name) (count . ,(gethash name counts))))
                retained)
        :truncated (max 0 (- (length names) (length retained)))))))
+
+(defun chat-coding-eval--runtime-timer-evidence (session-id)
+  "Return a bounded public timer projection for SESSION-ID.
+
+The projection retains correlation and delivery facts needed by runtime
+acceptance without exposing callback descriptors or timing intent."
+  (vconcat
+   (mapcar
+    (lambda (timer)
+      `((timerId . ,(chat-runtime-timer-id timer))
+        (eventId . ,(chat-runtime-timer-event-id timer))
+        (ownerTaskId . ,(chat-runtime-timer-owner-task-id timer))
+        (targetTaskId . ,(chat-runtime-timer-target-task-id timer))
+        (kind . ,(symbol-name
+                  (chat-runtime-timer-continuation-kind timer)))
+        (status . ,(symbol-name (chat-runtime-timer-status timer)))
+        (reason . ,(and (chat-runtime-timer-reason timer)
+                        (symbol-name (chat-runtime-timer-reason timer))))
+        (dispatchState
+         . ,(and (chat-runtime-timer-dispatch-state timer)
+                 (symbol-name
+                  (chat-runtime-timer-dispatch-state timer))))
+        (dispatchAttempts
+         . ,(or (chat-runtime-timer-dispatch-attempts timer) 0))
+        (latenessMs . ,(or (chat-runtime-timer-lateness-ms timer) 0))
+        (deliveredEventIds
+         . ,(vconcat
+             (reverse
+              (copy-sequence
+               (or (chat-runtime-timer-delivered-event-ids timer) nil)))))))
+    (sort (copy-sequence (chat-timer-list session-id))
+          (lambda (left right)
+            (string< (chat-runtime-timer-id left)
+                     (chat-runtime-timer-id right)))))))
 
 (defun chat-coding-eval--bounded-plan-diagnostic (value)
   "Return bounded single-line diagnostic text for work-plan VALUE."
@@ -2106,6 +2141,9 @@ ordinary application execution always uses protocol v2.")
               (toolCallSummary . ,(plist-get tool-call-summary :records))
               (toolCallSummaryTruncated .
                                         ,(plist-get tool-call-summary :truncated))
+              (runtimeTimers .
+                             ,(chat-coding-eval--runtime-timer-evidence
+                               (chat-session-id session)))
               (workPlanFinalState .
                                   ,(chat-coding-eval--work-plan-final-state
                                     session))

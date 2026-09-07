@@ -124,12 +124,20 @@ Agent/tool-caller path, not by calling the process adapter directly.
 contains `id`, `status`, `terminal`, `exitCode`, `output`, `offset`,
 `nextOffset`, `totalBytes`, `truncated`, `startedAt` and `endedAt`.
 
-When the caller passes a positive `wait_seconds`, the tool call itself blocks
-until the task is terminal or that many seconds elapse (capped by the wait
-maximum). The observation then also reports `waited` and `waitTimedOut`. This
-is the supported way to wait for a background command. Starting a delay-only
-command such as `sleep 30` as a background task is refused: that start returns
-immediately and cannot block the Agent turn.
+`task_output` is always immediate. Waiting is a separate asynchronous
+`task_await(task_id, timeout_ms)` operation. The runtime converts the relative
+timeout to a durable deadline, moves only the owning Agent task to `waiting`,
+releases its scheduler slot and resumes the same run from one committed timer
+event when the target becomes terminal or the deadline fires. No model request,
+sleep loop, `accept-process-output` loop or `sit-for` loop is used while the task
+is suspended. Starting a delay-only command such as `sleep 30` as a background
+task remains refused.
+
+The resumed observation adds `awaitStatus`, `timerId`, `timerEventId` and
+`deadlineMs`. Await ownership is bound to session, task, run and run revision;
+a canceled, terminal or superseded owner cannot be resumed by a late callback.
+Typed callback timers use the same durable event and revision contract but
+return immediately instead of entering `waiting`.
 
 `offset` and `nextOffset` are byte offsets. A caller continues a truncated read
 with the exact `nextOffset` returned by the prior observation. The adapter must

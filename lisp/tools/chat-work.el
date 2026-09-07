@@ -39,6 +39,7 @@
 (require 'chat-goal)
 (require 'chat-session)
 (require 'chat-task)
+(require 'chat-timer)
 (require 'chat-tool-caller)
 (require 'chat-tool-forge)
 
@@ -61,11 +62,6 @@
 
 (defcustom chat-work-task-output-max-bytes 20000
   "Maximum background task log bytes returned from one tool call."
-  :type 'integer
-  :group 'chat-work)
-
-(defcustom chat-work-task-wait-max-seconds 300
-  "Maximum seconds `chat-work-task-output' may block for `wait_seconds'."
   :type 'integer
   :group 'chat-work)
 
@@ -163,6 +159,7 @@ something is missing, so the gap says how to close itself."
 
 (defun chat-work--notify-task-finished (task)
   "Notify the user that TASK reached a terminal state."
+  (chat-timer-notify-target (chat-work-task-id task))
   (run-hook-with-args 'chat-work-task-finished-hook task)
   (when chat-work-notify-task-completion
     (let ((title (format "Background task %s"
@@ -415,7 +412,7 @@ anything."
       "Delay-only commands cannot run as background tasks: the start call "
       "returns immediately and the Agent never waits. Use shell_execute "
       "with sleep to block this tool call, or start the real command and "
-      "call work_task_output / programming_task_output with wait_seconds.")))
+      "call work_task_await / programming_task_await.")))
   (let ((session (chat-work--current-session)))
     (unless (or (and (fboundp 'chat-approval-command-consent-p)
                      (chat-approval-command-consent-p))
@@ -491,35 +488,12 @@ anything."
 A background `sleep' returns a task id immediately and never blocks the
 Agent turn, so models that use it to wait for CI or another process only
 busy-poll `task_output'.  Delays belong on the foreground shell tool;
-waiting for a real background command belongs on `wait_seconds'."
+waiting for a real background command belongs on the event-driven task
+await operation."
   (let ((trimmed (string-trim (or command ""))))
     (string-match-p
      "\\`sleep[[:space:]]+[0-9]+\\(?:\\.[0-9]+\\)?[[:space:]]*\\'"
      trimmed)))
-
-(defun chat-work--wait-for-task (task timeout-seconds)
-  "Block until TASK is terminal or TIMEOUT-SECONDS elapses.
-
-Pumps the task process and Emacs timers so sentinels can fire while this
-tool call is still open.  Return non-nil when TASK reached a terminal
-status before the deadline."
-  (let* ((timeout (min (max 0 (ceiling timeout-seconds))
-                       chat-work-task-wait-max-seconds))
-         (deadline (+ (float-time) timeout)))
-    (while (and (not (chat-work--terminal-status-p
-                      (chat-work-task-status task)))
-                (< (float-time) deadline))
-      (let* ((remaining (- deadline (float-time)))
-             (slice (min 0.5 (max 0.05 remaining)))
-             (process (chat-work-task-process task)))
-        (cond
-         ((and process (process-live-p process))
-          (accept-process-output process slice))
-         ((<= remaining 0) nil)
-         ;; Queued, starting, or the sentinel already ran between checks:
-         ;; yield so the scheduler and timers can advance.
-         (t (sit-for slice t)))))
-    (chat-work--terminal-status-p (chat-work-task-status task))))
 
 (defun chat-work--output-end (file offset limit total)
   "Return a UTF-8 boundary in FILE after OFFSET and at least LIMIT bytes.
@@ -556,25 +530,16 @@ the returned `nextOffset' usable without splitting a multibyte character."
             (setq text (decode-coding-string bytes coding t)))))
       (list :output text :next-offset end :total total))))
 
-(defun chat-work-task-output (id &optional offset max-bytes wait-seconds)
+(defun chat-work-task-output (id &optional offset max-bytes)
   "Return structured bounded output for task ID.
 
 OFFSET is a byte offset previously returned as `nextOffset'.  MAX-BYTES
-defaults to `chat-work-task-output-max-bytes'.  When WAIT-SECONDS is a
-positive number and the task is still running, block up to that many
-seconds (capped by `chat-work-task-wait-max-seconds') until the task is
-terminal, pumping the process so Emacs stays responsive.  When called by
-a tool, ID must belong to the current session."
+defaults to `chat-work-task-output-max-bytes'.  This function never waits.
+When called by a tool, ID must belong to the current session."
   (let* ((task (gethash id chat-work--tasks))
          (session (chat-work--current-session))
          (start (or offset 0))
-         (limit (or max-bytes chat-work-task-output-max-bytes))
-         (wait (and wait-seconds
-                    (numberp wait-seconds)
-                    (> wait-seconds 0)
-                    wait-seconds))
-         (waited nil)
-         (wait-timed-out nil))
+         (limit (or max-bytes chat-work-task-output-max-bytes)))
     (unless task
       (error "Task not found: %s" id))
     (unless (and (integerp start) (>= start 0))
@@ -585,11 +550,6 @@ a tool, ID must belong to the current session."
                (not (equal (chat-work-task-session-id task)
                            (chat-session-id session))))
       (error "Task does not belong to the current session: %s" id))
-    (when (and wait
-               (not (chat-work--terminal-status-p
-                     (chat-work-task-status task))))
-      (setq waited t)
-      (setq wait-timed-out (not (chat-work--wait-for-task task wait))))
     (let* ((status (chat-work-task-status task))
            (range (chat-work--read-output-range
                    (chat-work-task-log-file task) start limit))
@@ -608,11 +568,79 @@ a tool, ID must belong to the current session."
              (cons 'totalBytes total)
              (cons 'truncated (if (< next total) t :json-false))
              (cons 'startedAt (chat-work-task-started-at task))
-             (cons 'endedAt (chat-work-task-ended-at task))
-             (when waited (cons 'waited t))
-             (when waited
-               (cons 'waitTimedOut
-                     (if wait-timed-out t :json-false))))))))
+             (cons 'endedAt (chat-work-task-ended-at task)))))))
+
+(defun chat-work--await-result (id offset max-bytes timer event)
+  "Return task ID observation resumed by TIMER and committed EVENT."
+  (append
+   (chat-work-task-output id offset max-bytes)
+   `((awaitStatus . ,(if (eq (chat-runtime-timer-reason timer)
+                             'target-terminal)
+                         "target-terminal"
+                       "deadline"))
+     (timerId . ,(chat-runtime-timer-id timer))
+     (timerEventId . ,(chat-event-id event))
+     (deadlineMs . ,(chat-runtime-timer-deadline-ms timer)))))
+
+(defun chat-work-task-await-async (argv success error-callback)
+  "Await a background task from ARGV without blocking the Emacs main loop.
+
+ARGV is ID, relative TIMEOUT-MS, optional OFFSET and optional MAX-BYTES.
+Return a cancellation handle for the durable waiter."
+  (pcase-let ((`(,id ,timeout-ms ,offset ,max-bytes) argv))
+    (let* ((context chat-tool-caller-current-execution-context)
+           (session (chat-work--current-session))
+           (session-id (and session (chat-session-id session)))
+           (owner-task-id (plist-get context :task-id))
+           (owner-run-id (plist-get context :run-id))
+           (run-revision (plist-get context :run-revision))
+           (target (gethash id chat-work--tasks)))
+      (unless target
+        (error "Task not found: %s" id))
+      (unless (and owner-task-id owner-run-id (integerp run-revision))
+        (error "task_await requires a tracked Agent task and run revision"))
+      (unless (and (integerp timeout-ms) (> timeout-ms 0))
+        (error "timeout_ms must be a positive integer"))
+      (chat-work-task-output id offset max-bytes)
+      (if (chat-work--terminal-status-p (chat-work-task-status target))
+          (progn
+            (funcall success (chat-work-task-output id offset max-bytes))
+            nil)
+        (let* ((deadline-ms (+ (chat-timer--now-ms) timeout-ms))
+               (owner (or (chat-task-get owner-task-id)
+                          (error "Owning Agent task not found: %s"
+                                 owner-task-id)))
+               (timer
+                (chat-timer-create-await
+                 :session-id session-id
+                 :owner-task-id owner-task-id
+                 :owner-run-id owner-run-id
+                 :run-revision run-revision
+                 :target-task-id id
+                 :deadline-ms deadline-ms
+                 :success
+                 (lambda (fired event)
+                   (funcall success
+                            (chat-work--await-result
+                             id offset max-bytes fired event)))
+                 :error error-callback))
+               (timer-id (chat-runtime-timer-id timer))
+               (revision (chat-runtime-timer-revision timer)))
+          (unless (eq (chat-task-status owner) 'running)
+            (chat-timer-cancel timer-id revision 'owner-not-running)
+            (error "Owning Agent task is not running: %s" owner-task-id))
+          (chat-task-transition
+           owner 'waiting
+           :checkpoint `((kind . "task-await")
+                         (timerId . ,timer-id)
+                         (targetTaskId . ,id)
+                         (runId . ,owner-run-id)
+                         (runRevision . ,run-revision)))
+          (when (chat-work--terminal-status-p (chat-work-task-status target))
+            (chat-timer-notify-target id))
+          (list :cancel
+                (lambda ()
+                  (chat-timer-cancel timer-id nil 'run-canceled))))))))
 
 (defun chat-work-task-stop (id)
   "Stop running task ID."
@@ -1140,7 +1168,8 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
     (mapc #'chat-work--sync-workflow-task workflows)
     workflows))
 
-(defun chat-work--register-tool (id name description parameters fn effects)
+(defun chat-work--register-tool
+    (id name description parameters fn effects &optional async-fn)
   "Register a work orchestration tool."
   (chat-tool-forge-register
    (make-chat-forged-tool
@@ -1153,6 +1182,7 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
     :sensitivity 'project
     :effects effects
     :compiled-function fn
+    :async-function async-fn
     :is-active t
     :usage-count 0)))
 
@@ -1168,8 +1198,8 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
            "the chain is checked. Redirection, background jobs and command "
            "substitution are not accepted. Delay-only commands such as "
            "`sleep 30` are refused: they return immediately and do not wait. "
-           "Use shell_execute for a blocking sleep, or wait_seconds on "
-           "work_task_output for a real background command. "
+           "Use shell_execute for an intentional delay, or work_task_await "
+           "for a real background command. "
            (chat-command-gate-describe chat-work-task-allowed-commands))
    '((:name "command" :type "string" :required t)
      (:name "directory" :type "string" :required nil))
@@ -1184,16 +1214,24 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
    (concat "Read structured status and bounded output from a background task. "
            "An empty output string does not mean the task is running; inspect "
            "terminal and status. Continue from nextOffset when truncated. "
-           "Pass wait_seconds to block this tool call until the task is "
-           "terminal or the wait times out -- do not start a background sleep "
-           "and busy-poll.")
+           "This operation is immediate and never waits. Use work_task_await "
+           "to suspend only this Agent continuation without busy-polling.")
    '((:name "id" :type "string" :required t)
      (:name "offset" :type "integer" :required nil)
-     (:name "max_bytes" :type "integer" :required nil)
-     (:name "wait_seconds" :type "number" :required nil
-      :description
-      "Block up to this many seconds until the task finishes."))
+     (:name "max_bytes" :type "integer" :required nil))
    #'chat-work-task-output '(read))
+  (chat-work--register-tool
+   'work_task_await "Work Task Await"
+   (concat "Suspend this Agent task until a background task becomes terminal "
+           "or the absolute deadline is reached. The Emacs main loop, other "
+           "sessions and process sentinels remain responsive; no model request "
+           "is sent while waiting. Returns one resumed task observation.")
+   '((:name "id" :type "string" :required t)
+     (:name "timeout_ms" :type "integer" :required t
+      :description "Maximum wait duration in milliseconds.")
+     (:name "offset" :type "integer" :required nil)
+     (:name "max_bytes" :type "integer" :required nil))
+   #'ignore '(read) #'chat-work-task-await-async)
   (chat-work--register-tool
    'work_task_stop "Work Task Stop"
    "Stop a running background task."

@@ -53,6 +53,15 @@
                 (chat-task--registry (make-hash-table :test 'equal))
                 (chat-task--loaded-p t)
                 (chat-task--scheduling-p nil)
+                (chat-timer-directory (expand-file-name "timers/" chat-state-dir))
+                (chat-timer--registry (make-hash-table :test 'equal))
+                (chat-timer--live-handles (make-hash-table :test 'equal))
+                (chat-timer--live-await-callbacks
+                 (make-hash-table :test 'equal))
+                (chat-timer--continuation-handlers
+                 (make-hash-table :test 'eq))
+                (chat-timer--loaded-p t)
+                (chat-timer--heartbeat-handle nil)
                 (chat-tool-forge-directory (expand-file-name "tools/" chat-state-dir))
                 (chat-edit-backup-directory (expand-file-name "backups/" chat-state-dir))
                 (chat-code-intel-index-directory (expand-file-name "index/" chat-state-dir))

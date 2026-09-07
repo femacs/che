@@ -81,6 +81,40 @@
      (funcall (gethash "read-b" callbacks) "b")
      (should (eq (chat-task-status (chat-task-get "write")) 'running)))))
 
+(ert-deftest chat-task-waiting-releases-a-slot-and-resumes-same-attempt ()
+  "A suspended continuation is not running work or a fresh attempt."
+  (chat-task-test--isolated
+   (let ((chat-task-max-parallel 1)
+         callbacks)
+     (dolist (id '("first" "second"))
+       (chat-task-submit
+        (chat-task-test--task id)
+        (lambda (task complete _fail _attention)
+          (push (cons (chat-task-id task) complete) callbacks)
+          :async)))
+     (let ((first (chat-task-get "first"))
+           (second (chat-task-get "second")))
+       (should (eq (chat-task-status first) 'running))
+       (should (eq (chat-task-status second) 'queued))
+       (chat-task-transition first 'waiting :checkpoint '((timerId . "t")))
+       (should (eq (chat-task-status second) 'running))
+       (should (= (chat-task-attempt first) 1))
+       (chat-task-transition first 'running :checkpoint nil)
+       (should (= (chat-task-attempt first) 1))))))
+
+(ert-deftest chat-task-waiting-round-trips-without-false-interruption ()
+  "A durable waiter remains waiting because no live process was lost."
+  (chat-task-test--isolated
+   (let ((task (chat-task-register (chat-task-test--task "waiting"))))
+     (chat-task-transition task 'running)
+     (chat-task-transition task 'waiting :checkpoint '((timerId . "t")))
+     (setq chat-task--registry (make-hash-table :test 'equal)
+           chat-task--loaded-p nil)
+     (chat-task-load)
+     (let ((loaded (chat-task-get "waiting")))
+       (should (eq (chat-task-status loaded) 'waiting))
+       (should (equal (chat-task-checkpoint loaded) '((timerId . "t"))))))))
+
 (ert-deftest chat-task-parent-cancellation-cascades-by-policy ()
   "Cancel policy reaches active children and stays idempotent."
   (chat-task-test--isolated

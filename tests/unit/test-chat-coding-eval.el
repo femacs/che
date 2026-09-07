@@ -58,6 +58,10 @@
    "coding-eval/manifest-zig-single-fix-stagnation-diagnostic.json"
    chat-test-fixtures-dir))
 
+(defconst chat-coding-eval-test-timer-await-smoke-manifest
+  (expand-file-name "coding-eval/manifest-timer-await-smoke.json"
+                    chat-test-fixtures-dir))
+
 (defconst chat-coding-eval-test-language-registry
   (expand-file-name "coding-eval/language-registry.json"
                     chat-test-fixtures-dir))
@@ -70,6 +74,39 @@
           (json-array-type 'list)
           (json-key-type 'symbol))
       (json-read))))
+
+(ert-deftest chat-coding-eval-timer-await-smoke-is-exact-and-bounded ()
+  "The focused live control requires one await and forbids output polling."
+  (let* ((manifest
+         (chat-coding-eval-test--read-json
+           chat-coding-eval-test-timer-await-smoke-manifest))
+         (task-data (car (alist-get 'tasks manifest)))
+         (answer-judge
+          (seq-find
+           (lambda (judge)
+             (equal "answer-regexp" (alist-get 'type judge)))
+           (alist-get 'judges task-data)))
+         (task
+          (car (chat-coding-eval-load-suite
+                chat-coding-eval-test-timer-await-smoke-manifest)))
+         (prompt (chat-coding-eval-task-prompt task)))
+    (should (equal "coding-timer-await-smoke-v1"
+                   (alist-get 'corpusId manifest)))
+    (should (= 1 (length (alist-get 'tasks manifest))))
+    (should (= 180 (chat-coding-eval-task-timeout-seconds task)))
+    (should (equal '("node")
+                   (chat-coding-eval-task-required-executables task)))
+    (should (equal '("runtime" "timer" "await" "no-polling")
+                   (alist-get 'tags task-data)))
+    (should (string-match-p "activate the background capability" prompt))
+    (should (string-match-p "programming_compile_task" prompt))
+    (should (string-match-p "programming_task_await exactly once" prompt))
+    (should (string-match-p "timeout_ms 60000" prompt))
+    (should (string-match-p "Do not call programming_task_output" prompt))
+    (should (string-match-p "do not poll" prompt))
+    (should
+     (string-match-p (alist-get 'regexp answer-judge)
+                     "Result: the check passed."))))
 
 (ert-deftest chat-coding-eval-agent-snapshot-preserves-live-run-progress ()
   "A timeout snapshot reports work accumulated before `agent-end'."
@@ -1098,6 +1135,29 @@
         (list :session-id (chat-session-id session)
               :task-id (plist-get config :task-id)
               :verification-commands commands))
+       (puthash
+        "timer-eval-1"
+        (chat-runtime-timer-create
+         :id "timer-eval-1"
+         :session-id (chat-session-id session)
+         :owner-task-id "agent-task-eval"
+         :owner-run-id "run-eval"
+         :run-revision 2
+         :target-task-id "work-task-eval"
+         :continuation-kind 'await
+         :deadline-ms 2000
+         :created-at-ms 1000
+         :created-monotonic-ms 100
+         :revision 2
+         :status 'delivered
+         :event-id "timer-event-eval-2"
+         :fired-at-ms 1900
+         :lateness-ms 0
+         :reason 'target-terminal
+         :dispatch-state 'delivered
+         :dispatch-attempts 1
+         :delivered-event-ids '("timer-event-eval-2"))
+        chat-timer--registry)
        (let ((plan
               (chat-work-plan-create
                session "Diagnose the bounded task"
@@ -1173,6 +1233,20 @@
                ((tool . "files_read") (count . 2)))
              (alist-get 'toolCallSummary metadata)))
      (should (= 1 (alist-get 'toolCallSummaryTruncated metadata)))
+     (should
+      (equal
+       [((timerId . "timer-eval-1")
+         (eventId . "timer-event-eval-2")
+         (ownerTaskId . "agent-task-eval")
+         (targetTaskId . "work-task-eval")
+         (kind . "await")
+         (status . "delivered")
+         (reason . "target-terminal")
+         (dispatchState . "delivered")
+         (dispatchAttempts . 1)
+         (latenessMs . 0)
+         (deliveredEventIds . ["timer-event-eval-2"]))]
+       (alist-get 'runtimeTimers metadata)))
      (should (= 2 (alist-get 'toolErrorCount metadata)))
      (let* ((plan (alist-get 'workPlanFinalState metadata))
             (items (append (alist-get 'items plan) nil))

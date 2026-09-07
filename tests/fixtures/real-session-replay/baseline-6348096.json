@@ -1,0 +1,694 @@
+{
+  "schemaVersion": 1,
+  "sourceRevision": "63480968c9cbcbdda274e27c0ceef02f031d481a",
+  "status": "failed",
+  "cases": [
+    {
+      "fixtureDigest": "092200ce294470022b76dd7f27d3e7f326e7247e1a5d06e555c7c98eb7b0af41",
+      "caseId": "RS-001",
+      "fixtureRevision": 1,
+      "status": "failed",
+      "metrics": {
+        "messages": {
+          "total": 341,
+          "byRole": [
+            {
+              "role": "assistant",
+              "count": 130
+            },
+            {
+              "role": "system",
+              "count": 10
+            },
+            {
+              "role": "tool",
+              "count": 190
+            },
+            {
+              "role": "user",
+              "count": 11
+            }
+          ]
+        },
+        "toolCalls": {
+          "total": 191,
+          "byName": [
+            {
+              "name": "files_find",
+              "count": 5
+            },
+            {
+              "name": "files_grep",
+              "count": 24
+            },
+            {
+              "name": "files_list",
+              "count": 2
+            },
+            {
+              "name": "files_read",
+              "count": 15
+            },
+            {
+              "name": "files_read_lines",
+              "count": 26
+            },
+            {
+              "name": "shell_execute",
+              "count": 119
+            }
+          ]
+        },
+        "failureFingerprints": [
+          {
+            "stage": "authorization",
+            "fingerprint": "authorization.denied",
+            "count": 6
+          },
+          {
+            "stage": "cleanup",
+            "fingerprint": "cleanup.stale-observation",
+            "count": 1
+          },
+          {
+            "stage": "command",
+            "fingerprint": "shell.compound.unsupported",
+            "count": 1
+          },
+          {
+            "stage": "command",
+            "fingerprint": "shell.pipeline.unsupported",
+            "count": 15
+          },
+          {
+            "stage": "command",
+            "fingerprint": "shell.redirect.unsupported",
+            "count": 7
+          },
+          {
+            "stage": "outcome",
+            "fingerprint": "outcome.false-completion",
+            "count": 7
+          }
+        ],
+        "stateTransitions": [
+          {
+            "entity": "agent",
+            "from": "idle",
+            "to": "running",
+            "count": 9
+          },
+          {
+            "entity": "agent",
+            "from": "running",
+            "to": "completed",
+            "count": 9
+          },
+          {
+            "entity": "execution",
+            "from": "idle",
+            "to": "running",
+            "count": 89
+          },
+          {
+            "entity": "execution",
+            "from": "running",
+            "to": "completed",
+            "count": 89
+          },
+          {
+            "entity": "task",
+            "from": "idle",
+            "to": "running",
+            "count": 9
+          },
+          {
+            "entity": "task",
+            "from": "running",
+            "to": "completed",
+            "count": 9
+          },
+          {
+            "entity": "tool-batch",
+            "from": "idle",
+            "to": "running",
+            "count": 124
+          },
+          {
+            "entity": "tool-batch",
+            "from": "running",
+            "to": "completed",
+            "count": 124
+          },
+          {
+            "entity": "turn",
+            "from": "idle",
+            "to": "running",
+            "count": 132
+          },
+          {
+            "entity": "turn",
+            "from": "running",
+            "to": "completed",
+            "count": 132
+          }
+        ],
+        "context": {
+          "requests": 132,
+          "measuredChars": 2615934,
+          "measuredBytes": null,
+          "maxChars": 19973,
+          "maxBytes": null
+        },
+        "persistence": [
+          {
+            "kind": "persistence",
+            "store": "session",
+            "records": 349,
+            "bytes": 2724391,
+            "rawDeltaRecords": 0
+          },
+          {
+            "kind": "persistence",
+            "store": "wire",
+            "records": 15528,
+            "bytes": 4880332,
+            "rawDeltaRecords": 8803
+          }
+        ],
+        "postconditions": [
+          {
+            "kind": "postcondition",
+            "name": "mutation",
+            "status": "unsatisfied"
+          },
+          {
+            "kind": "postcondition",
+            "name": "verification",
+            "status": "unsatisfied"
+          },
+          {
+            "kind": "postcondition",
+            "name": "workspace-created",
+            "status": "unsatisfied"
+          },
+          {
+            "kind": "postcondition",
+            "name": "workspace-release",
+            "status": "unknown"
+          }
+        ]
+      },
+      "checks": [
+        {
+          "name": "postcondition:workspace-created",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unsatisfied"
+        },
+        {
+          "name": "postcondition:mutation",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unsatisfied"
+        },
+        {
+          "name": "postcondition:verification",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unsatisfied"
+        },
+        {
+          "name": "postcondition:workspace-release",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unknown"
+        },
+        {
+          "name": "fingerprint:shell.pipeline.unsupported",
+          "passed": false,
+          "expected": 0,
+          "actual": 15
+        },
+        {
+          "name": "fingerprint:shell.redirect.unsupported",
+          "passed": false,
+          "expected": 0,
+          "actual": 7
+        },
+        {
+          "name": "fingerprint:shell.compound.unsupported",
+          "passed": false,
+          "expected": 0,
+          "actual": 1
+        },
+        {
+          "name": "fingerprint:authorization.denied",
+          "passed": false,
+          "expected": 0,
+          "actual": 6
+        },
+        {
+          "name": "fingerprint:cleanup.stale-observation",
+          "passed": false,
+          "expected": 0,
+          "actual": 1
+        },
+        {
+          "name": "fingerprint:outcome.false-completion",
+          "passed": false,
+          "expected": 0,
+          "actual": 7
+        },
+        {
+          "name": "transition:agent",
+          "passed": true,
+          "expected": 9,
+          "actual": 9
+        },
+        {
+          "name": "transition:turn",
+          "passed": true,
+          "expected": 132,
+          "actual": 132
+        },
+        {
+          "name": "transition:task",
+          "passed": true,
+          "expected": 9,
+          "actual": 9
+        },
+        {
+          "name": "transition:execution",
+          "passed": true,
+          "expected": 89,
+          "actual": 89
+        },
+        {
+          "name": "transition:tool-batch",
+          "passed": true,
+          "expected": 124,
+          "actual": 124
+        },
+        {
+          "name": "metric:context.measuredBytes",
+          "passed": false,
+          "expected": "recorded",
+          "actual": null
+        }
+      ]
+    },
+    {
+      "fixtureDigest": "1e6c152170ce73b46c5d0457230f131f059ab23c0babc4b86a003f1a8ab55752",
+      "caseId": "RS-002",
+      "fixtureRevision": 1,
+      "status": "failed",
+      "metrics": {
+        "messages": {
+          "total": 1495,
+          "byRole": [
+            {
+              "role": "assistant",
+              "count": 547
+            },
+            {
+              "role": "system",
+              "count": 34
+            },
+            {
+              "role": "tool",
+              "count": 867
+            },
+            {
+              "role": "user",
+              "count": 47
+            }
+          ]
+        },
+        "toolCalls": {
+          "total": 595,
+          "byName": [
+            {
+              "name": "apply_patch",
+              "count": 1
+            },
+            {
+              "name": "emacs_buffers",
+              "count": 1
+            },
+            {
+              "name": "files_find",
+              "count": 4
+            },
+            {
+              "name": "files_grep",
+              "count": 10
+            },
+            {
+              "name": "files_list",
+              "count": 5
+            },
+            {
+              "name": "files_read",
+              "count": 27
+            },
+            {
+              "name": "files_read_lines",
+              "count": 28
+            },
+            {
+              "name": "files_replace",
+              "count": 9
+            },
+            {
+              "name": "files_write",
+              "count": 60
+            },
+            {
+              "name": "mcp_server_list",
+              "count": 1
+            },
+            {
+              "name": "programming_compile_task",
+              "count": 122
+            },
+            {
+              "name": "programming_plan_create",
+              "count": 1
+            },
+            {
+              "name": "programming_plan_mode",
+              "count": 2
+            },
+            {
+              "name": "programming_plan_read",
+              "count": 6
+            },
+            {
+              "name": "programming_plan_resume",
+              "count": 6
+            },
+            {
+              "name": "programming_plan_skip",
+              "count": 4
+            },
+            {
+              "name": "programming_plan_transition",
+              "count": 28
+            },
+            {
+              "name": "programming_task_output",
+              "count": 138
+            },
+            {
+              "name": "programming_verification_plan",
+              "count": 3
+            },
+            {
+              "name": "programming_verification_run",
+              "count": 2
+            },
+            {
+              "name": "programming_work_note_upsert",
+              "count": 4
+            },
+            {
+              "name": "session_log",
+              "count": 1
+            },
+            {
+              "name": "shell_execute",
+              "count": 128
+            },
+            {
+              "name": "web_eww_read",
+              "count": 2
+            },
+            {
+              "name": "work_task_list",
+              "count": 1
+            },
+            {
+              "name": "work_task_start",
+              "count": 1
+            }
+          ]
+        },
+        "failureFingerprints": [
+          {
+            "stage": "checkpoint",
+            "fingerprint": "checkpoint.rejected",
+            "count": 4
+          },
+          {
+            "stage": "model",
+            "fingerprint": "model.truncated",
+            "count": 8
+          },
+          {
+            "stage": "plan",
+            "fingerprint": "plan.required",
+            "count": 58
+          },
+          {
+            "stage": "tool-assembly",
+            "fingerprint": "tool.synthetic-rejection",
+            "count": 272
+          },
+          {
+            "stage": "waiting",
+            "fingerprint": "task-output.pending",
+            "count": 26
+          },
+          {
+            "stage": "waiting",
+            "fingerprint": "task-output.poll",
+            "count": 208
+          }
+        ],
+        "stateTransitions": [
+          {
+            "entity": "agent",
+            "from": "idle",
+            "to": "running",
+            "count": 44
+          },
+          {
+            "entity": "agent",
+            "from": "running",
+            "to": "completed",
+            "count": 42
+          },
+          {
+            "entity": "execution",
+            "from": "idle",
+            "to": "running",
+            "count": 246
+          },
+          {
+            "entity": "execution",
+            "from": "running",
+            "to": "completed",
+            "count": 246
+          },
+          {
+            "entity": "task",
+            "from": "idle",
+            "to": "running",
+            "count": 165
+          },
+          {
+            "entity": "task",
+            "from": "running",
+            "to": "completed",
+            "count": 163
+          },
+          {
+            "entity": "tool-batch",
+            "from": "idle",
+            "to": "running",
+            "count": 506
+          },
+          {
+            "entity": "tool-batch",
+            "from": "running",
+            "to": "completed",
+            "count": 506
+          },
+          {
+            "entity": "turn",
+            "from": "idle",
+            "to": "running",
+            "count": 559
+          },
+          {
+            "entity": "turn",
+            "from": "running",
+            "to": "completed",
+            "count": 553
+          },
+          {
+            "entity": "turn",
+            "from": "running",
+            "to": "failed",
+            "count": 4
+          }
+        ],
+        "context": {
+          "requests": 647,
+          "measuredChars": 14594313,
+          "measuredBytes": null,
+          "maxChars": 27083,
+          "maxBytes": null
+        },
+        "persistence": [
+          {
+            "kind": "persistence",
+            "store": "session",
+            "records": 1500,
+            "bytes": 3816642,
+            "rawDeltaRecords": 0
+          },
+          {
+            "kind": "persistence",
+            "store": "wire",
+            "records": 114014,
+            "bytes": 34742322,
+            "rawDeltaRecords": 89713
+          }
+        ],
+        "postconditions": [
+          {
+            "kind": "postcondition",
+            "name": "branch-delete",
+            "status": "unknown"
+          },
+          {
+            "kind": "postcondition",
+            "name": "integration-sync",
+            "status": "unknown"
+          },
+          {
+            "kind": "postcondition",
+            "name": "owned-resources-released",
+            "status": "unknown"
+          },
+          {
+            "kind": "postcondition",
+            "name": "remote-merge",
+            "status": "satisfied"
+          },
+          {
+            "kind": "postcondition",
+            "name": "workspace-release",
+            "status": "unknown"
+          }
+        ]
+      },
+      "checks": [
+        {
+          "name": "postcondition:remote-merge",
+          "passed": true,
+          "expected": "satisfied",
+          "actual": "satisfied"
+        },
+        {
+          "name": "postcondition:integration-sync",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unknown"
+        },
+        {
+          "name": "postcondition:workspace-release",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unknown"
+        },
+        {
+          "name": "postcondition:branch-delete",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unknown"
+        },
+        {
+          "name": "postcondition:owned-resources-released",
+          "passed": false,
+          "expected": "satisfied",
+          "actual": "unknown"
+        },
+        {
+          "name": "fingerprint:task-output.poll",
+          "passed": false,
+          "expected": 0,
+          "actual": 208
+        },
+        {
+          "name": "fingerprint:model.truncated",
+          "passed": false,
+          "expected": 0,
+          "actual": 8
+        },
+        {
+          "name": "fingerprint:tool.synthetic-rejection",
+          "passed": false,
+          "expected": 0,
+          "actual": 272
+        },
+        {
+          "name": "fingerprint:plan.required",
+          "passed": false,
+          "expected": 0,
+          "actual": 58
+        },
+        {
+          "name": "fingerprint:checkpoint.rejected",
+          "passed": false,
+          "expected": 0,
+          "actual": 4
+        },
+        {
+          "name": "transition:agent",
+          "passed": false,
+          "expected": 44,
+          "actual": 42
+        },
+        {
+          "name": "transition:turn",
+          "passed": false,
+          "expected": 559,
+          "actual": 557
+        },
+        {
+          "name": "transition:task",
+          "passed": false,
+          "expected": 165,
+          "actual": 163
+        },
+        {
+          "name": "transition:execution",
+          "passed": true,
+          "expected": 246,
+          "actual": 246
+        },
+        {
+          "name": "transition:tool-batch",
+          "passed": true,
+          "expected": 506,
+          "actual": 506
+        },
+        {
+          "name": "metric:context.measuredBytes",
+          "passed": false,
+          "expected": "recorded",
+          "actual": null
+        },
+        {
+          "name": "wire:max-bytes",
+          "passed": false,
+          "expected": 6948464,
+          "actual": 34742322
+        }
+      ]
+    }
+  ]
+}

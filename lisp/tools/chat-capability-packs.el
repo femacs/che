@@ -49,7 +49,7 @@
   "Generic command tools exposed only after deterministic planning finds no check.")
 
 (defconst chat-capability-programming-background-task-tools
-  '(programming_compile_task programming_task_output)
+  '(programming_compile_task programming_task_output programming_task_await)
   "Complete authority for starting and observing background checks.")
 
 (defconst chat-capability-programming-exploration-tools
@@ -104,6 +104,7 @@ record, its lifecycle tools and read-only Plan Mode UI remain.")
 
 (defconst chat-capability-programming-tool-groups
   `((exploration . ,chat-capability-programming-exploration-tools)
+    (background . ,chat-capability-programming-verification-fallback-tools)
     (plan . ,chat-capability-programming-plan-tools)
     (goal . ,chat-capability-programming-goal-tools)
     (notes . ,chat-capability-programming-work-note-tools)
@@ -269,7 +270,7 @@ record, its lifecycle tools and read-only Plan Mode UI remain.")
       (when (and session (chat-work-session-has-task-p session))
         (setq advertised
               (chat-capability--ordered-tool-union
-               advertised '(programming_task_output))))
+               advertised '(programming_task_output programming_task_await))))
       (when (and session (ignore-errors (chat-goal-current session)))
         (setq advertised
               (chat-capability--ordered-tool-union
@@ -441,13 +442,18 @@ could manage plans but neither read code nor run a shell."
   "Start compile/test COMMAND as a background task."
   (let ((task (chat-work-task-start
                command (chat-capability--project-directory directory))))
-    (chat-capability--advertise-tools '(programming_task_output))
+    (chat-capability--advertise-tools
+     '(programming_task_output programming_task_await))
     task))
 
-(defun chat-capability-programming-task-output
-    (id &optional offset max-bytes wait-seconds)
+(defun chat-capability-programming-task-output (id &optional offset max-bytes)
   "Read structured output for compile/test task ID in the current session."
-  (chat-work-task-output id offset max-bytes wait-seconds))
+  (chat-work-task-output id offset max-bytes))
+
+(defun chat-capability-programming-task-await-async
+    (argv success error-callback)
+  "Await a compile/test task from ARGV through the shared runtime."
+  (chat-work-task-await-async argv success error-callback))
 
 (defun chat-capability--json-string-list (value label)
   "Decode VALUE as a JSON string list named LABEL."
@@ -1270,12 +1276,14 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
    (concat "Expose a stage tool group for this run. programming_plan_create is "
            "already visible and starts the first item for ordinary coding; "
            "activate plan only for read-only Plan Mode or lifecycle operations "
-           "before a plan exists. Use exploration for editor semantics or web "
-           "lookup, and goal only when explicitly requested. Ordinary plan "
-           "creation exposes all file mutation and compile tools.")
+           "before a plan exists. Use background only for an explicitly "
+           "requested generic background command, exploration for editor "
+           "semantics or web lookup, and goal only when explicitly requested. "
+           "Ordinary plan creation exposes file mutation and deterministic "
+           "verification tools.")
    '((:name "capability" :type "string" :required t
-      :enum ("exploration" "plan" "goal" "notes" "verification"
-             "context")))
+      :enum ("background" "exploration" "plan" "goal" "notes"
+             "verification" "context")))
    #'chat-capability-programming-capability-activate 'project '(state))
   (chat-capability--register-tool
    'programming_git_status "Programming Git Status"
@@ -1308,8 +1316,8 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
            "checks. Execution uses an isolated temporary HOME/TMPDIR; do not "
            "relocate or clean generated caches unless they are tracked or the "
            "user requested cleanup. Returns immediately with a task id: to "
-           "wait for completion call programming_task_output with "
-           "wait_seconds. Do not start sleep as a background task.")
+           "wait for completion call programming_task_await. Do not start "
+           "sleep as a background task.")
    '((:name "command" :type "string" :required t)
      (:name "directory" :type "string" :required nil))
    #'chat-capability-programming-compile-task 'project '(write outbound))
@@ -1319,16 +1327,25 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
            "task started in this session. Empty output is not evidence that "
            "the task is still running: inspect terminal, status and exitCode. "
            "Do not rerun a command merely because output is empty. Continue "
-           "from nextOffset when truncated. Pass wait_seconds to block this "
-           "tool call until the task is terminal or the wait times out; do "
-           "not start a background sleep and busy-poll.")
+           "from nextOffset when truncated. This operation is immediate. Use "
+           "programming_task_await to suspend the Agent continuation without "
+           "blocking Emacs or busy-polling.")
    '((:name "id" :type "string" :required t)
      (:name "offset" :type "integer" :required nil)
-     (:name "max_bytes" :type "integer" :required nil)
-     (:name "wait_seconds" :type "number" :required nil
-      :description
-      "Block up to this many seconds until the task finishes."))
+     (:name "max_bytes" :type "integer" :required nil))
    #'chat-capability-programming-task-output 'project '(read))
+  (chat-capability--register-tool
+   'programming_task_await "Programming Task Await"
+   (concat "Suspend this Agent task until its compile or test task becomes "
+           "terminal or the absolute deadline is reached. Waiting consumes no "
+           "model step and never blocks the Emacs main loop. Returns one "
+           "resumed structured task observation.")
+   '((:name "id" :type "string" :required t)
+     (:name "timeout_ms" :type "integer" :required t
+      :description "Maximum wait duration in milliseconds.")
+     (:name "offset" :type "integer" :required nil)
+     (:name "max_bytes" :type "integer" :required nil))
+   #'ignore 'project '(read) #'chat-capability-programming-task-await-async)
   (chat-capability--register-tool
    'programming_completion_at_point "Programming Completion At Point"
    "Return native completion candidates at a file position."

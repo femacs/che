@@ -54,6 +54,22 @@
      ".agents/10-active/programming-capability-reliability-plan.md"
      "当前 Goal 负责完整关闭 P1"))))
 
+(ert-deftest test-product-priority-keeps-timer-wait-and-callback-contract ()
+  "P1 timers suspend tasks or dispatch durable callbacks without blocking Emacs."
+  (let ((reliability (test-product-priority--contents
+                      "specs/038-real-session-execution-reliability.md"))
+        (readiness (test-product-priority--contents
+                    "specs/042-phase-one-conversational-coding-readiness.md")))
+    (dolist (required '("Timer continuation modes"
+                        "`await` blocks the owning Agent task/run continuation"
+                        "`callback` records a typed continuation descriptor"
+                        "stale Emacs callbacks are ignored" "idempotent"
+                        "overdue timer" "clock discontinuity"))
+      (should (string-match-p (regexp-quote required) reliability)))
+    (dolist (required '("timer/waiter" "不阻塞 Emacs 主循环"
+                        "持久事件和幂等 continuation" "回调失败都可追溯"))
+      (should (string-match-p (regexp-quote required) readiness)))))
+
 (ert-deftest test-product-priority-keeps-p1-composed-acceptance ()
   "P1 remains an end-to-end product gate, not a list of APIs."
   (let ((text (test-product-priority--contents

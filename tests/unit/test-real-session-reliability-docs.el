@@ -23,6 +23,9 @@
          (test-real-session-reliability--contents
           ".agents/30-records/lessons/real-session-reliability-ledger.md")))
     (dolist (required '("Case RS-001" "Case RS-002"
+                        "Frozen Replay Baseline"
+                        "tests/fixtures/real-session-replay/"
+                        "Context measured bytes" "not recorded"
                         "observed" "candidate-cause" "closed"
                         "Review Protocol"))
       (should (string-match-p (regexp-quote required) text)))
@@ -37,9 +40,12 @@
   (let ((text
          (test-real-session-reliability--contents
           "specs/038-real-session-execution-reliability.md")))
-    (dolist (required '("Status: planned" "Roadmap: M22"
-                        "M22.0" "M22.1" "M22.2" "M22.3"
+    (dolist (required '("Status: active; M22.1 runtime implemented, bounded live gate next"
+                        "Roadmap: M22"
+                        "M22.0: Freeze Anonymized Replays (complete)"
+                        "M22.1" "M22.2" "M22.3"
                         "M22.4" "M22.5" "M22.6"
+                        "chat-real-session-replay"
                         "Deterministic replay" "Persistence and context"
                         "Live qualification" "Implementation Map"))
       (should (string-match-p (regexp-quote required) text)))

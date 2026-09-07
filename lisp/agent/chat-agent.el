@@ -96,6 +96,7 @@
            :payload
            `((provider . ,(and provider (symbol-name provider)))
              (model . ,model)
+             (runId . ,(plist-get config :run-id))
              (transport . ,(symbol-name
                             (or (plist-get config :transport) 'sync))))
            :metadata '((adapter . "agent"))
@@ -167,8 +168,13 @@ Events are delivered synchronously through :on-event.  The final
            (_validated-model
             (unless (and (stringp model) (not (string-blank-p model)))
               (error "Agent run requires a concrete model for %s" provider)))
-           (config (plist-put (plist-put config :model model)
-                              :request-options request-options))
+           (run-id (or (plist-get config :run-id)
+                       (chat-session-new-message-id "agent-run")))
+           (config (plist-put
+                    (plist-put
+                     (plist-put config :model model)
+                     :request-options request-options)
+                    :run-id run-id))
          (previous-active-id
           (and session
                (cdr (assoc 'activeTaskId
@@ -184,8 +190,7 @@ Events are delivered synchronously through :on-event.  The final
               :execution-session (plist-get config :execution-session)
               :profile (plist-get config :profile-resolved)
               :task-id (and task (chat-task-id task))
-              :run-id (or (plist-get config :run-id)
-                          (chat-session-new-message-id "agent-run"))
+              :run-id run-id
               :project-root (plist-get config :project-root)
               :context-target-path (plist-get config :context-target-path)
               :context-fragments (plist-get config :context-fragments)
