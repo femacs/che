@@ -1,7 +1,7 @@
 # Structured Work Context And Scoped Instructions
 
-Status: implemented
-Date: 2026-08-28
+Status: implemented baseline; budget self-awareness refinement planned
+Date: 2026-09-07
 Roadmap: coding reliability M13
 
 ## Goal
@@ -138,6 +138,62 @@ support, unresolved blockers, accepted decisions and next steps. Hypotheses are
 labelled as unverified. Full note history is queried on demand instead of being
 injected every turn.
 
+## Budget And Resident Context Contract
+
+"Budget" names two independent limits and they must never share a status field:
+
+- the **step budget** limits model/tool turns in one Agent run. Spec 038 and
+  `chat-agent-budget` own it. The final permitted step withdraws tools and asks
+  for a bounded handoff containing completed work, remaining work and the next
+  action; exhaustion is not reported as Goal completion or task failure;
+- the **context budget** is the exact model window available to one request.
+  `chat-context-budget` owns provider/model capacity, usable capacity, measured
+  usage, remaining tokens, protected usage/cap, compactable usage and the
+  compaction threshold.
+
+The protected `session-runtime` fragment exposes the frozen concrete model,
+model window, usable capacity, estimated used/remaining tokens, compaction
+threshold and whether a compaction is pending. Values are labelled estimates
+when provider tokenization is unavailable. A provider-reported usage record and
+the local estimate remain separate facts. An unknown model window fails exact
+budget qualification; it is not replaced by an unlabeled guess.
+
+Resident instruction spans use one stable syntax:
+
+```markdown
+<!-- chat:resident -->
+This whole block is protected.
+<!-- chat:end -->
+
+## Protected Section <!-- chat:resident -->
+
+One protected line. <!-- chat:resident -->
+```
+
+A configured exact heading name may also declare a resident section. Natural
+language that merely asks to remain resident has no mechanical effect unless it
+matches such a configured heading; this keeps selection deterministic.
+
+Resident declarations are bounded. They are selected in document order up to
+`chat-context-protected-max-ratio`; after the first block that does not fit, that
+block and all later resident declarations are demoted to compactable and a
+visible diagnostic names the overflow and remedy. No declaration can consume the
+working region or silently displace higher-authority system content. The same
+policy is applied after AGENTS dependency resolution, so include expansion cannot
+bypass the cap.
+
+Compaction acts only on fragment classes whose budget policy permits it. Before a
+compaction commits, Spec 027 writes an immutable structured snapshot and indexes
+it by session, topic, turn, source message range and time. The Agent receives a
+small permanent capability note explaining how to query session history,
+user-input records, snapshots, work notes, session scratch and shared knowledge;
+the stores themselves are never injected wholesale.
+
+Spec 026 projects this same budget state as a compact percentage plus bounded
+details in the input work shelf. Spec 047 lets the user edit personalization and
+general rule fragments, but both continue through this context authority/scope
+graph and cannot become a second prompt-concatenation path.
+
 ## Compaction And Recovery
 
 Each request emits the selected bundle identity and rebuilds the active work
@@ -187,5 +243,10 @@ cycles, truncations and note query/hit/conflict counts.
   attributable until request projection;
 - every selected and omitted fragment has an inspectable reason;
 - 8K, 32K and 128K bundle selection is deterministic and bounded;
-- legacy string prompt callers retain their behavior through adapters;
+- exact model window, used, remaining, protected cap and compaction state are
+  visible to the current Agent without exposing unrelated session data;
+- resident block, section and line markers survive projection until their cap,
+  and overflow is deterministic, diagnosed and compactable;
+- two compactions create two immutable recall snapshots and do not enlarge the
+  resident prompt projection;
 - canonical tests pass with zero unexpected results.

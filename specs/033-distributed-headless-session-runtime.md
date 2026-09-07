@@ -24,6 +24,8 @@ runtime implementation in the current objective.
 - Spec 020 defines the existing optional app-bridge App Server bridge;
 - Spec 024 controls public export;
 - Spec 027 controls admission, recall, relations and local collaboration;
+- Spec 049 controls delegation handoff, selective context migration and fenced
+  task transfer/splitting across Agent tools and runtimes;
 - Goal, Plan Mode and work plans retain their independent state machines.
 
 The distributed runtime adds placement, lease and protocol facts. It does not

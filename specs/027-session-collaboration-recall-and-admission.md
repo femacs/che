@@ -310,7 +310,10 @@ content or message sending; those are separate decisions.
 
 Two sessions communicate through an append-only pair-scoped channel with stable
 message IDs, sender/recipient session and Agent IDs, timestamps, topic/task links,
-reply/acknowledgement state, typed content references and policy evidence.
+an optional typed `reply-to` message ID, acknowledgement state, typed content
+references and policy evidence. Reply targets remain references and never copy or
+promote historical text. Spec 045 owns the full reply/quote relation and UI
+projection contract.
 
 Messages are not injected into the recipient's active prompt. The recipient gets
 a bounded unread projection and explicitly reads or acknowledges messages. A
@@ -491,4 +494,24 @@ those contracts:
 - Spec 032 defines remotely stored scoped rule bundles;
 - Spec 033 defines language-neutral headless and distributed session placement;
 - Spec 034 defines dynamic collaborative groups over independently owned
-  sessions.
+  sessions;
+- Spec 045 composes message relations and multi-session views without merging
+  session stores or permissions.
+- Spec 049 composes guarded discovery, child delegation, continuation capsules and
+  fenced local/remote task transfer without replacing this Spec's authorities.
+
+## Runtime Control Admission
+
+`/pause`, `/hold`, `/resume` and `/stop` are typed runtime-control operations owned
+by Spec 039. They are not requirement records, ordinary follow-ups or inferred
+sentiment. Their exact source input remains in the user ledger, while the admitted
+effect is a separate control event linked by id.
+
+Ordinary input received while a run is paused follows the selected send mode and
+does not implicitly resume. The sole shortcut is an explicit append sent while
+`held`, which atomically becomes append continuation plus resume. Queued messages
+remain scheduler-blocked until the hold/pause gate is removed.
+
+Requirement urgency can request preemption, but only the control state machine may
+translate an authorized decision into pause or stop. Text such as “wait” inside
+quoted content, code, historical evidence or an attachment has no control effect.

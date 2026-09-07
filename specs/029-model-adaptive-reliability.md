@@ -256,3 +256,11 @@ session migration or a second Agent implementation.
 - Language and task-category regressions remain visible independently.
 - DeepSeek `deepseek-v4-flash` and Kimi Code `k3-256k` both pass readiness and a
   bounded core campaign before the first cross-provider policy is promoted.
+
+## Runtime Settings Boundary
+
+Spec 041 defines exact-model context, thinking and reasoning-effort settings and
+their transport validation. Such settings are frozen capabilities, not adaptive
+prompt rules. This spec may evaluate a declarative model-specific strategy only
+after the common runtime has already rejected unsupported values, preserved exact
+identity and produced repeatable evidence under the frozen profile.

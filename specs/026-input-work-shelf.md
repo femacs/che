@@ -1,6 +1,6 @@
 # Spec 026: Input Work Shelf
 
-- Status: implemented
+- Status: implemented baseline; M23 Run and M24 Context providers planned
 - Scope: chat input-adjacent runtime projections
 - Depends on: typed work plans, Goal, Plan Mode, runtime-owned change evidence
 - Replaces: separate always-visible Goal, Plan Mode and TODO projections above input
@@ -108,10 +108,10 @@ Recalling a queued message first places its authoritative record in `editing`;
 that state is a scheduler barrier, so no cached older revision may dispatch while
 the input buffer owns the edit.
 
-Insert-mode input that has been sent but not yet injected is not a shelf provider
+Append-mode input that has been sent but not yet admitted is not a shelf provider
 and is not Queue. It is an uneditable transient transcript projection immediately
 above the shelf. Durable or streaming conversation output renders before it, so
-the projection stays at the bottom of the transcript until injection atomically
+the projection stays at the bottom of the transcript until admission atomically
 replaces it with the durable user turn.
 
 ## Non-Goals
@@ -144,6 +144,46 @@ Tests must prove:
 - Queue actions, revisions and ordering remain identical between shelf and
   transcript projections;
 - a queued record in `editing` cannot dispatch an older revision;
-- an insert-mode sent projection remains below live output, is never editable and
+- an append-mode sent projection remains below live output, is never editable and
   disappears exactly when the durable user turn appears;
 - the former separate projections are removed, and the full canonical suite passes.
+
+## Run Provider
+
+Spec 039 registers a Run provider when an Agent run is running, pause-pending,
+paused, hold-pending, held or stopping. The collapsed row shows state, phase and
+elapsed time. Expanded details show reached/requested safe boundary, running and
+pending tool counts, bounded tool identities, restart risk and valid controls.
+
+The provider is a projection only. Clicking its disclosure glyph cannot pause or
+resume; explicit action links/buttons inside the expanded details invoke typed
+control operations and never capture normal input keys. An in-flight process offers
+a separate cancel action so the UI cannot imply that pause killed it.
+
+Queue remains a different provider and does not drain while Run is paused or held.
+The Run provider must survive restart from persisted state and preserve prompt
+position, point, draft, window start and manual scroll on every event update.
+
+The nonterminal Run summary also exposes one direct localized force-stop action.
+It invokes Spec 039's typed stop operation, is disabled after `stopping`, never
+opens a confirmation popup and never changes input focus or `RET`. Pause and hold
+remain inside the expanded details because they require state context; emergency
+termination must not require first navigating into a folded panel.
+
+## Context Provider
+
+The Context provider projects the existing Spec 021 budget state. Its collapsed
+row shows `Context N%` using measured used tokens over usable model capacity, not
+raw model-window capacity. Unknown or estimated inputs are labelled and never
+rendered as exact.
+
+Expanded details show provider/concrete model, model window, reserved output,
+usable capacity, estimated and provider-reported usage as separate facts,
+remaining tokens, compaction threshold/state, protected usage/cap and bounded
+category allocations. The provider computes no transcript scan while rendering;
+it consumes the latest typed budget snapshot and refreshes only on budget/model/
+compaction events.
+
+Tests must prove percentage math, exact-versus-estimated labelling, model-switch
+refresh, compaction transitions, bounded detail, zero synchronous I/O and stable
+point/window/prompt state under 1,000 updates.

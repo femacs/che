@@ -20,6 +20,8 @@ Spec 027 defines global discovery guards, pair channels, parent/child relations,
 roles, topics and per-session recall. This Spec adds explicit group membership,
 group channels, routing and shared coordination records. Spec 033 supplies remote
 transport and headless placement when members are not local.
+Spec 049 defines the continuation capsule and fenced transfer contract used when
+an assignment changes Agent tool, session or machine after partial execution.
 
 Session context, Goal, Plan Mode, work plan, task, note, wire and evidence stores
 remain authoritative for their domains. Group state references them and never

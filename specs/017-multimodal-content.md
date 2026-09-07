@@ -1,15 +1,15 @@
 # Multimodal Content
 
-Status: implemented
-Date: 2026-08-28
-Roadmap: M5
+Status: implemented input baseline; M26 redesign planned
+Date: 2026-09-07
+Roadmap: M26
 Decision: 0023
 
 ## Goal
 
-Carry text, images and ordinary files through one typed message pipeline while
-keeping old JSONL readable, binary data out of session history and provider
-differences at the transport boundary.
+Carry text, images and ordinary files in both directions through one typed message
+and artifact pipeline, keeping binary data and local source paths out of session
+history and provider differences at the transport boundary.
 
 ## Content Contract
 
@@ -19,9 +19,10 @@ display name, MIME type, byte size and SHA-256 digest. Reasoning, tool-call and
 tool-result are reserved in the same vocabulary so later runtime projections do
 not invent another content shape.
 
-`chat-message.content` is the ordinary text projection and remains available to
-all existing callers. `chat-message.content-parts` is optional. A missing field
-normalizes from the old string; a present future schema fails explicitly.
+`chat-message.content-parts` is the canonical ordered content vector. Text access is
+a derived projection from its text parts, not a second stored source of truth. A
+missing or unsupported schema fails explicitly. The pre-1.0 format has no runtime
+compatibility reader or dual write.
 
 ## Attachment Store
 
@@ -67,21 +68,66 @@ exposing local paths. Edit-resend restores both text and non-text parts on the
 new branch. Context budgeting counts text once, assigns a conservative image
 cost and estimates files from bounded byte size.
 
-## Persistence And Migration
+## Persistence
 
-Session format version 1 gains the additive `contentParts` field. Old records
-load without a rewrite. New saves progressively write typed parts alongside the
-same `content` text projection. Branch and compaction operate on message
-objects, so surviving messages retain their part references without copying
-binary bytes.
+The current session schema stores typed content parts as the sole non-text content
+representation. Text remains a normal text part/projection; there is no dual-write
+or compatibility representation. Branch and compaction operate on message objects,
+so surviving messages retain references without copying binary bytes.
+
+## Agent Output And Generated Artifacts
+
+Files and images are bidirectional. User input, tool results and assistant-produced
+artifacts use the same immutable attachment identity, MIME, digest, size and
+provenance vocabulary. Tool output returns a bounded preview plus artifact id rather
+than embedding an unbounded file body in model context or transcript.
+
+Generated images display inline only after MIME validation, capability and size
+checks. Other files use a stable compact row with preview/open actions. Provider
+responses that contain native image/file parts are normalized before entering the
+session; unsupported output types become an explicit attachment error, never lost
+text or an invisible message.
+
+The Agent can create, inspect and reference artifacts only through scoped tools.
+Local source paths, temporary upload URLs and credentials are not transcript
+content. Retention and deletion are session-owned and auditable.
+
+## Long Paste As A Text Artifact
+
+A long clipboard paste is stored as a session-owned UTF-8 text artifact instead
+of expanding the editable prompt without bound. The default threshold and policy
+are configurable, but the default behavior is deterministic and non-modal:
+
+1. one paste event is measured before insertion;
+2. content above the threshold is normalized as UTF-8, ingested atomically into
+   the attachment store and represented by one `text/plain` content part;
+3. the input surface shows a compact attachment row plus a bounded preview while
+   preserving the surrounding draft and cursor position;
+4. undo restores the original pasted text and removes only the unreferenced
+   staged artifact; sending commits the immutable artifact reference;
+5. an explicit `chat-paste-as-file` command performs the same conversion for any
+   selected text, independent of the automatic threshold.
+
+The generated display name is safe and stable within the session. Clipboard
+contents never become an arbitrary project file or shared-knowledge entry merely
+because they are long. Provider adapters apply their ordinary text-file limits;
+unsupported or oversized content fails visibly rather than being truncated
+silently.
 
 ## Acceptance
 
-- old text-only JSONL loads and sends unchanged;
 - attachments survive save, reload, branch and edit-resend;
 - attachment-only messages are valid;
 - three offline provider fixtures preserve part order and MIME data;
 - model capability mismatches fail before network dispatch;
 - session files contain no absolute source path or embedded binary body;
 - forged references and changed payload bytes fail closed;
+- assistant-generated files and images retain tool/run provenance and render after
+  restart without embedding binary bytes in JSONL;
+- one response mixing text, image and file parts keeps exact order and reports every
+  unsupported part explicitly;
+- a long paste becomes one durable text artifact without freezing the input
+  buffer, survives restart and can be undone before send without leaking a file;
+- text just below and just above the configured threshold takes the deterministic
+  inline/artifact path respectively;
 - the canonical suite passes with no unexpected result.

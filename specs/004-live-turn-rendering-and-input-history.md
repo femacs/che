@@ -275,3 +275,35 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
   请求诊断轨迹并立即反映到实时叙述。一条 Lisp 死循环拦得住定时器，
   拦不住已经落盘的轨迹——卡死时请求面板与状态行指向最后一个完成的
   阶段，这就是护栏能做到的全部。
+
+## Stable Transcript And Role Boundaries
+
+An optional screen-reader stable-transcript mode treats every committed message
+group as immutable display text. Streaming is confined to one live tail region;
+new chunks never refontify, replace or move markers inside committed history.
+Manual point and `window-start` remain authoritative even while the live tail grows.
+The mode may retain more segmented text properties in long sessions, and the
+setting must state that memory tradeoff plainly.
+
+Human, assistant and runtime-process output are separate message groups. Each group
+has its own stable heading row, spacing and face; a progress block cannot visually
+continue a human message, and final assistant text cannot inherit the italic or
+shadow face of reasoning/tool work. Role labels use dedicated i18n keys for `You`
+and `Assistant`, with complete catalog coverage and a deterministic fallback.
+
+The prompt is a protected derived projection. Any incremental redraw or full replay
+must prove that the prompt marker, visible prompt text, user draft, input point and
+window start still exist. A missing prompt is reconstructed atomically and recorded
+as an invariant failure; the application must never leave an invisible editable
+input area.
+
+Additional acceptance:
+
+- continuous streaming while a screen reader reads an old message changes zero
+  characters or text properties in that committed message;
+- scrolling to old content prevents all automatic following until the person
+  explicitly returns to the live tail;
+- 1,000 alternating human/assistant/progress redraws retain role faces and message
+  boundaries;
+- deleting or corrupting the prompt projection in a fixture restores it without
+  losing the draft or moving point.

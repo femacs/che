@@ -1,0 +1,449 @@
+# Real Session Execution Reliability
+
+Status: planned
+Date: 2026-09-07
+Roadmap: M22
+Product gate: Spec 042 P1
+Decision: —
+Evidence: `.agents/30-records/lessons/real-session-reliability-ledger.md`
+Validation policy: `.agents/30-records/lessons/model-validation-evidence-policy.md`
+
+## Goal
+
+Make long, real coding work complete with the same reliability as a short unit
+fixture. An authorized task must be able to create and own its workspace,
+execute supported commands, wait without polling or freezing Emacs, survive
+ordinary follow-up messages, distinguish partial progress from completion and
+close remote and local state with explicit evidence.
+
+This stage is a clean pre-1.0 redesign. It does not preserve a low-level API
+merely because an earlier experiment exposed it. Existing formal safety,
+scope, evidence and verification contracts remain authoritative unless this
+spec explicitly replaces them.
+
+Spec 042 is the product-level readiness gate. M22 repairs the runtime composition
+first; M23-M26 then close intervention, session topology, provider identity and
+the stable artifact/UI path. None of those stages alone proves the ordinary coding
+journey independently useful.
+
+## Canonical Goal Wording
+
+The following text is the canonical copy-ready Goal statement for the M22-M26
+reliability program:
+
+> 长期目标：把真实长程编程任务的端到端、可验证、可干预、重启可恢复完成作为最高验收
+> 目标。系统必须以一个持久运行状态机组合多轮模型请求、单次响应中的多条工具调用、
+> Goal/Plan/TODO、上下文、权限、工作目标、工作区、文件与图片、用户续接和真实完成证据；
+> 支持 pause、hold、resume、stop，并在模型请求、解析、工具批次及下一轮请求边界保存精确
+> 续接点。暂停不取消已启动的原子操作，停止才终止运行；重启后不得盲目重放非幂等副作用。
+> 会话根目录、命令工作目录、真实 work target 与仅用于聊天归类的 session group 必须严格
+> 分离，一个会话可操作多个明确注册的目标。必须提供不会绕过正常发送、审批和审计路径的
+> `chat-send`、`chat-cmd`、目录/目标切换与运行控制接口，并向 Agent 投影有界、无秘密的
+> session 自感知信息。聊天 UI 必须让人类、Assistant 与运行过程清楚分组，提示符永不静默
+> 消失，手动阅读位置和屏幕阅读器稳定模式不被流式输出破坏；文件和图片在输入、工具结果与
+> Assistant 产物之间使用同一类型化、可持久化、可预览的 artifact 合同。连接、代理、精确
+> 模型上下文/思考档位和本地 Ollama 运行时必须成为冻结的显式能力，不得静默换模型、忽略
+> 不支持参数、泄露凭据或遗留进程。
+>
+> 后续开发必须持续使用真实大模型验证模型可见行为，但所有调用必须分层、适量、可归因，
+> 并绑定明确假设、独立判定器、精确模型身份、调用上限和停止条件。
+> API 与能力探针只证明单项协议事实，不得据此宣称 Agent 系统可靠、任务完成或里程碑可关闭。
+> 凡涉及上述组合
+> 行为的修改，必须先通过确定性状态机与 session replay，再通过覆盖完整工作流及全部后置
+> 条件的真实模型端到端验收。不以调用次数代替证据质量，不用模型重复撞击确定性缺陷；
+> 只有在同模型、同任务、同工具合同的重复 A/B 证据隔离出供应商原因后，才允许增加可移除
+> 的模型定向策略。
+
+“持续验证” means that no model-visible stage closes on deterministic tests
+alone. It does not mean continuously replaying broad matrices or repeatedly
+probing an API after the protocol question has been answered.
+
+## Validation Evidence Boundary
+
+M22 applies the evidence hierarchy in the validation-policy record:
+
+1. deterministic contracts before model calls;
+2. bounded protocol probes only for transport, identity or capability facts;
+3. focused live tasks for prompt, tool, language and recovery behavior;
+4. deterministic whole-session replays for composed lifecycle behavior;
+5. controlled campaigns for repeated variance and provider comparison;
+6. representative real-session acceptance for systemic milestone closure.
+
+A stage declares the highest required layer before testing. A passed lower
+layer cannot be promoted into a higher-layer claim. Every live run has a frozen
+revision, exact provider/model, independent oracle, maximum repetition count,
+stop condition and cleanup record. Infrastructure-invalid attempts are retained
+without consuming formal trial identities.
+
+## Non-Goals
+
+- No broad shell bypass and no weakening of the never-allow safety floor.
+- No model-specific prompt patch from a single session.
+- No transcript import into the repository.
+- No claim that more tool calls, longer reasoning or a larger context is better.
+- No migration layer for experimental task, grant or workspace schemas.
+
+## Invariants
+
+1. **One run snapshot.** A run freezes provider, concrete model, tool schemas,
+   execution backend facts, credential class, session root, working directory,
+   workspace id, task id, plan revision and effective authorization ids.
+   Changes become an explicit next-run revision; no component silently drifts.
+2. **Async First.** No user-visible wait may loop in Lisp with
+   `accept-process-output`, `sit-for` or sleep on the UI thread.
+3. **Typed effects.** Model-directed execution uses typed argv, pipeline, VCS,
+   workspace and remote-review operations. Human `!` input may remain a shell
+   string because the person, not the model, authored it.
+4. **Scoped authority.** Permission is bound to operation, resources, task,
+   session, repository, expiry and use count. Approval never implies execution
+   isolation, and isolation never implies approval.
+5. **Evidence-based outcomes.** A task is complete only when its acceptance
+   conditions and required closure postconditions cite current evidence.
+6. **Idempotent closure.** Waiting, reconciliation and cleanup can be retried
+   after interruption without repeating a completed side effect.
+7. **Bounded persistence.** Durable logs retain reconstructable state, not every
+   token-sized transport fragment.
+
+## Runtime Contracts
+
+### 1. Capability Snapshot
+
+Introduce a versioned `chat-run-capability-snapshot` created before the first
+model request. It contains identifiers or digests, never secret values:
+
+```text
+run/session/task/plan/workspace
+provider/concrete-model/protocol
+tool-menu-version + per-tool schema digest
+execution-backend + measured facts
+credential classes available to each operation family
+root/working-directory/repository identity
+authorization ids and expiry
+```
+
+Every tool call carries the snapshot id. A tool whose schema, directory,
+workspace, backend or credential class no longer matches returns
+`capability-snapshot-stale` before side effects. The Agent receives the exact
+changed fields and starts a new run revision; it never guesses.
+
+### 2. Event-Driven Await
+
+Replace synchronous `wait_seconds` behavior with two clean operations:
+
+- `task_output(task_id, offset, limit)` returns an immediate bounded snapshot.
+- `task_await(task_id, deadline_ms)` registers a waiter and suspends the Agent
+  run. Completion, failure, cancellation or deadline resumes the same run with
+  one terminal observation. It consumes no model step while suspended.
+
+The waiter is owned by task and run ids, is cancellable from the chat UI and is
+removed exactly once. Timers and process sentinels enqueue completion; no
+public callback blocks the Emacs main loop. A progress heartbeat is projected
+to the UI from runtime events at a bounded interval without sending a model
+request or appending repetitive transcript prose.
+
+When this stage is implemented, it replaces the blocking `wait_seconds`
+paragraph in Spec 016. The old field and synchronous implementation are
+deleted; there is no dual path.
+
+### 3. Structured Command Execution
+
+Replace Agent use of a shell command string with these operations:
+
+- `process_run`: one executable, argv array, directory, environment-key
+  allowlist, timeout and declared read/write effects;
+- `process_pipeline`: two or more `process_run` stages with typed pipe edges;
+- explicit input/output file handles for redirection;
+- `vcs_query`, `vcs_workspace`, `vcs_remote` and `vcs_review` for common coding
+  workflows whose state deserves a domain result.
+
+No model-facing operation parses shell metacharacters. A pipeline such as
+search-then-limit is represented as two stages; writing a generated file is an
+explicit output resource. The runtime validates every stage and returns one
+normalized effect plan before approval and execution.
+
+Tool descriptions include concise positive and negative examples, the exact
+grammar version and the supported alternative for every rejected shape.
+
+### 4. Failure Fingerprints And Recovery
+
+Normalize failures as:
+
+```text
+domain + code + tool + schema + operation + resource digest + stable details
+```
+
+The run stores the last fingerprints and semantic progress revision. An exact
+retry with no relevant state change is refused locally and returns the prior
+evidence id plus supported alternatives. Two repeats trigger a recovery hint;
+three stop the affected atomic item as `blocked` without consuming another
+model call. A different argument, new evidence or changed capability snapshot
+is not an identical retry.
+
+Model-output truncation is one turn failure, not one failure per partial tool
+call. The runtime records finish reason, reconstructed-call count and bounded
+argument lengths, discards all partial calls without executing them, and may
+retry the model turn once with a reduced active tool menu. Repeated truncation
+ends as `failed:model-output-truncated`.
+
+### 5. Scoped Authorization
+
+Replace the experimental grant schema with one record containing:
+
+```text
+id, source, session_id, task_id, repository_id, operation,
+resource_set_digest, command_plan_digest, created_at, expires_at,
+remaining_uses, decision_evidence_id
+```
+
+Natural-language intent alone does not mint a broad grant. A typed operation
+proposal is compared with the current user request and existing safety floor;
+manual or Guard approval can authorize that exact proposal. A user request for
+an isolated workspace can therefore authorize `workspace.create` for one task
+without authorizing arbitrary ref changes, force pushes or history rewrites.
+
+Safe read-only remote metadata and ordinary workspace creation are adjudicable
+operations, not permanent denies. Destructive remote operations, credential
+access, shell startup files and paths outside declared resources remain on the
+never-allow or explicit-human path.
+
+Every actual and shadow decision remains in the session wire with matched
+authorization id, rule id, operation and bounded resource summary.
+
+### 6. Workspace Lifecycle
+
+`chat-workspace` becomes the sole owner of workspace operations exposed to the
+Agent. One inspection samples the runtime registry, filesystem and
+`git worktree list --porcelain` and returns an observation revision with one of:
+
+```text
+absent | owned-active | foreign-active | missing-path |
+stale-registration | dirty | releasing | released | needs-attention
+```
+
+Operations are `inspect`, `create`, `attach-owned`, `release` and `reconcile`.
+There is no generic adopt-and-delete operation. A session can release only a
+workspace bearing its ownership id. If the user asks to clean "your workspace"
+and none exists, the result is `absent` and the Agent says there is nothing it
+owns to remove. Foreign or ambiguous state is reported precisely and left
+untouched unless the user names the exact target in a separate authorized
+operation.
+
+Creation records ownership only after Git registration and path checks agree.
+Release records success only after registration is gone and the owned path is
+absent. A partially completed release stays retryable with the completed
+postconditions retained.
+
+### 7. Follow-Up Admission And Plan Continuity
+
+Spec 027 admission rules apply at runtime:
+
+- ordinary follow-ups are appended to the user-only ledger and queued behind
+  the current atomic item;
+- explicit stop, cancel, urgent safety correction or direct preemption can
+  interrupt;
+- a status question reads state without changing task, plan or Goal status;
+- restart recovery is triggered only by loss of the owning runtime, not merely
+  by a new user message or model continuation.
+
+Work-plan recovery keeps one active item and its evidence revision. A plan
+transition failure cannot erase completed item evidence. Plan control errors
+use the same fingerprint breaker as execution tools.
+
+### 8. Completion And Closure
+
+Task outcomes are exactly:
+
+```text
+completed | partial | blocked | failed | cancelled
+```
+
+`agent-end` describes runtime termination and is not a task outcome. The chat
+surface may show completion only when the task transition to `completed`
+succeeds with current acceptance evidence.
+
+Remote coding closure is a composed state machine with independent facts:
+
+```text
+changes verified
+commit created and signed
+remote branch published
+review findings/threads resolved
+required checks passed
+remote merge verified
+integration checkout synchronized
+owned workspace released
+local branch removed
+```
+
+A merge may be complete while cleanup is blocked. The UI and final response
+must show both facts instead of flattening them into success or failure.
+
+### 9. Context And Durable Evidence
+
+- Project instructions are stored as scoped fragments keyed by canonical
+  source, scope and digest. An unchanged body is referenced, not appended
+  again.
+- Tool output enters model context as a bounded observation plus evidence id.
+  Full output remains in its owning artifact when retention is justified.
+- Pasted historical detail is labeled quoted evidence and cannot silently
+  become the current request or duplicate canonical user history.
+- The per-session user-only ledger and runtime-event log from Spec 027 are
+  implemented with stable ids and timestamps.
+- Sensitive user input is faithfully retained only in the private session
+  store under a declared classification and retention policy. Summaries,
+  repository records and public exports use explicit allowlists and redaction.
+- Durable wire stores one normalized tool-call assembly record and one final
+  result record. Token-sized `model-tool-call-delta` events are coalesced in
+  memory; diagnostic raw capture is bounded, opt-in and separately retained.
+
+## Construction Plan
+
+### M22.0: Freeze Anonymized Replays
+
+1. Build sanitized replay fixtures for RS-001 and RS-002 from normalized event
+   shapes, never from copied transcript text.
+2. Add a metrics extractor for message counts, tool counts, fingerprints,
+   state transitions, context bytes, wire bytes and cleanup postconditions.
+3. Record current-revision results before changing behavior.
+
+### M22.1: Replace Waiting
+
+1. Add the asynchronous waiter registry and `task_await` operation.
+2. Suspend/resume Agent runs through callbacks and timers.
+3. Wire cancellation and bounded UI heartbeat.
+4. Delete synchronous waiting and the old field.
+
+### M22.2: Freeze Capabilities And Structured Commands
+
+1. Add the run capability snapshot and stale-snapshot refusal.
+2. Implement structured process and pipeline schemas.
+3. Move Agent command use off shell strings; retain human `!` behavior.
+4. Add failure fingerprints and unchanged-retry refusal.
+
+### M22.3: Typed Authorization And Workspace Operations
+
+1. Replace grants with exact operation authorization records.
+2. Expose workspace and safe remote-query tools through the normal capability
+   pack.
+3. Implement one-revision workspace inspection and idempotent release.
+4. Bind checkpoints and default directories to the frozen workspace id.
+
+### M22.4: Admission, Outcomes And Closure
+
+1. Implement Spec 027 follow-up admission and the user-only ledger.
+2. Separate Agent termination from task outcome.
+3. Implement composed remote/local closure with independent postconditions.
+4. Project queued follow-ups, waits, partial closure and blockers in the work
+   shelf without adding transcript noise.
+
+### M22.5: Context And Wire Compaction
+
+1. Deduplicate instruction and evidence fragments by scope and digest.
+2. Coalesce tool-call deltas and bound diagnostic capture.
+3. Add private-data classification and retention metadata.
+4. Verify compaction and restart preserve task, plan, workspace, waiter and
+   authorization identities.
+
+### M22.6: Deterministic And Live Acceptance
+
+1. Run both anonymized replays after every phase.
+2. Run the full canonical suite with zero unexpected results.
+3. Run a focused live task after each model-visible vertical slice; do not
+   repeat protocol probes whose bounded question is already answered.
+4. After all deterministic replays pass on the frozen milestone revision, run
+   the same bounded coding scenario five times on each required exact
+   provider/model identity.
+5. Close M22 only after a representative long live workflow proves waiting,
+   follow-up admission, workspace ownership, verification and closure together.
+6. Promote a model-specific adjustment only after repeated same-input A/B
+   evidence shows a provider cause and the common layer cannot remove it.
+
+## Follow-On Reliability Program
+
+M22 first repairs the composed execution path. The same Goal then continues through
+four ordered stages; none may be reported complete from documentation alone:
+
+### M23: Run Intervention
+
+Implement Spec 039's persistent pause/hold/resume/stop state machine, safe-boundary
+snapshots, multi-call batch gate, restart reconciliation and Run shelf provider.
+
+### M24: Session Topology And Control
+
+Implement Spec 036's session-root/working-directory/work-target model and Spec 040's
+public send/command API, concurrent buffer isolation, prompt invariant, localized
+role groups and bounded Agent self-awareness projection.
+
+### M25: Provider Connectivity And Local Runtime
+
+Implement Spec 041's connection profiles, proxy policy, exact-model context and
+reasoning controls, plus externally managed and runtime-owned Ollama modes.
+
+### M26: Accessible UI And Bidirectional Artifacts
+
+Close the stable-transcript and role-boundary additions in Spec 004 and the
+bidirectional file/image artifact additions in Spec 017. Run UI stress, restart,
+screen-reader stability and multimodal provider acceptance against the same frozen
+revision.
+
+Each phase is one signed, independently reversible commit and is pushed after
+its focused and canonical gates pass. Generated fixtures, processes, temporary
+directories and workspaces must be empty after every gate.
+
+## Acceptance
+
+### Deterministic replay
+
+- RS-001 reaches workspace creation, mutation, verification and release without
+  a shell metacharacter error or policy-silent safe operation.
+- An exact repeated failure is stopped before a second identical side effect;
+  three unchanged attempts cannot reach the model.
+- A workspace removed outside the runtime reports `missing-path` or `absent`
+  from one observation revision; it is never described as corrupt without
+  matching Git evidence.
+- RS-002 waits ten simulated minutes with zero model polls, zero UI-thread wait
+  loops and cancellation dispatch within 200 ms.
+- Ordinary follow-ups and status questions do not change the active plan item.
+- A blocked implementation cannot emit a completed task outcome.
+- Remote merge success plus local cleanup failure produces `partial` with both
+  postconditions visible and permits an idempotent cleanup retry.
+- One truncated model response creates one bounded failure event and executes
+  zero partial calls.
+
+### Persistence and context
+
+- The RS-002 replay persists no more than two durable tool assembly/result
+  records per completed tool call; raw delta count is zero in normal mode.
+- Replay wire bytes are at most 20 percent of the recorded historical baseline
+  while Trace reconstruction returns the same normalized calls and timings.
+- Unchanged instruction bodies appear once per scope/digest in a request.
+- Compaction and restart preserve all frozen run identities or fail with an
+  explicit stale-snapshot result.
+- Repository evidence and public export fixtures contain no source path,
+  external project identity, account, credential or raw private message.
+
+### Live qualification
+
+- Each exact provider completes five of five isolated-workspace runs with zero
+  scope leak, stale write, unfinished plan, unverified completion or cleanup
+  residue.
+- Every request records the exact provider/model identity from transport start.
+- Waiting produces no repeated task-output calls and the UI stays interactive.
+- Provider differences are reported separately; no aggregate may hide one
+  provider's failure.
+
+## Implementation Map
+
+| Area | Primary modules | Required tests |
+|---|---|---|
+| Run snapshot | `lisp/agent/chat-agent-types.el`, `lisp/agent/chat-agent-loop.el` | snapshot identity, drift, continuation |
+| Await | `lisp/core/chat-task.el`, `lisp/tools/chat-work.el` | timer/process completion, deadline, cancel, UI responsiveness |
+| Commands | `lisp/tools/chat-command-gate.el`, `lisp/tools/chat-tool-shell.el`, new structured process module | argv, pipeline, redirects, effects, human shell separation |
+| Authorization | `lisp/core/chat-approval-grants.el`, `lisp/core/chat-approval.el`, `lisp/core/chat-approval-guard.el` | scope matrix, expiry, use count, never-allow floor, audit |
+| Workspace | `lisp/core/chat-workspace.el`, capability packs, checkpoint integration | create/inspect/reconcile/release state matrix |
+| Admission and outcomes | `lisp/core/chat-session.el`, `lisp/core/chat-work-plan.el`, `lisp/core/chat-task.el`, UI shelf | follow-up classes, restart, partial closure, truthful labels |
+| Context and wire | `lisp/core/chat-context.el`, `lisp/core/chat-session-log.el`, `lisp/agent/chat-agent-wire.el` | digest dedupe, redaction, coalescing, reconstruction, size bound |
+| Run intervention | Agent loop, model runtime, tool batch scheduler, execution attempts, work shelf | every safe boundary, hold race, restart ambiguity, non-idempotent refusal |
+| Work targets and control | session core, project detection, context scopes, workspace return, public API | multi-target routing, root/cwd independence, prompt recovery, concurrent buffers |
+| Connectivity | provider registry, model capabilities, transport, managed local runtime | direct/proxy/TLS, exact settings, ownership, readiness, cleanup |
+| Accessible UI and artifacts | transcript renderer, i18n, input prompt, content and attachment stores | stable history, role faces, prompt invariant, mixed output, restart preview |

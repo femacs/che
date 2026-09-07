@@ -1,6 +1,6 @@
 # Unified Runtime Tasks
 
-Status: implemented
+Status: implemented baseline; M22-M23 redesign planned
 Date: 2026-08-28
 Roadmap: M4
 Decision: 0022
@@ -146,3 +146,24 @@ verification and completion flow even when the process wrote no bytes.
 The task owner Session is checked before any bytes are returned. The result
 does not expose a log path, process handle or other capability that lets the
 caller bypass that ownership boundary.
+
+## Multi-Call Response And Scheduling
+
+A single model response may return multiple tool calls. The runtime collects all
+complete calls into one durable batch before execution. Stable response order is
+preserved in call ids and result projection even when independent read-only calls
+run concurrently.
+
+The scheduler may overlap only calls whose declared effects and resources do not
+conflict. Writes, unknown effects and dependent calls are serialized. No caller may
+assume “one model step equals one tool call.” Partial/truncated calls execute zero
+effects, as required by Spec 038.
+
+Spec 039 adds an intervention gate to the batch pump. Once pause is pending, no
+planned call may start; already-running calls drain and persist their individual
+attempt outcomes. Restart reconciliation uses Spec 018 idempotency and never turns a
+missing terminal event into an unconditional retry.
+
+Acceptance includes a response containing at least two independent reads and two
+conflicting writes, deterministic launch/result ordering, pause between scheduler
+waves and restart after one completed and one ambiguous attempt.

@@ -52,7 +52,7 @@ model turn.
 Every submitted message captures its prepared target at submission time.
 
 - **idle send** applies the captured target before starting the new run;
-- **insert** attaches the captured target to the steering operation and applies it
+- **append** attaches the captured target to the active-run continuation and applies it
   immediately before the next continuation request, after the current request has
   completed;
 - **queue** stores the captured target in the structured queued item and applies it
@@ -90,7 +90,7 @@ Tests must prove:
 - an explicit command does not cancel or immediately dispatch a model request;
 - exactly the next continuation consumes a pending switch once;
 - later continuation requests retain the switched model;
-- idle, insert, queue and interrupt each use the target captured at send time;
+- idle, append, queue and interrupt each use the target captured at send time;
 - a queued message is unaffected by later prompt changes;
 - a switch left pending when a run ends applies to the next real send;
 - application replaces the transient row with one durable display-only record;

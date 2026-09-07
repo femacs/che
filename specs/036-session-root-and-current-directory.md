@@ -1,68 +1,112 @@
-# Session Root Directory and Current Directory
+# Session Root, Working Directory And Work Targets
 
-Status: complete
-Date: 2026-09-03
-Roadmap: —
+Status: planned redesign
+Date: 2026-09-07
+Roadmap: M24
 Decision: —
 
 ## Goal
 
-一个会话有两个目录，回答两个不同的问题。本 spec 把它们正式分开，并把两者
-都纳入模型可见的上下文。
+Represent where a conversation is anchored, where a command runs and which real
+projects it may operate on as three different concepts. A working directory may
+contain zero, one or many projects, and one session may intentionally work across
+multiple projects without calling its UI grouping a project.
 
-- **对话根目录（root directory）**：会话的稳定锚点。项目指令（AGENTS.md
-  收集）、目标（Goal）和项目范围以它为准。它必须稳定——根跟着 shell 漂移，
-  模型的项目图景就会跟着漂移，行为因此不稳定。
-- **当前目录（current working directory）**：shell 命令和相对路径实际解析的
-  位置，`/cd`、`!cd`、`pushd` 会频繁移动它。它是既有概念，即 session 元数据里
-  的 `working-directory`。
+This spec replaces the earlier one-root-equals-one-project assumption. It is a
+clean pre-1.0 contract: there is one current representation and no compatibility
+shadow, fallback schema or dual write.
 
-两者必须分开存储、分开变化、分开传达。用 `/cd` 的落点当项目根，是这次设计
-要消灭的混淆。
+## Vocabulary
 
-## Contracts
+- **session group**: catalog/UI organization for chats. It grants no filesystem
+  scope and is never called a project in runtime contracts.
+- **session root**: stable instruction and context anchor for the conversation. It
+  may be a directory containing several projects or no repository at all.
+- **working directory**: current directory used for relative paths and process
+  execution. It may move frequently and does not redefine the session root.
+- **work target**: a real external project, repository or source tree that the
+  session may inspect or change. It has stable identity, canonical root, kind,
+  detection evidence and scoped instruction graph.
+- **active target**: the work target selected for an operation, task or plan item.
+- **owned workspace**: a checkout/worktree or other isolated directory created for
+  one work target under the workspace ownership contract.
 
-### 存储与生命周期
+## Detection And Registration
 
-- 根目录记录在 session 元数据 `root-directory`，随会话持久化。
-- 首次打开会话时钉住（pin）：尚无记录的会话以"代码会话的 project root →
-  工作目录"的顺序取一个锚点写入记录。写入之后，只有显式命令能移动它。
-- `chat-session-root-directory` 的求值顺序：已记录的根 → 代码会话的
-  project root → 工作目录。记录的根若已不存在，读作不存在并落入下一顺位。
-- `/cd`、workspace 切换等任何路径**不得**移动根目录。移动根目录不移动
-  当前目录——两者回答不同的问题，耦合其中之一都会让 shell 漫游悄悄改了
-  项目的家。
+Detection combines canonical filesystem identity, VCS evidence and recognized
+project markers. It records why a candidate was detected, nested-boundary evidence
+and confidence; it never treats the first manifest found as permission to write.
 
-### 命令
+Git top-level is strong repository evidence but does not erase nested project
+boundaries. Marker files establish language/build identity only when their parent
+relationship is unambiguous. Ambiguous candidates are listed for explicit
+selection. Detection performs no recursive unbounded scan and no write.
 
-- `/root` 无参数：报告当前根目录与当前目录。
-- `/root <dir>`：把根目录指向 `<dir>`（必须存在），不影响当前目录。
-- 它不是可认领 plain input 的命令（不 sticky），也不在回复进行中运行。
-- 中文别名 `/根目录`。
+Registration creates a versioned work-target record with target id, canonical root,
+kind, VCS identity when present, marker evidence, instruction-graph roots and
+timestamps. Removing registration does not delete files or a workspace.
 
-### 上下文传达
+## Directory And Target Commands
 
-- 每次请求注入一个 `session-directories` fragment（kind `instruction`，
-  authority `runtime`，scope `session`，residency `protected`，不得被压缩
-  掉），内容包含：
-  - 根目录与当前目录的完整路径，以及各自的角色说明；
-  - 常驻规则：模型在做改动前**必须**读取并遵守根目录与当前目录里的
-    AGENTS.md；发现机制注入的内容之外若存在未注入的 AGENTS.md，必须先用
-    文件工具读取再动手。
-- 项目指令图的收集起点从一个变成两个：根目录与当前目录各生成一份
-  instruction graph，按 fragment id 去重合并。每份图自身已上溯到文件系统
-  根，所以 cwd 在根之内时合并不产生新内容；合并真正覆盖的是 cwd 被 shell
-  带出根之外的情形。
-- agent 运行时的 `project-root` 缺省取会话根目录，而非工作目录；
-  `target-path` 仍取工作目录（当前目录）。
+- `/root` reports session root, working directory and active target.
+- `/root <dir>` changes only the session root after validation.
+- `/cd <dir>` changes only the working directory.
+- `/target list` shows bounded registered targets and evidence.
+- `/target add <dir>` detects and registers one target without selecting it.
+- `/target use <id-or-unambiguous-name>` selects an active target.
+- `/target remove <id>` removes registration only when no active task/workspace
+  depends on it.
+
+Matching interactive commands include `chat-switch-session-root`,
+`chat-switch-session-workdir`, `chat-add-session-target` and
+`chat-switch-session-target`. Runtime changes are audited and never sticky plain
+input commands.
+
+## Run Snapshot And Routing
+
+Each Agent run freezes session root, working directory, registered-target digest,
+active target id, target root, instruction-graph digest and owned workspace id. A
+tool call names its target and effective directory. Relative writes without an
+unambiguous active target fail before side effects.
+
+Changing root, working directory or active target while work is in flight creates a
+new revision for the next safe boundary. If the current effect depends on the old
+directory, the run pauses with `capability-snapshot-stale`; it never switches a
+process underneath an active call.
+
+Instruction graphs are assembled per scope: session root, working directory and
+each relevant work target. Canonical source/scope/digest identities deduplicate
+overlap. A rule applies only to paths inside its declared scope; registration does
+not flatten all target rules into one string.
+
+## Workspace Return
+
+An owned workspace always belongs to exactly one work target and records its source
+target root. When a merge or release removes that workspace, any session directory
+inside it is atomically moved back to the source target root and the next run
+snapshot is revised. If the source root no longer exists, the session returns to a
+valid session root and reports `needs-attention`.
+
+No released path may remain as working directory, active target root or default
+tool directory. Workspace cleanup and directory return publish independent facts so
+a successful merge cannot hide a failed return.
 
 ## Acceptance
 
-1. 未记录根的会话以工作目录为锚；钉住后移动工作目录，根不变。
-2. 根目录随会话持久化，重新加载后不变。
-3. `/root <dir>` 改变根目录且不动当前目录；`/root` 报告两者。
-4. 上下文 fragment 同时出现根目录与当前目录的路径，并含必须阅读两处
-   AGENTS.md 的规则；fragment 为 protected，不被压缩。
-5. 根目录与根之外的当前目录各有 AGENTS.md 时，两者的内容都进入上下文。
-6. agent 运行上下文缺省以根目录为 project-root。
-7. `/根目录` 与 `/root` 等价。
+1. A session root containing two repositories detects two work targets without
+   selecting one for writes.
+2. `/cd` never changes session root or active target; `/root` never changes working
+   directory.
+3. ambiguous target names and nested markers perform no write and request explicit
+   identity.
+4. one session can alternate operations across two registered targets while every
+   call records the correct target, rules and canonical directory.
+5. a runtime switch during an active effect applies only at a safe revised snapshot.
+6. releasing the active owned worktree returns the session to its source target and
+   leaves no reference to the removed path.
+7. restart restores root, working directory, targets, active target and workspace
+   association exactly or reports a typed missing-path condition.
+8. session groups never grant file scope and never appear as work-target identity.
+9. instruction fragments retain distinct source, scope and digest identities.
+10. all path discovery is bounded, read-only and covered by nested, symlink and
+    multi-repository fixtures.

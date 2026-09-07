@@ -181,3 +181,11 @@ non-blocking 约束。
 DeepSeek 的 Anthropic 兼容端点是 `api.deepseek.com/anthropic`，实测
 `/anthropic/v1/messages` 可用，与 Kimi Code 的 `api.kimi.com/coding` 同形，所以
 按同一个工厂注册。
+
+## Connection And Tuning Boundary
+
+Spec 041 owns endpoint, proxy, TLS, local runtime and exact-model reasoning/context
+settings. This spec continues to own session model selection and delayed activation.
+Selecting a model chooses identity; resolving its connection/tuning profile freezes
+capabilities for the next request. Neither action may silently substitute another
+model or mutate a request already in flight.

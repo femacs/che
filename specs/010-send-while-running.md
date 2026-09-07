@@ -1,5 +1,7 @@
 # 010: 运行中再次发送 Spec
 
+Status: implemented baseline; append clean-break and race closure planned in M23
+
 ## Overview
 
 一次回答还没跑完,用户又按了回车。这件事目前有且只有一种处理方式,而它既没有被说明过,
@@ -11,11 +13,12 @@
 
 这条路径本身没坏,但它把三个不同的意图压成了一个:
 
-- **我想补一句,让你连着这次一起考虑** —— 插入是对的
-- **我想让你先把这件事做完,再做下一件** —— 插入是错的,它把两件事搅在一轮里
-- **算了,别做了,改做这个** —— 插入是最错的,模型会带着已经作废的任务继续跑
+- **我想补一句,让你连着这次一起考虑** —— 追加是对的
+- **我想让你先把这件事做完,再做下一件** —— 追加是错的,它把两件事搅在一轮里
+- **算了,别做了,改做这个** —— 追加是最错的,模型会带着已经作废的任务继续跑
 
-所以要三种,由用户选,而不是由实现替用户选。
+所以要三种,由用户选,而不是由实现替用户选。面向用户和当前 schema 的唯一名称是
+`append`、`queue`、`interrupt`；“追加任务”是 `append` 的本地化名称。
 
 另外两个已经确认存在的问题,和这三种模式无关但同属这条路径:
 
@@ -24,7 +27,7 @@
 挨在一起的用户发言,分不清它们是同时来的还是依次来的、是补充还是改口、哪条最新。
 
 **步数预算被稀释。** steering 不改 `max-steps`,而每个被 steering 撑起来的轮次照样
-`(1+ step)`。所以插进来的输入是**花掉**预算而不是带来预算:第一句问题用掉六步,补的第二句
+`(1+ step)`。所以追加的输入是**花掉**预算而不是带来预算:第一句问题用掉六步,补的第二句
 只剩两步可用。越是补在后面的、越可能是用户真正想要的那句,能用的余量越少。
 
 ## Current Status
@@ -63,30 +66,31 @@
 ## 命令形式
 
 ```
-/send                      发出攒下的队列(现有行为,不变)
+/send                      触发当前 `/stage` 暂存批次
 /send <消息>               用当前默认模式发送
 /send <模式> <消息>        用指定模式发送这一条
 /send <模式>               把该模式设为此后的默认
 ```
 
-`<模式>` 是 `insert`、`queue`、`interrupt` 三者之一。
+`<模式>` 是 `append`、`queue`、`interrupt` 三者之一。
 
 **模式词只在显式 `/send` 形式下解析。** 普通输入(不带命令前缀)走
 `chat-ui--dispatch-plain-input`,和 `/send` 落到同一个 handler,所以如果两条路径都解析
 模式词,直接打字说「queue 这个构建到明天」就会被吃掉第一个词、变成一条排队发送的
 「这个构建到明天」。显式写了 `/send queue …` 是用户自己要的;直接打字不是。
-想显式发一条以模式名开头的消息,写 `/send insert queue …`。
+想显式发一条以模式名开头的消息,写 `/send append queue …`。
 
 `/send <模式>` 单独一条设默认值,顺带解决了「模式名后面没有消息时该算什么」这个歧义:
 它算一次设置,不算一条内容是模式名的消息。
 
-**与 `/queue` 的区别必须在帮助里写明。** 已有的 `/queue` + `/flush` 是**发送前**把多条
-笔记攒成一条消息;这里的 `queue` 模式是**发送后**等当前回答跑完再作为新命令发出。
-两者同名不同事,而且都会保留。
+**与 `/stage` 的区别必须在帮助里写明。** `/stage` 是**发送前**保存、编辑和排序多条
+惰性草稿;这里的 `queue` 模式是**发送后**等当前回答跑完再作为新命令发出。两者由
+不同状态机和事件所有者管理。活动计划 6.11 是暂存合同的唯一权威；早期顶层
+`/queue`、`/flush`、`/drop` 草稿命令不保留。
 
 ## Requirements
 
-### 1. insert(默认)
+### 1. append（追加任务，默认）
 
 **1.1** 行为不变:输入立刻写进会话,排进 `steering-queue`,在下一轮开始前整队排空,
 作为独立的 `:user` 消息追加进本次 run。
@@ -113,11 +117,11 @@
 **1.4** 刷新与注入都要记进会话事件流(009 的 wire),`steering` 事件的 payload 已经记了
 条数、message id 与 step,再加上刷新后的预算值。
 
-**1.5 已发送待注入投影。** 用户按下 `RET` 后,消息已经离开输入控制权,但在真正排空并
-注入本次 run 之前,必须保留一份不可编辑的临时投影。它位于持久化正文与输入工作架之间,
+**1.5 已发送待追加投影。** 用户按下 `RET` 后,消息已经离开输入控制权,但在真正排空并
+追加到本次 run 之前,必须保留一份不可编辑的临时投影。它位于持久化正文与输入工作架之间,
 视觉上属于消息正文区域,始终贴在正文最下方。后续流式 assistant 内容和其他持久消息插在
-它之前,不能把它向上推成历史消息。临时投影使用明确但克制的待注入外观;它不进入 Queue,
-不提供编辑、取消或重新排序操作。消息真正注入并成为持久 user turn 后,该投影原子移除,
+它之前,不能把它向上推成历史消息。临时投影使用明确但克制的待追加外观;它不进入 Queue,
+不提供编辑、取消或重新排序操作。消息真正追加并成为持久 user turn 后,该投影原子移除,
 不能短暂重复显示两份内容。
 
 ### 2. queue
@@ -133,7 +137,7 @@
 的上下文继续更糟。
 
 **2.4** 排队期间用户可以看到有几条在等。多条排队按到达顺序依次成为独立的 run,
-不合并——合并就是 insert,用户选了 queue 就是不想合并。
+不合并——合并就是 append,用户选了 queue 就是不想合并。
 
 **2.5 Queue 只有一份状态,但有两种完整视图。** 输入工作架视图和聊天记录视图都必须
 展示同一组稳定消息 ID、顺序、revision、投递状态和可用操作。两种视图都支持查看、编辑、
@@ -152,6 +156,13 @@ Queue 与 staged/draft message 必须保持不同状态机。前者已经承诺�
 时必须比较状态和 revision;若消息正在编辑,即使已经轮到它也必须等待,绝不能发送召回前的
 旧正文。只有用户完成编辑并以递增 revision 重新入队后才可调度。取消编辑必须显式选择
 恢复原 revision 或取消该 queued message,不能让调度器凭缓存自行恢复旧内容。
+
+**2.7 合并和拆分保留来源。** 只有尚未取得 dispatch lease 的 queued message 可以参与
+合并或拆分。合并按当前队列顺序把选中项组成一个新的 queued message,生成新 ID,并把来源项
+原子标记为 `merged`；拆分把一个 queued message 转为若干新 ID 的连续队列项,并把来源项标记
+为 `split`。两种操作都保存 source ID/revision、原始顺序、typed content-part 边界和操作者,
+不覆盖旧审计记录。若调度器已取得任一来源 revision,操作因 CAS 冲突明确失败,不会同时发送
+旧项和新项。
 
 ### 3. interrupt
 
@@ -176,8 +187,8 @@ Queue 与 staged/draft message 必须保持不同状态机。前者已经承诺�
 **4.1** 当前没有 run 在跑时,三种模式行为完全一致:立刻发起一次新 run。模式只在
 「已经有东西在跑」时才有区别。
 
-**4.2** 默认模式可配置(`chat-send-default-mode`),默认 `insert`——它是现状,
-换默认值会改变所有现有用户的行为。
+**4.2** 默认模式可配置(`chat-send-default-mode`),默认 `append`。当前 schema、命令、
+帮助、本地化、持久状态和测试只接受这个名称，不保留被替换名称的别名或读取路径。
 
 **4.3** 模式的选择要在界面上可见。用户看不到当前默认模式,就无法解释为什么同一个操作
 这次插进去了、上次排了队。
@@ -186,22 +197,23 @@ Queue 与 staged/draft message 必须保持不同状态机。前者已经承诺�
 
 - **不做「会话里某几条消息不参与压缩」。** 上面已说明,这个能力目前不存在,而且
   和本 spec 要解决的问题无关。需要时另起 spec。
-- **不改 `/queue` + `/flush`。** 同名不同事,但它是既有行为,不在本次范围。
+- **不重复定义 `/stage`。** 本 spec 只定义运行中已发送消息的 admission；活动计划
+  6.11 定义发送前的结构化草稿。
 - **不做跨 run 的自动重试。** queue 模式在前一次失败后照发,但不重发失败的那一次。
 - **不给 interrupt 做「撤销打断」。** 打断是用户明确要的动作,部分结果已经留在会话里,
   要接着做就再说一次。
 
 ## 验收
 
-- `/send insert`、`/send queue`、`/send interrupt` 三条都能设默认,且设完之后界面上
+- `/send append`、`/send queue`、`/send interrupt` 三条都能设默认,且设完之后界面上
   能看出当前是哪个
 - 显式 `/send queue 修一下` 走 queue;直接打字 `queue 修一下` 走默认模式,且消息内容
   完整保留「queue」这个词
-- insert:运行中连发三条,模型侧收到的三条消息各自带 `[input N of 3 · … · arrived
+- append:运行中连发三条,模型侧收到的三条消息各自带 `[input N of 3 · … · arrived
   while you were working]` 标记;正常发起的第一条不带标记
-- insert:运行中在第 5 步注入一条,预算配置为 8 时 `max-steps` 变成 13,最后一条输入
+- append:运行中在第 5 步追加一条,预算配置为 8 时 `max-steps` 变成 13,最后一条输入
   确实还有 8 步可用
-- insert:按下 `RET` 后立即出现不可编辑的待注入投影;持续输出始终插在它之前;真正注入时
+- append:按下 `RET` 后立即出现不可编辑的待追加投影;持续输出始终出现在它之前;真正追加时
   临时投影与持久 user turn 原子替换,全程无重复、无丢失、无 Queue 操作
 - queue:运行中发一条,当前 run 跑完后它作为新 run 发出;前一次 run 被取消或报错时
   同样发出
@@ -211,8 +223,29 @@ Queue 与 staged/draft message 必须保持不同状态机。前者已经承诺�
 - queue:聊天记录视图编辑后显示“已编辑”,悬停编辑入口不抢焦点且不改变 `RET` 行为
 - queue:调度器正好取到消息时将其召回编辑,旧 revision 不发送;只有新 revision 重新入队
   后发送一次,取消编辑路径也不会泄漏旧正文
+- queue:合并和拆分只产生新的 queued ID,来源项进入可审计终态;与 dispatch lease 竞争时
+  只有一个 CAS 胜出,最终发送次数和显示顺序准确
 - queue:queued 与 staged/draft 状态不可互相误判或隐式转换
 - interrupt:流到一半时打断,会话里留下一条带 `[interrupted after N characters]`
   的 assistant 消息,内容是打断时已经流出的文本;紧接着的新请求的上下文里包含它
 - interrupt:还没开始流就打断,不产生空的 assistant 消息
 - 三种模式在没有 run 在跑时行为一致,由测试断言
+
+## Pause And Hold Interaction
+
+Spec 039 owns run intervention. Append, queue and interrupt remain message-admission
+modes; pause, hold, resume and stop are control operations and are never inferred
+from ordinary prose.
+
+- append while `held` is the explicit append-and-resume exit: admission of the new
+  message and removal of the hold gate are one atomic event;
+- queue remains queued while `paused` or `held` and never starts a new run merely
+  because the current tool/model operation completed;
+- resume without input leaves queue order unchanged and lets the ordinary scheduler
+  decide when the next queued run starts;
+- stop terminates the current run but does not silently delete queued user work;
+- interrupt retains its replacement semantics and must not be implemented as a
+  pause followed by a hidden new run.
+
+Race tests must place an append and a queue message on both sides of every persisted
+pause boundary and prove one admission, one dispatch and stable identities.

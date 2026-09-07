@@ -1,6 +1,6 @@
 # Checkpoint, Workspace And Execution Runtime
 
-Status: complete
+Status: complete baseline; M22-M23 convergence planned
 Date: 2026-08-28
 Roadmap: M6
 Decision: 0024
@@ -84,10 +84,10 @@ process and updates the attempt exactly once. On restart, a running attempt
 becomes `interrupted`; it is not restarted. Retry is always explicit, and a
 non-idempotent retry requires renewed permission.
 
-This is the M6 foundation contract. Spec 023 upgrades the live execution schema
-to version 2 with policy, canonical roots, network, explicit environment and
-process-tree cleanup requirements. Version-one records migrate to explicit
-unrestricted `local`; they are never reclassified as isolated attempts.
+This is the M6 foundation contract. Spec 023's version 2 execution schema is the
+sole current contract, with policy, canonical roots, network, explicit environment
+and process-tree cleanup requirements. Experimental version-one records are not
+loaded, migrated or dual-written; a pre-1.0 reset may discard them.
 
 The initial migration covers shell tools, background process tasks, external
 subagents, stdio extension clients and code test processes. Model transport
@@ -116,7 +116,6 @@ operation succeeds.
 
 ## Acceptance
 
-- old sessions load without checkpoint or workspace metadata;
 - pre-existing dirty files survive a later owned-file rollback;
 - new, changed, deleted, binary and executable files restore correctly;
 - equal-path external drift blocks rollback unless force is explicit;
@@ -144,3 +143,21 @@ All touched Lisp files pass `check-parens` and byte compilation with only the
 repository's established warnings. Static scans show that migrated execution
 adapters no longer create private processes and that recovery code contains no
 destructive repository reset path. No background service was started.
+
+## Run Intervention Recovery
+
+Spec 039 uses execution attempts as facts. A pause never changes a running attempt
+to cancelled and never starts a retry. Completed attempts persist their result
+before the pause boundary becomes visible. On application restart, an attempt that
+was still `running` becomes `unknown-after-restart`, replacing the weaker assumption
+that every missing terminal event is merely interrupted.
+
+Recovery first reconciles observable postconditions. Read-only work can be repeated
+after scope validation; idempotent work can repeat only when the postcondition is
+not already satisfied; non-idempotent or ambiguous work requires explicit human
+reconciliation and renewed permission. Tool-batch call order, attempt identity and
+evidence links survive the transition.
+
+Full command output remains in bounded execution artifacts. Session wire and pause
+records keep summaries and ids, so long-running commands do not duplicate logs or
+make restart state unbounded.

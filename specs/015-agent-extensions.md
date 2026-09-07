@@ -84,12 +84,18 @@ Context-budget and background fields are part of the versioned shape so later
 task and context stages can consume them. M3 resolves and snapshots these
 fields; it does not claim task scheduling or a new context compaction policy.
 
-## Compatibility
+## Current Contract
 
-The existing code, office and daily capability commands remain available and
-now also register built-in profiles. Existing session tool overlays retain
-their meaning. Legacy Emacs hook registration remains compatible, while new
-runtime extensions use named `chat-runtime-hook` declarations.
+Built-in code, office and daily capability commands register current-schema
+profiles. Session tool overlays and runtime extensions use the same profile and
+named `chat-runtime-hook` contracts without an alternate hook path.
+
+## User Settings Boundary
+
+Spec 047 owns the native personalization and general Agent rule settings surface.
+It edits structured preference/rule records and resolves them through this profile
+contract plus Spec 021 context fragments. It does not add another profile store,
+prompt builder, extension loader or authority path.
 
 ## Acceptance
 
