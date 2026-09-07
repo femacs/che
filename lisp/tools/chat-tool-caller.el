@@ -22,6 +22,7 @@
 (require 'chat-i18n)
 (require 'chat-llm)
 (require 'chat-mdp)
+(require 'chat-run-capability)
 (require 'chat-session)
 (require 'chat-tool-forge)
 (require 'json)
@@ -1096,6 +1097,24 @@ process before returning."
                   :result-summary (chat-tool-caller--compact-text text)))
            (funcall error-callback text)))))))
 
+(defun chat-tool-caller--capability-drift
+    (execution-context execution-session state-session)
+  "Return changed capability fields for EXECUTION-CONTEXT, or nil."
+  (when-let ((snapshot (plist-get execution-context :capability-snapshot)))
+    (let* ((chat-tool-caller-current-session execution-session)
+           (current
+            (chat-run-capability-capture
+             :revision (chat-run-capability-snapshot-revision snapshot)
+             :run-id (plist-get execution-context :run-id)
+             :provider (plist-get execution-context :provider)
+             :model (plist-get execution-context :model)
+             :execution-session execution-session
+             :state-session state-session
+             :task-id (plist-get execution-context :task-id)
+             :project-root (plist-get execution-context :project-root)
+             :tool-definitions (chat-tool-caller-provider-tools))))
+      (chat-run-capability-diff snapshot current))))
+
 (defun chat-tool-caller-execute-async
     (call session observer success error-callback
           &optional execution-context state-session)
@@ -1123,6 +1142,7 @@ the call from authorization into asynchronous execution."
          (actual-session (or session
                              (when (boundp 'chat--current-session)
                                chat--current-session)))
+         (stale-fields nil)
          (cancelled nil)
          (active-handle nil)
          (stable-handle
@@ -1141,7 +1161,29 @@ the call from authorization into asynchronous execution."
                            :arguments arguments)
                      (when tool
                        (chat-tool-caller--permission-metadata tool))))
+            (setq stale-fields
+                  (chat-tool-caller--capability-drift
+                   execution-context actual-session
+                   (or state-session actual-session)))
             (cond
+             (stale-fields
+              (let* ((snapshot (plist-get execution-context
+                                          :capability-snapshot))
+                     (text
+                      (format
+                       "Error: capability-snapshot-stale; changed fields: %s. Start a new capability revision before retrying."
+                       (mapconcat (lambda (field) (symbol-name field))
+                                  stale-fields ", "))))
+                (chat-tool-caller--notify
+                 observer
+                 (list :type 'tool-error
+                       :tool name
+                       :error-type 'capability-snapshot-stale
+                       :snapshot-id
+                       (chat-run-capability-snapshot-id snapshot)
+                       :changed-fields stale-fields
+                       :result-summary text))
+                (funcall success text)))
              ((null tool)
               (funcall success (format "Error: Tool '%s' not found" name)))
              ((not (chat-session-tool-enabled-p actual-session tool-id))

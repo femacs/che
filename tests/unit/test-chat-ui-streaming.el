@@ -21,7 +21,9 @@
   "Files that emit agent events.")
 
 (defconst test-chat-ui--events-without-a-branch
-  '(agent-start profile-resolved turn-start context-transformed context-bundle steering
+  '(agent-start profile-resolved capability-snapshot
+                capability-snapshot-replaced capability-snapshot-stale
+                turn-start context-transformed context-bundle steering
                 prepared-next-turn stream-result tool-batch-start
                 tool-batch-end turn-ended turn-failed truncated error)
   "Emitted events the UI handler deliberately leaves to the catch-all.

@@ -20,6 +20,7 @@
 (require 'subr-x)
 (require 'chat-agent-types)
 (require 'chat-agent-progress)
+(require 'chat-run-capability)
 (require 'chat-log)
 (require 'chat-session)
 (require 'chat-transcript)
@@ -94,16 +95,17 @@ watching a run must not be able to change what the run does.")
     (chat-agent--finish run 'stopped 'max-steps))
    (t
     (chat-agent--apply-pending-model-switch run)
-    (setf (chat-agent-run-state-step run)
-          (1+ (chat-agent-run-state-step run)))
-    (chat-agent--apply-steering run)
-    (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
-    (chat-log-timing-mark "steer")
-    (chat-agent--transform-context run)
-    (chat-log-timing-mark "transform")
-    (setf (chat-agent-run-state-turn-open run) t)
-    (chat-agent--emit run 'turn-start)
-    (chat-agent--dispatch run))))
+    (when (chat-agent--synchronize-capability-snapshot run)
+      (setf (chat-agent-run-state-step run)
+            (1+ (chat-agent-run-state-step run)))
+      (chat-agent--apply-steering run)
+      (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
+      (chat-log-timing-mark "steer")
+      (chat-agent--transform-context run)
+      (chat-log-timing-mark "transform")
+      (setf (chat-agent-run-state-turn-open run) t)
+      (chat-agent--emit run 'turn-start)
+      (chat-agent--dispatch run)))))
 
 (defun chat-agent--apply-pending-model-switch (run)
   "Atomically apply RUN's pending model switch before a request starts."
@@ -123,7 +125,98 @@ watching a run must not be able to change what the run does.")
                         :model model
                         :operation-id (plist-get switch :operation-id)
                         :source (plist-get switch :source))
+      (chat-agent--request-capability-refresh
+       run 'model-switch chat-run-capability-model-switch-fields)
       switch)))
+
+(defun chat-agent--request-capability-refresh (run reason allowed-fields)
+  "Let REASON revise RUN's snapshot only across ALLOWED-FIELDS."
+  (when allowed-fields
+    (let* ((pending
+            (chat-agent-run-state-capability-snapshot-refresh-required run))
+           (existing (plist-get pending :allowed-fields)))
+      (setf (chat-agent-run-state-capability-snapshot-refresh-required run)
+            (list :reason reason
+                  :allowed-fields
+                  (delete-dups (append (copy-sequence existing)
+                                       (copy-sequence allowed-fields))))))))
+
+(defun chat-agent--request-tool-capability-refresh (run call)
+  "Request the exact capability transition declared by tool CALL."
+  (let* ((tool (chat-tool-caller-call-tool call))
+         (tool-id (or (and tool (chat-forged-tool-id tool))
+                      (and (stringp (plist-get call :name))
+                           (intern (plist-get call :name)))))
+         (fields (or (and tool
+                          (chat-forged-tool-capability-fields tool))
+                     (chat-run-capability-tool-allowed-fields tool-id))))
+    (chat-agent--request-capability-refresh run 'tool-effect fields)))
+
+(defun chat-agent--capture-capability-snapshot (run revision)
+  "Capture capability REVISION for RUN from current runtime owners."
+  (let* ((execution-session (chat-agent-run-execution-session run))
+         (state-session (chat-agent-run-state-session run))
+         (chat-tool-caller-current-session execution-session)
+         (tools (chat-tool-caller-provider-tools)))
+    (chat-run-capability-capture
+     :revision revision
+     :run-id (chat-agent-run-state-run-id run)
+     :provider (chat-agent-run-state-provider run)
+     :model (chat-agent-run-state-model run)
+     :execution-session execution-session
+     :state-session state-session
+     :task-id (chat-agent-run-state-task-id run)
+     :project-root (chat-agent-run-state-project-root run)
+     :tool-definitions tools)))
+
+(defun chat-agent--synchronize-capability-snapshot (run)
+  "Install or explicitly revise RUN's immutable capability snapshot.
+
+Return non-nil when dispatch may continue.  Any field outside the exact
+declared transition is external drift and stops before another model request."
+  (let* ((previous (chat-agent-run-state-capability-snapshot run))
+         (refresh (chat-agent-run-state-capability-snapshot-refresh-required
+                   run))
+         (revision (if previous
+                       (1+ (chat-run-capability-snapshot-revision previous))
+                     1))
+         (current (chat-agent--capture-capability-snapshot run revision))
+         (changed (and previous
+                       (chat-run-capability-diff previous current)))
+         (allowed (plist-get refresh :allowed-fields))
+         (unexpected (and changed
+                          (cl-set-difference changed allowed :test #'eq))))
+    (setf (chat-agent-run-state-capability-snapshot-refresh-required run) nil)
+    (cond
+     ((null previous)
+      (setf (chat-agent-run-state-capability-snapshot run) current)
+      (chat-agent--emit
+       run 'capability-snapshot
+       :snapshot-id (chat-run-capability-snapshot-id current)
+       :revision (chat-run-capability-snapshot-revision current)
+       :reason 'run-start :changed-fields nil
+       :facts (chat-run-capability-public-facts current))
+      t)
+     (unexpected
+      (chat-agent--emit
+       run 'capability-snapshot-stale
+       :snapshot-id (chat-run-capability-snapshot-id previous)
+       :revision (chat-run-capability-snapshot-revision previous)
+       :reason (or (plist-get refresh :reason) 'external-drift)
+       :changed-fields unexpected)
+      (chat-agent--finish run 'stopped 'capability-snapshot-stale)
+      nil)
+     (changed
+      (setf (chat-agent-run-state-capability-snapshot run) current)
+      (chat-agent--emit
+       run 'capability-snapshot-replaced
+       :snapshot-id (chat-run-capability-snapshot-id current)
+       :revision (chat-run-capability-snapshot-revision current)
+       :reason (plist-get refresh :reason)
+       :changed-fields changed
+       :facts (chat-run-capability-public-facts current))
+      t)
+     (t t))))
 
 (defun chat-agent--transform-context (run)
   "Let RUN transform its message context for this step."
@@ -416,11 +509,16 @@ direction can overwrite a Plan or Goal that the tool just committed."
                      (chat-agent-run-state-provider run)
                      (chat-agent-run-state-model run)))))
                  (fboundp 'chat-tool-caller-provider-tools))
-        (let* ((chat-tool-caller-current-session
-                (chat-agent-run-execution-session run))
-               (tools (chat-tool-caller-provider-tools)))
+        (let* ((snapshot (chat-agent-run-state-capability-snapshot run))
+               (tools (and snapshot
+                           (chat-run-capability-snapshot-tool-definitions
+                            snapshot))))
           (when tools
             (setq base (plist-put base :tools tools))))))
+    (when-let* ((snapshot (chat-agent-run-state-capability-snapshot run)))
+      (setq base
+            (plist-put base :capability-snapshot-id
+                       (chat-run-capability-snapshot-id snapshot))))
     ;; Provider profiles and follow-up options may change budgets, never model
     ;; identity.  Pin last so no secondary option source can override the run.
     (plist-put base :model (chat-agent-run-state-model run))))
@@ -728,7 +826,11 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                 run 'model-request-started
                 :provider (chat-model-event-provider event)
                 :model (chat-model-event-model event)
-                :request-id (chat-model-event-request-id event)))
+                :request-id (chat-model-event-request-id event)
+                :snapshot-id
+                (when-let* ((snapshot
+                             (chat-agent-run-state-capability-snapshot run)))
+                  (chat-run-capability-snapshot-id snapshot))))
               ('text-delta
                (setq received-payload t)
                (when stream
@@ -1002,6 +1104,8 @@ need approval carry exclusive accesses and therefore remain serialized."
          (cl-incf finished)
          (unless failed
            (chat-agent--synchronize-execution-session run))
+         (unless failed
+           (chat-agent--request-tool-capability-refresh run call))
          (when (and (not failed)
                     (chat-agent-run-state-session run)
                     (fboundp 'chat-code-session-project-root)
@@ -1096,6 +1200,16 @@ need approval carry exclusive accesses and therefore remain serialized."
                           :task-id (chat-agent-run-state-task-id run)
                           :run-id (chat-agent-run-state-run-id run)
                           :run-revision (chat-agent-run-state-step run)
+                          :provider (chat-agent-run-state-provider run)
+                          :model (chat-agent-run-state-model run)
+                          :project-root (chat-agent-run-state-project-root run)
+                          :capability-snapshot
+                          (chat-agent-run-state-capability-snapshot run)
+                          :capability-snapshot-id
+                          (when-let ((snapshot
+                                      (chat-agent-run-state-capability-snapshot
+                                       run)))
+                            (chat-run-capability-snapshot-id snapshot))
                           :read-set (chat-agent-run-state-read-set run))
                          (chat-agent-run-state-session run))))
                    (when-let* ((job (gethash index running)))

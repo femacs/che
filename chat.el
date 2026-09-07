@@ -152,6 +152,7 @@ Returns the list of files that were loaded."
 ;; Load declarative agent extensions before built-in profiles.
 (require 'chat-skill)
 (require 'chat-agent-profile)
+(require 'chat-run-capability)
 
 ;; Load tool modules.
 (require 'chat-command-gate)

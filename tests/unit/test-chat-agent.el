@@ -108,7 +108,11 @@ car collects the messages of every request."
                      (chat-task-id task)))
       (should (equal (plist-get captured-context :run-id)
                      (chat-agent-run-state-run-id run)))
-      (should (= (plist-get captured-context :run-revision) 1)))))
+      (should (= (plist-get captured-context :run-revision) 1))
+      (should (equal
+               (plist-get captured-context :capability-snapshot-id)
+               (chat-run-capability-snapshot-id
+                (chat-agent-run-state-capability-snapshot run)))))))
 
 (ert-deftest chat-agent-final-answer-appends-current-turn-verification-facts ()
   "A coding verification conclusion is projected from runtime evidence."
@@ -1606,6 +1610,7 @@ nothing to call."
           '(((id . "verify") (title . "Verify")
              (acceptance . "Focused test passes"))))
          "created")
+       :capability-fields '(plan)
        :is-active t :usage-count 0))
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (chat-agent-test--stub-transport

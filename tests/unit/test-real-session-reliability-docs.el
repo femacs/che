@@ -40,14 +40,17 @@
   (let ((text
          (test-real-session-reliability--contents
           "specs/038-real-session-execution-reliability.md")))
-    (dolist (required '("Status: active; M22.1 runtime implemented, bounded live gate next"
+    (dolist (required '("M22.1 runtime complete, paired-provider closure evidence pending"
+                        "M22.2a capability snapshot complete, structured operation construction active"
                         "Roadmap: M22"
                         "M22.0: Freeze Anonymized Replays (complete)"
                         "M22.1" "M22.2" "M22.3"
                         "M22.4" "M22.5" "M22.6"
                         "chat-real-session-replay"
                         "Deterministic replay" "Persistence and context"
-                        "Live qualification" "Implementation Map"))
+                        "Live qualification" "Implementation Map"
+                        "account-capacity block"
+                        "Supplementary evidence cannot be relabelled"))
       (should (string-match-p (regexp-quote required) text)))
     (should (string-match-p "zero model polls" text))
     (should (string-match-p "zero UI-thread wait" text))))

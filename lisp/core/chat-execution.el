@@ -342,6 +342,18 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
       (platform . ,(chat-execution-capabilities-platform facts))
       (availability . ,(chat-execution-capabilities-availability facts)))))
 
+(defun chat-execution-backend-capability-snapshot ()
+  "Return deterministic public facts for every installed backend."
+  (let (backends)
+    (maphash
+     (lambda (id _backend)
+       (push (chat-execution-backend-capability-data id) backends))
+     chat-execution--backends)
+    (sort backends
+          (lambda (left right)
+            (string< (alist-get 'backend left)
+                     (alist-get 'backend right))))))
+
 (defun chat-execution-authorize-network (request session callback)
   "Authorize networked REQUEST through the shared approval and Guard path.
 CALLBACK receives CONSENT and REASON.  A consent mints one request-bound token

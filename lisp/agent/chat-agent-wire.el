@@ -83,6 +83,13 @@ truncated tool result is not, and the context stream has all of it.")
         (cons 'tool (chat-agent-wire--name (plist-get event :tool)))
         (cons 'index (plist-get event :index))
         (cons 'decision (chat-agent-wire--name (plist-get event :decision)))
+        (cons 'error_type (chat-agent-wire--name
+                           (plist-get event :error-type)))
+        (cons 'snapshot_id (chat-agent-wire--short
+                            (plist-get event :snapshot-id)))
+        (cons 'changed_fields
+              (mapcar #'chat-agent-wire--name
+                      (plist-get event :changed-fields)))
         (cons 'arguments_chars (chat-agent-wire--chars
                                 (plist-get event :arguments)))
         (cons 'summary_chars (chat-agent-wire--chars
@@ -116,13 +123,43 @@ a run that worked into a run that failed while being watched."
        (chat-agent-profile-snapshot
         (plist-get event :profile)
         (and run (chat-agent-run-execution-session run))))
+      ((or 'capability-snapshot 'capability-snapshot-replaced)
+       (let ((facts (plist-get event :facts)))
+         (list (cons 'snapshot_id (plist-get event :snapshot-id))
+               (cons 'revision (plist-get event :revision))
+               (cons 'reason (chat-agent-wire--name
+                              (plist-get event :reason)))
+               (cons 'changed_fields
+                     (mapcar #'chat-agent-wire--name
+                             (plist-get event :changed-fields)))
+               (cons 'provider (alist-get 'provider facts))
+               (cons 'model (chat-agent-wire--short
+                             (alist-get 'model facts)))
+               (cons 'tool_menu_version
+                     (alist-get 'toolMenuVersion facts))
+               (cons 'repository_identity
+                     (alist-get 'repositoryIdentity facts))
+               (cons 'workspace_id (alist-get 'workspaceId facts))
+               (cons 'plan_id (alist-get 'planId facts))
+               (cons 'plan_revision (alist-get 'planRevision facts)))))
+      ('capability-snapshot-stale
+       (list (cons 'snapshot_id (chat-agent-wire--short
+                                 (plist-get event :snapshot-id)))
+             (cons 'revision (plist-get event :revision))
+             (cons 'reason (chat-agent-wire--name
+                             (plist-get event :reason)))
+             (cons 'changed_fields
+                   (mapcar #'chat-agent-wire--name
+                           (plist-get event :changed-fields)))))
       ('model-request-started
        (list (cons 'provider (chat-agent-wire--name
                               (plist-get event :provider)))
              (cons 'model (chat-agent-wire--short
                            (plist-get event :model)))
              (cons 'request_id (chat-agent-wire--short
-                                (plist-get event :request-id)))))
+                                (plist-get event :request-id)))
+             (cons 'snapshot_id (chat-agent-wire--short
+                                 (plist-get event :snapshot-id)))))
       ('model-switched
        (list (cons 'provider (chat-agent-wire--name
                               (plist-get event :provider)))

@@ -1,6 +1,7 @@
 # Real Session Execution Reliability
 
-Status: active; M22.1 runtime implemented, bounded live gate next
+Status: active; M22.1 runtime complete, paired-provider closure evidence pending,
+M22.2a capability snapshot complete, structured operation construction active
 Date: 2026-09-07
 Roadmap: M22
 Product gate: Spec 042 P1
@@ -85,10 +86,13 @@ without consuming formal trial identities.
 
 ## Invariants
 
-1. **One run snapshot.** A run freezes provider, concrete model, tool schemas,
+1. **One active run snapshot.** A run capability revision freezes provider, concrete model, tool schemas,
    execution backend facts, credential class, session root, working directory,
    workspace id, task id, plan revision and effective authorization ids.
-   Changes become an explicit next-run revision; no component silently drifts.
+   A recorded tool effect or model switch may create an explicit new capability
+   revision at the next turn boundary, but only for its declared field set;
+   unrelated drift stops before the next model request. No component silently
+   drifts inside a model request and its tool batch.
 2. **Async First.** No user-visible wait may loop in Lisp with
    `accept-process-output`, `sit-for` or sleep on the UI thread.
 3. **Typed effects.** Model-directed execution uses typed argv, pipeline, VCS,
@@ -118,13 +122,17 @@ tool-menu-version + per-tool schema digest
 execution-backend + measured facts
 credential classes available to each operation family
 root/working-directory/repository identity
-authorization ids and expiry
+authorization ids, plus expiry once typed authorization records exist
 ```
 
-Every tool call carries the snapshot id. A tool whose schema, directory,
-workspace, backend or credential class no longer matches returns
+Every model request and resulting tool call carries the snapshot id. A tool
+whose schema, directory, workspace, backend or credential class no longer matches returns
 `capability-snapshot-stale` before side effects. The Agent receives the exact
-changed fields and starts a new run revision; it never guesses.
+changed fields. Only a recorded effect or explicit model switch can create the
+next capability revision automatically; external drift requires a new revision
+decision and is never absorbed by guessing. A tool that intentionally changes a
+captured owner declares its exact `capability-fields`; successful execution does
+not grant an implicit right to refresh unrelated fields.
 
 ### 2. Event-Driven Await
 
@@ -350,7 +358,7 @@ revision `63480968c9cbcbdda274e27c0ceef02f031d481a`. It contains only allowliste
 event shapes, counters and generalized fingerprints; source identities and
 transcript text are not retained.
 
-### M22.1: Replace Waiting (runtime implemented; live gate pending)
+### M22.1: Replace Waiting (runtime complete; paired-provider closure pending)
 
 1. Add the durable timer/waiter registry and `task_await` operation.
 2. Implement `await` continuation suspension and typed `callback` dispatch
@@ -370,14 +378,25 @@ dispatch, resolve cancel/fire races through timer revision, re-arm future intent
 after restart and expose overdue or callback-failure state. The old
 `wait_seconds` field and synchronous event-pumping implementation are deleted.
 
-Deterministic implementation tests are complete. M22.1 remains the foreground
-stage until one bounded live Agent task on each required exact provider proves
-that the model selects the new await operation, receives the resumed observation
-and completes without polling or external correction.
+Deterministic implementation tests are complete. The exact Flash campaign on
+revision `970cdca` selected the new await operation once, resumed from one
+delivered timer event and completed without output polling or external
+correction. The same bounded task on the required exact paired provider remains
+mandatory M22 closure evidence; its current readiness failure is an external
+account-capacity block and is not a model result.
+
+That external readiness block does not freeze independent construction. M22.2
+may proceed behind deterministic unit, integration, replay and cleanup gates.
+After one model-visible vertical slice passes those gates, exactly one bounded
+supplementary live task may verify the composed path through another available
+provider. Supplementary evidence cannot be relabelled as paired-provider
+evidence, cannot close M22.1, and cannot justify a broad campaign. The exact
+paired task is run once when its provider becomes ready; until then the closure
+item stays explicitly pending.
 
 ### M22.2: Freeze Capabilities And Structured Commands
 
-1. Add the run capability snapshot and stale-snapshot refusal.
+1. Add the run capability snapshot and stale-snapshot refusal. **Complete.**
 2. Implement structured process and pipeline schemas.
 3. Move Agent command use off shell strings; retain human `!` behavior.
 4. Add failure fingerprints and unchanged-retry refusal.

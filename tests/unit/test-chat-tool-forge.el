@@ -81,6 +81,27 @@
        (should tool)
        (should (null (chat-forged-tool-source-code tool)))))))
 
+(ert-deftest chat-tool-forge-persists-capability-transition-fields ()
+  "A stateful tool keeps its exact snapshot transition declaration on reload."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge-directory temp-dir)
+         (chat-tool-forge--registry (make-hash-table :test 'eq)))
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'stateful-tool
+       :name "Stateful Tool"
+       :language 'elisp
+       :source-code "(lambda () t)"
+       :effects '(state)
+       :capability-fields '(toolMenuVersion toolSchemas plan)
+       :is-active t))
+     (chat-tool-forge-unload 'stateful-tool)
+     (chat-tool-forge-load-all)
+     (let ((tool (chat-tool-forge-get 'stateful-tool)))
+       (should tool)
+       (should (equal '(toolMenuVersion toolSchemas plan)
+                      (chat-forged-tool-capability-fields tool)))))))
+
 (ert-deftest chat-tool-forge-unload-removes-tool ()
   "Test unloading a tool removes it from registry."
   (chat-test-with-temp-dir

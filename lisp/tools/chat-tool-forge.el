@@ -59,6 +59,7 @@
   owner                 ; Plugin or subsystem that registered the tool
   sensitivity           ; Data sensitivity: public/project/personal/etc.
   effects               ; Effects: read/write/outbound/destructive
+  capability-fields     ; Snapshot fields this tool may deliberately revise
   approval-predicate    ; Optional function called with tool call data
   async-function        ; Optional (ARGS SUCCESS ERROR) asynchronous runner
   resource-function     ; Optional function mapping a call to resource accesses
@@ -291,7 +292,12 @@
            (effects
             . ,(vconcat
                 (mapcar #'symbol-name
-                        (or (chat-forged-tool-effects tool) nil))))))))
+                        (or (chat-forged-tool-effects tool) nil))))
+           (capabilityFields
+            . ,(vconcat
+                (mapcar #'symbol-name
+                        (or (chat-forged-tool-capability-fields tool)
+                            nil))))))))
       (insert (format ";;; created: %s\n\n" (format-time-string "%Y-%m-%dT%H:%M:%S")))
       (when (chat-forged-tool-source-code tool)
         (insert (chat-forged-tool-source-code tool))))))
@@ -362,6 +368,9 @@
             (intern sensitivity))
           :effects
           (mapcar #'intern (or (cdr (assoc 'effects permissions)) nil))
+          :capability-fields
+          (mapcar #'intern
+                  (or (cdr (assoc 'capabilityFields permissions)) nil))
           :version "1.0.0"
           :created-at (current-time)
           :updated-at (current-time)

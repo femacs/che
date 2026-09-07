@@ -275,6 +275,28 @@ answer came back."
     (should (equal "model-switch-42" (alist-get 'operation_id payload)))
     (should (equal "command" (alist-get 'source payload)))))
 
+(ert-deftest chat-wire-records-a-bounded-capability-snapshot ()
+  "Snapshot events keep identities and digests without raw directories."
+  (let* ((payload
+          (chat-agent-wire-payload
+           '(:type capability-snapshot
+             :snapshot-id "snapshot-1"
+             :revision 1
+             :reason run-start
+             :facts ((provider . "kimi")
+                     (model . "k3-256k")
+                     (toolMenuVersion . "tools-1")
+                     (repositoryIdentity . "repo-1")
+                     (workspaceId . "workspace-1")
+                     (planId . "plan-1")
+                     (planRevision . 3))
+             :run nil)))
+         (printed (prin1-to-string payload)))
+    (should (equal "snapshot-1" (alist-get 'snapshot_id payload)))
+    (should (equal "tools-1" (alist-get 'tool_menu_version payload)))
+    (should (equal 3 (alist-get 'plan_revision payload)))
+    (should-not (string-match-p "/Users/" printed))))
+
 (ert-deftest chat-wire-a-tool-result-is-measured-not-copied ()
   "A tool event records the size of its result, not the result."
   (let* ((summary (make-string 40000 ?y))

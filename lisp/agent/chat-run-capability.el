@@ -1,0 +1,262 @@
+;;; chat-run-capability.el --- Immutable Agent execution capabilities -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 chat.el contributors
+;; License: 1PL (One Public License) - https://license.pub/1pl/
+
+;;; Commentary:
+
+;; A model request and every tool call produced by it share one immutable
+;; capability snapshot.  Deliberate state changes create a new revision at the
+;; next turn boundary; unrecorded drift is refused before approval or effects.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'chat-approval-grants)
+(require 'chat-execution)
+(require 'chat-llm)
+(require 'chat-session)
+(require 'chat-work-plan)
+(require 'chat-workspace)
+
+(defconst chat-run-capability-schema-version 1
+  "Current immutable run capability snapshot schema version.")
+
+(defconst chat-run-capability-model-switch-fields
+  '(provider model protocol toolMenuVersion toolSchemas credential)
+  "Snapshot fields an explicit model switch may deliberately replace.")
+
+(defconst chat-run-capability-tool-transition-fields
+  '((programming_capability_activate toolMenuVersion toolSchemas)
+    (programming_compile_task toolMenuVersion toolSchemas)
+    (programming_verification_plan toolMenuVersion toolSchemas)
+    (programming_verification_run toolMenuVersion toolSchemas)
+    (programming_goal_create toolMenuVersion toolSchemas)
+    (programming_goal_block toolMenuVersion toolSchemas)
+    (programming_goal_complete toolMenuVersion toolSchemas)
+    (programming_plan_mode_enter toolMenuVersion toolSchemas plan)
+    (programming_plan_create toolMenuVersion toolSchemas plan)
+    (programming_plan_update toolMenuVersion toolSchemas plan)
+    (programming_plan_submit toolMenuVersion toolSchemas plan)
+    (programming_plan_transition toolMenuVersion toolSchemas plan)
+    (programming_plan_resume toolMenuVersion toolSchemas plan)
+    (programming_plan_cancel toolMenuVersion toolSchemas plan))
+  "Fields built-in tools may deliberately change between model turns.
+
+Tools absent from this registry cannot revise a run capability snapshot.
+Adding a stateful built-in tool therefore requires an explicit declaration
+instead of granting every successful tool authority to absorb runtime drift.")
+
+(cl-defstruct
+    (chat-run-capability-snapshot
+     (:constructor chat-run-capability-snapshot-create-record))
+  "One immutable capability revision used by a model turn and its effects."
+  schema-version id revision run-id facts tool-definitions created-at)
+
+(defun chat-run-capability--canonical (value)
+  "Return VALUE in a deterministic, printable shape."
+  (cond
+   ((hash-table-p value)
+    (let (entries)
+      (maphash (lambda (key item)
+                 (push (cons key (chat-run-capability--canonical item))
+                       entries))
+               value)
+      (sort entries
+            (lambda (left right)
+              (string< (format "%s" (car left))
+                       (format "%s" (car right)))))))
+   ((vectorp value)
+    (vconcat (mapcar #'chat-run-capability--canonical (append value nil))))
+   ((and (listp value)
+         value
+         (seq-every-p (lambda (entry)
+                        (and (consp entry) (atom (car entry))))
+                      value))
+    (sort
+     (mapcar (lambda (entry)
+               (cons (car entry)
+                     (chat-run-capability--canonical (cdr entry))))
+             value)
+     (lambda (left right)
+       (string< (format "%s" (car left))
+                (format "%s" (car right))))))
+   ((consp value)
+    (mapcar #'chat-run-capability--canonical value))
+   (t value)))
+
+(defun chat-run-capability--digest (value)
+  "Return a stable SHA-256 digest of VALUE."
+  (secure-hash
+   'sha256
+   (encode-coding-string
+    (prin1-to-string (chat-run-capability--canonical value)) 'utf-8)))
+
+(defun chat-run-capability--directory (value)
+  "Return a stable absolute directory for VALUE, or nil."
+  (when (and (stringp value) (not (string-blank-p value)))
+    (file-name-as-directory
+     (if (file-exists-p value)
+         (file-truename value)
+       (expand-file-name value)))))
+
+(defun chat-run-capability--tool-facts (definitions)
+  "Return menu and per-tool schema digests for provider DEFINITIONS."
+  (let (schemas)
+    (dolist (definition (append definitions nil))
+      (let* ((function (alist-get 'function definition))
+             (name (alist-get 'name function)))
+        (when (stringp name)
+          (push (cons name (chat-run-capability--digest function)) schemas))))
+    `((toolMenuVersion . ,(chat-run-capability--digest definitions))
+      (toolSchemas . ,(sort schemas
+                            (lambda (left right)
+                              (string< (car left) (car right))))))))
+
+(defun chat-run-capability--credential-facts (provider)
+  "Return non-secret authentication capability facts for PROVIDER."
+  (let ((config (chat-llm-get-provider-config provider)))
+    (cond
+     ((plist-member config :api-key)
+      `((class . "inline-api-key")
+        (configured . ,(and (stringp (plist-get config :api-key))
+                            (not (string-empty-p (plist-get config :api-key)))))))
+     ((plist-get config :api-key-fn)
+      '((class . "api-key-function") (configured . t)))
+     ((plist-get config :auth-source-host)
+      '((class . "auth-source") (configured . t)))
+     ((plist-get config :auth-headers-fn)
+      '((class . "custom-auth-headers") (configured . t)))
+     (t
+      '((class . "none") (configured . t))))))
+
+(defun chat-run-capability--authorization-ids (session)
+  "Return stable non-secret ids for grants effective in SESSION."
+  (sort
+   (mapcar
+    (lambda (grant)
+      (chat-run-capability--digest
+       `((tool . ,(chat-approval-grant-tool grant))
+         (scope . ,(chat-approval-grant-scope grant))
+         (pattern . ,(chat-approval-grant-pattern grant))
+         (source . ,(chat-approval-grant-source grant))
+         (sessionId . ,(chat-approval-grant-session-id grant)))))
+    (chat-approval-grants session))
+   #'string<))
+
+(defun chat-run-capability--workspace-facts (session)
+  "Return bounded workspace identity facts for SESSION."
+  (when-let* ((workspace (and session (chat-workspace-get session))))
+    `((id . ,(chat-workspace-id workspace))
+      (status . ,(chat-workspace-status workspace))
+      (path . ,(chat-run-capability--directory
+                 (chat-workspace-path workspace)))
+      (sourceRoot . ,(chat-run-capability--directory
+                       (chat-workspace-source-root workspace)))
+      (baseRevision . ,(chat-workspace-base-revision workspace))
+      (dirty . ,(and (chat-workspace-dirty workspace) t)))))
+
+(defun chat-run-capability--plan-facts (session)
+  "Return bounded active work-plan identity facts for SESSION."
+  (when-let* ((plan (and session (chat-work-plan-current session nil))))
+    `((id . ,(chat-work-plan-id plan))
+      (revision . ,(chat-work-plan-revision plan))
+      (status . ,(chat-work-plan-status plan))
+      (taskId . ,(chat-work-plan-task-id plan)))))
+
+(defun chat-run-capability--copy-tool-definitions (definitions)
+  "Return a private copy of provider tool DEFINITIONS."
+  (and definitions
+       (vconcat (mapcar #'copy-tree (append definitions nil)))))
+
+(cl-defun chat-run-capability-capture
+    (&key revision run-id provider model execution-session state-session
+          task-id project-root tool-definitions)
+  "Capture one immutable run capability revision from explicit inputs."
+  (let* ((root (chat-run-capability--directory
+                (or project-root
+                    (and state-session
+                         (chat-session-root-directory state-session)))))
+         (working-directory
+          (chat-run-capability--directory
+           (and state-session
+                (chat-session-working-directory state-session))))
+         (tool-facts (chat-run-capability--tool-facts tool-definitions))
+         (facts
+          `((provider . ,(and provider (symbol-name provider)))
+            (model . ,model)
+            (protocol . ,(and provider
+                               (symbol-name
+                                (chat-llm-provider-protocol provider))))
+            (sessionId . ,(and state-session
+                                (chat-session-id state-session)))
+            (executionSessionId . ,(and execution-session
+                                         (chat-session-id execution-session)))
+            (taskId . ,task-id)
+            (root . ,root)
+            (workingDirectory . ,working-directory)
+            (repositoryIdentity . ,(and root
+                                        (chat-run-capability--digest root)))
+            (toolMenuVersion . ,(alist-get 'toolMenuVersion tool-facts))
+            (toolSchemas . ,(alist-get 'toolSchemas tool-facts))
+            (executionBackends . ,(chat-execution-backend-capability-snapshot))
+            (credential . ,(chat-run-capability--credential-facts provider))
+            (workspace . ,(chat-run-capability--workspace-facts state-session))
+            (plan . ,(chat-run-capability--plan-facts state-session))
+            (approvalMode . ,(and execution-session
+                                   (chat-session-approval-mode
+                                    execution-session)))
+            (authorizationIds .
+                              ,(chat-run-capability--authorization-ids
+                                execution-session)))))
+    (chat-run-capability-snapshot-create-record
+     :schema-version chat-run-capability-schema-version
+     :revision revision
+     :run-id run-id
+     :facts facts
+     :tool-definitions
+     (chat-run-capability--copy-tool-definitions tool-definitions)
+     :id (chat-run-capability--digest
+          `((schemaVersion . ,chat-run-capability-schema-version)
+            (runId . ,run-id)
+            (revision . ,revision)
+            (facts . ,facts)))
+     :created-at (round (* 1000 (float-time))))))
+
+(defun chat-run-capability-diff (expected actual)
+  "Return fact names that differ between EXPECTED and ACTUAL snapshots."
+  (let* ((left (chat-run-capability-snapshot-facts expected))
+         (right (chat-run-capability-snapshot-facts actual))
+         (keys (delete-dups (append (mapcar #'car left) (mapcar #'car right))))
+         changed)
+    (dolist (key keys (nreverse changed))
+      (unless (equal (alist-get key left) (alist-get key right))
+        (push key changed)))))
+
+(defun chat-run-capability-tool-allowed-fields (tool-id)
+  "Return snapshot fields TOOL-ID may deliberately change.
+
+The returned list is a copy so a caller cannot mutate the registry."
+  (copy-sequence
+   (cdr (assq tool-id chat-run-capability-tool-transition-fields))))
+
+(defun chat-run-capability-public-facts (snapshot)
+  "Return bounded, non-secret facts suitable for events from SNAPSHOT."
+  (let ((facts (chat-run-capability-snapshot-facts snapshot)))
+    (list
+     (cons 'schemaVersion (chat-run-capability-snapshot-schema-version snapshot))
+     (cons 'snapshotId (chat-run-capability-snapshot-id snapshot))
+     (cons 'revision (chat-run-capability-snapshot-revision snapshot))
+     (cons 'provider (alist-get 'provider facts))
+     (cons 'model (alist-get 'model facts))
+     (cons 'protocol (alist-get 'protocol facts))
+     (cons 'toolMenuVersion (alist-get 'toolMenuVersion facts))
+     (cons 'repositoryIdentity (alist-get 'repositoryIdentity facts))
+     (cons 'workspaceId (alist-get 'id (alist-get 'workspace facts)))
+     (cons 'planId (alist-get 'id (alist-get 'plan facts)))
+     (cons 'planRevision (alist-get 'revision (alist-get 'plan facts))))))
+
+(provide 'chat-run-capability)
+;;; chat-run-capability.el ends here

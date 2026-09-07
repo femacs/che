@@ -11,7 +11,9 @@
 ;;
 ;; Event types delivered through :on-event:
 ;;
-;;   agent-start  profile-resolved  context-transformed  context-bundle
+;;   agent-start  profile-resolved  capability-snapshot
+;;   capability-snapshot-replaced  capability-snapshot-stale
+;;   context-transformed  context-bundle
 ;;   turn-start  turn-ended  turn-failed  model-request-started
 ;;   stream-chunk
 ;;   stream-reasoning  stream-result  model-tool-call-delta  model-usage
@@ -90,6 +92,7 @@ beyond the tokens the retry costs."
   raw-request raw-response
   handle cancelled done status reason
   (stream-resume-attempts 0)
+  capability-snapshot capability-snapshot-refresh-required
   pending-model-switch
   (steering-queue nil)
   (followup-queue nil)
