@@ -198,6 +198,43 @@ Merging them would be `insert', and choosing `queue' is choosing not to."
          (should (equal digest
                         (chat-content-part-attachment-id (car restored)))))))))
 
+(ert-deftest chat-send-deadline-queues-and-blocks-only-at-a-safe-boundary ()
+  "A typed deadline is durable and does not cancel the active atomic operation."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "deadline" 'kimi))
+          (now-ms (round (* 1000 (float-time))))
+          (deadline
+           (format-time-string "%Y-%m-%dT%H:%M:%SZ"
+                               (seconds-to-time (+ (float-time) 30)) t))
+          (run (chat-agent--run-create
+                :provider 'kimi :model "k3-256k" :session session
+                :task-id "task-running" :phase 'model-request
+                :safe-checkpoint-at-ms (+ now-ms 60000)
+                :safe-checkpoint-basis 'model-timeout)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq-local chat-ui--active-agent-run run)
+       (goto-char (point-max))
+       (insert (format "/deadline %s repair before release" deadline))
+       (chat-ui-send-message)
+       (should (= 1 (length chat-ui--queued-sends)))
+       (should (equal "repair before release"
+                      (chat-ui--draft-text (car chat-ui--queued-sends))))
+       (let* ((intake (car (chat-requirement-scheduled-queue session)))
+              (entry (car (chat-user-input--latest-projection session))))
+         (should (eq 'urgent-deadline
+                     (chat-requirement-intake-preemption-class intake)))
+         (should (equal "task-running"
+                        (chat-requirement-intake-preempted-task-id intake)))
+         (should (equal deadline
+                        (alist-get 'deadlineText
+                                   (chat-user-input-entry-dispatch-metadata entry))))
+         (should (equal intake
+                        (chat-requirement-blocker-for-task
+                         session "task-running"))))))))
+
 (ert-deftest chat-send-policy-rejection-does-not-enter-runtime-queue ()
   "Rejected queue input remains auditable but cannot execute later."
   (chat-test-with-temp-dir

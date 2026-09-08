@@ -31,10 +31,12 @@
     pre-tool post-tool
     permission-requested permission-resolved
     task-started task-updated task-ended
-    timer-armed timer-fired timer-canceled timer-callback-failed
+    timer-armed timer-fired timer-delivered timer-canceled timer-callback-failed
     timer-heartbeat
+    closeout-opened closeout-condition-recorded
+    requirement-blocked
     subagent-started subagent-ended
-    pre-compact post-compact
+    pre-compact post-compact compaction-identity-stale
     checkpoint-created checkpoint-file-captured checkpoint-updated
     checkpoint-rolled-back
     workspace-created workspace-reconciled workspace-release-refused

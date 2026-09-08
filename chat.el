@@ -111,6 +111,7 @@ Returns the list of files that were loaded."
 (require 'chat-checkpoint)
 (require 'chat-workspace)
 (require 'chat-task)
+(require 'chat-closeout)
 (require 'chat-repl)
 (require 'chat-extension-trust)
 (require 'chat-runtime-hook)
@@ -281,6 +282,9 @@ size when the user chooses the more-sessions action."
   /stage drop [N|all]   - Discard a position, the last draft, or all drafts
   /stage clear          - Discard every staged draft
   /cancel               - Cancel current AI request
+  /deadline <time> <message>
+                        - Queue work with an RFC3339 deadline; preempt only when
+                          a bounded runtime checkpoint would miss it
   /help [topic]         - This help, or only the lines mentioning topic
   /model <name>         - Switch this session's model (C-c C-m, no name prompts)
 

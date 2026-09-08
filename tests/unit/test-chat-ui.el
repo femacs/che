@@ -1138,7 +1138,7 @@ gone by the next command."
 
 (ert-deftest chat-ui-slash-commands-cover-the-documented-names ()
   "Every command named in the help text has a handler."
-  (dolist (name '("cancel" "help" "model" "send" "quick" "?" "cmd" "!"
+  (dolist (name '("cancel" "deadline" "help" "model" "send" "quick" "?" "cmd" "!"
                   "stage" "cd" "pwd" "new" "list" "save"
                   "clear" "goal" "plan" "repl" "auto"))
     (let ((handler (chat-ui--command-handler name)))
@@ -1158,6 +1158,8 @@ gone by the next command."
 (ert-deftest chat-ui-control-command-limits-what-runs-during-a-response ()
   "Only explicitly independent controls run while a response is in flight."
   (should (chat-ui--control-command (chat-command-parse "/cancel")))
+  (should (chat-ui--control-command
+           (chat-command-parse "/deadline 2030-01-01T00:00:00Z repair")))
   (should (chat-ui--control-command (chat-command-parse "／model kimi")))
   (should (chat-ui--control-command (chat-command-parse "/repl status")))
   (should-not (chat-ui--control-command (chat-command-parse "/cd /tmp")))
@@ -2528,6 +2530,12 @@ one that reads slightly less faithfully on all of them."
                  "Stopped because the durable work plan remains open"))
   (should (equal (chat-ui--agent-stop-summary 'work-plan-blocked)
                  "Stopped because the durable work plan is blocked")))
+
+(ert-deftest chat-ui-stop-summary-explains-requirement-blockers ()
+  "A requirement blocker must not be presented as a step-budget stop."
+  (should (equal
+           (chat-ui--agent-stop-summary 'requirement-blocked)
+           "Stopped because a governed requirement blocks continuation")))
 
 (ert-deftest chat-ui-the-waiting-state-is-drawn-before-the-transport ()
   "The reader has to see something between RET and the request going out.

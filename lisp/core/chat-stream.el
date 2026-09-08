@@ -318,6 +318,9 @@ rather than a process exit string."
               url
               (string-bytes body-encoded)
               (length messages))
+    (when request-id
+      (chat-request-diagnostics-record-raw
+       request-id 'request body-str "application/json"))
     (chat-log-timing-mark "log")
     (condition-case err
         (progn
@@ -389,6 +392,9 @@ rather than a process exit string."
               (let ((clean-line (string-trim-right line "\r")))
                 (if (chat-stream--parse-sse-line clean-line)
                     (let ((data (chat-stream--parse-sse-line clean-line)))
+                      (when request-id
+                        (chat-request-diagnostics-record-raw
+                         request-id 'response data "text/event-stream"))
                       (chat-stream-accumulate-payload proc data)
                       (when payload-callback
                         (condition-case callback-error
@@ -448,6 +454,9 @@ rather than a process exit string."
                   ;; plain JSON object, so capture its message for the
                   ;; sentinel to surface.
                   (when (string-prefix-p "{\"error\"" (string-trim-left clean-line))
+                    (when request-id
+                      (chat-request-diagnostics-record-raw
+                       request-id 'response clean-line "application/json"))
                     (let ((message-text
                            (condition-case nil
                                (cdr (assoc 'message

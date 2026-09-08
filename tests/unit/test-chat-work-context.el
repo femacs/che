@@ -61,6 +61,53 @@
                    (chat-context-bundle-digest
                     (chat-context-bundle-build (reverse fragments)))))))
 
+(ert-deftest chat-work-context-deduplicates-one-scope-and-digest ()
+  "Repeated attributable content is rendered and budgeted once per scope."
+  (chat-test-with-temp-dir
+   (let* ((canonical (file-name-as-directory (file-truename temp-dir)))
+          (spelled (expand-file-name "nested/.." canonical))
+          (lower
+           (chat-work-context-test--fragment
+            "duplicate-low" 'project 'directory spelled "SAME"))
+          (higher
+           (chat-work-context-test--fragment
+            "duplicate-high" 'project 'directory canonical "SAME")))
+     (setf (chat-context-fragment-source-id lower) "one-source"
+           (chat-context-fragment-source-id higher) "one-source"
+           (chat-context-fragment-priority higher) 20)
+     (let* ((bundle
+             (chat-context-bundle-build
+              (list lower higher) :project-root canonical
+              :target-path canonical :max-chars 4))
+            (duplicate
+             (seq-find (lambda (item)
+                         (eq (plist-get item :reason) 'duplicate))
+                       (chat-context-bundle-omitted bundle))))
+       (should (equal '("duplicate-high")
+                      (mapcar #'chat-context-fragment-id
+                              (chat-context-bundle-fragments bundle))))
+       (should (= 4 (chat-context-bundle-measured-chars bundle)))
+       (should (equal "duplicate-high" (plist-get duplicate :duplicate-of)))
+       (should (= 1 (length
+                     (chat-context-bundle-fragments
+                      (chat-context-bundle-build
+                       (reverse (list lower higher))
+                       :project-root canonical :target-path canonical)))))))))
+
+(ert-deftest chat-work-context-preserves-identical-bodies-from-distinct-sources ()
+  "Equal text from distinct sources remains independently attributable."
+  (let* ((left (chat-work-context-test--fragment
+                "left" 'project 'global nil "SAME"))
+         (right (chat-work-context-test--fragment
+                 "right" 'project 'global nil "SAME"))
+         (bundle (chat-context-bundle-build (list right left))))
+    (should (equal '("left" "right")
+                   (mapcar #'chat-context-fragment-id
+                           (chat-context-bundle-fragments bundle))))
+    (should-not (seq-find (lambda (item)
+                            (eq (plist-get item :reason) 'duplicate))
+                          (chat-context-bundle-omitted bundle)))))
+
 (ert-deftest chat-work-context-budget-explains-omissions ()
   "A bounded bundle keeps an explicit reason for excluded fragments."
   (let* ((first (chat-work-context-test--fragment

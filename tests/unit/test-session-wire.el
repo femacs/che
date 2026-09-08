@@ -38,6 +38,16 @@ asked of it."
    (let ((record (car (chat-session-wire-read "s1"))))
      (should (equal "s1" (alist-get 'session_id record)))
      (should (equal "turn-start" (alist-get 'kind record)))
+     (should (= chat-session-wire-policy-profile
+                (alist-get 'policy record)))
+     (let ((policy (chat-session-wire-policy
+                    (alist-get 'policy record))))
+       (should (equal "session-private-metadata"
+                      (alist-get 'data_classification policy)))
+       (should (equal "bounded-rotating-session-wire"
+                      (alist-get 'retention_policy policy)))
+       (should (equal "allowlisted-summary-only"
+                      (alist-get 'content_policy policy))))
      (should (equal chat-session-wire-schema-version
                     (alist-get 'schema_version record)))
      (should (integerp (alist-get 'timestamp_ms record))))))
@@ -308,6 +318,54 @@ answer came back."
     (should (equal 40000 (alist-get 'summary_chars payload)))
     (should (equal chat-agent-wire-text-limit
                    (length (alist-get 'summary payload))))))
+
+(ert-deftest chat-wire-coalesces-tool-deltas-into-two-complete-records ()
+  "Normal wire keeps one assembled call and one result, never token deltas."
+  (chat-test-with-wire
+   (let* ((session (chat-session-create "coalesced tool wire"))
+          (run (chat-agent--run-create :session session :step 1 :turn 1)))
+     (dotimes (index 40)
+       (chat-agent-wire-observe
+        (list :type 'model-tool-call-delta :run run
+              :delta (list :index 0 :arguments-delta
+                           (format "%d" index)))))
+     (chat-agent-wire-observe
+      (list :type 'tool-event :run run
+            :event '(:type tool-call :call-id "call-1" :tool "files_read"
+                     :arguments (("path" . "/private/project/file.el")))))
+     (chat-agent-wire-observe
+      (list :type 'tool-event :run run
+            :event '(:type tool-result :call-id "call-1" :tool "files_read"
+                     :result-summary "read 120 chars")))
+     (let* ((records (chat-session-wire-read (chat-session-id session)))
+            (tool-records
+             (seq-filter (lambda (record)
+                           (equal "tool-event" (alist-get 'kind record)))
+                         records))
+            (printed (prin1-to-string tool-records)))
+       (should (= 2 (length records)))
+       (should (= 2 (length tool-records)))
+       (should-not (seq-find
+                    (lambda (record)
+                      (equal "model-tool-call-delta"
+                             (alist-get 'kind record)))
+                    records))
+       (should (cl-every
+                (lambda (record)
+                  (equal "call-1"
+                         (alist-get 'call_id (alist-get 'payload record))))
+                tool-records))
+       (should (equal 64
+                      (length
+                       (alist-get
+                        'arguments_digest
+                        (alist-get 'payload (car tool-records))))))
+       (should (equal 64
+                      (length
+                       (alist-get
+                        'summary_digest
+                        (alist-get 'payload (cadr tool-records))))))
+       (should-not (string-match-p "/private/project" printed))))))
 
 ;; ------------------------------------------------------------------
 ;; A whole run

@@ -30,8 +30,11 @@
   (chat-timer-test--isolated
    (let ((now 1000)
          scheduled
-         observed)
+         observed
+         event-types)
      (chat-timer-test--owner "owner" "run")
+     (chat-event-add-observer
+      (lambda (event) (push (chat-event-type event) event-types)))
      (setq chat-timer-now-function (lambda () now)
            chat-timer-schedule-function
            (lambda (delay function &rest args)
@@ -58,6 +61,7 @@
        (should (equal (caar observed) '(type . "record")))
        (should (member (cadr observed) (caddr observed)))
        (should (eq (chat-runtime-timer-status timer) 'delivered))
+       (should (memq 'timer-delivered event-types))
        (should (= (chat-runtime-timer-dispatch-attempts timer) 1))
        (should-not (chat-timer-fire id revision 'deadline))
        (should (= (chat-runtime-timer-dispatch-attempts timer) 1))))))

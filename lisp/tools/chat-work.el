@@ -37,6 +37,7 @@
 (require 'chat-execution)
 (require 'chat-event)
 (require 'chat-goal)
+(require 'chat-requirement)
 (require 'chat-session)
 (require 'chat-task)
 (require 'chat-timer)
@@ -671,6 +672,53 @@ Return a cancellation handle for the durable waiter."
   (and (boundp 'chat-tool-caller-current-session)
        chat-tool-caller-current-session))
 
+(defun chat-work-requirement-preempt
+    (preemption-class rationale &optional risk-category evidence-id)
+  "Propose a policy-checked preemption of the current Agent requirement.
+
+PREEMPTION-CLASS is `critical-runtime' or `blocking-correction'.  The former
+requires a current-task wire EVIDENCE-ID; the latter binds the conflict to the
+current task.  RISK-CATEGORY is validated by the deterministic admission
+policy, so this function cannot assign arbitrary urgency or disposition."
+  (let* ((context chat-tool-caller-current-execution-context)
+         (session (chat-work--current-session))
+         (task-id (plist-get context :task-id))
+         (class (and (stringp preemption-class)
+                     (intern-soft preemption-class)))
+         (risk (and (stringp risk-category) (intern-soft risk-category))))
+    (unless (and session task-id)
+      (error "Requirement preemption requires a tracked Agent task"))
+    (let* ((pending
+            (seq-filter
+             (lambda (intake)
+               (memq (chat-requirement-intake-status intake)
+                     chat-requirement-pending-statuses))
+             (chat-requirement-for-task session task-id)))
+           (intake (car (last pending))))
+      (unless intake
+        (error "Current Agent task has no pending requirement"))
+      (let ((confirmed
+             (chat-requirement-confirm-preemption
+              session
+              (chat-requirement-intake-id intake)
+              (chat-requirement-intake-revision intake)
+              class rationale
+              :risk-category risk
+              :evidence-ids (and evidence-id (list evidence-id))
+              :conflict-ids
+              (and (eq class 'blocking-correction) (list task-id)))))
+        `((intakeId . ,(chat-requirement-intake-id confirmed))
+          (revision . ,(chat-requirement-intake-revision confirmed))
+          (preemptionClass .
+                           ,(symbol-name
+                             (chat-requirement-intake-preemption-class confirmed)))
+          (riskCategory .
+                        ,(symbol-name
+                          (chat-requirement-intake-risk-category confirmed)))
+          (disposition .
+                       ,(symbol-name
+                         (chat-requirement-intake-disposition confirmed))))))))
+
 (defun chat-work--normalize-json (value)
   "Normalize decoded JSON VALUE into list-backed data."
   (cond
@@ -1202,6 +1250,27 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
 
 (defun chat-work-register-tools ()
   "Register work orchestration tools."
+  (chat-work--register-tool
+   'programming_requirement_preempt "Programming Requirement Preempt"
+   (concat
+    "Propose stopping the current Agent task at its next safe boundary. "
+    "Use blocking-correction only when the current design, target, repository "
+    "or acceptance condition is invalid; risk_category must be design, target, "
+    "repository or acceptance-condition. Use critical-runtime only for a "
+    "security, privacy, irreversible-data-loss, destructive-write, "
+    "credential-exposure or broken-running-system risk and provide the exact "
+    "current-task Evidence ID that proves a runtime failure. Wording, urgency, "
+    "repetition and emotion never justify this tool.")
+   '((:name "preemption_class" :type "string" :required t
+      :enum ("critical-runtime" "blocking-correction"))
+     (:name "rationale" :type "string" :required t)
+     (:name "risk_category" :type "string" :required t
+      :enum ("security" "privacy" "irreversible-data-loss"
+             "destructive-write" "credential-exposure"
+             "broken-running-system" "design" "target" "repository"
+             "acceptance-condition"))
+     (:name "evidence_id" :type "string" :required nil))
+   #'chat-work-requirement-preempt '(write))
   (chat-work--register-tool
    'work_task_start "Work Task Start"
    ;; Generated, so that adding a program to the variable changes what the

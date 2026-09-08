@@ -80,6 +80,11 @@ Ordering is deterministic:
 
 Higher precedence does not erase lower precedence. Conflicting or shadowed
 fragments remain inspectable and are reported in bundle diagnostics.
+After scope filtering and deterministic ordering, an exact repeated fragment is
+referenced once per normalized scope and fragment digest. The highest-ranked
+representative remains selected; every duplicate remains inspectable as an
+omission with its retained fragment ID. Equal text from different attributable
+sources has a different fragment digest and is never collapsed.
 
 ## Project Instruction Graph
 
@@ -242,6 +247,8 @@ cycles, truncations and note query/hit/conflict counts.
 - code context and every applicable project instruction remain separately
   attributable until request projection;
 - every selected and omitted fragment has an inspectable reason;
+- an exact repeated scope/digest is rendered and budgeted once while distinct
+  attributable sources remain separate;
 - 8K, 32K and 128K bundle selection is deterministic and bounded;
 - exact model window, used, remaining, protected cap and compaction state are
   visible to the current Agent without exposing unrelated session data;

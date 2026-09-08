@@ -47,6 +47,11 @@ There is one live heartbeat timer for the registry, never one per waiter."
   :type 'boolean
   :group 'chat-timer)
 
+(defcustom chat-timer-ui-limit 10
+  "Maximum unresolved timers exposed in one UI projection."
+  :type 'integer
+  :group 'chat-timer)
+
 (define-error 'chat-timer-unsupported-schema "Unsupported timer schema")
 (define-error 'chat-timer-invalid-transition "Invalid timer transition")
 (define-error 'chat-timer-stale-revision "Stale timer revision")
@@ -319,6 +324,39 @@ clock fallback is used only when the host cannot report process elapsed time.")
             (string< (chat-runtime-timer-id left)
                      (chat-runtime-timer-id right))))))
 
+(defun chat-timer-ui-projection (session-or-id)
+  "Return a bounded unresolved-timer projection for SESSION-OR-ID."
+  (let* ((session-id (if (stringp session-or-id)
+                         session-or-id
+                       (chat-session-id session-or-id)))
+         (timers
+          (sort
+           (seq-filter
+            (lambda (timer)
+              (memq (chat-runtime-timer-status timer) '(armed fired failed)))
+            (chat-timer-list session-id))
+           (lambda (left right)
+             (let ((left-deadline (chat-runtime-timer-deadline-ms left))
+                   (right-deadline (chat-runtime-timer-deadline-ms right)))
+               (if (= left-deadline right-deadline)
+                   (string< (chat-runtime-timer-id left)
+                            (chat-runtime-timer-id right))
+                 (< left-deadline right-deadline))))))
+         (count (length timers)))
+    (when (> count 0)
+      (list :count count
+            :active (seq-count
+                     (lambda (timer)
+                       (eq (chat-runtime-timer-status timer) 'armed))
+                     timers)
+            :attention (seq-count
+                        (lambda (timer)
+                          (memq (chat-runtime-timer-status timer)
+                                '(fired failed)))
+                        timers)
+            :timers (seq-take timers chat-timer-ui-limit)
+            :omitted (max 0 (- count chat-timer-ui-limit))))))
+
 (defun chat-timer--event (timer type &optional extra)
   "Commit TYPE for TIMER with optional EXTRA payload and return the event."
   (let ((event
@@ -436,7 +474,9 @@ clock fallback is used only when the host cannot report process elapsed time.")
               (setf (chat-runtime-timer-status timer) 'delivered
                     (chat-runtime-timer-dispatch-state timer) 'delivered
                     (chat-runtime-timer-error timer) nil)
-              (chat-timer--maybe-save))
+              (chat-timer--maybe-save)
+              (chat-timer--event timer 'timer-delivered
+                                 `((event_id . ,(chat-event-id event)))))
           (error
            (setf (chat-runtime-timer-status timer) 'failed
                  (chat-runtime-timer-error timer) (error-message-string err)
@@ -472,7 +512,9 @@ clock fallback is used only when the host cannot report process elapsed time.")
             (setf (chat-runtime-timer-status timer) 'delivered
                   (chat-runtime-timer-dispatch-state timer) 'delivered
                   (chat-runtime-timer-error timer) nil)
-            (chat-timer--maybe-save))
+            (chat-timer--maybe-save)
+            (chat-timer--event timer 'timer-delivered
+                               `((event_id . ,event-id))))
         (error
          (setf (chat-runtime-timer-status timer) 'failed
                (chat-runtime-timer-dispatch-state timer) 'failed

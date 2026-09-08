@@ -438,6 +438,91 @@ catalogue of everything the package was built against."
                                  (or (plist-get event :summary) "")))
                (plist-get snapshot :events))))))
 
+(ert-deftest chat-llm-request-async-keeps-raw-data-in-opt-in-diagnostics-only ()
+  "Async payloads are bounded raw diagnostics, never ordinary logs or events."
+  (test-chat-llm--with-own-registry
+    (let* ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+           (chat-request-diagnostics-raw-capture-enabled t)
+           (log-file (make-temp-file "chat-llm-raw-log"))
+           (chat-log-file log-file)
+           (chat-log-enabled t)
+           (prompt-secret "private async prompt")
+           (response-secret "private async response")
+           (id (chat-request-diagnostics-create 'chat 'raw-async "model")))
+      (unwind-protect
+          (progn
+            (chat-llm-register-provider
+             'raw-async :base-url "https://async.example.com"
+             :api-key "token"
+             :response-fn (lambda (_json-data) response-secret))
+            (cl-letf (((symbol-function 'chat-llm--post-async)
+                       (lambda (_url _headers _body success _error
+                                      &optional _timeout)
+                         (funcall success
+                                  (format "{\"content\":\"%s\"}"
+                                          response-secret)
+                                  200)
+                         'fake-handle)))
+              (chat-llm-request-async
+               'raw-async
+               (list (make-chat-message :role :user :content prompt-secret))
+               #'ignore
+               (lambda (_error) (should nil))
+               (list :request-id id)))
+            (let* ((raw (chat-request-diagnostics-raw-snapshot id))
+                   (ordinary (prin1-to-string
+                              (chat-request-diagnostics-snapshot id)))
+                   (logged (with-temp-buffer
+                             (insert-file-contents log-file)
+                             (buffer-string))))
+              (should (= 2 (length (plist-get raw :events))))
+              (should (string-match-p prompt-secret
+                                      (plist-get (car (plist-get raw :events))
+                                                 :data)))
+              (should (string-match-p response-secret
+                                      (plist-get (cadr (plist-get raw :events))
+                                                 :data)))
+              (should-not (string-match-p prompt-secret ordinary))
+              (should-not (string-match-p response-secret ordinary))
+              (should-not (string-match-p prompt-secret logged))
+              (should-not (string-match-p response-secret logged))))
+        (delete-file log-file)))))
+
+(ert-deftest chat-llm-request-keeps-sync-raw-data-out-of-the-log ()
+  "Synchronous raw exchange uses the same private bounded capture path."
+  (test-chat-llm--with-own-registry
+    (let* ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+           (chat-request-diagnostics-raw-capture-enabled t)
+           (log-file (make-temp-file "chat-llm-sync-raw-log"))
+           (chat-log-file log-file)
+           (chat-log-enabled t)
+           (prompt-secret "private sync prompt")
+           (response-secret "private sync response")
+           (id (chat-request-diagnostics-create 'chat 'raw-sync "model")))
+      (unwind-protect
+          (progn
+            (chat-llm-register-provider
+             'raw-sync :base-url "https://sync.example.com"
+             :api-key "token"
+             :response-fn (lambda (_json-data) response-secret))
+            (cl-letf (((symbol-function 'chat-llm--post-sync)
+                       (lambda (&rest _arguments)
+                         (cons (format "{\"content\":\"%s\"}"
+                                       response-secret)
+                               200))))
+              (chat-llm-request
+               'raw-sync
+               (list (make-chat-message :role :user :content prompt-secret))
+               (list :request-id id)))
+            (let* ((raw (chat-request-diagnostics-raw-snapshot id))
+                   (logged (with-temp-buffer
+                             (insert-file-contents log-file)
+                             (buffer-string))))
+              (should (= 2 (length (plist-get raw :events))))
+              (should-not (string-match-p prompt-secret logged))
+              (should-not (string-match-p response-secret logged))))
+        (delete-file log-file)))))
+
 (ert-deftest chat-llm-extracts-finish-reason ()
   "Test finish_reason extraction from OpenAI style responses."
   (should (string= (chat-llm--extract-finish-reason

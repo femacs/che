@@ -35,10 +35,16 @@ The state graph is:
 queued -> running -> waiting -> running
                   -> waiting-approval -> running
                   -> needs-attention -> running
+                  -> closing -> completed | partial | blocked | failed | cancelled
 queued | running | waiting | waiting-approval | needs-attention
        -> partial | blocked | failed | cancelled
 running -> completed
 ```
+
+`closing` is a durable nonterminal boundary after the Agent runtime has ended
+and before composed project closure has been reconciled. It is not completion
+and it does not reserve a scheduler slot. Only `running` may enter `closing`,
+and `closing` may enter exactly one terminal outcome.
 
 Terminal states cannot change. Repeating the same terminal outcome is safe and
 emits no second terminal event. Terminal task outcomes are exactly `completed`,
@@ -50,14 +56,47 @@ status alias is accepted.
 
 The unified registry is atomically replaced at `~/.chat/tasks/tasks.json`.
 Live runners, callbacks, process handles, buffers and cancellation tokens are
-excluded from JSON. A persisted running task loads as `partial` with an explicit
-lost-runtime-owner reason; later recovery creates new adapter-owned work instead
-of resurrecting the stale execution object.
+excluded from JSON. A persisted `running` or `closing` task loads as `partial`
+with an explicit lost-runtime-owner reason; later recovery creates new
+adapter-owned work instead of resurrecting the stale execution object. A task
+interrupted in `closing` retains its composed closeout identity and intended
+execution outcome so safe postconditions can be reconciled independently.
 
 Future schemas fail before mutation. An older pre-release unified registry is
 discarded and atomically rebuilt in the current format; no migration reader or
 status alias remains. Current background and workflow stores remain independent
 domain authorities whose adapters publish an explicit unified-task projection.
+
+## Composed Closure
+
+Every session-backed Agent task creates a closeout record before execution. The
+record binds one session, task, run, optional plan and optional workspace to an
+ordered declaration of remote, integration, workspace and local postconditions.
+Each condition is independently `pending`, `satisfied`, `failed` or `skipped`,
+with a required flag, bounded evidence and exactly one retry policy:
+
+- `observe` may only inspect the external postcondition;
+- `idempotent` observes before any retry, performs one declared effect only when
+  absent, then observes again;
+- `never` refuses execution after the original attempt.
+
+The built-in Agent conditions are runtime termination, terminal plan state and
+settled task-owned requirements. Callers may declare additional postconditions,
+but task finalization never invents or executes remote merge, integration,
+workspace release or local cleanup. Required conditions all satisfied produce
+`completed`; any required failure produces `partial`; otherwise the closeout is
+`active`. A successful Agent result is downgraded to a partial task while any
+required closeout condition remains unresolved.
+
+Closeout snapshots are append-only per session under the session state root.
+Mutations hold the stream file lock and compare the expected revision before
+append. Exact retries are idempotent; identity reuse with another declaration,
+stale revisions and evidence rewrites after satisfaction fail closed. Only an
+unterminated malformed tail may be ignored as a torn append; malformed complete
+or interior records fail closed. After restart, an
+explicit reconciliation may settle local requirements only when the persisted
+intended Agent outcome was successful and every other required postcondition is
+already satisfied. Historical task outcome remains unchanged.
 
 ## Scheduling
 
@@ -90,6 +129,10 @@ load the owning session so restart-time actions update both durable projections.
 ## Acceptance
 
 - terminal outcomes are exclusive and emitted once;
+- Agent termination and composed closure are independently persisted;
+- no undeclared remote or cleanup effect runs during task finalization;
+- retry observes first, refuses non-idempotent effects and preserves immutable
+  satisfied evidence;
 - cancellation follows explicit parent and adapter policy;
 - non-conflicting tasks run in parallel while writes serialize;
 - older pre-release registries rebuild cleanly and future schemas fail closed;

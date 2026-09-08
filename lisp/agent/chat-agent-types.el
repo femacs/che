@@ -92,6 +92,7 @@ beyond the tokens the retry costs."
   content tool-events tool-calls tool-results
   raw-request raw-response
   handle cancelled done status reason
+  phase safe-checkpoint-at-ms safe-checkpoint-basis
   (stream-resume-attempts 0)
   capability-snapshot capability-snapshot-refresh-required
   pending-model-switch

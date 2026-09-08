@@ -147,6 +147,28 @@
            (should (string-match-p "\"status\":\"partial\""
                                    (buffer-string)))))))))
 
+(ert-deftest chat-task-round-trip-marks-interrupted-closeout-partial ()
+  "A persisted closing task exposes owner loss without claiming completion."
+  (chat-task-test--isolated
+   (let ((task (chat-task-register (chat-task-test--task "closing"))))
+     (chat-task-transition task 'running)
+     (chat-task-transition task 'closing)
+     (setq chat-task--registry (make-hash-table :test 'equal)
+           chat-task--loaded-p nil)
+     (chat-task-load)
+     (let ((loaded (chat-task-get "closing")))
+       (should (eq (chat-task-status loaded) 'partial))
+       (should (string-match-p "composed closeout"
+                               (chat-task-error loaded)))))))
+
+(ert-deftest chat-task-queued-task-can-fail-during-initialization ()
+  "Initialization failure reaches a truthful terminal state."
+  (chat-task-test--isolated
+   (let ((task (chat-task-register (chat-task-test--task "init-failure"))))
+     (chat-task-transition task 'failed :error "closeout declaration failed")
+     (should (eq (chat-task-status task) 'failed))
+     (should (equal (chat-task-error task) "closeout declaration failed")))))
+
 (ert-deftest chat-task-discards-older-pre-release-registry ()
   "An older pre-release registry is replaced, never migrated or loaded."
   (chat-task-test--isolated

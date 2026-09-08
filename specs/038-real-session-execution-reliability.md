@@ -2,8 +2,10 @@
 
 Status: active; M22.1 runtime complete, paired-provider closure evidence pending;
 M22.2 structured execution and unchanged-retry refusal complete; M22.3
-deterministic construction complete; M22.4 admission and truthful task outcomes
-complete, composed closure next
+deterministic construction complete; M22.4 admission, outcomes, closure,
+work-shelf and preemption policy complete; M22.5 context deduplication complete,
+wire compaction, bounded raw diagnostics and restart identity replay complete;
+M22.6 acceptance next
 Date: 2026-09-07
 Roadmap: M22
 Product gate: Spec 042 P1
@@ -478,15 +480,23 @@ item stays explicitly pending.
 
 ### M22.4: Admission, Outcomes And Closure
 
-1. Implement Spec 027 follow-up admission and the user-only ledger. **Partially
-   complete.** Exact source input, normalized dispatch content, typed attachment
+1. Implement Spec 027 follow-up admission and the user-only ledger. **Complete.**
+   Exact source input, normalized dispatch content, typed attachment
    references and frozen model identity are append-only per session. Local,
    queued, appended, interrupted and refused submissions receive stable linked
    intake identities. Scheduled queue entries survive restart and dispatch once.
    Inserted follow-ups inherit the active task and applicable plan, append after
    the unchanged future DAG tail and authorize only the resulting plan snapshot
    refresh. Queued follow-ups remain independent. Critical-runtime and
-   design-conflict policy remain open.
+   design-conflict proposals now require typed current-task evidence or a
+   conflict with the current task/plan/Goal, derive policy fields instead of
+   accepting Agent overrides, persist idempotently and block at model/tool safe
+   boundaries. Untagged generic errors cannot acquire critical priority. The
+   `/deadline` command accepts only zoned RFC3339 time, compares it with a
+   current bounded model-timeout or retry-delay checkpoint, persists the typed
+   evidence and blocks only the preempted old task. Missing or invalid bounds
+   conservatively preserve normal queue order, and active atomic work is never
+   cancelled.
 2. Separate Agent termination from task outcome. **Complete.** Every tracked
    run persists exactly one of `completed`, `partial`, `blocked`, `failed` or
    `cancelled`. Runtime `agent-end` is enriched with that persisted outcome;
@@ -496,20 +506,67 @@ item stays explicitly pending.
    tasks preflight and settle every owned intake; a terminal conflict prevents
    partial closeout and downgrades the task visibly.
 3. Implement composed remote/local closure with independent postconditions.
+   **Complete.** Every session-backed Agent task opens a revisioned closeout
+   before execution and records remote termination, plan termination,
+   requirement settlement and caller-declared remote/integration/workspace/local
+   postconditions independently. Task finalization never performs undeclared
+   merge, branch deletion, workspace release or cleanup. Required failure is
+   visible as partial closure; exact replay is idempotent, satisfied evidence is
+   immutable, stream mutations are file-locked CAS operations and recovery
+   observes before any explicitly idempotent retry. Restart during the durable
+   `closing` boundary becomes a partial task while preserving closeout identity
+   and the successful intended outcome for explicit local reconciliation.
 4. Project queued follow-ups, waits, partial closure and blockers in the work
-   shelf without adding transcript noise. **Partially complete.** Pending
+   shelf without adding transcript noise. **Complete.** Pending
    requirements project count, immediate blocker and at most three next titles
    from the durable intake store. A linked partial, blocked, failed or cancelled
-   task now appears with its bounded reason. Wait and composed-closure
-   projections remain open.
+   task now appears with its bounded reason. Agent terminal events carry a
+   bounded composed-closeout summary. Current-session armed waits and fired or
+   failed waiters have a dedicated bounded section, and delivery/cancellation
+   removes them through typed events. Active or partial composed closeouts have
+   an independent section that exposes unsatisfied scoped conditions and reasons
+   until every required postcondition is satisfied. Neither source adds transcript
+   messages or performs an effect while rendering.
+5. Keep exact task verification authority valid across an owned-workspace
+   transition without widening it. **Complete.** The trusted contract remains
+   rooted at the source project and may project its exact argv only into the
+   same session's current `owned-active` worktree whose source root and path
+   match the durable workspace record. Adopted, released, cross-session,
+   differently sourced and unrelated directories receive no inherited
+   authority. The irreversible floor still runs after an exact match.
 
 ### M22.5: Context And Wire Compaction
 
 1. Deduplicate instruction and evidence fragments by scope and digest.
-2. Coalesce tool-call deltas and bound diagnostic capture.
-3. Add private-data classification and retention metadata.
+   **Complete.** Scope filtering and deterministic precedence run first. Each
+   exact normalized scope/digest retains one highest-ranked attributable
+   fragment; duplicate IDs remain explicit omission diagnostics and consume no
+   request budget. Equal text from distinct sources remains separate because
+   provenance participates in the fragment digest.
+2. Coalesce tool-call deltas and bound diagnostic capture. **Complete.**
+   Normal session wire drops token-sized
+   model tool-call deltas and retains only the assembled `tool-call` plus final
+   `tool-result`/`tool-error`, joined by call identity with bounded summaries
+   and digests. Raw provider diagnostics are default-off, request-private,
+   separate from ordinary snapshots and observers, and bounded by event count,
+   per-event bytes and per-request bytes.
+3. Add private-data classification and retention metadata. **Complete.** Every
+   normal wire envelope declares a compact versioned
+   policy profile resolving to session-private metadata, bounded-rotating
+   retention and allowlisted-summary-only content. Raw diagnostic records
+   declare session-private-raw data, request-lifetime retention and bounded
+   opt-in content. Global transport logs retain byte counts, never raw request
+   or response text.
 4. Verify compaction and restart preserve task, plan, workspace, waiter and
-   authorization identities.
+   authorization identities. **Complete.** Each durable compaction summary
+   carries one schema-versioned, content-free and size-bounded snapshot of the
+   active identities. Deliberate lifecycle changes in the same runtime refresh
+   that snapshot at the next model boundary. A new runtime must reproduce every
+   frozen identity before using the summary; tampering, missing records,
+   cross-session references, changed workspace ownership or oversized identity
+   sets produce an explicit `compaction-identity-stale` event and fail before
+   context projection. Successful verification acknowledges the new runtime and
+   persists the refreshed snapshot.
 
 ### M22.6: Deterministic And Live Acceptance
 
@@ -524,6 +581,22 @@ item stays explicitly pending.
    follow-up admission, workspace ownership, verification and closure together.
 6. Promote a model-specific adjustment only after repeated same-input A/B
    evidence shows a provider cause and the common layer cannot remove it.
+
+The executable current-runtime replay gate is implemented in
+`tests/e2e/test-chat-real-session-replay-e2e.el`. RS-001 performs seven real
+tool calls through workspace inspection, worktree creation, file read,
+revision-checked replacement, re-read, dirty inspection and explicit release;
+the source checkout remains unchanged and the owned worktree is absent at
+closeout. RS-002 starts a real background process, suspends the tracked Agent
+through `programming_task_await`, admits steering while waiting and resumes
+from the committed terminal event. It makes exactly three model-boundary
+dispatches, calls no task-output polling tool and proves an unrelated Emacs
+timer can run during the wait. Both replays assert two durable assembled-call
+and final-result records per completed call and zero durable raw tool deltas.
+
+This closes the deterministic executable-replay slice, not M22. The exact
+clean-revision canonical gate, paired five-run provider evidence and one
+representative long live workflow remain required before M22 can close.
 
 ## Follow-On Reliability Program
 
@@ -609,7 +682,7 @@ directories and workspaces must be empty after every gate.
 | Authorization | `lisp/core/chat-authorization.el`, `lisp/core/chat-approval.el`, `lisp/core/chat-approval-guard.el` | exact identity matrix, expiry, use count, never-allow floor, audit |
 | Workspace | `lisp/core/chat-workspace.el`, capability packs, checkpoint integration | create/inspect/reconcile/release state matrix |
 | Admission and outcomes | `lisp/core/chat-user-input.el`, `lisp/core/chat-requirement.el`, `lisp/core/chat-work-plan.el`, `lisp/core/chat-task.el`, `lisp/ui/chat-ui.el`, `lisp/ui/chat-work-shelf.el` | follow-up classes, restart, partial closure, truthful labels |
-| Context and wire | `lisp/core/chat-context.el`, `lisp/core/chat-session-log.el`, `lisp/agent/chat-agent-wire.el` | digest dedupe, redaction, coalescing, reconstruction, size bound |
+| Context and wire | `lisp/core/chat-context.el`, `lisp/core/chat-runtime-identity.el`, `lisp/core/chat-session-log.el`, `lisp/agent/chat-agent-wire.el` | digest dedupe, redaction, coalescing, reconstruction, size bound, restart identity replay |
 | Run intervention | Agent loop, model runtime, tool batch scheduler, execution attempts, work shelf | every safe boundary, hold race, restart ambiguity, non-idempotent refusal |
 | Work targets and control | session core, project detection, context scopes, workspace return, public API | multi-target routing, root/cwd independence, prompt recovery, concurrent buffers |
 | Connectivity | provider registry, model capabilities, transport, managed local runtime | direct/proxy/TLS, exact settings, ownership, readiness, cleanup |

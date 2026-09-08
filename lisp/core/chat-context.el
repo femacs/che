@@ -11,6 +11,7 @@
 (require 'chat-session)
 (require 'chat-event)
 (require 'chat-model-runtime)
+(require 'chat-runtime-identity)
 (require 'json)
 (require 'subr-x)
 
@@ -178,6 +179,70 @@ this is a cheap head rather than a promise."
   "Return metadata alist from summary ENTRY."
   (cdr (assoc 'metadata entry)))
 
+(defun chat-context--summary-metadata-set (entry key value)
+  "Set KEY to VALUE in summary ENTRY metadata."
+  (let* ((metadata-cell (assoc 'metadata entry))
+         (metadata (cdr metadata-cell))
+         (cell (assoc key metadata)))
+    (if cell
+        (setcdr cell value)
+      (setcdr metadata-cell (cons (cons key value) metadata)))
+    value))
+
+(defun chat-context--identity-stale (session result)
+  "Record and signal stale compaction identity RESULT for SESSION."
+  (chat-event-emit
+   'compaction-identity-stale
+   :session-id (chat-session-id session)
+   :source 'context
+   :payload
+   `((reason . ,(symbol-name (plist-get result :reason)))
+     (snapshot_id . ,(plist-get result :snapshot-id))
+     (actual_snapshot_id . ,(plist-get result :actual-snapshot-id))
+     (changed_fields .
+                     ,(vconcat
+                       (mapcar #'symbol-name
+                               (plist-get result :changed-fields))))))
+  (signal 'chat-runtime-identity-stale
+          (list (plist-get result :reason)
+                (plist-get result :changed-fields))))
+
+(defun chat-context--synchronize-summary-identities (session entry)
+  "Validate or refresh ENTRY's active identities for SESSION.
+
+The same runtime refreshes deliberate lifecycle changes at each model
+boundary.  A different runtime must first prove exact identity continuity."
+  (let* ((metadata (chat-context--summary-metadata entry))
+         (expected (cdr (assoc 'identitySnapshot metadata)))
+         (owner-runtime (cdr (assoc 'identityRuntimeId metadata)))
+         (same-runtime
+          (equal owner-runtime chat-runtime-identity-runtime-id)))
+    (unless (chat-runtime-identity-snapshot-valid-p expected)
+      (chat-context--identity-stale
+       session '(:reason invalid-snapshot :changed-fields (snapshot))))
+    (unless same-runtime
+      (let ((result (chat-runtime-identity-verify session expected)))
+        (unless (eq (plist-get result :status) 'valid)
+          (chat-context--identity-stale session result))))
+    (let ((current
+           (condition-case _err
+               (chat-runtime-identity-capture session)
+             (chat-runtime-identity-invalid
+              (chat-context--identity-stale
+               session
+               `(:reason invalid-current-state
+                 :snapshot-id ,(alist-get 'snapshotId expected)
+                 :changed-fields (current-state)))))))
+      (when (or (not same-runtime)
+                (not (equal (alist-get 'snapshotId expected)
+                            (alist-get 'snapshotId current))))
+        (chat-context--summary-metadata-set
+         entry 'identitySnapshot current)
+        (chat-context--summary-metadata-set
+         entry 'identityRuntimeId chat-runtime-identity-runtime-id)
+        (when (and (boundp 'chat-session-auto-save) chat-session-auto-save)
+          (chat-session-save session))))))
+
 (defun chat-context--summary-through-id (entry)
   "Return the covered message id from summary ENTRY."
   (when entry
@@ -250,7 +315,11 @@ this is a cheap head rather than a promise."
                  session summary
                  `((throughMessageId . ,(chat-message-id through))
                    (messageCount . ,(1+ cut))
-                   (kind . ,kind)))))
+                   (kind . ,kind)
+                   (identitySnapshot .
+                                     ,(chat-runtime-identity-capture session))
+                   (identityRuntimeId .
+                                      ,chat-runtime-identity-runtime-id)))))
     ;; Recorded as an event because compaction is the one thing that makes
     ;; a session's history disagree with what the model was shown, and a
     ;; reader comparing the two needs to know where the disagreement began.
@@ -258,7 +327,13 @@ this is a cheap head rather than a promise."
            (list (cons 'kind kind)
                  (cons 'through_message_id (chat-message-id through))
                  (cons 'message_count (1+ cut))
-                 (cons 'summary_chars (length summary)))))
+                 (cons 'summary_chars (length summary))
+                 (cons 'identity_snapshot_id
+                       (alist-get
+                        'snapshotId
+                        (cdr (assoc
+                              'identitySnapshot
+                              (chat-context--summary-metadata entry))))))))
       ;; Keep the established record kind for existing readers, and add the
       ;; canonical lifecycle edge for hooks and traces.
       (chat-event-emit
@@ -314,6 +389,8 @@ durable record and defaults to \"automatic\"."
   "Replace the covered prefix of MESSAGES with SESSION's latest summary."
   (let* ((entry (chat-context--latest-session-summary session))
          (through-id (chat-context--summary-through-id entry)))
+    (when entry
+      (chat-context--synchronize-summary-identities session entry))
     (if (not through-id)
         messages
       (pcase-let* ((`(,systems ,conversation)

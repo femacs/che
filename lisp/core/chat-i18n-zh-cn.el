@@ -43,6 +43,7 @@
    ("快问" . "quick")
    ("命令" . "cmd")
    ("暂存" . "stage")
+   ("截止" . "deadline")
    ("目录" . "cd")
    ("当前目录" . "pwd")
    ("根目录" . "root")
@@ -73,6 +74,8 @@
   /stage drop [N|all]   - 丢掉指定、最后一条或全部暂存内容
   /stage clear          - 丢掉全部暂存内容
   /cancel               - 取消当前 AI 请求
+  /deadline <时间> <消息>
+                        - 按 RFC3339 截止时间排队；仅在有界安全检查点会误期时抢占
   /help [关键词]        - 本帮助，或只看含关键词的行
   /model <名称>         - 切换本会话的模型（C-c C-m，不给名称则提示选择）
 
@@ -301,6 +304,8 @@ Wiki（/wiki <子命令>）：
    (input-history-oldest . "已经是最早的输入")
    (send-usage . "用法：/send <消息>；单独写 /send 则把攒下的内容发出。\n\
 运行中再发送：/send insert|queue|interrupt <消息>；只写模式名则改默认。")
+   (deadline-usage . "用法：/deadline <带时区的 RFC3339 时间> <消息>")
+   (deadline-invalid . "截止时间必须是有效的 RFC3339 时间，并带 Z 或数字时区")
    (send-mode-set . "运行中再发送，现在是：%s")
    (send-queued-count . "已排队，等这次回复跑完再发（%d 条在等）。")
    (send-interrupted . "已打断，保留了已经生成的部分。")

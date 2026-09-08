@@ -370,10 +370,55 @@
   "Test work orchestration tools register with metadata."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
     (chat-work-register-tools)
-    (let ((tool (chat-tool-forge-get 'work_task_start)))
-      (should tool)
-      (should (eq (chat-forged-tool-owner tool) 'work))
-      (should (memq 'outbound (chat-forged-tool-effects tool))))))
+    (let ((task-tool (chat-tool-forge-get 'work_task_start))
+          (preempt-tool
+           (chat-tool-forge-get 'programming_requirement_preempt)))
+      (should task-tool)
+      (should (eq (chat-forged-tool-owner task-tool) 'work))
+      (should (memq 'outbound (chat-forged-tool-effects task-tool)))
+      (should preempt-tool)
+      (should (equal
+               (plist-get
+                (car (chat-forged-tool-parameters preempt-tool)) :enum)
+               '("critical-runtime" "blocking-correction")))
+      (should (equal (chat-forged-tool-effects preempt-tool) '(write))))))
+
+(ert-deftest chat-work-agent-can-confirm-a-governed-requirement-blocker ()
+  "The Agent proposal tool can only block its own pending requirement."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-user-input--sequences (make-hash-table :test 'equal))
+          (chat-requirement--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (session (chat-session-create "Requirement tool" 'kimi))
+          (task-id "agent-task-1")
+          (input (chat-user-input-record
+                  session "The governed target is wrong"
+                  :message-id "requirement-tool-input" :task-id task-id))
+          (intake (chat-requirement-admit
+                   session input :active-run t :send-mode 'insert
+                   :model-dispatch-p t :task-id task-id))
+          (chat-tool-caller-current-session session)
+          (chat-tool-caller-current-execution-context
+           (list :task-id task-id :run-id "run-1" :run-revision 2))
+          (result (chat-work-requirement-preempt
+                   "blocking-correction" "The target contradicts the spec."
+                   "target")))
+     (should (equal (alist-get 'intakeId result)
+                    (chat-requirement-intake-id intake)))
+     (should (equal (alist-get 'preemptionClass result)
+                    "blocking-correction"))
+     (should (equal (alist-get 'disposition result) "block-current"))
+     (let ((blocker (chat-requirement-blocker-for-task session task-id)))
+       (should blocker)
+       (should (eq (chat-requirement-intake-risk-category blocker) 'target)))
+     (let ((chat-tool-caller-current-execution-context
+            '(:task-id "other-task" :run-id "run-2" :run-revision 1)))
+       (should-error
+        (chat-work-requirement-preempt
+         "blocking-correction" "Cannot claim another task." "target")
+        :type 'error)))))
 
 ;; ------------------------------------------------------------------
 ;; The gate a background task now goes through

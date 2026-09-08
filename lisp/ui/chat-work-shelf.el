@@ -14,10 +14,12 @@
 (require 'seq)
 (require 'subr-x)
 (require 'chat-changed-files)
+(require 'chat-closeout)
 (require 'chat-goal)
 (require 'chat-plan-mode)
 (require 'chat-requirement)
 (require 'chat-task)
+(require 'chat-timer)
 (require 'chat-work-plan)
 (require 'chat-repl)
 
@@ -334,6 +336,97 @@
            'face 'warning)))))
    (plist-get projection :next)))
 
+(defun chat-work-shelf--wait-summary (projection)
+  "Return one-line wait summary for PROJECTION."
+  (let ((attention (plist-get projection :attention)))
+    (propertize
+     (format "Waits · %d active%s"
+             (plist-get projection :active)
+             (if (> attention 0)
+                 (format " · %d need attention" attention)
+               ""))
+     'face (if (> attention 0) 'warning 'font-lock-keyword-face))))
+
+(defun chat-work-shelf--timer-deadline (timer)
+  "Return TIMER's deadline as compact local time."
+  (format-time-string
+   "%Y-%m-%d %H:%M:%S"
+   (seconds-to-time (/ (chat-runtime-timer-deadline-ms timer) 1000.0))))
+
+(defun chat-work-shelf--wait-details (projection)
+  "Return unresolved wait rows for PROJECTION."
+  (let ((lines
+         (mapcar
+          (lambda (timer)
+            (let ((status (chat-runtime-timer-status timer))
+                  (kind (chat-runtime-timer-continuation-kind timer)))
+              (concat
+               (propertize (if (eq status 'armed) "[>]" "[!]")
+                           'face (if (eq status 'armed)
+                                     'font-lock-keyword-face 'warning))
+               (format " %s · %s · task %s"
+                       kind status
+                       (chat-runtime-timer-owner-task-id timer))
+               (when-let* ((target
+                            (chat-runtime-timer-target-task-id timer)))
+                 (format " · target %s" target))
+               (format " · due %s" (chat-work-shelf--timer-deadline timer))
+               (when-let* ((error (chat-runtime-timer-error timer)))
+                 (propertize
+                  (format ": %s" (chat-work-shelf--truncate error 80))
+                  'face 'warning)))))
+          (plist-get projection :timers))))
+    (if (> (plist-get projection :omitted) 0)
+        (append lines
+                (list (format "... %d more" (plist-get projection :omitted))))
+      lines)))
+
+(defun chat-work-shelf--closeout-summary (projection)
+  "Return one-line composed closeout summary for PROJECTION."
+  (let ((failed (plist-get projection :failed)))
+    (propertize
+     (format "Closeout · %d unresolved%s"
+             (plist-get projection :count)
+             (if (> failed 0) (format " · %d partial" failed) ""))
+     'face (if (> failed 0) 'warning 'font-lock-keyword-face))))
+
+(defun chat-work-shelf--closeout-task-title (closeout)
+  "Return a bounded task title for CLOSEOUT."
+  (if-let* ((task (chat-task-get (chat-closeout-task-id closeout))))
+      (or (chat-task-title task) (chat-task-id task))
+    (chat-closeout-task-id closeout)))
+
+(defun chat-work-shelf--closeout-details (projection)
+  "Return unresolved composed-closeout rows for PROJECTION."
+  (let (lines)
+    (dolist (closeout (plist-get projection :closeouts))
+      (let ((title (chat-work-shelf--closeout-task-title closeout)))
+        (dolist (condition (chat-closeout-conditions closeout))
+          (unless (eq (chat-closeout-condition-status condition) 'satisfied)
+            (let ((status (chat-closeout-condition-status condition)))
+              (push
+               (concat
+                (propertize (if (eq status 'failed) "[!]" "[ ]")
+                            'face (if (eq status 'failed) 'warning 'shadow))
+                (format " %s · %s · %s · %s"
+                        title
+                        (chat-closeout-condition-scope condition)
+                        (chat-closeout-condition-name condition)
+                        status)
+                (when-let* ((reason
+                             (or (chat-closeout-condition-error condition)
+                                 (chat-closeout-condition-summary condition))))
+                  (propertize
+                   (format ": %s" (chat-work-shelf--truncate reason 80))
+                   'face (if (eq status 'failed) 'warning 'shadow))))
+               lines))))))
+    (setq lines (nreverse lines))
+    (if (> (plist-get projection :omitted) 0)
+        (append lines
+                (list (format "... %d more closeouts"
+                              (plist-get projection :omitted))))
+      lines)))
+
 (defun chat-work-shelf--goal-project (session)
   "Return SESSION's selected nonterminal Goal projection."
   (when-let ((projection (chat-goal-ui-projection session)))
@@ -465,6 +558,22 @@
     :summary-fn #'chat-work-shelf--requirement-summary
     :details-fn #'chat-work-shelf--requirement-details
     :event-types '(requirement-admitted requirement-transitioned)))
+  (chat-work-shelf-register-provider
+   (chat-work-shelf-provider-create
+    :id 'waits :priority 26
+    :project-fn #'chat-timer-ui-projection
+    :summary-fn #'chat-work-shelf--wait-summary
+    :details-fn #'chat-work-shelf--wait-details
+    :event-types
+    '(timer-armed timer-fired timer-delivered timer-canceled
+      timer-callback-failed task-updated task-ended)))
+  (chat-work-shelf-register-provider
+   (chat-work-shelf-provider-create
+    :id 'closeout :priority 27
+    :project-fn #'chat-closeout-ui-projection
+    :summary-fn #'chat-work-shelf--closeout-summary
+    :details-fn #'chat-work-shelf--closeout-details
+    :event-types '(closeout-opened closeout-condition-recorded)))
   (chat-work-shelf-register-provider
    (chat-work-shelf-provider-create
     :id 'goal :priority 30

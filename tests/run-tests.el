@@ -61,6 +61,11 @@
        (zerop (ert--stats-passed-unexpected stats))
        (zerop (ert--stats-skipped stats))))
 
+(defun chat-test-run--selector ()
+  "Return the optional focused ERT selector from the environment."
+  (let ((selector (getenv "CHAT_TEST_SELECTOR")))
+    (if (and selector (not (string-empty-p selector))) selector t)))
+
 (defun chat-test-run--write-record (stats)
   "Write the optional canonical record derived from ERT STATS."
   (let ((output (getenv "CHAT_CANONICAL_OUTPUT")))
@@ -118,7 +123,7 @@
           (message "Loading %s..." (file-name-nondirectory test-file))
           (load test-file nil t))
         (let* ((ert-batch-backtrace-right-margin 120)
-               (stats (ert-run-tests-batch t)))
+               (stats (ert-run-tests-batch (chat-test-run--selector))))
           (chat-test-run--write-record stats)
           (setq exit-code (if (chat-test-run--successful-p stats) 0 1))))
     (when (and chat-test-run-root

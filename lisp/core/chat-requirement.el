@@ -11,6 +11,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'calendar)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
@@ -21,7 +22,7 @@
   "Durable requirement admission and preemption."
   :group 'chat-session)
 
-(defconst chat-requirement-schema-version 1
+(defconst chat-requirement-schema-version 3
   "Current requirement intake schema version.")
 
 (defconst chat-requirement-kinds
@@ -39,6 +40,42 @@
 (defconst chat-requirement-statuses
   '(captured scheduled active completed superseded cancelled rejected)
   "Accepted requirement intake statuses.")
+
+(defconst chat-requirement-preemption-classes
+  '(explicit-preempt critical-runtime blocking-correction urgent-deadline
+                     normal-follow-up conversation-only)
+  "Deterministic requirement admission classes in priority order.")
+
+(defconst chat-requirement-critical-risk-categories
+  '(security privacy irreversible-data-loss destructive-write
+             credential-exposure broken-running-system)
+  "Critical runtime risks that may preempt at a safe boundary.")
+
+(defconst chat-requirement-correction-categories
+  '(design target repository acceptance-condition)
+  "Correction targets that may invalidate continued work.")
+
+(defconst chat-requirement-critical-evidence-kinds
+  '(turn-failed error execution-interrupted execution-retry-refused
+                timer-callback-failed workspace-release-refused
+                workspace-merge-conflicted)
+  "Wire event kinds accepted as critical-runtime evidence.")
+
+(defconst chat-requirement-critical-evidence-by-risk
+  '((irreversible-data-loss workspace-release-refused
+                            workspace-merge-conflicted)
+    (destructive-write workspace-release-refused workspace-merge-conflicted)
+    (broken-running-system turn-failed execution-interrupted
+                           execution-retry-refused timer-callback-failed))
+  "Untagged runtime events that prove one narrow critical risk.
+Security, privacy and credential risks require an exact trusted event tag.")
+
+(defconst chat-requirement-safe-checkpoint-bases
+  '(model-timeout retry-delay)
+  "Runtime-authored bounds accepted for deadline comparison.")
+
+(defconst chat-requirement-safe-checkpoint-max-horizon-ms 3600000
+  "Largest runtime checkpoint horizon accepted as deadline evidence.")
 
 (defconst chat-requirement-pending-statuses '(captured scheduled active)
   "Statuses that prevent successful closeout until reconciled.")
@@ -70,13 +107,17 @@
                          content-digest kind urgency disposition status goal-id
                          plan-id task-id work-note-id file-scope-ids dependency-ids
                          conflict-ids rationale acceptance-description evidence-ids
-                         classifier-source updated-at-ms)))
+                         classifier-source preemption-class risk-category
+                         deadline-text deadline-at-ms safe-checkpoint-at-ms
+                         safe-checkpoint-basis preempted-task-id
+                         updated-at-ms)))
   "One revisioned requirement intake."
   schema-version id revision sequence source-input-id session-id topic-id turn-id
   received-at-ms classified-at-ms title content-digest kind urgency disposition
   status goal-id plan-id task-id work-note-id file-scope-ids dependency-ids
   conflict-ids rationale acceptance-description evidence-ids classifier-source
-  updated-at-ms)
+  preemption-class risk-category deadline-text deadline-at-ms
+  safe-checkpoint-at-ms safe-checkpoint-basis preempted-task-id updated-at-ms)
 
 (defvar chat-requirement--sequences (make-hash-table :test 'equal)
   "Session id to last allocated intake sequence.")
@@ -116,6 +157,55 @@
   (chat-requirement--bounded
    (replace-regexp-in-string "[[:space:]\n\r]+" " " (string-trim (or text "")))
    120))
+
+(defun chat-requirement-parse-deadline (text)
+  "Return strict RFC3339 deadline TEXT as epoch milliseconds.
+An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
+`chat-requirement-invalid'."
+  (unless (and
+           (stringp text)
+           (string-match
+            (concat
+             "\\`\\([0-9]\\{4\\}\\)-\\([0-9]\\{2\\}\\)-\\([0-9]\\{2\\}\\)"
+             "T\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\)"
+             "\\(?:\\.\\([0-9]+\\)\\)?"
+             "\\(Z\\|[+-][0-9]\\{2\\}:[0-9]\\{2\\}\\)\\'")
+            text))
+    (signal 'chat-requirement-invalid (list "deadline" text)))
+  (let* ((year (string-to-number (match-string 1 text)))
+         (month (string-to-number (match-string 2 text)))
+         (day (string-to-number (match-string 3 text)))
+         (hour (string-to-number (match-string 4 text)))
+         (minute (string-to-number (match-string 5 text)))
+         (second (string-to-number (match-string 6 text)))
+         (zone (match-string 8 text))
+         (zone-hour (if (equal zone "Z") 0
+                      (string-to-number (substring zone 1 3))))
+         (zone-minute (if (equal zone "Z") 0
+                        (string-to-number (substring zone 4 6)))))
+    (unless (and (<= 1 month 12)
+                 (<= 1 day (calendar-last-day-of-month month year))
+                 (<= 0 hour 23) (<= 0 minute 59) (<= 0 second 59)
+                 (<= 0 zone-hour 23) (<= 0 zone-minute 59))
+      (signal 'chat-requirement-invalid (list "deadline" text)))
+    (round (* 1000 (float-time (date-to-time text))))))
+
+(defun chat-requirement--safe-checkpoint (value)
+  "Return validated runtime safe-checkpoint VALUE, or nil."
+  (let ((now (round (* 1000 (float-time))))
+        (at-ms (and (listp value) (plist-get value :at-ms))))
+    (when (and (integerp at-ms)
+               (>= at-ms now)
+               (<= at-ms
+                   (+ now chat-requirement-safe-checkpoint-max-horizon-ms))
+               (memq (plist-get value :basis)
+                     chat-requirement-safe-checkpoint-bases)
+               (stringp (plist-get value :task-id))
+               (not (string-empty-p (plist-get value :task-id)))
+               (pcase (plist-get value :basis)
+                 ('model-timeout (eq (plist-get value :phase) 'model-request))
+                 ('retry-delay (eq (plist-get value :phase) 'retry-wait))))
+      value)))
 
 (defun chat-requirement--new-id ()
   "Return a new requirement intake id."
@@ -197,6 +287,22 @@
     (classifierSource .
                       ,(symbol-name
                         (chat-requirement-intake-classifier-source intake)))
+    (preemptionClass .
+                     ,(symbol-name
+                       (chat-requirement-intake-preemption-class intake)))
+    (riskCategory . ,(when (chat-requirement-intake-risk-category intake)
+                       (symbol-name
+                        (chat-requirement-intake-risk-category intake))))
+    (deadlineText . ,(chat-requirement-intake-deadline-text intake))
+    (deadlineAtMs . ,(chat-requirement-intake-deadline-at-ms intake))
+    (safeCheckpointAtMs .
+                        ,(chat-requirement-intake-safe-checkpoint-at-ms intake))
+    (safeCheckpointBasis .
+                         ,(when
+                              (chat-requirement-intake-safe-checkpoint-basis intake)
+                            (symbol-name
+                             (chat-requirement-intake-safe-checkpoint-basis intake))))
+    (preemptedTaskId . ,(chat-requirement-intake-preempted-task-id intake))
     (updatedAtMs . ,(chat-requirement-intake-updated-at-ms intake))))
 
 (defun chat-requirement--from-record (record)
@@ -235,6 +341,16 @@
      :evidence-ids (alist-get 'evidenceIds record)
      :classifier-source
      (chat-requirement--symbol (alist-get 'classifierSource record))
+     :preemption-class
+     (chat-requirement--symbol (alist-get 'preemptionClass record))
+     :risk-category
+     (chat-requirement--symbol (alist-get 'riskCategory record))
+     :deadline-text (alist-get 'deadlineText record)
+     :deadline-at-ms (alist-get 'deadlineAtMs record)
+     :safe-checkpoint-at-ms (alist-get 'safeCheckpointAtMs record)
+     :safe-checkpoint-basis
+     (chat-requirement--symbol (alist-get 'safeCheckpointBasis record))
+     :preempted-task-id (alist-get 'preemptedTaskId record)
      :updated-at-ms (alist-get 'updatedAtMs record))))
 
 (defun chat-requirement-list (session-or-id &optional statuses)
@@ -375,51 +491,86 @@ PREVIOUS-STATUS updates the bounded index without rescanning the stream."
        (disposition .
                     ,(symbol-name
                       (chat-requirement-intake-disposition intake)))
+       (preemption_class .
+                         ,(symbol-name
+                           (chat-requirement-intake-preemption-class intake)))
+       (risk_category .
+                      ,(when (chat-requirement-intake-risk-category intake)
+                         (symbol-name
+                          (chat-requirement-intake-risk-category intake))))
+       (deadline_at_ms . ,(chat-requirement-intake-deadline-at-ms intake))
+       (safe_checkpoint_at_ms .
+                              ,(chat-requirement-intake-safe-checkpoint-at-ms intake))
+       (safe_checkpoint_basis .
+                              ,(when
+                                   (chat-requirement-intake-safe-checkpoint-basis
+                                    intake)
+                                 (symbol-name
+                                  (chat-requirement-intake-safe-checkpoint-basis
+                                   intake))))
+       (preempted_task_id .
+                          ,(chat-requirement-intake-preempted-task-id intake))
        (status . ,(symbol-name (chat-requirement-intake-status intake)))))
     intake))
 
 (cl-defun chat-requirement-classify
     (&key active-run send-mode command-name control model-dispatch-p
-          kind urgency disposition status rationale classifier-source
-          &allow-other-keys)
+          defer-completion-p deadline-text safe-checkpoint)
   "Return a validated deterministic admission classification.
-Explicit KIND, URGENCY, DISPOSITION and STATUS override derived values."
+Only typed dispatch facts participate; user prose is never scored for urgency."
   (let* ((command-name (and command-name (downcase command-name)))
+         (deadline-at-ms
+          (and (equal command-name "deadline")
+               (chat-requirement-parse-deadline deadline-text)))
+         (checkpoint (chat-requirement--safe-checkpoint safe-checkpoint))
+         (urgent-deadline-p
+          (and active-run model-dispatch-p deadline-at-ms checkpoint
+               (<= deadline-at-ms (plist-get checkpoint :at-ms))))
          (stop-p (memq control '(stop cancel)))
          (status-p (member command-name '("status" "context")))
          (derived
           (cond
            (stop-p
             '(cancel immediate preempt active
-                     "explicit stop or cancel command" explicit-user))
+                     "explicit stop or cancel command" explicit-user
+                     explicit-preempt))
+           (urgent-deadline-p
+            '(new-requirement high preempt scheduled
+                              "deadline precedes bounded runtime safe checkpoint"
+                              deterministic-runtime urgent-deadline))
            (status-p
-            '(status-question normal answer-inline completed
-                              "read-only status request" deterministic-runtime))
+            `(status-question normal answer-inline
+                              ,(if defer-completion-p 'captured 'completed)
+                              "read-only status request" deterministic-runtime
+                              conversation-only))
            ((not model-dispatch-p)
-            '(conversation normal no-work completed
+            `(conversation normal no-work
+                           ,(if defer-completion-p 'captured 'completed)
                            "local command with no model work"
-                           deterministic-runtime))
+                           deterministic-runtime conversation-only))
            ((and active-run (eq send-mode 'interrupt))
             '(correction immediate preempt active
-                         "explicit interrupt send mode" explicit-user))
+                         "explicit interrupt send mode" explicit-user
+                         explicit-preempt))
            ((and active-run (eq send-mode 'queue))
             '(new-requirement normal queue-after-current scheduled
                               "ordinary follow-up waits for current work"
-                              explicit-user))
+                              explicit-user normal-follow-up))
            (active-run
             '(clarification normal merge-current active
                             "append at the next model continuation"
-                            explicit-user))
+                            explicit-user normal-follow-up))
            (t
             '(new-requirement normal merge-current active
                               "new work entered normal dispatch"
-                              deterministic-runtime))))
-         (kind (or kind (nth 0 derived)))
-         (urgency (or urgency (nth 1 derived)))
-         (disposition (or disposition (nth 2 derived)))
-         (status (or status (nth 3 derived)))
-         (rationale (or rationale (nth 4 derived)))
-         (classifier-source (or classifier-source (nth 5 derived))))
+                              deterministic-runtime normal-follow-up))))
+         (kind (nth 0 derived))
+         (urgency (nth 1 derived))
+         (disposition (nth 2 derived))
+         (status (nth 3 derived))
+         (rationale (nth 4 derived))
+         (classifier-source (nth 5 derived))
+         (preemption-class (nth 6 derived)))
     (unless (memq kind chat-requirement-kinds)
       (signal 'chat-requirement-invalid (list "kind" kind)))
     (unless (memq urgency chat-requirement-urgencies)
@@ -428,22 +579,39 @@ Explicit KIND, URGENCY, DISPOSITION and STATUS override derived values."
       (signal 'chat-requirement-invalid (list "disposition" disposition)))
     (unless (memq status chat-requirement-statuses)
       (signal 'chat-requirement-invalid (list "status" status)))
+    (unless (memq preemption-class chat-requirement-preemption-classes)
+      (signal 'chat-requirement-invalid
+              (list "preemptionClass" preemption-class)))
     (list :kind kind :urgency urgency :disposition disposition :status status
           :rationale (chat-requirement--bounded rationale 240)
-          :classifier-source classifier-source)))
+          :classifier-source classifier-source
+          :preemption-class preemption-class
+          :deadline-text deadline-text :deadline-at-ms deadline-at-ms
+          :safe-checkpoint-at-ms (and urgent-deadline-p
+                                      (plist-get checkpoint :at-ms))
+          :safe-checkpoint-basis (and urgent-deadline-p
+                                      (plist-get checkpoint :basis))
+          :preempted-task-id (and urgent-deadline-p
+                                  (plist-get checkpoint :task-id)))))
 
 (cl-defun chat-requirement-admit
-    (session-or-id input-entry &rest classification
-                   &key goal-id plan-id task-id work-note-id file-scope-ids
-                   dependency-ids conflict-ids acceptance-description
-                   evidence-ids &allow-other-keys)
+    (session-or-id input-entry
+                   &key active-run send-mode command-name control model-dispatch-p
+                   defer-completion-p goal-id plan-id task-id work-note-id
+                   file-scope-ids dependency-ids conflict-ids
+                   acceptance-description evidence-ids deadline-text
+                   safe-checkpoint)
   "Admit INPUT-ENTRY into SESSION-OR-ID using CLASSIFICATION.
 Returns one durable `chat-requirement-intake'."
   (unless (chat-user-input-entry-p input-entry)
     (signal 'chat-requirement-invalid (list "sourceInput" input-entry)))
   (let* ((session-id (chat-user-input--session-id session-or-id))
          (classification
-          (apply #'chat-requirement-classify classification))
+          (chat-requirement-classify
+           :active-run active-run :send-mode send-mode :command-name command-name
+           :control control :model-dispatch-p model-dispatch-p
+           :defer-completion-p defer-completion-p
+           :deadline-text deadline-text :safe-checkpoint safe-checkpoint))
          (now (round (* 1000 (float-time))))
          (intake
           (chat-requirement-intake-create
@@ -472,6 +640,14 @@ Returns one durable `chat-requirement-intake'."
            (chat-requirement--bounded acceptance-description 500)
            :evidence-ids evidence-ids
            :classifier-source (plist-get classification :classifier-source)
+           :preemption-class (plist-get classification :preemption-class)
+           :deadline-text (plist-get classification :deadline-text)
+           :deadline-at-ms (plist-get classification :deadline-at-ms)
+           :safe-checkpoint-at-ms
+           (plist-get classification :safe-checkpoint-at-ms)
+           :safe-checkpoint-basis
+           (plist-get classification :safe-checkpoint-basis)
+           :preempted-task-id (plist-get classification :preempted-task-id)
            :updated-at-ms now)))
     (chat-requirement--append session-id intake 'requirement-admitted)
     (chat-user-input-transition
@@ -520,6 +696,147 @@ Returns one durable `chat-requirement-intake'."
        session-id next 'requirement-transitioned
        (chat-requirement-intake-status current)))))
 
+(defun chat-requirement--wire-event (session-id evidence-id)
+  "Return EVIDENCE-ID from SESSION-ID's durable wire, or nil."
+  (and (stringp evidence-id)
+       (not (string-empty-p evidence-id))
+       (seq-find
+        (lambda (record)
+          (equal evidence-id (alist-get 'event_id record)))
+        (chat-session-wire-read-all session-id))))
+
+(defun chat-requirement--event-owned-by-task-p (record task-id)
+  "Return non-nil when wire RECORD is scoped to Agent TASK-ID."
+  (or (equal task-id (alist-get 'task_id record))
+      (equal task-id (alist-get 'agent_task_id record))))
+
+(defun chat-requirement--wire-risk-category (record)
+  "Return the declared risk category from wire RECORD, or nil."
+  (chat-requirement--symbol
+   (or (alist-get 'risk_category record)
+       (alist-get 'riskCategory record)
+       (when-let ((payload (alist-get 'payload record)))
+         (or (alist-get 'risk_category payload)
+             (alist-get 'riskCategory payload))))))
+
+(defun chat-requirement--valid-critical-evidence-p
+    (session-id task-id evidence-id risk-category)
+  "Return non-nil when EVIDENCE-ID proves RISK-CATEGORY for TASK-ID."
+  (when-let ((record (chat-requirement--wire-event session-id evidence-id)))
+    (let* ((kind (chat-requirement--symbol (alist-get 'kind record)))
+           (declared-risk (chat-requirement--wire-risk-category record))
+           (untyped-kinds
+            (cdr (assq risk-category
+                       chat-requirement-critical-evidence-by-risk))))
+      (and (memq kind chat-requirement-critical-evidence-kinds)
+           (chat-requirement--event-owned-by-task-p record task-id)
+           (if declared-risk
+               (eq declared-risk risk-category)
+             (memq kind untyped-kinds))))))
+
+(defun chat-requirement--valid-conflict-id-p (intake conflict-id)
+  "Return non-nil when CONFLICT-ID names INTAKE's governed scope."
+  (and (stringp conflict-id)
+       (member conflict-id
+               (delq nil
+                     (list (chat-requirement-intake-task-id intake)
+                           (chat-requirement-intake-plan-id intake)
+                           (chat-requirement-intake-goal-id intake))))))
+
+(defun chat-requirement--same-policy-p
+    (intake preemption-class risk-category rationale evidence-ids conflict-ids)
+  "Return non-nil when INTAKE already has the exact proposed policy facts."
+  (and (eq preemption-class
+           (chat-requirement-intake-preemption-class intake))
+       (eq risk-category (chat-requirement-intake-risk-category intake))
+       (equal (chat-requirement--bounded rationale 240)
+              (chat-requirement-intake-rationale intake))
+       (equal evidence-ids (chat-requirement-intake-evidence-ids intake))
+       (equal conflict-ids (chat-requirement-intake-conflict-ids intake))))
+
+(cl-defun chat-requirement-confirm-preemption
+    (session-or-id intake-id expected-revision preemption-class rationale
+                   &key risk-category evidence-ids conflict-ids)
+  "Confirm a scoped Agent preemption proposal for INTAKE-ID.
+
+Only `critical-runtime' and `blocking-correction' are accepted here.  Explicit
+user control is classified at admission, while normal input cannot acquire
+priority from wording, recency or repetition.  Exact replay is idempotent."
+  (let* ((session-id (chat-user-input--session-id session-or-id))
+         (current (chat-requirement-get session-id intake-id))
+         (rationale (chat-requirement--bounded rationale 240)))
+    (unless current
+      (signal 'chat-requirement-not-found (list intake-id)))
+    (when (chat-requirement--same-policy-p
+           current preemption-class risk-category rationale
+           evidence-ids conflict-ids)
+      (cl-return-from chat-requirement-confirm-preemption current))
+    (unless (= expected-revision (chat-requirement-intake-revision current))
+      (signal 'chat-requirement-stale
+              (list intake-id expected-revision
+                    (chat-requirement-intake-revision current))))
+    (unless (memq (chat-requirement-intake-status current)
+                  chat-requirement-pending-statuses)
+      (signal 'chat-requirement-invalid-transition
+              (list (chat-requirement-intake-status current)
+                    preemption-class)))
+    (unless (and (stringp rationale) (not (string-blank-p rationale)))
+      (signal 'chat-requirement-invalid (list "rationale" rationale)))
+    (pcase preemption-class
+      ('critical-runtime
+       (unless (memq risk-category chat-requirement-critical-risk-categories)
+         (signal 'chat-requirement-invalid
+                 (list "critical riskCategory" risk-category)))
+       (unless (and evidence-ids
+                    (seq-every-p
+                     (lambda (id)
+                       (chat-requirement--valid-critical-evidence-p
+                        session-id (chat-requirement-intake-task-id current) id
+                        risk-category))
+                     evidence-ids))
+         (signal 'chat-requirement-invalid
+                 (list "critical evidenceIds" evidence-ids))))
+      ('blocking-correction
+       (unless (memq risk-category chat-requirement-correction-categories)
+         (signal 'chat-requirement-invalid
+                 (list "correction riskCategory" risk-category)))
+       (unless (and conflict-ids
+                    (seq-every-p
+                     (lambda (id)
+                       (chat-requirement--valid-conflict-id-p current id))
+                     conflict-ids))
+         (signal 'chat-requirement-invalid
+                 (list "conflictIds" conflict-ids))))
+      (_
+       (signal 'chat-requirement-invalid
+               (list "preemptionClass" preemption-class))))
+    (let ((next (copy-chat-requirement-intake current)))
+      (setf (chat-requirement-intake-revision next) (1+ expected-revision)
+            (chat-requirement-intake-sequence next)
+            (chat-requirement--next-sequence session-id)
+            (chat-requirement-intake-kind next)
+            (if (eq preemption-class 'blocking-correction)
+                'correction
+              (chat-requirement-intake-kind current))
+            (chat-requirement-intake-urgency next)
+            (if (eq preemption-class 'critical-runtime) 'immediate 'high)
+            (chat-requirement-intake-disposition next)
+            (if (eq preemption-class 'critical-runtime) 'preempt 'block-current)
+            (chat-requirement-intake-rationale next) rationale
+            (chat-requirement-intake-evidence-ids next) evidence-ids
+            (chat-requirement-intake-conflict-ids next) conflict-ids
+            (chat-requirement-intake-classifier-source next)
+            'agent-proposal-confirmed
+            (chat-requirement-intake-preemption-class next) preemption-class
+            (chat-requirement-intake-risk-category next) risk-category
+            (chat-requirement-intake-classified-at-ms next)
+            (round (* 1000 (float-time)))
+            (chat-requirement-intake-updated-at-ms next)
+            (round (* 1000 (float-time))))
+      (chat-requirement--append
+       session-id next 'requirement-preemption-confirmed
+       (chat-requirement-intake-status current)))))
+
 (defun chat-requirement-link-task
     (session-or-id intake-id expected-revision task-id)
   "Link INTAKE-ID at EXPECTED-REVISION to durable TASK-ID.
@@ -562,6 +879,19 @@ auditable before model execution begins."
    (lambda (intake)
      (equal task-id (chat-requirement-intake-task-id intake)))
    (chat-requirement-list session-or-id)))
+
+(defun chat-requirement-blocker-for-task (session-or-id task-id)
+  "Return the highest-priority pending blocker owned by TASK-ID, or nil."
+  (seq-find
+   (lambda (intake)
+     (and (equal task-id
+                 (if (eq (chat-requirement-intake-preemption-class intake)
+                         'urgent-deadline)
+                     (chat-requirement-intake-preempted-task-id intake)
+                   (chat-requirement-intake-task-id intake)))
+          (memq (chat-requirement-intake-disposition intake)
+                '(preempt block-current))))
+   (chat-requirement-pending session-or-id)))
 
 (defun chat-requirement-settle-task
     (session-or-id task-id status rationale)
@@ -615,8 +945,11 @@ conflict cannot leave only part of the task's requirements settled."
   (seq-filter
    (lambda (intake)
      (and (eq (chat-requirement-intake-status intake) 'scheduled)
-          (eq (chat-requirement-intake-disposition intake)
-              'queue-after-current)))
+          (or (eq (chat-requirement-intake-disposition intake)
+                  'queue-after-current)
+              (and (eq (chat-requirement-intake-preemption-class intake)
+                       'urgent-deadline)
+                   (eq (chat-requirement-intake-disposition intake) 'preempt)))))
    (chat-requirement-list session-or-id '(scheduled))))
 
 (defun chat-requirement-projection (session-or-id)

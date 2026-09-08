@@ -131,8 +131,10 @@ bundle records that overflow so it remains visible to diagnostics."
   (pcase scope
     ('global nil)
     ('session (or scope-id session-id))
-    ((or 'project 'directory 'path)
-     (chat-work-context--canonical-path scope-id))
+    ((or 'project 'directory)
+     (when-let* ((path (chat-work-context--canonical-path scope-id)))
+       (file-name-as-directory path)))
+    ('path (chat-work-context--canonical-path scope-id))
     ('task (or scope-id task-id))
     ('child-task (or scope-id task-id))
     ('turn
@@ -207,6 +209,10 @@ CONTEXT is a plist with project, path, session, turn, task and task lineage."
   (unless (and (stringp (chat-context-fragment-id fragment))
                (stringp (chat-context-fragment-source-id fragment)))
     (signal 'chat-work-context-invalid '("fragment identity missing")))
+  (setf (chat-context-fragment-scope-id fragment)
+        (chat-work-context--normalize-scope-id
+         (chat-context-fragment-scope fragment)
+         (chat-context-fragment-scope-id fragment) nil nil))
   (when (> (chat-work-context--json-bytes
             (chat-context-fragment-metadata fragment))
            chat-work-context-max-metadata-bytes)
@@ -254,6 +260,19 @@ CONTEXT is a plist with project, path, session, turn, task and task lineage."
           (t (string< (chat-context-fragment-id left)
                       (chat-context-fragment-id right))))))
 
+(defun chat-work-context--fragment-deduplication-key
+    (fragment session-id task-id)
+  "Return FRAGMENT's scope-aware content identity.
+SESSION-ID and TASK-ID normalize implicit scope owners without changing the
+attributable fragment retained in the bundle."
+  (prin1-to-string
+   (list (chat-context-fragment-scope fragment)
+         (chat-work-context--normalize-scope-id
+          (chat-context-fragment-scope fragment)
+          (chat-context-fragment-scope-id fragment)
+          session-id task-id)
+         (chat-context-fragment-digest fragment))))
+
 (cl-defun chat-context-bundle-build
     (fragments &key session-id turn-id task-id task-lineage project-root
                target-path max-chars)
@@ -279,6 +298,22 @@ CONTEXT is a plist with project, path, session, turn, task and task lineage."
           (push item diagnostics)))
        (t (push fragment selected))))
     (setq selected (sort selected #'chat-work-context--fragment-less-p))
+    (let ((seen (make-hash-table :test 'equal))
+          unique)
+      (dolist (fragment selected)
+        (let* ((key (chat-work-context--fragment-deduplication-key
+                     fragment session-id task-id))
+               (retained (gethash key seen)))
+          (if retained
+              (let ((item (list :id (chat-context-fragment-id fragment)
+                                :reason 'duplicate
+                                :duplicate-of
+                                (chat-context-fragment-id retained))))
+                (push item omitted)
+                (push item diagnostics))
+            (puthash key fragment seen)
+            (push fragment unique))))
+      (setq selected (nreverse unique)))
     (when max-chars
       (let (kept)
         (dolist (fragment selected)

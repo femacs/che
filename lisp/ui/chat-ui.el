@@ -752,6 +752,7 @@ design was.")
 
 (defconst chat-ui--command-table
   '((:name "cancel"   :handler chat-ui--command-cancel :while-busy t)
+    (:name "deadline" :handler chat-ui--command-deadline :while-busy t)
     (:name "help"     :handler chat-ui--command-help   :while-busy t)
     (:name "model"    :handler chat-ui--command-model  :while-busy t)
     (:name "send"     :handler chat-ui--command-send   :default sticky :while-busy t)
@@ -2546,6 +2547,8 @@ long transcript never scans the whole conversation."
                (or (chat-ui--stage-items)
                    (and (not (string-empty-p (or send-arg "")))
                         (not (and split (string-empty-p (cdr split)))))))
+              ((equal canonical "deadline")
+               (not (string-empty-p (plist-get command :arg))))
               (t nil)))
             (_ t)))
          (send-mode
@@ -2956,7 +2959,9 @@ two settings nobody can talk about."
          (when-let ((ids (plist-get metadata :staged-message-ids)))
            (cons 'stagedMessageIds (copy-sequence ids)))
          (when-let ((count (plist-get metadata :staged-message-count)))
-           (cons 'stagedMessageCount count)))))
+           (cons 'stagedMessageCount count))
+         (when-let ((deadline (plist-get metadata :deadline-text)))
+           (cons 'deadlineText deadline)))))
 
 (defun chat-ui--restore-dispatch-metadata (data)
   "Return message metadata plist reconstructed from durable DATA."
@@ -2965,6 +2970,8 @@ two settings nobody can talk about."
       (setq metadata (plist-put metadata :staged-message-ids ids)))
     (when-let ((count (alist-get 'stagedMessageCount data)))
       (setq metadata (plist-put metadata :staged-message-count count)))
+    (when-let ((deadline (alist-get 'deadlineText data)))
+      (setq metadata (plist-put metadata :deadline-text deadline)))
     metadata))
 
 (defun chat-ui--active-admission-scope (session send-mode)
@@ -3032,7 +3039,11 @@ return the same identities."
              :control control
              :model-dispatch-p model-dispatch-p
              :task-id task-id :plan-id plan-id
-             :status (and (not model-dispatch-p) 'captured))))
+             :deadline-text (plist-get metadata :deadline-text)
+             :safe-checkpoint
+             (and (chat-agent-active-p chat-ui--active-agent-run)
+                  (chat-agent-safe-checkpoint chat-ui--active-agent-run))
+             :defer-completion-p (not model-dispatch-p))))
       (setq chat-ui--submitted-model-target target
             chat-ui--submitted-input-entry
             (chat-user-input-get session (chat-user-input-entry-id entry))
@@ -3728,6 +3739,31 @@ of one, which changes the mode for later ones."
       (message "%s" (chat-i18n 'send-usage
                                "Usage: /send <message>, or /send alone to send staged drafts.")))
      (t (chat-ui--send-in-mode arg (chat-ui-send-mode))))))
+
+(defun chat-ui--deadline-argument (arg)
+  "Return structured deadline and message from ARG, or signal a user error."
+  (let* ((trimmed (string-trim arg))
+         (space (string-match-p "[[:space:]]" trimmed))
+         (deadline (and space (substring trimmed 0 space)))
+         (message-text (and space (string-trim (substring trimmed space)))))
+    (unless (and deadline message-text (not (string-empty-p message-text)))
+      (user-error "%s" (chat-i18n
+                         'deadline-usage
+                         "Usage: /deadline <RFC3339 time with zone> <message>")))
+    (condition-case nil
+        (chat-requirement-parse-deadline deadline)
+      (chat-requirement-invalid
+       (user-error "%s" (chat-i18n
+                          'deadline-invalid
+                          "Deadline must be a valid RFC3339 time with Z or a numeric offset"))))
+    (cons deadline message-text)))
+
+(defun chat-ui--command-deadline (arg)
+  "Send ARG with a trusted absolute deadline without cancelling atomic work."
+  (pcase-let ((`(,deadline . ,message-text)
+               (chat-ui--deadline-argument arg)))
+    (chat-ui--send-in-mode
+     message-text 'queue nil (list :deadline-text deadline))))
 
 (defun chat-ui--set-send-mode (mode)
   "Make MODE what pressing return during a run does in this buffer."
@@ -4963,6 +4999,8 @@ seven event types reach the clause that reports them."
      "Stopped because the durable work plan remains open")
     ('work-plan-blocked
      "Stopped because the durable work plan is blocked")
+    ('requirement-blocked
+     "Stopped because a governed requirement blocks continuation")
     (_ (format "Stopped (%s)" (or reason "unknown reason")))))
 
 (defun chat-ui--agent-task-outcome (event)
@@ -5069,6 +5107,17 @@ assistant response being filled in."
              (format "Refused unchanged %s retry (%d)"
                      (or (plist-get event :tool) "tool")
                      (or (plist-get event :repeat-count) 1)))))
+         ((eq type 'requirement-blocked)
+          (when request-id
+            (chat-request-diagnostics-record
+             request-id 'requirement-blocked
+             :summary
+             (format "Blocked by %s: %s"
+                     (or (plist-get event :preemption-class) "requirement")
+                     (or (plist-get event :reason) "review required"))))
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (chat-ui--refresh-live-surfaces))))
          ((eq type 'tool-event)
           (setq tool-events (append tool-events
                                     (list (plist-get event :event))))
@@ -5215,6 +5264,8 @@ assistant response being filled in."
                 "The Agent stopped with an open durable work plan.")
                ('work-plan-blocked
                 "The Agent stopped because its durable work plan is blocked.")
+               ('requirement-blocked
+                "The Agent stopped because a governed requirement blocks continuation.")
                (_ "Agent step budget exhausted; send a message to continue."))))
           ;; After the status branches, and outside them, because waiting
           ;; meant waiting for an outcome and every one of these is one.

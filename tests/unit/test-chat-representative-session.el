@@ -1,0 +1,255 @@
+;;; test-chat-representative-session.el --- Composed acceptance tests -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'seq)
+(require 'subr-x)
+(require 'test-helper)
+(require 'chat-agent)
+(require 'chat-approval-guard)
+(require 'chat-capability-packs)
+(require 'chat-files)
+(require 'chat-model-event)
+(require 'chat-tool-workspace)
+(require 'chat-work)
+(require 'chat-work-plan)
+(require 'chat-workspace)
+
+(let ((previous (getenv "CHAT_REPRESENTATIVE_LIBRARY_ONLY")))
+  (unwind-protect
+      (progn
+        (setenv "CHAT_REPRESENTATIVE_LIBRARY_ONLY" "1")
+        (load (expand-file-name "../live/run-representative-session.el"
+                                (file-name-directory load-file-name))
+              nil t))
+    (setenv "CHAT_REPRESENTATIVE_LIBRARY_ONLY" previous)))
+
+(defun chat-representative-session-test--tool-response (id name arguments)
+  "Return one native tool response for ID, NAME and ARGUMENTS."
+  (list :content ""
+        :tool-calls
+        (list (list :id id :name name :arguments arguments))))
+
+(defun chat-representative-session-test--evidence-id (messages)
+  "Return the newest Evidence ID visible in tool MESSAGES."
+  (seq-some
+   (lambda (message)
+     (let ((content (and (eq :tool (chat-message-role message))
+                         (chat-message-content message))))
+       (when (and content
+                  (string-match "Evidence ID: \\([^\n]+\\)" content))
+         (match-string 1 content))))
+   (reverse messages)))
+
+(defun chat-representative-session-test--model-event
+    (type provider model request-id sequence &optional payload)
+  "Build one normalized model event for the deterministic transport."
+  (chat-model-event-make type provider model request-id sequence payload))
+
+(ert-deftest chat-representative-session-rejects-inexact-qualification-models ()
+  "Qualification cannot silently use an alias or a more expensive model."
+  (should-error
+   (chat-representative-session--validate-model 'kimi-code "k3"))
+  (should-error
+   (chat-representative-session--validate-model
+    'deepseek "deepseek-v4-pro-0813"))
+  (should-error
+   (chat-representative-session--validate-model 'unknown "k3-256k"))
+  (should (equal "k3-256k"
+                 (chat-representative-session--validate-model
+                  'kimi-code "k3-256k"))))
+
+(ert-deftest chat-representative-session-composes-the-production-workflow ()
+  "One deterministic replay closes the representative session contract."
+  (chat-test-with-temp-dir
+   (let* ((chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-work-directory (expand-file-name "work/" chat-state-dir))
+          (chat-execution-directory
+           (expand-file-name "executions/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (chat-work--tasks (make-hash-table :test 'equal))
+          (chat-execution--records (make-hash-table :test 'equal))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-session-wire-enabled t)
+          (chat-work-notify-task-completion nil)
+          (chat-timer-heartbeat-interval nil)
+          (chat-files-allowed-directories
+           (list temporary-file-directory chat-state-dir))
+          (chat-approval-guard-shadow nil)
+          (chat-authorization--persistent-records nil)
+          (chat-authorization--persistent-loaded t)
+          (chat-authorization-persist nil)
+          (provider 'kimi-code)
+          (model "k3-256k")
+          (manifest (chat-representative-session-load-manifest))
+          (request-number 0)
+          (follow-up-visible nil)
+          workspace-path workspace-id result)
+     (chat-files-register-built-in-tools)
+     (chat-tool-workspace-register-built-in-tool)
+     (chat-work-register-tools)
+     (chat-capability-register-tools)
+     (cl-letf
+         (((symbol-function 'chat-approval-guard-request)
+           (lambda (_tool _call _session callback)
+             (funcall
+              callback
+              (chat-approval-guard-verdict-create
+               :decision 'allow :confidence 'high
+               :matched-rule "ALLOW: representative acceptance action."
+               :reason "bounded deterministic acceptance"))))
+          ((symbol-function 'chat-model-request-events)
+           (lambda (seen-provider messages callback options)
+             (cl-incf request-number)
+             (let* ((request-id (format "representative-%02d" request-number))
+                    (observer (plist-get options :event-observer))
+                    (started
+                     (chat-representative-session-test--model-event
+                      'started seen-provider model request-id 1
+                      '(:stream t)))
+                    response)
+               (when observer (funcall observer started))
+               (funcall callback started)
+               (setq
+                response
+                (pcase request-number
+                  (1
+                   (chat-representative-session-test--tool-response
+                    "representative-plan" "programming_plan_create"
+                    '(("objective" . "Repair and verify normalizeName")
+                      ("items" .
+                       ((("id" . "repair")
+                         ("title" . "Repair and verify normalizeName")
+                         ("acceptance" . "node verify.js exits 0")))))))
+                  (2
+                   (chat-representative-session-test--tool-response
+                    "representative-workspace-capability"
+                    "programming_capability_activate"
+                    '(("capability" . "workspace"))))
+                  (3
+                   (chat-representative-session-test--tool-response
+                    "representative-inspect-absent" "vcs_workspace"
+                    '(("operation" . "inspect"))))
+                  (4
+                   (let* ((session chat-tool-caller-current-state-session)
+                          (source (chat-session-root-directory session))
+                          (revision
+                           (chat-workspace-observation-revision
+                            (chat-workspace-inspect session))))
+                     (chat-representative-session-test--tool-response
+                      "representative-create" "vcs_workspace"
+                      `(("operation" . "create")
+                        ("source_root" . ,source)
+                        ("observation_revision" . ,revision)))))
+                  (5
+                   (let ((workspace
+                          (chat-workspace-get
+                           chat-tool-caller-current-state-session)))
+                     (unless workspace
+                       (error "Workspace create did not persist: %S"
+                              (mapcar #'chat-message-content
+                                      (seq-take (reverse messages) 3))))
+                     (setq workspace-path (chat-workspace-path workspace)
+                           workspace-id (chat-workspace-id workspace))
+                     (chat-representative-session-test--tool-response
+                      "representative-read-source" "files_read"
+                      `(("path" . ,(expand-file-name
+                                     "sample.js" workspace-path))))))
+                  (6
+                   (chat-representative-session-test--tool-response
+                    "representative-read-test" "files_read"
+                    `(("path" . ,(expand-file-name
+                                   "verify.js" workspace-path)))))
+                  (7
+                   (chat-representative-session-test--tool-response
+                    "representative-replace" "files_replace"
+                    `(("path" . ,(expand-file-name
+                                   "sample.js" workspace-path))
+                      ("search" . "  return value;")
+                      ("replace" .
+                       "  return value.trim().replace(/\\s+/g, \" \");")
+                      ("expected_count" . 1))))
+                  (8
+                   (chat-representative-session-test--tool-response
+                    "representative-background-capability"
+                    "programming_capability_activate"
+                    '(("capability" . "background"))))
+                  (9
+                   (chat-representative-session-test--tool-response
+                    "representative-compile" "programming_compile_task"
+                    `(("command" . "node verify.js")
+                      ("directory" . ,workspace-path))))
+                  (10
+                   (let* ((summary (car (chat-work-task-list)))
+                          (id (alist-get 'id summary)))
+                     (unless id
+                       (error "Compile task did not persist: %S"
+                              (mapcar #'chat-message-content
+                                      (seq-take (reverse messages) 3))))
+                     (chat-representative-session-test--tool-response
+                      "representative-await" "programming_task_await"
+                      `(("id" . ,id) ("timeout_ms" . 600000)))))
+                  (11
+                   (setq follow-up-visible
+                         (chat-representative-session--message-contains-p
+                          messages "Also preserve empty-input behavior"))
+                   (chat-representative-session-test--tool-response
+                    "representative-inspect-dirty" "vcs_workspace"
+                    `(("operation" . "inspect")
+                      ("workspace_id" . ,workspace-id))))
+                  (12
+                   (let* ((session chat-tool-caller-current-state-session)
+                          (observation
+                           (chat-workspace-inspect session workspace-id)))
+                     (chat-representative-session-test--tool-response
+                      "representative-release" "vcs_workspace"
+                      `(("operation" . "release")
+                        ("workspace_id" . ,workspace-id)
+                        ("observation_revision" .
+                         ,(chat-workspace-observation-revision observation))
+                        ("discard_changes" . t)))))
+                  (13
+                   (let* ((session chat-tool-caller-current-state-session)
+                          (plan (chat-work-plan-current session))
+                          (item (car (chat-work-plan-items plan)))
+                          (evidence
+                           (chat-representative-session-test--evidence-id
+                            messages)))
+                     (should evidence)
+                     (chat-representative-session-test--tool-response
+                      "representative-plan-complete"
+                      "programming_plan_transition"
+                      `(("plan_id" . ,(chat-work-plan-id plan))
+                        ("revision" . ,(chat-work-plan-revision plan))
+                        ("item_id" . ,(chat-work-plan-item-id item))
+                        ("status" . "completed")
+                        ("evidence" . (,evidence))))))
+                  (14
+                   '(:content
+                     "FOLLOWUP-ACK normalizeName repaired; verification exit code 0."))
+                  (_ (error "Unexpected representative request %d"
+                            request-number))))
+               (funcall
+                callback
+                (chat-representative-session-test--model-event
+                 'completed seen-provider model request-id 2
+                 (list :result response)))
+               (list :cancel #'ignore)))))
+       (setq result
+             (chat-representative-session-execute
+              provider model manifest)))
+     (ert-info ((format "result=%S" result))
+       (should (equal "passed" (alist-get 'status result))))
+     (should (= request-number 14))
+     (should follow-up-visible)
+     (should workspace-path)
+     (should-not (file-exists-p workspace-path))
+     (should
+      (seq-every-p (lambda (check) (eq t (alist-get 'passed check)))
+                   (alist-get 'checks result))))))
+
+(provide 'test-chat-representative-session)
+;;; test-chat-representative-session.el ends here

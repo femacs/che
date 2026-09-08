@@ -70,6 +70,19 @@
                         "representative long live workflow"))
       (should (string-match-p (regexp-quote required) text)))))
 
+(ert-deftest test-requirement-admission-keeps-structured-deadline-boundary ()
+  "Deadline urgency remains typed, bounded and safe-boundary only."
+  (let ((text
+         (test-real-session-reliability--contents
+          "specs/027-session-collaboration-recall-and-admission.md")))
+    (dolist (required '("schema-version-3"
+                        "/deadline <RFC3339-with-zone> <message>"
+                        "runtime-authored model-timeout or retry-delay"
+                        "no more than one hour"
+                        "blocks only the old task"
+                        "never cancelled by deadline admission"))
+      (should (string-match-p (regexp-quote required) text)))))
+
 (ert-deftest test-model-validation-policy-keeps-layer-and-stop-contracts ()
   "The reusable policy must preserve test layers, blind spots and stop rules."
   (let ((text

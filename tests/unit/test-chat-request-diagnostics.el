@@ -81,6 +81,64 @@
         (should (= (plist-get (car events) :n) 5))
         (should (= (plist-get (car (last events)) :n) 9))))))
 
+(ert-deftest chat-request-diagnostics-raw-capture-is-off-and-separate-by-default ()
+  "Raw provider data never enters ordinary diagnostics or observers."
+  (let* ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+         (chat-request-diagnostics--observers (make-hash-table :test 'equal))
+         (chat-request-diagnostics-raw-capture-enabled nil)
+         (id (chat-request-diagnostics-create 'chat 'deepseek "model"))
+         observed)
+    (chat-request-diagnostics-subscribe
+     id (lambda (&rest event) (push event observed)))
+    (chat-request-diagnostics-record-raw
+     id 'request "private prompt" "application/json")
+    (should-not observed)
+    (should-not (plist-member (chat-request-diagnostics-snapshot id)
+                              :raw-events))
+    (let ((raw (chat-request-diagnostics-raw-snapshot id)))
+      (should-not (plist-get raw :capture-enabled))
+      (should-not (plist-get raw :events)))))
+
+(ert-deftest chat-request-diagnostics-raw-capture-enforces-all-byte-limits ()
+  "Raw capture keeps valid UTF-8 and applies event, count and request caps."
+  (let* ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+         (chat-request-diagnostics-raw-capture-enabled t)
+         (chat-request-diagnostics-raw-max-events 2)
+         (chat-request-diagnostics-raw-max-event-bytes 7)
+         (chat-request-diagnostics-raw-max-request-bytes 10)
+         (id (chat-request-diagnostics-create 'chat 'deepseek "model")))
+    (chat-request-diagnostics-record-raw id 'request "汉字abc" "application/json")
+    (chat-request-diagnostics-record-raw id 'response "xyz123" "application/json")
+    (chat-request-diagnostics-record-raw id 'response "discarded" "application/json")
+    (let* ((raw (chat-request-diagnostics-raw-snapshot id))
+           (events (plist-get raw :events))
+           (policy (plist-get raw :policy)))
+      (should (= 2 (length events)))
+      (should (= 10 (plist-get raw :retained-bytes)))
+      (should (= 2 (plist-get raw :truncated-events)))
+      (should (= 1 (plist-get raw :dropped-events)))
+      (should (equal "汉字a" (plist-get (car events) :data)))
+      (should (= 7 (string-bytes (plist-get (car events) :data))))
+      (should (equal "xyz" (plist-get (cadr events) :data)))
+      (should (equal "session-private-raw"
+                     (alist-get 'data_classification policy)))
+      (should (equal "request-lifetime"
+                     (alist-get 'retention_policy policy)))
+      (should-not (string-match-p
+                   "汉字\\|xyz"
+                   (prin1-to-string
+                    (chat-request-diagnostics-snapshot id)))))))
+
+(ert-deftest chat-request-diagnostics-raw-capture-dies-with-the-request ()
+  "Request-lifetime raw capture disappears when its trace is cleared."
+  (let* ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+         (chat-request-diagnostics-raw-capture-enabled t)
+         (id (chat-request-diagnostics-create 'chat 'deepseek "model")))
+    (chat-request-diagnostics-record-raw id 'response "private")
+    (should (plist-get (chat-request-diagnostics-raw-snapshot id) :events))
+    (chat-request-diagnostics-clear id)
+    (should-not (chat-request-diagnostics-raw-snapshot id))))
+
 ;; ------------------------------------------------------------------
 ;; Reasoning is arriving data
 ;; ------------------------------------------------------------------

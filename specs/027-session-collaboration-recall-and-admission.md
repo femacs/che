@@ -1,8 +1,8 @@
 # Session Collaboration, Recall And Requirement Admission
 
-Status: active; Phase A user ledger, deterministic admission, durable queue
-recovery and work-shelf projection implemented; plan-tail reconciliation and
-Phases B-E deferred
+Status: active; Phase A user ledger, deterministic admission, durable queue,
+plan-tail reconciliation, critical-runtime/design-conflict/urgent-deadline policy
+and work-shelf projection implemented; Phases B-E deferred
 Date: 2026-08-29
 Scope: application-wide session collaboration and per-session durable recall
 
@@ -64,7 +64,7 @@ called `status` is allowed to collapse these distinct state machines.
 ### Admission Record
 
 Every user input that adds, changes or cancels work may create a
-`chat-requirement-intake` schema-version-1 record containing:
+`chat-requirement-intake` schema-version-3 record containing:
 
 - stable intake ID and optimistic revision;
 - source user-input ID, session ID, topic ID and turn ID when one exists;
@@ -82,10 +82,16 @@ Every user input that adds, changes or cancels work may create a
 - bounded rationale, acceptance description and evidence IDs;
 - classifier source: explicit user instruction, deterministic runtime rule or
   Agent proposal confirmed by the runtime;
+- preemption class and typed risk category when one is confirmed;
+- exact zoned RFC3339 deadline text, parsed epoch milliseconds, bounded safe
+  checkpoint timestamp and basis, and the preempted task ID when deadline
+  evidence is present;
 - timestamps and bounded metadata.
 
 The record stores references to complete input content instead of copying it.
-An Agent may propose urgency and disposition, but deterministic policy validates
+An Agent cannot assign urgency or disposition directly. It may propose only a
+typed preemption class, risk category, bounded rationale and exact evidence or
+conflict IDs. Deterministic policy derives urgency and disposition, validates
 the transition and records the final reason.
 
 ### Preemption Classes
@@ -108,6 +114,33 @@ The admission policy evaluates in this order:
 Classes 1-4 may preempt. Class 5 defaults to `queue-after-current`. Class 6 is
 answered without changing the plan. Mere recency, repeated wording, length,
 capitalization or emotional intensity never implies urgency.
+
+The implemented Phase A policy recognizes explicit stop/cancel controls and the
+explicit interrupt send mode without inspecting prose. The Agent-facing
+`programming_requirement_preempt` operation can propose only
+`critical-runtime` or `blocking-correction`. Critical runtime proposals require
+an exact current-session, current-task wire event. A typed event risk must equal
+the proposal; an untyped event is accepted only through a closed mapping from
+workspace release/merge failures to data-loss or destructive-write risk, or
+from turn/execution/timer failures to broken-running-system risk. A generic
+untagged error grants no priority. Blocking corrections must name the current
+task, plan or Goal as the conflicting governed scope. Exact proposal replay is
+idempotent and all other policy mutation is rejected.
+
+The active Agent checks the resulting blocker before a model request, after a
+model response and between serialized tool calls. A model request or tool that
+has already started may finish and record evidence; returned output is not
+parsed into effects while blocked, and no pending tool starts. The task becomes
+durably `blocked`, while its requirement remains pending for explicit
+reconciliation. `/deadline <RFC3339-with-zone> <message>` supplies the only
+structured urgent-deadline input. Admission compares it only with a current,
+runtime-authored model-timeout or retry-delay checkpoint no more than one hour
+away. A deadline at or before that checkpoint schedules the new requirement and
+blocks only the old task at its next safe boundary. The queued requirement can
+then acquire a new task identity without blocking itself. Missing, stale,
+wrong-phase, unbounded or farther-horizon evidence leaves the input as an
+ordinary queued follow-up. Prose alone never manufactures urgency, and an
+already-running model request or tool is never cancelled by deadline admission.
 
 ### Atomic Continuation Boundary
 
@@ -433,8 +466,12 @@ intake state. An inserted follow-up now inherits the active task and applicable
 plan, appends after the unchanged future DAG tail and schedules the exact plan
 capability refresh; queued work remains independent. A completed or cancelled
 task preflights and settles every intake it owns, while partial, blocked and
-failed work keeps them pending. Critical-runtime and design-conflict policy,
-model-facing query tools and Goal-wide closeout reconciliation remain open.
+failed work keeps them pending. Critical-runtime and design-conflict proposals
+are evidence-gated and block only at safe boundaries. Structured deadline input
+now compares strict absolute time with bounded runtime checkpoints, survives
+restart, preserves the old/new task boundary and degrades to normal queueing when
+the runtime cannot prove a miss. Model-facing query tools and Goal-wide closeout
+reconciliation remain later work.
 
 ### Phase B: Failure Evidence And Snapshots
 
@@ -469,6 +506,9 @@ model-facing query tools and Goal-wide closeout reconciliation remain open.
   the active item; all later become visible in deterministic schedule order.
 - explicit stop/preempt, imminent destructive risk and blocking correction each
   interrupt at a safe boundary with one auditable reason.
+- a strict zoned deadline that falls before a bounded runtime checkpoint blocks
+  only the old task and executes once as queued work; malformed, stale or
+  unbounded deadline evidence never preempts.
 - every submitted input, including commands, staged drafts and refusals, appears
   once in the owning session ledger with exact text, complete relation metadata
   and a valid digest.

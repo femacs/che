@@ -867,6 +867,80 @@ code matches against."
          (should (eq (chat-approval-guard-verdict-decision verdict) 'deny)))
        (should (= requests 6))))))
 
+(ert-deftest chat-approval-guard-verification-contract-follows-owned-workspace ()
+  "Task verification authority follows only its active owned worktree."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-auto-save nil)
+          (chat-workspace-auto-save nil)
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (project (expand-file-name "project/" temp-dir))
+          (worktree (expand-file-name "worktree/" temp-dir))
+          (session (make-chat-session :id "verification-owned-workspace"))
+          (tool (test-chat-guard-tool
+                 'programming_compile_task '(write outbound)))
+          (workspace
+           (chat-workspace-create-record
+            :id "workspace-1" :session-id (chat-session-id session)
+            :source-root project :path worktree :status 'owned-active))
+          (chat-approval-guard-provider 'test-provider)
+          (requests 0))
+     (make-directory project t)
+     (make-directory worktree t)
+     (puthash (chat-session-id session) workspace chat-workspace--registry)
+     (chat-session-metadata-set session 'activeTaskId "task-1")
+     (chat-approval-guard-set-verification-contract
+      session "task-1" project '(("sh" "test-one" "active")) "evaluation")
+     (cl-letf (((symbol-function 'chat-tool-caller--code-project-root)
+                (lambda (&optional _session) worktree))
+               ((symbol-function 'chat-tool-caller--execution-directory)
+                (lambda (&optional _session) worktree))
+               ((symbol-function 'chat-model-request-result)
+                (lambda (_provider _messages success _error &rest _)
+                  (setq requests (1+ requests))
+                  (funcall
+                   success
+                   '(:content
+                     "{\"decision\":\"deny\",\"reason\":\"contract mismatch\",\"confidence\":\"high\"}")))))
+       (let (verdict)
+         (chat-approval-guard-request
+          tool
+          '(:name "programming_compile_task"
+            :arguments (("command" . "sh test-one active")
+                        ("directory" . ".")))
+          session (lambda (result) (setq verdict result)))
+         (should (chat-approval-guard-verdict-allows-p verdict))
+         (should (equal (chat-approval-guard-verdict-matched-rule verdict)
+                        chat-approval-guard--verification-contract-rule))
+         (should (= requests 0)))
+       (should
+        (equal (chat-approval-guard-verification-commands session worktree)
+               '(("sh" "test-one" "active"))))
+       (should-not
+        (chat-approval-guard-verification-commands session temp-dir))
+       (dolist (invalid
+                (list
+                 (lambda ()
+                   (setf (chat-workspace-session-id workspace) "other-session"))
+                 (lambda ()
+                   (setf (chat-workspace-session-id workspace)
+                         (chat-session-id session)
+                         (chat-workspace-source-root workspace)
+                         (expand-file-name "other-source/" temp-dir)))
+                 (lambda ()
+                   (setf (chat-workspace-source-root workspace) project
+                         (chat-workspace-status workspace) 'released))))
+         (setf (chat-workspace-status workspace) 'owned-active)
+         (funcall invalid)
+         (let (verdict)
+           (chat-approval-guard-request
+            tool
+            '(:name "programming_compile_task"
+              :arguments (("command" . "sh test-one active")
+                          ("directory" . ".")))
+            session (lambda (result) (setq verdict result)))
+           (should (eq (chat-approval-guard-verdict-decision verdict) 'deny))))
+       (should (= requests 3))))))
+
 (ert-deftest chat-approval-guard-verification-contract-validates-authority ()
   "Malformed or unrecognized runtime contracts never become authority."
   (chat-test-with-temp-dir

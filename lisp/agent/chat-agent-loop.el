@@ -29,6 +29,7 @@
 (require 'chat-work-context)
 (require 'chat-work-plan)
 (require 'chat-goal)
+(require 'chat-requirement)
 (require 'chat-plan-mode)
 (require 'chat-event)
 (require 'chat-checkpoint)
@@ -46,6 +47,13 @@
   (or (chat-agent-run-state-failure-state run)
       (setf (chat-agent-run-state-failure-state run)
             (chat-agent-failure-state-create))))
+
+(defun chat-agent--set-phase (run phase &optional checkpoint-at-ms basis)
+  "Set RUN's PHASE and optional bounded safe-checkpoint evidence."
+  (setf (chat-agent-run-state-phase run) phase
+        (chat-agent-run-state-safe-checkpoint-at-ms run) checkpoint-at-ms
+        (chat-agent-run-state-safe-checkpoint-basis run) basis)
+  run)
 
 (defcustom chat-agent-work-plan-finalization-max-attempts 2
   "Maximum prompted attempts to close an active work plan before stopping."
@@ -91,28 +99,48 @@ watching a run must not be able to change what the run does.")
   (dolist (fn (symbol-value hook))
     (apply fn args)))
 
+(defun chat-agent--requirement-blocker (run)
+  "Return RUN's current task-scoped requirement blocker, or nil."
+  (when-let* ((session (chat-agent-run-state-session run))
+              (task-id (chat-agent-run-state-task-id run)))
+    (chat-requirement-blocker-for-task session task-id)))
+
+(defun chat-agent--block-for-requirement (run blocker)
+  "Stop RUN at a safe boundary because of requirement BLOCKER."
+  (chat-agent--emit
+   run 'requirement-blocked
+   :intake-id (chat-requirement-intake-id blocker)
+   :preemption-class (chat-requirement-intake-preemption-class blocker)
+   :risk-category (chat-requirement-intake-risk-category blocker)
+   :reason (chat-requirement-intake-rationale blocker))
+  (chat-agent--finish run 'stopped 'requirement-blocked))
+
 (defun chat-agent--turn (run)
   "Run one agent turn for RUN."
-  (cond
-   ((chat-agent-run-state-cancelled run)
-    (chat-agent--finish run 'cancelled nil))
-   ((chat-agent-budget-exhausted-p
-     (chat-agent-run-state-max-steps run)
-     (chat-agent-run-state-step run))
-    (chat-agent--finish run 'stopped 'max-steps))
-   (t
-    (chat-agent--apply-pending-model-switch run)
-    (when (chat-agent--synchronize-capability-snapshot run)
-      (setf (chat-agent-run-state-step run)
-            (1+ (chat-agent-run-state-step run)))
-      (chat-agent--apply-steering run)
-      (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
-      (chat-log-timing-mark "steer")
-      (chat-agent--transform-context run)
-      (chat-log-timing-mark "transform")
-      (setf (chat-agent-run-state-turn-open run) t)
-      (chat-agent--emit run 'turn-start)
-      (chat-agent--dispatch run)))))
+  (chat-agent--set-phase run 'preparing)
+  (let ((blocker (chat-agent--requirement-blocker run)))
+    (cond
+     ((chat-agent-run-state-cancelled run)
+      (chat-agent--finish run 'cancelled nil))
+     (blocker
+      (chat-agent--block-for-requirement run blocker))
+     ((chat-agent-budget-exhausted-p
+       (chat-agent-run-state-max-steps run)
+       (chat-agent-run-state-step run))
+      (chat-agent--finish run 'stopped 'max-steps))
+     (t
+      (chat-agent--apply-pending-model-switch run)
+      (when (chat-agent--synchronize-capability-snapshot run)
+        (setf (chat-agent-run-state-step run)
+              (1+ (chat-agent-run-state-step run)))
+        (chat-agent--apply-steering run)
+        (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
+        (chat-log-timing-mark "steer")
+        (chat-agent--transform-context run)
+        (chat-log-timing-mark "transform")
+        (setf (chat-agent-run-state-turn-open run) t)
+        (chat-agent--emit run 'turn-start)
+        (chat-agent--dispatch run))))))
 
 (defun chat-agent--apply-pending-model-switch (run)
   "Atomically apply RUN's pending model switch before a request starts."
@@ -400,6 +428,7 @@ on screen, where the marker would be noise.  It belongs on the wire only."
     (setf (chat-agent-run-state-done run) t
           (chat-agent-run-state-status run) status
           (chat-agent-run-state-reason run) reason)
+    (chat-agent--set-phase run 'finished)
     (chat-agent--emit
      run 'agent-end
      :status status
@@ -824,17 +853,32 @@ for the historical curl exit codes in saved logs."
          (delay (or (nth attempt delays) (car (last delays)) 0)))
     (float delay)))
 
-(defun chat-agent--dispatch-model (run stream &optional retry-attempt)
+(cl-defun chat-agent--dispatch-model (run stream &optional retry-attempt)
   "Dispatch RUN through the unified model runtime using STREAM when non-nil.
 RETRY-ATTEMPT counts transport retries for this one model turn."
-  (let ((content (chat-agent--stream-text-create))
-        (reasoning (chat-agent--stream-text-create))
-        (received-payload nil)
-        (attempt (or retry-attempt 0))
-        (request-messages
-         (prog1 (chat-agent--request-messages run)
-           (chat-log-timing-mark "budget"))))
+  (when-let ((blocker (chat-agent--requirement-blocker run)))
+    (chat-agent--block-for-requirement run blocker)
+    (cl-return-from chat-agent--dispatch-model nil))
+  (let* ((options (plist-put (chat-agent--options-for-turn run) :stream stream))
+         (timeout (plist-get options :timeout))
+         (content (chat-agent--stream-text-create))
+         (reasoning (chat-agent--stream-text-create))
+         (received-payload nil)
+         (attempt (or retry-attempt 0))
+         (request-messages
+          (prog1 (chat-agent--request-messages run)
+            (chat-log-timing-mark "budget"))))
     (setf (chat-agent-run-state-handle run) nil)
+    (chat-agent--set-phase
+     run 'model-request
+     (and (numberp timeout) (> timeout 0)
+          (<= (* 1000 timeout)
+              chat-requirement-safe-checkpoint-max-horizon-ms)
+          (+ (round (* 1000 (float-time))) (round (* 1000 timeout))))
+     (and (numberp timeout) (> timeout 0)
+          (<= (* 1000 timeout)
+              chat-requirement-safe-checkpoint-max-horizon-ms)
+          'model-timeout))
     (let ((request-handle
            (chat-model-request-events
             (chat-agent-run-state-provider run)
@@ -873,6 +917,7 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                (chat-agent--emit run 'model-usage :usage payload))
               ('completed
                (let ((result (plist-get payload :result)))
+                 (chat-agent--set-phase run 'result-ready)
                  (when stream
                    ;; Flush any tail that did not reach the adaptive publish
                    ;; threshold before recording the complete provider result.
@@ -893,6 +938,11 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                         (chat-agent--transient-model-error-p message class))
                    (let* ((retry (1+ attempt))
                           (delay (chat-agent--transport-retry-delay attempt)))
+                     (chat-agent--set-phase
+                      run 'retry-wait
+                      (+ (round (* 1000 (float-time)))
+                         (round (* 1000 delay)))
+                      'retry-delay)
                      (chat-agent--emit
                       run 'model-retry :attempt retry
                       :delay-seconds delay
@@ -922,6 +972,11 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                    (let ((delay (chat-agent--transport-retry-delay
                                  (chat-agent-run-state-stream-resume-attempts
                                   run))))
+                     (chat-agent--set-phase
+                      run 'retry-wait
+                      (+ (round (* 1000 (float-time)))
+                         (round (* 1000 delay)))
+                      'retry-delay)
                      (chat-agent--emit
                       run 'model-retry
                       :attempt (chat-agent-run-state-stream-resume-attempts
@@ -942,7 +997,7 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                   (t
                    (chat-agent--emit run 'error :message message)
                    (chat-agent--finish run 'error message)))))))))
-            (plist-put (chat-agent--options-for-turn run) :stream stream))))
+            options)))
       ;; A synchronous error callback may already have installed a retry timer.
       (when (and (null (chat-agent-run-state-handle run))
                  (not (chat-agent-run-state-done run)))
@@ -1051,6 +1106,7 @@ from roles, which cannot tell an intermediate step from a final answer."
   "Schedule CALLS for RUN and invoke CALLBACK with ordered results.
 Only asynchronous, non-conflicting calls overlap. Writes and calls that
 need approval carry exclusive accesses and therefore remain serialized."
+  (chat-agent--set-phase run 'tool-batch)
   (let* ((count (length calls))
          (results (make-vector count nil))
          (failures (make-vector count nil))
@@ -1063,6 +1119,7 @@ need approval carry exclusive accesses and therefore remain serialized."
          (cancelled nil)
          (pumping nil)
          (reported nil)
+         (blocked nil)
          (report-fn nil)
          (conflict-fn nil)
          (complete-fn nil)
@@ -1074,14 +1131,20 @@ need approval carry exclusive accesses and therefore remain serialized."
      (lambda ()
        (unless reported
          (setq reported t)
+         (chat-agent--set-phase run 'result-ready)
          (chat-agent--emit run 'tool-batch-end
                            :count finished
-                           :cancelled cancelled)
+                           :cancelled cancelled
+                           :blocked (and blocked t)
+                           :blocker-id
+                           (and blocked
+                                (chat-requirement-intake-id blocked)))
          (funcall callback
                   (list :results (append results nil)
                         :failures (append failures nil)
                         :progresses (append progresses nil)
-                        :cancelled cancelled))))
+                        :cancelled cancelled
+                        :blocked blocked))))
      conflict-fn
      (lambda (accesses)
        (let (conflict)
@@ -1234,6 +1297,9 @@ need approval carry exclusive accesses and therefore remain serialized."
                            (let ((indexed (copy-tree event)))
                              (setq indexed
                                    (plist-put indexed :index display-index))
+                             (setq indexed
+                                   (plist-put indexed :call-id
+                                              (chat-agent-tool-call-id call)))
                              (funcall observer indexed)))
                          (lambda (result)
                            (funcall
@@ -1276,25 +1342,31 @@ need approval carry exclusive accesses and therefore remain serialized."
        (unless (or reported cancelled)
          (setq pumping t)
          (unwind-protect
-             (let (launched)
-               (while
-                   (progn
-                     (setq launched nil)
-                     (let ((rest pending))
-                       (while (and rest (not launched))
-                         (let* ((entry (car rest))
-                                (accesses
-                                 (chat-tool-caller-call-resource-accesses
-                                  (cdr entry))))
-                           (if (funcall conflict-fn accesses)
-                               (setq rest (cdr rest))
-                             (setq pending (delq entry pending)
-                                   launched t)
-                             (funcall launch-fn entry))))
-                       launched)))
-               (when (and (null pending)
-                          (zerop (hash-table-count running))
-                          (= finished count))
+             (let ((blocker (or blocked
+                                (chat-agent--requirement-blocker run)))
+                   launched)
+               (when blocker
+                 (setq blocked blocker
+                       pending nil))
+               (unless blocked
+                 (while
+                     (progn
+                       (setq launched nil)
+                       (let ((rest pending))
+                         (while (and rest (not launched))
+                           (let* ((entry (car rest))
+                                  (accesses
+                                   (chat-tool-caller-call-resource-accesses
+                                    (cdr entry))))
+                             (if (funcall conflict-fn accesses)
+                                 (setq rest (cdr rest))
+                               (setq pending (delq entry pending)
+                                     launched t)
+                               (funcall launch-fn entry))))
+                         launched))))
+               (when (and (zerop (hash-table-count running))
+                          (or blocked
+                              (and (null pending) (= finished count))))
                  (funcall report-fn)))
            (setq pumping nil)))))
     (chat-agent-add-cancel-function
@@ -1497,9 +1569,12 @@ TRUNCATED is non-nil when tool calls were refused for length."
         (chat-agent-run-state-raw-response run) (plist-get result :raw-response))
   (let* ((content (or (plist-get result :content) ""))
          (calls (chat-agent--collect-tool-calls result content))
+         (blocker (chat-agent--requirement-blocker run))
          (truncated (and (equal (plist-get result :finish-reason) "length")
                          calls)))
     (cond
+     (blocker
+      (chat-agent--block-for-requirement run blocker))
      (truncated
       (chat-agent--complete-result
        run result
@@ -1523,8 +1598,13 @@ TRUNCATED is non-nil when tool calls were refused for length."
            (chat-agent--emit run 'tool-event :event event))
          (lambda (execution)
            (unless (chat-agent-run-state-done run)
-             (if (plist-get execution :cancelled)
-                 (chat-agent--finish run 'cancelled nil)
+             (cond
+              ((plist-get execution :cancelled)
+               (chat-agent--finish run 'cancelled nil))
+              ((plist-get execution :blocked)
+               (chat-agent--block-for-requirement
+                run (plist-get execution :blocked)))
+              (t
                (chat-agent--complete-result
                 run result
                 (list :content
@@ -1536,7 +1616,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
                       :tool-progresses (plist-get execution :progresses)
                       :tool-events (nreverse tool-events)
                       :parse-error nil)
-                nil)))))))
+                nil))))))))
      (t
       (chat-agent--complete-result
        run result

@@ -60,6 +60,18 @@ truncated tool result is not, and the context stream has all of it.")
         value
       (substring value 0 chat-agent-wire-text-limit))))
 
+(defun chat-agent-wire--structured-text (value)
+  "Return a stable bounded-record representation of structured VALUE."
+  (prin1-to-string value))
+
+(defun chat-agent-wire--structured-chars (value)
+  "Return the character count of structured VALUE."
+  (length (chat-agent-wire--structured-text value)))
+
+(defun chat-agent-wire--structured-digest (value)
+  "Return the SHA-256 identity of structured VALUE."
+  (secure-hash 'sha256 (chat-agent-wire--structured-text value)))
+
 (defun chat-agent-wire--name (value)
   "Return VALUE as a string if it names something, else nil."
   (cond ((stringp value) value)
@@ -80,6 +92,7 @@ truncated tool result is not, and the context stream has all of it.")
 (defun chat-agent-wire--tool-event-facts (event)
   "Return what is worth recording about the inner tool EVENT."
   (list (cons 'tool_event (chat-agent-wire--name (plist-get event :type)))
+        (cons 'call_id (chat-agent-wire--short (plist-get event :call-id)))
         (cons 'tool (chat-agent-wire--name (plist-get event :tool)))
         (cons 'index (plist-get event :index))
         (cons 'decision (chat-agent-wire--name (plist-get event :decision)))
@@ -90,10 +103,20 @@ truncated tool result is not, and the context stream has all of it.")
         (cons 'changed_fields
               (mapcar #'chat-agent-wire--name
                       (plist-get event :changed-fields)))
-        (cons 'arguments_chars (chat-agent-wire--chars
-                                (plist-get event :arguments)))
+        (cons 'arguments_chars
+              (and (plist-member event :arguments)
+                   (chat-agent-wire--structured-chars
+                    (plist-get event :arguments))))
+        (cons 'arguments_digest
+              (and (plist-member event :arguments)
+                   (chat-agent-wire--structured-digest
+                    (plist-get event :arguments))))
         (cons 'summary_chars (chat-agent-wire--chars
                               (plist-get event :result-summary)))
+        (cons 'summary_digest
+              (and (plist-member event :result-summary)
+                   (chat-agent-wire--structured-digest
+                    (plist-get event :result-summary))))
         (cons 'summary (chat-agent-wire--short
                         (plist-get event :result-summary)))))
 
@@ -243,7 +266,10 @@ a run that worked into a run that failed while being watched."
        (chat-agent-wire--tool-event-facts (plist-get event :event)))
       ('tool-batch-end
        (list (cons 'count (plist-get event :count))
-             (cons 'cancelled (and (plist-get event :cancelled) t))))
+             (cons 'cancelled (and (plist-get event :cancelled) t))
+             (cons 'blocked (and (plist-get event :blocked) t))
+             (cons 'blocker_id
+                   (chat-agent-wire--short (plist-get event :blocker-id)))))
       ('message-appended
        (chat-agent-wire--message-facts (plist-get event :message)))
       ('truncated
@@ -278,6 +304,16 @@ a run that worked into a run that failed while being watched."
              (cons 'revision (plist-get event :revision))
              (cons 'status (chat-agent-wire--name
                             (plist-get event :status)))))
+      ('requirement-blocked
+       (list (cons 'intake_id
+                   (chat-agent-wire--short (plist-get event :intake-id)))
+             (cons 'preemption_class
+                   (chat-agent-wire--name
+                    (plist-get event :preemption-class)))
+             (cons 'risk_category
+                   (chat-agent-wire--name (plist-get event :risk-category)))
+             (cons 'reason
+                   (chat-agent-wire--short (plist-get event :reason)))))
       ('error
        (list (cons 'message (chat-agent-wire--short
                              (plist-get event :message)))))
@@ -297,7 +333,8 @@ a run that worked into a run that failed while being watched."
 
 (defun chat-agent-wire-observe (event)
   "Project agent EVENT and publish it through the runtime event bus."
-  (when-let ((session-id (chat-agent-wire--session-id event)))
+  (when-let* (((not (eq (plist-get event :type) 'model-tool-call-delta)))
+              (session-id (chat-agent-wire--session-id event)))
     (let ((payload (chat-agent-wire-payload event)))
       (unless (eq payload 'unprojected)
         (chat-event-publish

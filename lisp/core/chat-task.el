@@ -27,7 +27,7 @@
   "Current durable task schema version.")
 
 (defconst chat-task-statuses
-  '(queued running waiting waiting-approval needs-attention
+  '(queued running closing waiting waiting-approval needs-attention
     completed partial blocked failed cancelled)
   "Canonical task states.")
 
@@ -36,9 +36,10 @@
   "States that a task cannot leave.")
 
 (defconst chat-task--transition-table
-  '((queued . (running needs-attention partial blocked cancelled))
-    (running . (waiting waiting-approval needs-attention completed failed
+  '((queued . (running needs-attention partial blocked failed cancelled))
+    (running . (closing waiting waiting-approval needs-attention completed failed
                 partial blocked cancelled))
+    (closing . (completed partial blocked failed cancelled))
     (waiting . (running needs-attention partial blocked failed cancelled))
     (waiting-approval . (queued running partial blocked cancelled))
     (needs-attention . (queued running partial blocked failed cancelled)))
@@ -311,13 +312,13 @@ with every descendant, while unrelated siblings remain parallel."
       :parent-id (alist-get 'parentId data)
       :kind (chat-task--json-symbol (alist-get 'kind data) 'unknown)
       :title (alist-get 'title data)
-      :status (if (eq status 'running) 'partial status)
+      :status (if (memq status '(running closing)) 'partial status)
       :session-id (alist-get 'sessionId data)
       :source (chat-task--json-symbol (alist-get 'source data) nil)
       :created-at (alist-get 'createdAt data)
       :updated-at (alist-get 'updatedAt data)
       :started-at (alist-get 'startedAt data)
-      :ended-at (if (eq status 'running)
+      :ended-at (if (memq status '(running closing))
                     (chat-task--timestamp)
                   (alist-get 'endedAt data))
       :attempt (or (alist-get 'attempt data) 0)
@@ -330,16 +331,20 @@ with every descendant, while unrelated siblings remain parallel."
               (alist-get 'resources data))
       :payload (alist-get 'payload data)
       :result (alist-get 'result data)
-      :error (or (alist-get 'error data)
-                 (and (eq status 'running)
-                      "Runtime owner was lost before a terminal outcome."))
+      :error
+      (or (alist-get 'error data)
+          (and (eq status 'running)
+               "Runtime owner was lost before a terminal outcome.")
+          (and (eq status 'closing)
+               "Runtime owner was lost during composed closeout."))
       :checkpoint (alist-get 'checkpoint data)
       :metadata (alist-get 'metadata data)
       :child-policy (chat-task--json-symbol
                      (alist-get 'childPolicy data) 'cancel)
       :cancellation-token
       (chat-cancellation-token-create :id (alist-get 'id data))
-      :terminal-event-p (memq (if (eq status 'running) 'partial status)
+      :terminal-event-p (memq (if (memq status '(running closing))
+                                  'partial status)
                               chat-task-terminal-statuses)))))
 
 (defun chat-task-save ()
@@ -404,9 +409,9 @@ than migrated.  Future schemas still fail closed without rewriting data."
           (if (< version chat-task-schema-version)
               (setq reset t)
             (dolist (entry (alist-get 'tasks data))
-              (when (eq (chat-task-normalize-status
-                         (alist-get 'status entry))
-                        'running)
+              (when (memq (chat-task-normalize-status
+                           (alist-get 'status entry))
+                          '(running closing))
                 (setq reconciled t))
               (let ((task (chat-task--from-json entry)))
                 (puthash (chat-task-id task) task chat-task--registry)))))))

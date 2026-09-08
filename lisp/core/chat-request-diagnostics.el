@@ -37,7 +37,11 @@
   last-error
   last-event
   metadata
-  events)
+  events
+  raw-events
+  raw-bytes
+  raw-dropped-events
+  raw-truncated-events)
 
 (defvar chat-request-diagnostics--traces (make-hash-table :test 'equal))
 (defvar chat-request-diagnostics--observers (make-hash-table :test 'equal))
@@ -149,6 +153,50 @@ dropped once the limit is exceeded."
   :type 'integer
   :group 'chat)
 
+(defcustom chat-request-diagnostics-raw-capture-enabled nil
+  "Whether to retain bounded raw provider exchanges for a request.
+
+Raw capture is disabled by default.  Captured data is request-private,
+kept outside ordinary diagnostic events and discarded with its request
+trace."
+  :type 'boolean
+  :group 'chat-request-diagnostics)
+
+(defcustom chat-request-diagnostics-raw-max-events 20
+  "Maximum number of raw provider events retained per request."
+  :type 'integer
+  :group 'chat-request-diagnostics)
+
+(defcustom chat-request-diagnostics-raw-max-event-bytes 4096
+  "Maximum UTF-8 bytes retained from one raw provider event."
+  :type 'integer
+  :group 'chat-request-diagnostics)
+
+(defcustom chat-request-diagnostics-raw-max-request-bytes 32768
+  "Maximum raw provider bytes retained across one request trace."
+  :type 'integer
+  :group 'chat-request-diagnostics)
+
+(defconst chat-request-diagnostics-raw-policy
+  '((data_classification . "session-private-raw")
+    (retention_policy . "request-lifetime")
+    (content_policy . "bounded-opt-in-raw"))
+  "Policy attached to the separate raw diagnostic snapshot.")
+
+(defun chat-request-diagnostics--truncate-bytes (text byte-limit)
+  "Return the longest prefix of TEXT no larger than BYTE-LIMIT bytes."
+  (let ((limit (max 0 byte-limit)))
+    (if (<= (string-bytes text) limit)
+        text
+      (let ((low 0)
+            (high (length text)))
+        (while (< low high)
+          (let ((middle (/ (+ low high 1) 2)))
+            (if (<= (string-bytes (substring text 0 middle)) limit)
+                (setq low middle)
+              (setq high (1- middle)))))
+        (substring text 0 low)))))
+
 (defun chat-request-diagnostics-record (id event-type &rest props)
   "Append EVENT-TYPE with PROPS to request trace ID."
   (let ((trace (chat-request-diagnostics-get id)))
@@ -212,6 +260,71 @@ dropped once the limit is exceeded."
         (dolist (observer (gethash id chat-request-diagnostics--observers))
           (funcall observer id trace event))
         trace))))
+
+(defun chat-request-diagnostics-record-raw
+    (id direction data &optional media-type)
+  "Retain bounded raw DATA for request ID in DIRECTION.
+
+The record is visible only through
+`chat-request-diagnostics-raw-snapshot'.  It never enters the ordinary
+event list or its observers."
+  (when (and chat-request-diagnostics-raw-capture-enabled
+             (stringp data))
+    (when-let* ((trace (chat-request-diagnostics-get id)))
+      (let* ((events (chat-request-trace-raw-events trace))
+             (count-limit (max 0 chat-request-diagnostics-raw-max-events))
+             (request-limit
+              (max 0 chat-request-diagnostics-raw-max-request-bytes))
+             (event-byte-limit
+              (max 0 chat-request-diagnostics-raw-max-event-bytes))
+             (used (or (chat-request-trace-raw-bytes trace) 0))
+             (available (max 0 (- request-limit used))))
+        (if (or (>= (length events) count-limit)
+                (zerop event-byte-limit)
+                (zerop available))
+            (setf (chat-request-trace-raw-dropped-events trace)
+                  (1+ (or (chat-request-trace-raw-dropped-events trace) 0)))
+          (let* ((original-bytes (string-bytes data))
+                 (event-limit
+                  (min available event-byte-limit))
+                 (retained
+                  (chat-request-diagnostics--truncate-bytes data event-limit))
+                 (retained-bytes (string-bytes retained))
+                 (truncated (< retained-bytes original-bytes))
+                 (event
+                  (list :type 'raw-provider-data
+                        :time (current-time)
+                        :direction direction
+                        :media-type (or media-type "application/octet-stream")
+                        :original-bytes original-bytes
+                        :retained-bytes retained-bytes
+                        :truncated truncated
+                        :data retained)))
+            (setf (chat-request-trace-raw-events trace) (cons event events)
+                  (chat-request-trace-raw-bytes trace) (+ used retained-bytes))
+            (when truncated
+              (setf (chat-request-trace-raw-truncated-events trace)
+                    (1+ (or (chat-request-trace-raw-truncated-events trace)
+                            0))))))
+        trace))))
+
+(defun chat-request-diagnostics-raw-snapshot (id)
+  "Return the separate bounded raw diagnostic snapshot for request ID."
+  (when-let* ((trace (chat-request-diagnostics-get id)))
+    (list :id id
+          :capture-enabled chat-request-diagnostics-raw-capture-enabled
+          :policy (copy-tree chat-request-diagnostics-raw-policy)
+          :limits (list :events chat-request-diagnostics-raw-max-events
+                        :event-bytes
+                        chat-request-diagnostics-raw-max-event-bytes
+                        :request-bytes
+                        chat-request-diagnostics-raw-max-request-bytes)
+          :retained-bytes (or (chat-request-trace-raw-bytes trace) 0)
+          :dropped-events
+          (or (chat-request-trace-raw-dropped-events trace) 0)
+          :truncated-events
+          (or (chat-request-trace-raw-truncated-events trace) 0)
+          :events (reverse (chat-request-trace-raw-events trace)))))
 
 (defun chat-request-diagnostics-record-tool-event (id event)
   "Record tool EVENT against request ID as tool activity.

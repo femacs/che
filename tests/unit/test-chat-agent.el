@@ -293,6 +293,70 @@ car collects the messages of every request."
                     events)))
         (should (= (plist-get retry :delay-seconds) 2.0))))))
 
+(ert-deftest chat-agent-urgent-deadline-blocks-before-transport-retry ()
+  "A persisted urgent deadline stops the old task before retry dispatch."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-user-input--sequences (make-hash-table :test 'equal))
+          (chat-requirement--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (chat-agent-model-transport-retry-delays '(120))
+          (session (chat-session-create "Deadline retry" 'kimi))
+          callbacks scheduled events run)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages callback _options)
+                  (push callback callbacks)
+                  (intern (format "model-handle-%d" (length callbacks)))))
+               ((symbol-function 'run-at-time)
+                (lambda (_delay _repeat function &rest arguments)
+                  (setq scheduled (cons function arguments))
+                  'retry-timer)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :transport 'stream :session session
+                    :track-task t
+                    :messages (list (chat-agent-test--user-message))
+                    :on-event (lambda (event) (push event events)))))
+       (funcall
+        (car callbacks)
+        (chat-model-event-create
+         :type 'error
+         :payload '(:message "exited abnormally with code 16")))
+       (let* ((deadline
+               (format-time-string
+                "%Y-%m-%dT%H:%M:%SZ"
+                (seconds-to-time (+ (float-time) 30)) t))
+              (input
+               (chat-user-input-record
+                session (concat "/deadline " deadline " fix production")
+                :message-id "deadline-retry" :outcome 'queued))
+              (intake
+               (chat-requirement-admit
+                session input :active-run t :send-mode 'queue
+                :command-name "deadline" :model-dispatch-p t
+                :deadline-text deadline
+                :safe-checkpoint (chat-agent-safe-checkpoint run))))
+         (should (eq 'urgent-deadline
+                     (chat-requirement-intake-preemption-class intake)))
+         (should (equal (chat-agent-run-state-task-id run)
+                        (chat-requirement-intake-preempted-task-id intake))))
+       (apply (car scheduled) (cdr scheduled))
+       (should (= 1 (length callbacks)))
+       (should (chat-agent-run-state-done run))
+       (should (eq 'stopped (chat-agent-run-state-status run)))
+       (should (eq 'finished (chat-agent-run-state-phase run)))
+       (should (eq 'blocked
+                   (chat-task-status
+                    (chat-task-get (chat-agent-run-state-task-id run)))))
+       (should (seq-find (lambda (event)
+                           (eq 'requirement-blocked
+                               (plist-get event :type)))
+                         events))))))
+
 (ert-deftest chat-agent-cancel-stops-a-pending-transport-retry ()
   "Cancellation removes a retry timer and prevents another request."
   (let (callback scheduled timer-cancelled run)
@@ -552,6 +616,127 @@ car collects the messages of every request."
                    (chat-requirement-intake-status
                     (chat-requirement-get session id))))))))
 
+(ert-deftest chat-agent-blocks-after-model-return-before-tool-execution ()
+  "A governed correction received in flight prevents returned tools from running."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-user-input--sequences (make-hash-table :test 'equal))
+          (chat-requirement--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (chat-tool-forge--registry (make-hash-table :test 'eq))
+          (session (chat-session-create "Return boundary" 'kimi))
+          (input (chat-user-input-record
+                  session "Initial work" :message-id "return-boundary-input"))
+          (intake (chat-requirement-admit
+                   session input :active-run nil :model-dispatch-p t))
+          (executions 0)
+          success events run)
+     (chat-agent-test--register-demo-tool (list 0))
+     (setf (chat-forged-tool-compiled-function
+            (chat-tool-forge-get 'demo-tool))
+           (lambda (&rest _arguments)
+             (cl-incf executions)
+             "unexpected"))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (lambda (_model _messages callback _error _options)
+                  (setq success callback)
+                  'pending-model-request)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :session session :track-task t
+                    :task-metadata
+                    `((requirementIntakeId .
+                                           ,(chat-requirement-intake-id intake)))
+                    :messages (list (chat-agent-test--user-message))
+                    :on-event (lambda (event) (push event events))))))
+     (let* ((task-id (chat-agent-run-state-task-id run))
+            (linked (chat-requirement-get
+                     session (chat-requirement-intake-id intake))))
+       (chat-requirement-confirm-preemption
+        session (chat-requirement-intake-id linked)
+        (chat-requirement-intake-revision linked)
+        'blocking-correction "The target conflicts with the governing spec."
+        :risk-category 'target :conflict-ids (list task-id)))
+     (funcall success
+              '(:content "" :tool-calls
+                ((:id "must-not-run" :name "demo-tool"
+                  :arguments (("input" . "hi"))))))
+     (should (zerop executions))
+     (should (chat-agent-run-state-done run))
+     (should (eq (chat-agent-run-state-status run) 'stopped))
+     (should (eq (chat-task-status
+                  (chat-task-get (chat-agent-run-state-task-id run)))
+                 'blocked))
+     (should (seq-find (lambda (event)
+                         (eq (plist-get event :type) 'requirement-blocked))
+                       events)))))
+
+(ert-deftest chat-agent-blocker-lets-running-tool-finish-but-skips-pending-tools ()
+  "A safe-boundary blocker preserves the running result and starts no next tool."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-user-input--sequences (make-hash-table :test 'equal))
+          (chat-requirement--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (chat-tool-forge--registry (make-hash-table :test 'eq))
+          (session (chat-session-create "Tool boundary" 'kimi))
+          (input (chat-user-input-record
+                  session "Run two writes" :message-id "tool-boundary-input"))
+          (intake (chat-requirement-admit
+                   session input :active-run nil :model-dispatch-p t))
+          (starts 0)
+          completions run)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'deferred-write :name "Deferred Write" :language 'elisp
+       :parameters nil :effects '(read)
+       :resource-function
+       (lambda (_call) '((:resource "same-file" :mode write)))
+       :async-function
+       (lambda (_argv success _error)
+         (cl-incf starts)
+         (setq completions (append completions (list success)))
+         #'ignore)
+       :is-active t :usage-count 0))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 (list
+                  '(:content "" :tool-calls
+                    ((:id "write-1" :name "deferred-write" :arguments nil)
+                     (:id "write-2" :name "deferred-write" :arguments nil))))
+                 (list nil))))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :session session :track-task t
+                    :task-metadata
+                    `((requirementIntakeId .
+                                           ,(chat-requirement-intake-id intake)))
+                    :messages (list (chat-agent-test--user-message))))))
+     (should (= starts 1))
+     (let* ((task-id (chat-agent-run-state-task-id run))
+            (linked (chat-requirement-get
+                     session (chat-requirement-intake-id intake))))
+       (chat-requirement-confirm-preemption
+        session (chat-requirement-intake-id linked)
+        (chat-requirement-intake-revision linked)
+        'blocking-correction "The acceptance condition is invalid."
+        :risk-category 'acceptance-condition :conflict-ids (list task-id)))
+     (funcall (car completions) "first completed")
+     (should (= starts 1))
+     (should (chat-agent-run-state-done run))
+     (should (eq (chat-agent-run-state-status run) 'stopped))
+     (should (eq (chat-task-status
+                  (chat-task-get (chat-agent-run-state-task-id run)))
+                 'blocked)))))
+
 (ert-deftest chat-agent-closeout-failure-downgrades-task-and-event ()
   "A requirement persistence conflict is visible as a partial task outcome."
   (chat-test-with-temp-dir
@@ -601,12 +786,87 @@ car collects the messages of every request."
                            events)))
        (should (eq (chat-task-status task) 'partial))
        (should (eq (plist-get end :task-outcome) 'partial))
-       (should (string-match-p "Requirement closeout failed"
+       (should (equal (plist-get end :closeout-id)
+                      (chat-agent--closeout-id task)))
+       (should (equal (alist-get 'status (plist-get end :closeout))
+                      "partial"))
+       (should (string-match-p "Task closeout failed"
                                (chat-task-error task)))
        (should (eq 'active
                    (chat-requirement-intake-status
                     (chat-requirement-get
                      session (chat-requirement-intake-id later)))))))))
+
+(ert-deftest chat-agent-reconciles-only-declared-completed-closeout ()
+  "A recovered local settlement closes evidence without rewriting task history."
+  (chat-test-with-temp-dir
+   (let* ((chat-user-input--sequences (make-hash-table :test 'equal))
+          (chat-requirement--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p t)
+          (task
+           (chat-task-adopt
+            :id "task-reconcile" :kind 'agent :title "reconcile"
+            :status 'partial :session-id "session-reconcile"
+            :metadata '((closeoutId . "closeout-reconcile")
+                        (closeoutOutcome . "completed"))))
+          (closeout
+           (chat-closeout-open
+            "session-reconcile" "task-reconcile" "run-reconcile"
+            '(((name . "agent-termination") (scope . "remote")
+               (required . t) (retryPolicy . "never"))
+              ((name . "plan-terminal") (scope . "local")
+               (required . t) (retryPolicy . "observe"))
+              ((name . "requirements-settled") (scope . "local")
+               (required . t) (retryPolicy . "idempotent"))
+              ((name . "workspace-released") (scope . "workspace")
+               (required . t) (retryPolicy . "idempotent")))
+            :id "closeout-reconcile")))
+     (dolist (entry '(("agent-termination" . "agent:end")
+                      ("plan-terminal" . "plan:none")
+                      ("workspace-released" . "workspace:absent")))
+       (setq closeout
+             (chat-closeout-record-condition
+              "session-reconcile" "closeout-reconcile"
+              (chat-closeout-revision closeout) (car entry) 'satisfied
+              :evidence-id (cdr entry))))
+     (setq closeout (chat-agent-reconcile-task-closeout task))
+     (should (eq (chat-closeout-status closeout) 'completed))
+     (should (eq (chat-task-status task) 'partial))
+     (should-error
+      (let ((other (copy-chat-task task)))
+        (setf (chat-task-id other) "not-completed"
+              (chat-task-metadata other)
+              '((closeoutId . "closeout-reconcile")
+                (closeoutOutcome . "failed")))
+        (chat-agent-reconcile-task-closeout other))))))
+
+(ert-deftest chat-agent-records-closeout-declaration-failure-before-dispatch ()
+  "An invalid closeout declaration fails its task without model dispatch."
+  (chat-test-with-temp-dir
+   (let* ((chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (session (chat-session-create "Invalid closeout" 'kimi))
+          (requests 0))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (lambda (&rest _arguments)
+                  (cl-incf requests))))
+       (should-error
+        (chat-agent-start
+         (list :provider 'kimi :session session :track-task t
+               :task-id "invalid-closeout-task"
+               :closeout-postconditions
+               '(((name . "agent-termination") (scope . "remote")))
+               :messages (list (chat-agent-test--user-message))))
+        :type 'chat-closeout-invalid))
+     (should (zerop requests))
+     (let ((task (chat-task-get "invalid-closeout-task")))
+       (should (eq (chat-task-status task) 'failed))
+       (should (string-match-p "invalid condition" (chat-task-error task)))))))
 
 (ert-deftest chat-agent-refuses-an-unresolvable-requirement-before-dispatch ()
   "A declared intake link must resolve before any model request begins."

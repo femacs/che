@@ -1013,10 +1013,14 @@ Returns a plist with :content, :raw-request and :raw-response."
          (request-body (chat-llm--build-request provider messages options))
          (headers (chat-llm--make-headers provider))
          (timeout (or (plist-get options :timeout) 60))
-         (raw-request (json-encode request-body)))
+         (raw-request (json-encode request-body))
+         (request-id (plist-get options :request-id)))
     (chat-log "[LLM] Base URL: %s" (plist-get config :base-url))
-    (chat-log "[LLM] Request body: %s" raw-request)
+    (chat-log "[LLM] Request body: %d bytes" (string-bytes raw-request))
     (chat-log "[LLM] Headers present: %s" (if headers "yes" "no"))
+    (when request-id
+      (chat-request-diagnostics-record-raw
+       request-id 'request raw-request "application/json"))
     (let* ((result (chat-llm--post-sync
                     (chat-llm--request-url provider options)
                     headers
@@ -1028,8 +1032,11 @@ Returns a plist with :content, :raw-request and :raw-response."
         (error "Invalid synchronous HTTP response contract"))
       (let ((raw-response (car result))
             (status-code (cdr result)))
-        (chat-log "[LLM] Got response body: %s..."
-                  (substring raw-response 0 (min 100 (length raw-response))))
+        (chat-log "[LLM] Got response body: %d bytes"
+                  (string-bytes raw-response))
+        (when request-id
+          (chat-request-diagnostics-record-raw
+           request-id 'response raw-response "application/json"))
         (chat-llm--decode-response
          config raw-request raw-response status-code)))))
 
@@ -1047,7 +1054,11 @@ Returns a request handle."
          (request-id (plist-get options :request-id))
          (url (chat-llm--request-url provider options))
          handle)
-    (chat-log "[LLM] Async request body: %s" raw-request)
+    (chat-log "[LLM] Async request body: %d bytes"
+              (string-bytes raw-request))
+    (when request-id
+      (chat-request-diagnostics-record-raw
+       request-id 'request raw-request "application/json"))
     (when request-id
       (chat-request-diagnostics-record
        request-id
@@ -1069,6 +1080,8 @@ Returns a request handle."
            raw-request
            (lambda (raw-response status-code)
              (when request-id
+               (chat-request-diagnostics-record-raw
+                request-id 'response raw-response "application/json")
                (chat-request-diagnostics-record
                 request-id
                 'response-received

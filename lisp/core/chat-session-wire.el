@@ -33,8 +33,21 @@
 (require 'cl-lib)
 (require 'chat-log)
 
-(defconst chat-session-wire-schema-version 1
+(defconst chat-session-wire-schema-version 2
   "Version of the wire record envelope.")
+
+(defconst chat-session-wire-policy-profile 1
+  "Policy profile declared by every normal session wire record.")
+
+(defconst chat-session-wire-policy-profiles
+  '((1 . ((data_classification . "session-private-metadata")
+          (retention_policy . "bounded-rotating-session-wire")
+          (content_policy . "allowlisted-summary-only"))))
+  "Versioned definitions for compact session wire policy declarations.")
+
+(defun chat-session-wire-policy (profile)
+  "Return the immutable policy definition for PROFILE, or nil if unknown."
+  (copy-tree (alist-get profile chat-session-wire-policy-profiles)))
 
 (defcustom chat-session-wire-enabled t
   "Whether sessions record their event stream to disk.
@@ -190,7 +203,8 @@ that reach the file and a payload's size is not knowable from its shape."
                     (cons 'seq seq)
                     (cons 'timestamp_ms stamp)
                     (cons 'session_id session-id)
-                    (cons 'kind (format "%s" kind)))
+                    (cons 'kind (format "%s" kind))
+                    (cons 'policy chat-session-wire-policy-profile))
               context
               (list (cons 'payload body))))))
          (line (funcall envelope payload)))

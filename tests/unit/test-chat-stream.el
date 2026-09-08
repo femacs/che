@@ -134,6 +134,62 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest chat-stream-raw-payload-is-opt-in-and-separate ()
+  "A complete SSE payload enters only the bounded raw diagnostic view."
+  (let ((buffer (generate-new-buffer " *chat-stream-raw-diag*"))
+        (chat-request-diagnostics--traces (make-hash-table :test 'equal))
+        (chat-request-diagnostics-raw-capture-enabled t))
+    (unwind-protect
+        (let* ((id (chat-request-diagnostics-create 'chat 'kimi "model"))
+               (proc (make-pipe-process :name "chat-stream-raw-diag"
+                                        :buffer buffer :noquery t))
+               (payload "{\"choices\":[{\"delta\":{\"content\":\"private stream\"}}]}"))
+          (process-put proc 'chat-request-id id)
+          (with-current-buffer buffer
+            (setq-local chat-stream--partial-line ""))
+          (chat-stream--handle-output
+           proc (concat "data: " payload "\n") 'kimi #'ignore)
+          (let ((raw (chat-request-diagnostics-raw-snapshot id)))
+            (should (= 1 (length (plist-get raw :events))))
+            (should (equal payload
+                           (plist-get (car (plist-get raw :events)) :data)))
+            (should-not
+             (string-match-p
+              "private stream"
+              (prin1-to-string (chat-request-diagnostics-snapshot id)))))
+          (delete-process proc))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest chat-stream-request-records-its-bounded-raw-request ()
+  "The streaming request body uses the same explicit raw diagnostic path."
+  (let* ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+         (chat-request-diagnostics-raw-capture-enabled t)
+         (id (chat-request-diagnostics-create 'chat 'deepseek "model"))
+         (stand-in (make-pipe-process :name "chat-stream-raw-request"
+                                      :noquery t)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'chat-llm-get-provider)
+                   (lambda (&rest _)
+                     '(:model "model"
+                       :base-url "https://example.invalid")))
+                  ((symbol-function 'chat-llm--make-headers)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'chat-llm--build-request)
+                   (lambda (&rest _)
+                     '((messages . [((content . "private stream request"))]))))
+                  ((symbol-function 'chat-stream-net-post)
+                   (lambda (&rest _) stand-in)))
+          (chat-stream-request 'deepseek nil #'ignore (list :request-id id))
+          (let* ((raw (chat-request-diagnostics-raw-snapshot id))
+                 (events (plist-get raw :events)))
+            (should (= 1 (length events)))
+            (should (eq 'request (plist-get (car events) :direction)))
+            (should (string-match-p "private stream request"
+                                    (plist-get (car events) :data)))))
+      (when (process-live-p stand-in)
+        (delete-process stand-in)))))
+
 (ert-deftest chat-stream-handle-output-does-not-require-diagnostics-trace ()
   "An optional request id must not make diagnostics part of the data path."
   (let ((buffer (generate-new-buffer " *chat-stream-no-trace*"))

@@ -26,6 +26,9 @@
 (require 'chat-task)
 (require 'chat-goal)
 (require 'chat-requirement)
+(require 'chat-closeout)
+(require 'chat-work-plan)
+(require 'chat-workspace)
 
 (defconst chat-agent-config-protocol-version 2
   "Version of the provider plus concrete-model Agent configuration contract.")
@@ -34,6 +37,21 @@
   "Return non-nil while RUN is still in flight."
   (and (chat-agent-run-state-p run)
        (not (chat-agent-run-state-done run))))
+
+(defun chat-agent-safe-checkpoint (run)
+  "Return RUN's bounded safe-checkpoint estimate, or nil.
+The result is runtime-authored evidence suitable for requirement admission."
+  (let ((at-ms (and (chat-agent-run-state-p run)
+                    (chat-agent-run-state-safe-checkpoint-at-ms run))))
+    (when (and (chat-agent-active-p run)
+               (integerp at-ms)
+               (>= at-ms (round (* 1000 (float-time))))
+               (symbolp (chat-agent-run-state-safe-checkpoint-basis run))
+               (stringp (chat-agent-run-state-task-id run)))
+      (list :at-ms at-ms
+            :basis (chat-agent-run-state-safe-checkpoint-basis run)
+            :phase (chat-agent-run-state-phase run)
+            :task-id (chat-agent-run-state-task-id run)))))
 
 (defun chat-agent--parent-task-id (session explicit-id)
   "Return a running parent task from EXPLICIT-ID or SESSION metadata."
@@ -68,7 +86,8 @@
     (pcase status
       ('completed (if (string-blank-p (or content "")) 'partial 'completed))
       ('stopped
-       (if (memq reason '(work-plan-blocked capability-snapshot-stale))
+       (if (memq reason '(work-plan-blocked capability-snapshot-stale
+                                            requirement-blocked))
            'blocked
          'partial))
       ('cancelled 'cancelled)
@@ -78,6 +97,13 @@
   "Return text identity KEY from TASK metadata."
   (let ((value (alist-get key (chat-task-metadata task))))
     (and (stringp value) (not (string-empty-p value)) value)))
+
+(defun chat-agent--set-task-metadata (task key value)
+  "Set durable TASK metadata KEY to VALUE."
+  (setf (chat-task-metadata task)
+        (cons (cons key value)
+              (assq-delete-all key (copy-tree (chat-task-metadata task)))))
+  task)
 
 (defun chat-agent--linked-requirement (task)
   "Return TASK's declared requirement intake, or signal when unresolved."
@@ -106,18 +132,142 @@ tasks deliberately leave their requirement pending for later reconciliation."
        (or (chat-agent--task-result reason)
            (format "linked task %s" outcome))))))
 
-(defun chat-agent--finish-task (task event)
+(defun chat-agent--closeout-id (task)
+  "Return TASK's durable closeout id, if declared."
+  (chat-agent--task-metadata-id task 'closeoutId))
+
+(defun chat-agent--closeout (task)
+  "Return TASK's durable closeout, or signal when declared but absent."
+  (when-let ((closeout-id (chat-agent--closeout-id task)))
+    (or (chat-closeout-get (chat-task-session-id task) closeout-id)
+        (error "Declared closeout %s is missing" closeout-id))))
+
+(cl-defun chat-agent--closeout-record
+    (task name status &key evidence-id summary error)
+  "Record TASK closeout condition NAME with STATUS."
+  (when-let ((closeout (chat-agent--closeout task)))
+    (chat-closeout-record-condition
+     (chat-task-session-id task) (chat-closeout-id closeout)
+     (chat-closeout-revision closeout) name status
+     :evidence-id evidence-id :summary summary :error error)))
+
+(defun chat-agent--closeout-plan (task session)
+  "Return the work plan governed by TASK in SESSION, if any."
+  (when session
+    (let ((plan-id (chat-agent--task-metadata-id task 'planId)))
+      (or (and plan-id (chat-work-plan-find session plan-id))
+          (when-let ((plan (chat-work-plan-current session nil)))
+            (and (or (null (chat-work-plan-task-id plan))
+                     (equal (chat-task-id task)
+                            (chat-work-plan-task-id plan)))
+                 plan))))))
+
+(defun chat-agent--closeout-pending-names (closeout)
+  "Return unsatisfied required condition names from CLOSEOUT."
+  (mapcar
+   #'chat-closeout-condition-name
+   (seq-filter
+    (lambda (condition)
+      (and (chat-closeout-condition-required condition)
+           (not (eq (chat-closeout-condition-status condition) 'satisfied))))
+    (chat-closeout-conditions closeout))))
+
+(defun chat-agent--record-plan-closeout (task session outcome)
+  "Record TASK's plan postcondition for OUTCOME in SESSION."
+  (when (chat-agent--closeout task)
+    (let ((plan (chat-agent--closeout-plan task session)))
+      (cond
+       ((null plan)
+        (chat-agent--closeout-record
+         task "plan-terminal" 'satisfied
+         :evidence-id (format "%s:no-plan" (chat-agent--closeout-id task))
+         :summary "No work plan is bound to this task."))
+       ((or (eq (chat-work-plan-status plan) 'completed)
+            (and (eq outcome 'cancelled)
+                 (eq (chat-work-plan-status plan) 'cancelled)))
+        (chat-agent--closeout-record
+         task "plan-terminal" 'satisfied
+         :evidence-id
+         (format "%s:%d" (chat-work-plan-id plan)
+                 (chat-work-plan-revision plan))
+         :summary (format "Work plan ended %s."
+                          (chat-work-plan-status plan))))
+       (t
+        (chat-agent--closeout-record
+         task "plan-terminal" 'failed
+         :error (format "Work plan remains %s."
+                        (chat-work-plan-status plan))))))))
+
+(defun chat-agent--record-requirement-closeout (task outcome reason)
+  "Settle and record TASK requirements when closeout prerequisites permit."
+  (when-let ((closeout (chat-agent--closeout task)))
+    (cond
+     ((eq outcome 'cancelled)
+      (condition-case err
+          (progn
+            (chat-agent--settle-task-requirement task outcome reason)
+            (chat-agent--closeout-record
+             task "requirements-settled" 'satisfied
+             :evidence-id (format "%s:cancelled" (chat-task-id task))
+             :summary "Task-owned requirements were cancelled."))
+        (error
+         (chat-agent--closeout-record
+          task "requirements-settled" 'failed
+          :error (error-message-string err))
+         (signal (car err) (cdr err)))))
+     ((not (eq outcome 'completed))
+      (chat-agent--closeout-record
+       task "requirements-settled" 'failed
+       :error (format "Task ended %s; requirements remain pending." outcome)))
+     ((chat-closeout-required-ready-p closeout "requirements-settled")
+      (condition-case err
+          (progn
+            (chat-agent--settle-task-requirement task outcome reason)
+            (chat-agent--closeout-record
+             task "requirements-settled" 'satisfied
+             :evidence-id (format "%s:requirements" (chat-task-id task))
+             :summary "Every task-owned requirement reached completed."))
+        (error
+         (chat-agent--closeout-record
+          task "requirements-settled" 'failed
+          :error (error-message-string err))
+         (signal (car err) (cdr err))))))))
+
+(defun chat-agent--finish-task (task event &optional session)
   "Finish tracked TASK from an agent-end EVENT and return its outcome."
   (if (chat-task-terminal-p task)
       (chat-task-status task)
     (let* ((outcome (chat-agent--task-outcome event))
            (content (chat-agent--task-result (plist-get event :content)))
            (reason (chat-agent--task-result (plist-get event :reason))))
+      (chat-agent--set-task-metadata task 'closeoutOutcome
+                                     (symbol-name outcome))
+      (chat-task-transition task 'closing :result content :error reason)
       (condition-case err
-          (chat-agent--settle-task-requirement task outcome reason)
+          (progn
+            (when (chat-agent--closeout task)
+              (chat-agent--closeout-record
+               task "agent-termination" 'satisfied
+               :evidence-id
+               (or (chat-agent--task-metadata-id task 'runId)
+                   (format "%s:agent-end" (chat-task-id task)))
+               :summary (format "Agent runtime ended %s."
+                                (plist-get event :status)))
+              (chat-agent--record-plan-closeout task session outcome)
+              (chat-agent--record-requirement-closeout task outcome reason))
+            (unless (chat-agent--closeout task)
+              (chat-agent--settle-task-requirement task outcome reason))
+            (when (and (eq outcome 'completed)
+                       (when-let ((closeout (chat-agent--closeout task)))
+                         (not (eq (chat-closeout-status closeout) 'completed))))
+              (let* ((closeout (chat-agent--closeout task))
+                     (pending (chat-agent--closeout-pending-names closeout)))
+                (setq outcome 'partial
+                      reason (format "Closeout incomplete: %s"
+                                     (string-join pending ", "))))))
         (error
          (setq outcome 'partial
-               reason (format "Requirement closeout failed: %s"
+               reason (format "Task closeout failed: %s"
                               (error-message-string err)))))
       (chat-task-transition
        task outcome :result content
@@ -128,15 +278,79 @@ tasks deliberately leave their requirement pending for later reconciliation."
                     (format "Agent ended %s" outcome))))
       outcome)))
 
+(defun chat-agent-reconcile-task-closeout (task-or-id)
+  "Complete safe local closeout for a partial TASK-OR-ID.
+
+External postconditions must already have been observed and recorded through
+`chat-closeout-record-condition' or `chat-closeout-retry-condition'.  This
+function never executes remote, integration, workspace or local cleanup."
+  (let* ((task (if (chat-task-p task-or-id)
+                   task-or-id
+                 (or (chat-task-get task-or-id)
+                     (error "Task not found: %s" task-or-id))))
+         (outcome (chat-agent--task-metadata-id task 'closeoutOutcome))
+         (closeout (chat-agent--closeout task)))
+    (unless closeout
+      (error "Task %s has no composed closeout" (chat-task-id task)))
+    (unless (and (chat-task-terminal-p task)
+                 (equal outcome "completed"))
+      (error "Task %s is not a recoverable completed execution"
+             (chat-task-id task)))
+    (unless (chat-closeout-required-ready-p closeout "requirements-settled")
+      (error "Closeout %s still has unsatisfied postconditions: %s"
+             (chat-closeout-id closeout)
+             (string-join (chat-agent--closeout-pending-names closeout) ", ")))
+    (condition-case err
+        (progn
+          (chat-agent--settle-task-requirement
+           task 'completed "reconciled composed closeout")
+          (chat-agent--closeout-record
+           task "requirements-settled" 'satisfied
+           :evidence-id (format "%s:requirements" (chat-task-id task))
+           :summary "Every task-owned requirement reached completed."))
+      (error
+       (chat-agent--closeout-record
+        task "requirements-settled" 'failed
+        :error (error-message-string err))
+       (signal (car err) (cdr err))))
+    (chat-agent--closeout task)))
+
+(defun chat-agent--default-closeout-postconditions (config)
+  "Return built-in and explicit postconditions declared by CONFIG."
+  (append
+   '(((name . "agent-termination") (scope . "remote")
+      (required . t) (retryPolicy . "never"))
+     ((name . "plan-terminal") (scope . "local")
+      (required . t) (retryPolicy . "observe"))
+     ((name . "requirements-settled") (scope . "local")
+      (required . t) (retryPolicy . "idempotent")))
+   (copy-tree (plist-get config :closeout-postconditions))))
+
 (defun chat-agent--create-task (config)
   "Create the foreground runtime task requested by CONFIG."
   (let* ((session (plist-get config :session))
          (provider (plist-get config :provider))
          (model (plist-get config :model))
+         (task-id (or (plist-get config :task-id)
+                      (chat-session-new-message-id "agent-task")))
+         (run-id (plist-get config :run-id))
+         (plan (and session (chat-work-plan-current session nil)))
+         (plan-id (and plan (chat-work-plan-id plan)))
+         (workspace
+          (and session (fboundp 'chat-workspace-get)
+               (chat-workspace-get session)))
+         (closeout-id (and session (chat-session-new-message-id "closeout")))
+         (metadata
+          (append
+           '((adapter . "agent"))
+           `((runId . ,run-id))
+           (when plan-id `((planId . ,plan-id)))
+           (when workspace `((workspaceId . ,(chat-workspace-id workspace))))
+           (when closeout-id `((closeoutId . ,closeout-id)))
+           (copy-tree (plist-get config :task-metadata))))
          (task
           (chat-task-adopt
-           :id (or (plist-get config :task-id)
-                   (chat-session-new-message-id "agent-task"))
+           :id task-id
            :parent-id
            (chat-agent--parent-task-id
             session (plist-get config :parent-task-id))
@@ -150,12 +364,20 @@ tasks deliberately leave their requirement pending for later reconciliation."
            :payload
            `((provider . ,(and provider (symbol-name provider)))
              (model . ,model)
-             (runId . ,(plist-get config :run-id))
+             (runId . ,run-id)
              (transport . ,(symbol-name
                             (or (plist-get config :transport) 'sync))))
-           :metadata (append '((adapter . "agent"))
-                             (copy-tree (plist-get config :task-metadata)))
+           :metadata metadata
            :child-policy 'cancel)))
+    (when closeout-id
+      (condition-case err
+          (chat-closeout-open
+           session task-id run-id (chat-agent--default-closeout-postconditions config)
+           :id closeout-id :plan-id plan-id
+           :workspace-id (and workspace (chat-workspace-id workspace)))
+        (error
+         (chat-task-transition task 'failed :error (error-message-string err))
+         (signal (car err) (cdr err)))))
     (chat-task-transition task 'running)
     (when-let* ((intake-id
                  (chat-agent--task-metadata-id task 'requirementIntakeId)))
@@ -272,8 +494,15 @@ Events are delivered synchronously through :on-event.  The final
                             (plist-put
                              (plist-put event :task-id (chat-task-id task))
                              :task-outcome
-                             (chat-agent--finish-task task event)))
+                             (chat-agent--finish-task task event session)))
                     (error
+                     (unless (chat-task-terminal-p task)
+                       (chat-task-transition
+                        task 'partial
+                        :result (chat-agent--task-result
+                                 (plist-get event :content))
+                        :error (format "Task closeout failed: %s"
+                                       (error-message-string err))))
                      (setq event
                            (plist-put
                             (plist-put
@@ -281,6 +510,14 @@ Events are delivered synchronously through :on-event.  The final
                              :task-outcome 'partial)
                             :task-outcome-error
                             (error-message-string err)))))
+                  (when-let ((closeout (ignore-errors
+                                        (chat-agent--closeout task))))
+                    (setq event
+                          (plist-put
+                           (plist-put event :closeout-id
+                                      (chat-closeout-id closeout))
+                           :closeout
+                           (chat-closeout-summary closeout))))
                   (chat-agent--set-active-task-id
                    session previous-active-id))
                 (when on-event

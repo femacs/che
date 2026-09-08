@@ -1,8 +1,10 @@
 # Spec 026: Input Work Shelf
 
-- Status: implemented baseline; M23 Run and M24 Context providers planned
+- Status: implemented baseline and M22 reliability providers; M23 Run and M24
+  Context providers planned
 - Scope: chat input-adjacent runtime projections
-- Depends on: typed work plans, Goal, Plan Mode, runtime-owned change evidence
+- Depends on: typed work plans, Goal, Plan Mode, runtime-owned change evidence,
+  requirement intake, durable timers and composed closeout
 - Replaces: separate always-visible Goal, Plan Mode and TODO projections above input
 
 ## Purpose
@@ -42,7 +44,7 @@ The shelf and sections own mouse-1 only on their disclosure glyphs. They do not
 capture input focus, `RET`, ordinary arrows, `TAB` or text selection. Every redraw
 preserves input point, input text, window start and manual transcript scroll.
 
-## Initial Sections
+## Current Sections
 
 Providers return nil when they have no relevant current data; nil sections are not
 rendered. Initial provider order is stable:
@@ -52,10 +54,23 @@ rendered. Initial provider order is stable:
 2. **Changed files**: files changed by this conversation's attributable runtime
    operations. The summary shows a unique file count. Details show project-relative
    paths and operation state, one file per line.
-3. **Goal**: the selected nonterminal Goal contract. The summary shows status and
+3. **Requirements**: pending admitted user requirements. The summary shows count,
+   immediate blockers, the next item and any linked non-success task outcome.
+4. **Waits**: unresolved durable Agent timers for this session. Armed timers show
+   as active; fired but undelivered and failed timers require attention. Details
+   show continuation kind, owner, optional target, absolute deadline and bounded
+   error. Delivered and cancelled timers disappear.
+5. **Closeout**: active or partial composed task closeouts. The summary separates
+   unresolved and partial counts. Details show only unsatisfied conditions with
+   task, scope, stable condition name, status and bounded reason. A completed
+   closeout disappears even when its historical task remains partial.
+6. **Goal**: the selected nonterminal Goal contract. The summary shows status and
    bounded objective. Details show stopping condition, criteria and blockers.
-4. **Plan**: active Plan Mode state. The summary shows mode status and revision.
+7. **Plan**: active Plan Mode state. The summary shows mode status and revision.
    Details show the existing bounded planning projection.
+8. **REPL**: the selected persistent REPL when one exists. The summary shows
+   adapter generation and state; details show its directory, active transaction
+   and bounded recent transactions.
 
 TODO and Plan are separate concepts: TODO is the executable work-plan state machine;
 Plan is the read-only planning and approval mode. Their labels and data sources must
@@ -87,9 +102,12 @@ event dependencies. Providers return typed projection data; they do not insert
 directly into the buffer. The shelf renderer owns ordering, disclosure glyphs,
 keymaps, region replacement and scroll preservation.
 
-Updates are event-driven and incremental. TODO, Goal, Plan Mode and changed-file
-events invalidate only their section. Future bounded sections may register through
-the same contract without modifying the prompt or inventing another region.
+Updates are event-driven and incremental. Every typed source invalidates only its
+own section. Timer delivery has a distinct event so a completed wait disappears
+without depending on a later unrelated redraw; every closeout mutation likewise
+publishes its persisted aggregate and condition state. Future bounded sections may
+register through the same contract without modifying the prompt or inventing
+another region.
 
 Queue is a structured runtime source with two complete projections: an input work
 shelf projection and a transcript projection. The shelf is not the sole owner of
@@ -136,6 +154,11 @@ Tests must prove:
 - point, input text, `window-start` and manual scroll survive every toggle/update;
 - `RET`, `TAB`, arrows and typing keep their chat-input meanings;
 - TODO, Goal and Plan use their existing typed projections without duplicated state;
+- Waits are current-session only, show armed/fired/failed durable timers and
+  disappear on delivery or cancellation;
+- Closeout shows every unresolved required postcondition and bounded failure
+  reason, then disappears only when the composed closeout is complete;
+- timer and closeout lifecycle events invalidate only their respective sections;
 - changed files include successful current-session writes, deduplicate repeated
   writes, represent rename/delete, and exclude viewed/refused/failed/rolled-back or
   unrelated dirty files;

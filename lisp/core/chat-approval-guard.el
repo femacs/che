@@ -51,6 +51,7 @@
 (require 'chat-approval)
 (require 'chat-event)
 (require 'chat-model-runtime)
+(require 'chat-workspace)
 ;; A hard dependency, not an optional one.  The floor works by taking a
 ;; command apart, and with no parser available every predicate in it
 ;; returns nil -- which is to say the floor silently becomes decoration
@@ -388,6 +389,31 @@ producer; model output and prompt text are not accepted as contract sources."
       (chat-session-metadata-set session 'verificationContract contract)
       contract)))
 
+(defun chat-approval-guard--verification-execution-root
+    (session authority-root environment-root)
+  "Return the exact root where SESSION may use verification authority.
+
+AUTHORITY-ROOT is the source project that issued the contract.  Authority may
+follow that same session into its current active owned worktree, but never into
+an adopted, released, cross-session or differently sourced workspace."
+  (let ((authority (chat-approval-guard--canonical-directory authority-root))
+        (environment
+         (chat-approval-guard--canonical-directory environment-root)))
+    (cond
+     ((and authority environment (equal authority environment)) authority)
+     ((and session authority environment)
+      (when-let* ((workspace (ignore-errors (chat-workspace-get session)))
+                  ((eq (chat-workspace-status workspace) 'owned-active))
+                  ((equal (chat-workspace-session-id workspace)
+                          (chat-session-id session)))
+                  ((equal authority
+                          (chat-approval-guard--canonical-directory
+                           (chat-workspace-source-root workspace))))
+                  ((equal environment
+                          (chat-approval-guard--canonical-directory
+                           (chat-workspace-path workspace)))))
+        environment)))))
+
 (defun chat-approval-guard--verification-contract (session env)
   "Return SESSION's valid active verification contract for ENV, or nil."
   (when session
@@ -400,6 +426,9 @@ producer; model output and prompt text are not accepted as contract sources."
                   (alist-get 'projectRoot contract)))
            (environment-root (chat-approval-guard--canonical-directory
                               (plist-get env :project-root)))
+           (execution-root
+            (chat-approval-guard--verification-execution-root
+             session root environment-root))
            (commands (alist-get 'commands contract)))
       (when (and (integerp schema)
                  (= schema
@@ -407,7 +436,7 @@ producer; model output and prompt text are not accepted as contract sources."
                  (member source chat-approval-guard--verification-contract-sources)
                  (stringp task-id)
                  (equal task-id active-task-id)
-                 root environment-root (equal root environment-root)
+                 execution-root
                  (listp commands) commands (<= (length commands) 64)
                  (seq-every-p
                   (lambda (entry)
@@ -441,6 +470,11 @@ untrusted contracts return nil instead of becoming verification authority."
                        (cdr (assoc "command" arguments))))
          (given-directory (or (cdr (assoc "directory" arguments)) "."))
          (contract (chat-approval-guard--verification-contract session env))
+         (execution-root
+          (and contract
+               (chat-approval-guard--verification-execution-root
+                session (alist-get 'projectRoot contract)
+                (plist-get env :project-root))))
          (directory (and contract
                          (chat-approval-guard--resolve given-directory env)))
          (canonical-directory
@@ -450,14 +484,12 @@ untrusted contracts return nil instead of becoming verification authority."
          (argv (and (= (length segments) 1)
                     (chat-command-gate-split (car segments))))
          (match
-          (and argv canonical-directory
+          (and argv canonical-directory execution-root
                (seq-find
                 (lambda (entry)
-                  (and (equal argv (alist-get 'argv entry))
-                       (equal canonical-directory
-                              (alist-get 'directory entry))))
+                  (equal argv (alist-get 'argv entry)))
                 (alist-get 'commands contract)))))
-    (when (and match
+    (when (and match (equal canonical-directory execution-root)
                (null (chat-approval-guard-never-allow-p
                       tool-id arguments env)))
       (chat-approval-guard-verdict-create

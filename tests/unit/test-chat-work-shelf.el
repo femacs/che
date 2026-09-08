@@ -2,7 +2,9 @@
 
 (require 'ert)
 (require 'test-helper)
+(require 'chat-closeout)
 (require 'chat-requirement)
+(require 'chat-timer)
 (require 'chat-work-shelf)
 
 (ert-deftest chat-work-shelf-provider-registry-orders-and-bounds-output ()
@@ -121,6 +123,100 @@
        (should (string-match-p
                 "final answer missing"
                 (car (chat-work-shelf-section-detail-lines section))))))))
+
+(ert-deftest chat-work-shelf-projects-only-current-session-waits ()
+  "Waits expose unresolved durable timers without crossing session scope."
+  (chat-test-with-temp-dir
+   (let ((chat-timer--registry (make-hash-table :test 'equal))
+         (chat-timer--loaded-p t)
+         (chat-task-directory temp-dir)
+         (chat-task--registry (make-hash-table :test 'equal))
+         (chat-task--loaded-p t)
+         (session (chat-session-create "wait shelf")))
+     (dolist (entry `(("timer-current" ,(chat-session-id session) armed)
+                      ("timer-other" "another-session" failed)))
+       (puthash
+        (car entry)
+        (chat-runtime-timer-create
+         :id (car entry) :session-id (cadr entry)
+         :owner-task-id (format "owner-%s" (car entry))
+         :owner-run-id "run" :run-revision 1
+         :target-task-id "target" :continuation-kind 'await
+         :deadline-ms 2000000000000 :created-at-ms 1000
+         :created-monotonic-ms 1000 :status (caddr entry))
+        chat-timer--registry))
+     (let ((section
+            (seq-find
+             (lambda (candidate)
+               (eq (chat-work-shelf-section-id candidate) 'waits))
+             (chat-work-shelf-project session))))
+       (should section)
+       (should (string-match-p
+                "1 active" (chat-work-shelf-section-summary section)))
+       (should (= 1 (length (chat-work-shelf-section-detail-lines section))))
+       (should (string-match-p
+                "owner-timer-current"
+                (car (chat-work-shelf-section-detail-lines section))))
+       (should-not (string-match-p
+                    "timer-other"
+                    (car (chat-work-shelf-section-detail-lines section))))))))
+
+(ert-deftest chat-work-shelf-closeout-shows-blocker-and-disappears-on-success ()
+  "Closeout remains visible only while a required condition is unresolved."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p t)
+          (session (chat-session-create "closeout shelf"))
+          (task
+           (chat-task-adopt
+            :id "closeout-owner" :kind 'agent :title "Finish repository"
+            :status 'partial :session-id (chat-session-id session)))
+          (closeout
+           (chat-closeout-open
+            session (chat-task-id task) "run-closeout"
+            '(((name . "workspace-released") (scope . "workspace")
+               (required . t) (retryPolicy . "idempotent")))
+            :id "closeout-shelf")))
+     (setq closeout
+           (chat-closeout-record-condition
+            session (chat-closeout-id closeout)
+            (chat-closeout-revision closeout) "workspace-released" 'failed
+            :error "owned worktree still exists"))
+     (let ((section
+            (seq-find
+             (lambda (candidate)
+               (eq (chat-work-shelf-section-id candidate) 'closeout))
+             (chat-work-shelf-project session))))
+       (should section)
+       (should (string-match-p
+                "1 partial" (chat-work-shelf-section-summary section)))
+       (should (string-match-p
+                "owned worktree still exists"
+                (car (chat-work-shelf-section-detail-lines section)))))
+     (setq closeout
+           (chat-closeout-record-condition
+            session (chat-closeout-id closeout)
+            (chat-closeout-revision closeout) "workspace-released" 'satisfied
+            :evidence-id "workspace:absent"))
+     (should-not
+      (seq-find
+       (lambda (candidate)
+         (eq (chat-work-shelf-section-id candidate) 'closeout))
+       (chat-work-shelf-project session))))))
+
+(ert-deftest chat-work-shelf-runtime-events-invalidate-exact-sections ()
+  "Timer and closeout events refresh only their own shelf providers."
+  (let ((timer-event (chat-event-create :type 'timer-delivered))
+        (closeout-event
+         (chat-event-create :type 'closeout-condition-recorded)))
+    (should (equal '(waits)
+                   (chat-work-shelf-provider-ids-for-event timer-event)))
+    (should (equal '(closeout)
+                   (chat-work-shelf-provider-ids-for-event closeout-event)))))
 
 (provide 'test-chat-work-shelf)
 ;;; test-chat-work-shelf.el ends here
