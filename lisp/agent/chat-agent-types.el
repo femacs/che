@@ -96,6 +96,7 @@ beyond the tokens the retry costs."
   (stream-resume-attempts 0)
   capability-snapshot capability-snapshot-refresh-required
   pending-model-switch
+  intervention-continuation intervention-boundary-id pending-response-ref
   (steering-queue nil)
   (followup-queue nil)
   (queue-mode 'fifo)

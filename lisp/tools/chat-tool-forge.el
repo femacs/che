@@ -59,6 +59,7 @@
   owner                 ; Plugin or subsystem that registered the tool
   sensitivity           ; Data sensitivity: public/project/personal/etc.
   effects               ; Effects: read/write/outbound/destructive
+  idempotency           ; read-only/idempotent/non-idempotent restart class
   capability-fields     ; Snapshot fields this tool may deliberately revise
   approval-predicate    ; Optional function called with tool call data
   prepare-function      ; Optional (TOOL CALL) normalization before approval
@@ -300,6 +301,10 @@
             . ,(vconcat
                 (mapcar #'symbol-name
                         (or (chat-forged-tool-effects tool) nil))))
+           (idempotency
+            . ,(when-let ((idempotency
+                           (chat-forged-tool-idempotency tool)))
+                 (symbol-name idempotency)))
            (capabilityFields
             . ,(vconcat
                 (mapcar #'symbol-name
@@ -375,6 +380,9 @@
             (intern sensitivity))
           :effects
           (mapcar #'intern (or (cdr (assoc 'effects permissions)) nil))
+          :idempotency
+          (when-let ((idempotency (cdr (assoc 'idempotency permissions))))
+            (intern idempotency))
           :capability-fields
           (mapcar #'intern
                   (or (cdr (assoc 'capabilityFields permissions)) nil))

@@ -168,6 +168,89 @@ turn one repeated call into two executions."
           :arguments (("count" . 1) ("extra" . t))))))
      (should (= executions 0)))))
 
+(ert-deftest chat-tool-caller-inspection-fails-closed-on-preparation-errors ()
+  "Malformed prepared calls retain identity and conservative scheduling facts."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'prepared-tool :name "Prepared Tool" :language 'elisp
+      :prepare-function
+      (lambda (_tool _call) (error "required revision is absent"))
+      :compiled-function #'ignore :is-active t))
+    (let* ((call '(:id "prepare-1" :name "prepared-tool"
+                       :arguments (("operation" . "write"))))
+           (inspection (chat-tool-caller-inspect-call call))
+           (access (car (plist-get inspection :accesses))))
+      (should (eq (plist-get inspection :error-type)
+                  'tool-preparation-failed))
+      (should (eq (plist-get inspection :call) call))
+      (should (eq (plist-get access :mode) 'write))
+      (should (plist-get access :exclusive))
+      (should (string-match-p "required revision is absent"
+                              (plist-get inspection :error-text)))
+      (should (chat-tool-caller-call-approval-required-p call))
+      (should (equal (chat-tool-caller-call-resource-accesses call)
+                     (plist-get inspection :accesses))))))
+
+(ert-deftest chat-tool-caller-classifies-restart-idempotency-conservatively ()
+  "Explicit contracts win; undeclared effects default to no automatic replay."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
+    (dolist
+        (tool
+         (list
+          (make-chat-forged-tool
+           :id 'read-tool :name "Read" :language 'elisp
+           :effects '(read) :compiled-function #'ignore :is-active t)
+          (make-chat-forged-tool
+           :id 'write-tool :name "Write" :language 'elisp
+           :effects '(write) :compiled-function #'ignore :is-active t)
+          (make-chat-forged-tool
+           :id 'declared-tool :name "Declared" :language 'elisp
+           :effects '(write) :idempotency 'idempotent
+           :compiled-function #'ignore :is-active t)))
+      (chat-tool-forge-register tool))
+    (should
+     (eq 'read-only
+         (chat-tool-caller-inspection-idempotency
+          (chat-tool-caller-inspect-call
+           '(:id "read" :name "read-tool" :arguments nil)))))
+    (should
+     (eq 'non-idempotent
+         (chat-tool-caller-inspection-idempotency
+          (chat-tool-caller-inspect-call
+           '(:id "write" :name "write-tool" :arguments nil)))))
+    (should
+     (eq 'idempotent
+         (chat-tool-caller-inspection-idempotency
+          (chat-tool-caller-inspect-call
+           '(:id "declared" :name "declared-tool" :arguments nil)))))))
+
+(ert-deftest chat-tool-caller-async-preparation-errors-use-the-tool-callback ()
+  "Preparation failures are typed tool errors, not escaped callback errors."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+        events
+        success-result
+        error-result)
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'prepared-tool :name "Prepared Tool" :language 'elisp
+      :prepare-function
+      (lambda (_tool _call) (error "required revision is absent"))
+      :compiled-function #'ignore :is-active t))
+    (should
+     (listp
+      (chat-tool-caller-execute-async
+       '(:id "prepare-2" :name "prepared-tool" :arguments nil)
+       nil (lambda (event) (push event events))
+       (lambda (result) (setq success-result result))
+       (lambda (result) (setq error-result result)))))
+    (should-not success-result)
+    (should (string-match-p "preparation failed" error-result))
+    (let ((event (car events)))
+      (should (eq (plist-get event :type) 'tool-error))
+      (should (eq (plist-get event :error-type)
+                  'tool-preparation-failed)))))
+
 (ert-deftest chat-tool-caller-accepts-declared-legacy-argument-types ()
   "Provider schemas stay strict while a declared old wire shape still runs."
   (let* ((tool
@@ -1204,6 +1287,23 @@ being a thing the reader could do when the two surfaces merged."
         (chat-tool-caller-cancel-handle handle)))
     (should tool-cancelled)
     (should-not approval-cancelled)))
+
+(ert-deftest chat-tool-caller-cancel-handle-reports-cancellation-failure ()
+  "Cancellation failure is data so the run cannot claim a completed stop."
+  (let ((outcome
+         (chat-tool-caller-cancel-handle
+          (lambda () (error "cancel refused")))))
+    (should (eq 'failed (plist-get outcome :status)))
+    (should (string-match-p "cancel refused"
+                            (plist-get outcome :reason)))))
+
+(ert-deftest chat-tool-caller-cancel-handle-preserves-nested-outcome ()
+  "A stable wrapper must preserve the active handle's cancellation result."
+  (let* ((inner '(:status failed :reason "child still running"))
+         (outcome
+          (chat-tool-caller-cancel-handle
+           (list :cancel (lambda () inner)))))
+    (should (equal inner outcome))))
 
 (ert-deftest chat-tool-caller-publishes-typed-file-consistency-errors ()
   "File consistency failures retain a stable type in observer events."

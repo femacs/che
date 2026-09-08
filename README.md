@@ -170,7 +170,8 @@ Layout rules:
 | Command | Purpose |
 |---------|---------|
 | `M-x chat` | Open or resume the current chat buffer |
-| `M-x chat-new-session` | Create a new session |
+| `M-x chat-new-session` | Paste or enter a working directory and create an anonymous session |
+| `M-x chat-rename-session` | Give the current session a durable manual name |
 | `M-x chat-list-sessions` | Switch to an existing session |
 | `M-x chat-session-tree-open` | Browse saved sessions as a parent/branch tree |
 | `M-x chat-export-session` | Export the current visible transcript as privacy-safe Markdown |
@@ -179,6 +180,10 @@ Layout rules:
 | `M-x chat-view-raw-message` | Inspect the last raw API exchange |
 | `M-x chat-view-last-raw-exchange` | Open the latest assistant request and response |
 | `M-x chat-ui-cancel-response` | Cancel the active response |
+| `M-x chat-pause` | Pause the Agent run at its next safe persisted boundary |
+| `M-x chat-hold` | Hold the Agent run before its next model request |
+| `M-x chat-resume` | Resume the current paused or held Agent run |
+| `M-x chat-stop` | Force-stop the Agent run and its controllable owned work |
 | `M-x chat-show-current-request-status` | Show the active request diagnostics buffer |
 | `M-x chat-ui-enter-plan-mode` | Enter read-only Plan Mode through the standard state machine |
 | `M-x chat-quote-region` | Quote the active region into a chat session |
@@ -215,7 +220,9 @@ command prefix.
 | `/stage <draft>` | Keep an editable draft inert; use `/stage` to inspect or revise it |
 | `/send` | Send all staged drafts as one canonical user turn |
 | `/model [name]` | Retarget this session; with no name, prompt for one |
-| `/new`, `/list`, `/save`, `/clear` | Session housekeeping |
+| `/new` | Paste or enter a working directory and create an anonymous session |
+| `/rename [name]` | Rename this session; with no name, prompt for one |
+| `/list`, `/save`, `/clear` | Session housekeeping |
 | `/goal` | Show the selected durable Goal and its stopping condition |
 | `/goal <objective> :: <stopping condition>` | Create and select a persistent Goal contract |
 | `/goal pause\|resume\|cancel\|clear` | Control the selected Goal without rewriting its contract |
@@ -223,7 +230,11 @@ command prefix.
 | `/plan approve` | Approve the exact submitted plan revision and leave Plan Mode |
 | `/plan reject <feedback>` | Return the submitted plan for revision while remaining read-only |
 | `/plan cancel` | Leave Plan Mode without approving execution |
-| `/cancel` | Cancel the response in flight |
+| `/pause` | Pause the Agent run at the earliest safe persisted boundary |
+| `/hold` | Hold immediately before the next model request |
+| `/resume` | Resume the paused or held Agent run exactly once |
+| `/stop` | Force-stop the Agent run and all controllable owned work |
+| `/cancel` | Alias `/stop` during an Agent run; otherwise cancel the direct request |
 
 Typing a slash-command prefix displays up to eight passive hints near the
 input. The list never takes focus or changes what `RET` means: `RET` always
@@ -243,6 +254,16 @@ saved with the session and restored when the session is reopened, and the
 tools the agent runs use it too, so `!` commands and the model act on the
 same directory. An explicit change also outranks the project root that
 code mode detects.
+
+New sessions start without a stored name. The UI shows a unique temporary
+`Untitled <id>` label, then makes one small isolated title request after the
+first successful Agent run. That request cannot affect the task result, and an
+explicit `/rename` always wins over an automatic title still in flight.
+
+The creation prompt accepts a complete pasted path with one `RET`; it does not
+turn `RET` into directory traversal. Blank input uses the current directory.
+Quoted paths with spaces, `~` and environment variables are normalized before
+the existing-directory check and canonical persistence.
 
 File tools still honor `chat-files-allowed-directories`, so pointing a
 session at a directory does not by itself grant the model access to it.

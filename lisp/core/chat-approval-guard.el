@@ -224,6 +224,12 @@ whatever these say."
           " for the active task inside its enforced project boundary.")
   "Policy rule cited by an active runtime verification contract.")
 
+(defconst chat-approval-guard--owned-workspace-lifecycle-rule
+  (concat "ALLOW: create or release the current session's runtime-owned"
+          " workspace when the request exactly matches a fresh immutable"
+          " workspace observation.")
+  "Policy rule cited by exact owned workspace lifecycle operations.")
+
 (defconst chat-approval-guard--verification-contract-schema-version 1)
 
 (defconst chat-approval-guard--verification-contract-sources
@@ -239,6 +245,7 @@ whatever these say."
    (concat "ALLOW: search text, list directories, and read process or"
            " environment information inside the project (rg, grep, ls, and"
            " find in query-only form).")
+   chat-approval-guard--owned-workspace-lifecycle-rule
    chat-approval-guard--verification-contract-rule
    chat-approval-guard--project-check-rule
    chat-approval-guard--ordinary-project-write-rule
@@ -989,6 +996,76 @@ semantic guard rather than being guessed safe."
        :confidence 'high
        :model "guard-rule"))))
 
+(defun chat-approval-guard--owned-workspace-lifecycle-verdict
+    (tool call env session)
+  "Return an exact current-session workspace lifecycle verdict, or nil."
+  (let* ((tool-id (chat-forged-tool-id tool))
+         (arguments (plist-get call :arguments))
+         (plan (and (eq tool-id 'vcs_workspace)
+                    (or (cdr (assoc "__normalized_plan" arguments))
+                        (cdr (assq '__normalized_plan arguments)))))
+         (action (and (listp plan) (alist-get 'action plan)))
+         (workspace-id (and plan (alist-get 'workspaceId plan)))
+         (expected-revision
+          (and plan (alist-get 'observationRevision plan)))
+         (observation
+          (and session
+               (member action '("create" "release"))
+               (ignore-errors
+                 (chat-workspace-inspect session workspace-id))))
+         (session-id (and session (chat-session-id session)))
+         (environment-root
+          (chat-approval-guard--canonical-directory
+           (plist-get env :project-root)))
+         (source-root
+          (chat-approval-guard--canonical-directory
+           (and plan (alist-get 'sourceRoot plan))))
+         (workspace-path
+          (chat-approval-guard--canonical-directory
+           (and observation
+                (chat-workspace-observation-path observation))))
+         (state (and observation
+                     (chat-workspace-observation-state observation)))
+         (exact-observation
+          (and observation
+               (stringp expected-revision)
+               (equal expected-revision
+                      (chat-workspace-observation-revision observation))
+               (equal session-id
+                      (chat-workspace-observation-session-id observation))))
+         (allowed
+          (cond
+           ((equal action "create")
+            (and exact-observation
+                 (null workspace-id)
+                 (memq state '(absent released))
+                 source-root environment-root
+                 (equal source-root environment-root)
+                 (stringp (alist-get 'baseRevision plan))
+                 (not (string-empty-p (alist-get 'baseRevision plan)))))
+           ((equal action "release")
+            (and exact-observation
+                 (stringp workspace-id)
+                 (equal workspace-id
+                        (chat-workspace-observation-workspace-id observation))
+                 (memq state '(owned-active dirty))
+                 source-root environment-root workspace-path
+                 (equal source-root
+                        (chat-approval-guard--canonical-directory
+                         (chat-workspace-observation-source-root observation)))
+                 (member environment-root (list source-root workspace-path))
+                 (or (not (eq state 'dirty))
+                     (eq t (alist-get 'discardChanges plan))))))))
+    (when (and allowed
+               (null (chat-approval-guard-never-allow-p
+                      tool-id arguments env)))
+      (chat-approval-guard-verdict-create
+       :decision 'allow
+       :matched-rule chat-approval-guard--owned-workspace-lifecycle-rule
+       :reason "exact current-session workspace observation matched"
+       :confidence 'high
+       :model "guard-rule"))))
+
 (defun chat-approval-guard--known-project-check-p (argv)
   "Return non-nil when ARGV names a recognized build, test or lint check.
 
@@ -1076,6 +1153,8 @@ the compile task's enforced filesystem and network boundary."
   "Return a deterministic verdict for TOOL and CALL, or nil for the model."
   (or (chat-approval-guard--entry-verdict call)
       (chat-approval-guard--ordinary-project-write-verdict tool call env)
+      (chat-approval-guard--owned-workspace-lifecycle-verdict
+       tool call env session)
       (chat-approval-guard--verification-contract-verdict
        tool call env session)
       (chat-approval-guard--project-check-verdict tool call env)))

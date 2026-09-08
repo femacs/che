@@ -24,12 +24,14 @@
 (defvar chat-commands-help)
 (defvar chat-auto-save-sessions)
 (declare-function chat-help-text "chat" ())
-(declare-function chat-new-session "chat" (&optional name model))
+(declare-function chat-new-session "chat" (&optional directory model name))
+(declare-function chat-rename-session "chat" (&optional name))
 (declare-function chat-list-sessions "chat" ())
 (declare-function chat--open-chat-session "chat" (session))
 (declare-function chat-wiki-dispatch "chat-wiki" (arg))
 (declare-function ansi-color-apply "ansi-color" (string))
 (require 'chat-session)
+(require 'chat-session-title)
 (require 'chat-user-input)
 (require 'chat-requirement)
 (require 'chat-model-selection)
@@ -752,6 +754,10 @@ design was.")
 
 (defconst chat-ui--command-table
   '((:name "cancel"   :handler chat-ui--command-cancel :while-busy t)
+    (:name "pause"    :handler chat-ui--command-pause  :while-busy t)
+    (:name "hold"     :handler chat-ui--command-hold   :while-busy t)
+    (:name "resume"   :handler chat-ui--command-resume :while-busy t)
+    (:name "stop"     :handler chat-ui--command-stop   :while-busy t)
     (:name "deadline" :handler chat-ui--command-deadline :while-busy t)
     (:name "help"     :handler chat-ui--command-help   :while-busy t)
     (:name "model"    :handler chat-ui--command-model  :while-busy t)
@@ -763,6 +769,7 @@ design was.")
     (:name "pwd"      :handler chat-ui--command-pwd)
     (:name "root"     :handler chat-ui--command-root)
     (:name "new"      :handler chat-ui--command-new)
+    (:name "rename"   :handler chat-ui--command-rename)
     (:name "list"     :handler chat-ui--command-list)
     (:name "save"     :handler chat-ui--command-save)
     (:name "clear"    :handler chat-ui--command-clear)
@@ -1328,7 +1335,8 @@ doubles as the answer to why a reply mentioned a file nobody named."
   (chat-request-panel-close (current-buffer))
   (let ((inhibit-read-only t))
     (erase-buffer)
-    (insert (propertize (format "═══ %s ═══\n" (chat-session-name session))
+    (insert (propertize (format "═══ %s ═══\n"
+                                (chat-session-display-name session))
                        'face 'header-line))
     (insert (propertize (format "%s\n" (chat-ui--status-line session))
                        'face 'shadow))
@@ -1887,6 +1895,12 @@ that swallowed ordinary keys would be a trap.")
     map)
   "Mouse-only keymap on an input work-shelf section glyph.")
 
+(defvar chat-ui-work-shelf-run-stop-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1] #'chat-ui-stop-run-from-shelf)
+    map)
+  "Mouse-only keymap on the Run section force-stop action.")
+
 (defun chat-ui--prompt-segment (text &rest properties)
   "Return TEXT as a prompt segment carrying PROPERTIES.
 
@@ -2180,7 +2194,31 @@ long transcript never scans the whole conversation."
        chat-work-shelf-section ,section-id
        rear-nonsticky
        (keymap mouse-face help-echo chat-work-shelf-section)))
-    (insert " " (chat-work-shelf-section-summary section) "\n")
+    (insert " " (chat-work-shelf-section-summary section))
+    (when (eq section-id 'run)
+      (let* ((projection (chat-work-shelf-section-projection section))
+             (enabled (and (plist-get projection :stop-enabled)
+                           (plist-get projection :live-runtime)))
+             (label (cond
+                     ((not (plist-get projection :live-runtime))
+                      "  ■ Unattached")
+                     ((not (plist-get projection :stop-enabled))
+                      "  ■ Stopping")
+                     (t "  ■ Stop")))
+             (start (point)))
+        (insert label)
+        (add-text-properties
+         start (point)
+         `(face ,(if enabled 'error 'shadow)
+           mouse-face ,(and enabled 'highlight)
+           help-echo ,(if enabled
+                          "mouse-1 to force-stop this Agent run"
+                        "Force stop is unavailable")
+           keymap ,(and enabled chat-ui-work-shelf-run-stop-map)
+           chat-work-shelf-run-stop ,enabled
+           rear-nonsticky
+           (keymap mouse-face help-echo chat-work-shelf-run-stop)))))
+    (insert "\n")
     (when expanded
       (dolist (line (chat-work-shelf-section-detail-lines section))
         (insert "  " line "\n")))
@@ -2267,15 +2305,23 @@ long transcript never scans the whole conversation."
                  (inhibit-modification-hooks t)
                  (shelf-end (copy-marker chat-ui--work-shelf-end t)))
              (unwind-protect
-                 (dolist (section sections)
-                   (when (memq (chat-work-shelf-section-id section) affected)
-                     (when-let ((region
-                                 (chat-ui--work-shelf-section-region
-                                  (chat-work-shelf-section-id section))))
-                       (goto-char (car region))
-                       (delete-region (car region) (cdr region))
-                       (chat-ui--insert-work-shelf-section section))))
+                 (progn
+                   ;; Keep the section region's left edge fixed while its
+                   ;; replacement text is inserted.  The normal live-tail
+                   ;; insertion type would otherwise advance both shelf
+                   ;; markers and collapse the region after one refresh.
+                   (set-marker-insertion-type chat-ui--work-shelf-start nil)
+                   (dolist (section sections)
+                     (when (memq (chat-work-shelf-section-id section) affected)
+                       (when-let ((region
+                                   (chat-ui--work-shelf-section-region
+                                    (chat-work-shelf-section-id section))))
+                         (goto-char (car region))
+                         (delete-region (car region) (cdr region))
+                         (chat-ui--insert-work-shelf-section section)))))
                (set-marker chat-ui--work-shelf-end shelf-end)
+               (set-marker-insertion-type chat-ui--work-shelf-start t)
+               (set-marker-insertion-type chat-ui--work-shelf-end t)
                (set-marker shelf-end nil)))))))))
 
 (defun chat-ui-toggle-work-shelf (&optional _event)
@@ -2564,7 +2610,11 @@ long transcript never scans the whole conversation."
                        (t 'send))))
     (list :command-name name :model-dispatch-p (and model-dispatch-p t)
           :send-mode send-mode :action action
-          :control (and (equal name "cancel") 'cancel))))
+          :control (pcase name
+                     ((or "cancel" "stop") 'stop)
+                     ("pause" 'pause)
+                     ("hold" 'hold)
+                     ("resume" 'resume)))))
 
 (defun chat-ui--admit-command (command parts)
   "Prepare durable admission for accepted COMMAND and typed PARTS."
@@ -3537,10 +3587,141 @@ is what lets the display group them instead of guessing from position."
        (chat-message-stage-content-parts items)
        (chat-message-stage-batch-metadata items)))))
 
-(defun chat-ui--command-cancel (_arg)
-  "Cancel the response that is in flight."
-  (chat-ui-cancel-response)
-  (message "%s" (chat-i18n 'request-cancelled "Request cancelled.")))
+(defun chat-ui--active-run-or-error ()
+  "Return this buffer's live Agent run or signal a useful error."
+  (unless (chat-agent-active-p chat-ui--active-agent-run)
+    (user-error "No live Agent run is available in this buffer"))
+  chat-ui--active-agent-run)
+
+(defun chat-ui--record-run-control-message (operation record)
+  "Persist and render the accepted run control OPERATION for RECORD."
+  (let* ((state (and (chat-run-intervention-p record)
+                     (chat-run-intervention-state record)))
+         (run-id (and (chat-run-intervention-p record)
+                      (chat-run-intervention-run-id record)))
+         (restart-classification
+          (and (chat-run-intervention-p record)
+               (chat-run-intervention-restart-classification record)))
+         (content
+          (format "Run control accepted: %s%s%s"
+                  operation
+                  (if state (format " [%s]" state) "")
+                  (if restart-classification
+                      (format "; reconciliation required: %s"
+                              restart-classification)
+                    "")))
+         (message
+          (chat-transcript-stamp
+           (make-chat-message
+            :id (chat-session-new-message-id "run-control")
+            :role :system
+            :content content
+            :timestamp (current-time)
+            :metadata (list :run-control operation
+                            :run-id run-id
+                            :state state
+                            :restart-classification restart-classification))
+           :category 'command-reply)))
+    (chat-session-add-message chat--current-session message)
+    (when (markerp chat-ui--messages-end)
+      (save-excursion
+        (goto-char chat-ui--messages-end)
+        (chat-ui--insert-message message)
+        (set-marker chat-ui--messages-end (point))))
+    message))
+
+(defun chat-ui--run-control (operation)
+  "Apply run control OPERATION through the canonical Agent API."
+  (let* ((run (chat-ui--active-run-or-error))
+         (before
+          (and (chat-agent-run-state-p run)
+               (chat-agent-run-state-session run)
+               (chat-run-intervention-current
+                (chat-agent-run-state-session run)
+                (chat-agent-run-state-run-id run))))
+         (result
+          (pcase operation
+            ('pause (chat-agent-pause run))
+            ('hold (chat-agent-hold run))
+            ('resume (chat-agent-resume run))
+            ('stop (chat-agent-stop run 'user-force-stop))
+            (_ (error "Unknown run control: %S" operation))))
+         (record
+          (or (and (chat-agent-run-state-p run)
+                   (chat-agent-run-state-session run)
+                   (chat-run-intervention-current
+                    (chat-agent-run-state-session run)
+                    (chat-agent-run-state-run-id run)))
+              (and (chat-run-intervention-p result) result))))
+    (when (or (not (chat-run-intervention-p before))
+              (not (chat-run-intervention-p record))
+              (/= (chat-run-intervention-revision before)
+                  (chat-run-intervention-revision record)))
+      (chat-ui--record-run-control-message operation record))
+    result))
+
+(defun chat-ui--require-empty-control-argument (command arg)
+  "Reject nonempty ARG for run control COMMAND."
+  (unless (string-empty-p (string-trim (or arg "")))
+    (user-error "Usage: /%s" command)))
+
+(defun chat-ui--command-pause (arg)
+  "Request a pause at the next safe boundary; ARG must be empty."
+  (chat-ui--require-empty-control-argument "pause" arg)
+  (chat-ui--run-control 'pause))
+
+(defun chat-ui--command-hold (arg)
+  "Hold immediately before the next model request; ARG must be empty."
+  (chat-ui--require-empty-control-argument "hold" arg)
+  (chat-ui--run-control 'hold))
+
+(defun chat-ui--command-resume (arg)
+  "Resume a paused or held run; ARG must be empty."
+  (chat-ui--require-empty-control-argument "resume" arg)
+  (chat-ui--run-control 'resume))
+
+(defun chat-ui--command-stop (arg)
+  "Force-stop the live Agent run; ARG must be empty."
+  (chat-ui--require-empty-control-argument "stop" arg)
+  (chat-ui--run-control 'stop))
+
+(defun chat-ui--command-cancel (arg)
+  "Force-stop an Agent run, or cancel a direct request; ARG must be empty."
+  (chat-ui--require-empty-control-argument "cancel" arg)
+  (if (chat-agent-active-p chat-ui--active-agent-run)
+      (chat-ui--run-control 'stop)
+    (chat-ui-cancel-response)
+    (message "%s" (chat-i18n 'request-cancelled "Request cancelled."))))
+
+;;;###autoload
+(defun chat-pause ()
+  "Pause the current Agent run at its next safe boundary."
+  (interactive)
+  (chat-ui--run-control 'pause))
+
+;;;###autoload
+(defun chat-hold ()
+  "Hold the current Agent run before its next model request."
+  (interactive)
+  (chat-ui--run-control 'hold))
+
+;;;###autoload
+(defun chat-resume ()
+  "Resume the current paused or held Agent run."
+  (interactive)
+  (chat-ui--run-control 'resume))
+
+;;;###autoload
+(defun chat-stop ()
+  "Force-stop the current Agent run."
+  (interactive)
+  (chat-ui--run-control 'stop))
+
+(defun chat-ui-stop-run-from-shelf (_event)
+  "Force-stop the live Agent run from the Run shelf action."
+  (interactive "e")
+  (save-excursion
+    (chat-ui--run-control 'stop)))
 
 (defun chat-ui--command-model (arg)
   "Request the model target named by ARG at the next request boundary."
@@ -4037,6 +4218,12 @@ re-rooted the project."
   "Start a new session."
   (call-interactively #'chat-new-session))
 
+(defun chat-ui--command-rename (arg)
+  "Rename this session to ARG, prompting when it is empty."
+  (if (string-empty-p arg)
+      (call-interactively #'chat-rename-session)
+    (chat-rename-session arg)))
+
 (defun chat-ui--command-list (_arg)
   "Show the saved sessions."
   (call-interactively #'chat-list-sessions))
@@ -4089,7 +4276,8 @@ re-rooted the project."
   (let* ((session (chat-ui--require-current-session))
          (checkpoints (chat-checkpoint-list (chat-session-id session))))
     (with-help-window "*chat checkpoints*"
-      (princ (format "Checkpoints for %s\n\n" (chat-session-name session)))
+      (princ (format "Checkpoints for %s\n\n"
+                     (chat-session-display-name session)))
       (if checkpoints
           (dolist (checkpoint checkpoints)
             (princ (chat-ui--checkpoint-label checkpoint))
@@ -4158,7 +4346,8 @@ With a prefix argument FORCE, overwrite externally drifted owned paths."
   (let* ((session (chat-ui--require-current-session))
          (workspace (chat-workspace-get session)))
     (with-help-window "*chat workspace*"
-      (princ (format "Workspace for %s\n\n" (chat-session-name session)))
+      (princ (format "Workspace for %s\n\n"
+                     (chat-session-display-name session)))
       (if (null workspace)
           (progn
             (princ "Kind: checkout\n")
@@ -4224,7 +4413,7 @@ With a prefix argument FORCE, discard changes in that owned worktree."
     (chat-session-save chat--current-session)
     (chat-ui--insert-system-message
      (chat-i18n 'session-saved "Saved: %s"
-                (chat-session-name chat--current-session)))))
+                (chat-session-display-name chat--current-session)))))
 
 (defun chat-ui--command-clear (_arg)
   "Drop the conversation from this session, keeping the session itself.
@@ -5027,10 +5216,23 @@ seven event types reach the clause that reports them."
     ('cancelled "Cancelled by user")
     (_ (format "Failed: %s" (or error reason "Unknown error")))))
 
-(defun chat-ui--make-agent-event-handler (session msg-id ui-buffer content-start request-id)
+(defun chat-ui--apply-generated-title (session ui-buffer _title)
+  "Project SESSION's generated title into UI-BUFFER when it is still open."
+  (when (buffer-live-p ui-buffer)
+    (with-current-buffer ui-buffer
+      (when (eq chat--current-session session)
+        (rename-buffer (chat--buffer-name session) t)
+        ;; A queued run may already own the live tail.  Renaming the buffer is
+        ;; safe during it; the transcript header catches up at the next redraw.
+        (unless (chat-ui--response-active-p)
+          (chat-ui--redraw-conversation))))))
+
+(defun chat-ui--make-agent-event-handler
+    (session msg-id ui-buffer content-start request-id provider model)
   "Return an agent event handler rendering into UI-BUFFER.
 SESSION, MSG-ID, CONTENT-START, and REQUEST-ID identify the pending
-assistant response being filled in."
+assistant response being filled in.  PROVIDER and MODEL freeze the route
+that may be reused by an isolated automatic-title request."
   (let ((tool-events nil))
     (lambda (event)
       (let ((type (plist-get event :type)))
@@ -5227,7 +5429,13 @@ assistant response being filled in."
                             (chat-ui--capture-live-window-state ui-buffer)))
                        (chat-ui--redraw-conversation)
                        (chat-ui--follow-live-output ui-buffer
-                                                    window-state))))))
+                                                    window-state)))))
+                 (when (eq task-outcome 'completed)
+                   (chat-session-title-request
+                    session provider model
+                    (lambda (title)
+                      (chat-ui--apply-generated-title
+                       session ui-buffer title)))))
               ('cancelled
                (when (buffer-live-p ui-buffer)
                  (with-current-buffer ui-buffer
@@ -5375,7 +5583,7 @@ assistant response being filled in."
                    :messages messages-with-tools
                    :session session
                    :track-task t
-                   :task-title (chat-session-name session)
+                   :task-title (chat-session-display-name session)
                    :task-metadata
                    (chat-ui--task-admission-metadata messages)
                    :profile (plist-get (chat-session-tool-config session)
@@ -5406,7 +5614,8 @@ assistant response being filled in."
                    :followup-fn (chat-ui--goal-followup-function session)
                    :on-event
                    (chat-ui--make-agent-event-handler
-                    session msg-id ui-buffer assistant-start request-id))))
+                    session msg-id ui-buffer assistant-start request-id
+                    provider model))))
       ;; A queued message owns the model captured when it was submitted.
       ;; If an explicit switch was requested later, its first legal boundary
       ;; is this new run's continuation, not the queued message's first request.

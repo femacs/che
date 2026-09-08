@@ -108,6 +108,59 @@
       (chat-files--safe-path-p root))
     root))
 
+(defun chat-tool-vcs--metadata-text (file label)
+  "Return bounded one-line Git metadata from FILE identified by LABEL."
+  (let ((value
+         (with-temp-buffer
+           (insert-file-contents-literally file nil 0 4097)
+           (when (> (buffer-size) 4096)
+             (error "Git %s metadata exceeds 4096 bytes: %s" label file))
+           (string-trim (buffer-string)))))
+    (unless (and (not (string-empty-p value))
+                 (not (string-match-p "[\n\r\0]" value)))
+      (error "Invalid Git %s metadata in %s" label file))
+    value))
+
+(defun chat-tool-vcs--git-file-target (file base label)
+  "Return canonical directory named by Git metadata FILE relative to BASE.
+LABEL identifies the field in deterministic failures."
+  (let ((value (chat-tool-vcs--metadata-text file label)))
+    (let ((target (expand-file-name value base)))
+      (unless (file-directory-p target)
+        (error "Git %s directory does not exist: %s" label target))
+      (file-name-as-directory (file-truename target)))))
+
+(defun chat-tool-vcs--metadata-roots (root)
+  "Return exact external Git metadata roots required by ROOT.
+
+A normal checkout keeps `.git' inside ROOT and needs no additional read root.
+A linked worktree or submodule uses a `.git' file whose gitdir and optional
+commondir may live outside ROOT; both are frozen into the normalized plan."
+  (let ((marker (expand-file-name ".git" root)))
+    (cond
+     ((file-directory-p marker) nil)
+     ((file-regular-p marker)
+      (let* ((line (chat-tool-vcs--metadata-text marker ".git"))
+             (gitdir-value
+              (and (string-match "\\`gitdir:[[:space:]]*\\(.+\\)\\'" line)
+                   (match-string 1 line)))
+             (_valid
+              (unless gitdir-value
+                (error "Invalid linked-worktree .git file: %s" marker)))
+             (git-dir
+              (let ((target (expand-file-name gitdir-value root)))
+                (unless (file-directory-p target)
+                  (error "Linked-worktree gitdir does not exist: %s" target))
+                (file-name-as-directory (file-truename target))))
+             (commondir-file (expand-file-name "commondir" git-dir))
+             (common-dir
+              (and (file-regular-p commondir-file)
+                   (chat-tool-vcs--git-file-target
+                    commondir-file git-dir "commondir"))))
+        (delete-dups (delq nil (list git-dir common-dir)))))
+     (t
+      (error "Git metadata marker does not exist: %s" marker)))))
+
 (defun chat-tool-vcs--revision (value)
   "Validate optional Git revision VALUE without accepting option syntax."
   (when value
@@ -203,6 +256,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
     (let ((plan `((operation . ,(concat "vcs.query." action))
                   (action . ,action)
                   (repositoryRoot . ,root)
+                  (gitMetadataRoots . ,(chat-tool-vcs--metadata-roots root))
                   (revision . ,revision)
                   (paths . ,paths)
                   (limit . ,limit))))
@@ -228,6 +282,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
     (let ((plan `((operation . ,(concat "vcs.remote." action))
                   (action . ,action)
                   (repositoryRoot . ,root)
+                  (gitMetadataRoots . ,(chat-tool-vcs--metadata-roots root))
                   (remote . ,remote)
                   (remoteTargetDigest
                    . ,(and remote
@@ -579,7 +634,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
      :task-id (and networkp
                    (chat-authorization-receipt-task-id receipt))
      :policy policy
-     :read-roots (list root)
+     :read-roots (cons root (alist-get 'gitMetadataRoots plan))
      :network networkp
      :require-process-tree-cleanup t
      :idempotency 'read-only

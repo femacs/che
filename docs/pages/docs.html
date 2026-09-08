@@ -138,10 +138,12 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
                     <tr><td><code>/model</code></td><td>Pick the session's model from the registry menu</td></tr>
                     <tr><td><code>/goal</code></td><td>Durable objective with a stopping condition, evidence-checked completion</td></tr>
                     <tr><td><code>/plan</code></td><td>Inspect or control read-only Plan Mode (<code>on</code> · <code>approve</code> · <code>reject</code> · <code>cancel</code>)</td></tr>
+                    <tr><td><code>/pause</code> · <code>/hold</code> · <code>/resume</code></td><td>Pause at a safe persisted boundary, hold before the next model request, or resume exactly once</td></tr>
+                    <tr><td><code>/stop</code></td><td>Force-stop the Agent run and all controllable work it owns</td></tr>
                     <tr><td><code>/approve</code></td><td>Approval mode: <code>manual</code> · <code>guarded</code> · <code>dangerous</code></td></tr>
                     <tr><td><code>/repl</code></td><td>The session's persistent isolated REPL</td></tr>
                     <tr><td><code>/wiki</code></td><td>Local linked-notes store, reachable by the model through tools</td></tr>
-                    <tr><td><code>/new</code> <code>/list</code> <code>/save</code> <code>/clear</code></td><td>Session lifecycle</td></tr>
+                    <tr><td><code>/new</code> <code>/rename</code> <code>/list</code> <code>/save</code> <code>/clear</code></td><td>Directory-first anonymous creation, naming and session lifecycle</td></tr>
                     <tr><td><code>/cd</code> <code>/pwd</code> <code>/root</code></td><td>Session working directory and stable project root</td></tr>
                     <tr><td><code>/help</code> (or <code>/?</code>) · <code>/cancel</code> · <code>/auto</code></td><td>Help, cancel the active run, release plain input back to the default command</td></tr>
                 </tbody>
@@ -157,11 +159,13 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
                 </thead>
                 <tbody>
                     <tr><td><code>M-x chat</code></td><td>Open or resume the current chat buffer</td></tr>
-                    <tr><td><code>M-x chat-new-session</code></td><td>Create a new session</td></tr>
+                    <tr><td><code>M-x chat-new-session</code></td><td>Choose a working directory and create an anonymous session</td></tr>
+                    <tr><td><code>M-x chat-rename-session</code></td><td>Give the current session a durable manual name</td></tr>
                     <tr><td><code>M-x chat-list-sessions</code></td><td>Switch to an existing session</td></tr>
                     <tr><td><code>M-x chat-export-session</code></td><td>Export a deterministic, privacy-safe Markdown transcript</td></tr>
                     <tr><td><code>M-x chat-edit-memory</code></td><td>Edit the curated memory injected into every conversation</td></tr>
                     <tr><td><code>M-x chat-ui-cancel-response</code></td><td>Cancel the active response</td></tr>
+                    <tr><td><code>M-x chat-pause</code> · <code>M-x chat-hold</code> · <code>M-x chat-resume</code> · <code>M-x chat-stop</code></td><td>Control the current Agent run through its durable intervention state</td></tr>
                     <tr><td><code>M-x chat-view-last-raw-exchange</code></td><td>Open the latest assistant request and response</td></tr>
                 </tbody>
             </table>

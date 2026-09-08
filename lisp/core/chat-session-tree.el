@@ -82,7 +82,7 @@
   (let* ((session (chat-session-tree-node-session node))
          (depth (chat-session-tree-node-depth node))
          (prefix (make-string (* 2 depth) ?\s))
-         (name (concat prefix (chat-session-name session)))
+         (name (concat prefix (chat-session-display-name session)))
          (updated (format-time-string
                    "%Y-%m-%d %H:%M"
                    (chat-session-updated-at session))))

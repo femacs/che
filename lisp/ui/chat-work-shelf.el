@@ -18,6 +18,7 @@
 (require 'chat-goal)
 (require 'chat-plan-mode)
 (require 'chat-requirement)
+(require 'chat-run-intervention)
 (require 'chat-task)
 (require 'chat-timer)
 (require 'chat-work-plan)
@@ -167,6 +168,46 @@
     ('blocked 'warning)
     ((or 'skipped 'pending) 'shadow)
     (_ 'default)))
+
+(defun chat-work-shelf--run-summary (projection)
+  "Return the active Agent run summary for PROJECTION."
+  (let ((state (plist-get projection :state)))
+    (propertize
+     (format "Run [%s] · %s · %ds"
+             state
+             (or (plist-get projection :phase) 'preparing)
+             (truncate (plist-get projection :elapsed-seconds)))
+     'face (pcase state
+             ((or 'paused 'held) 'warning)
+             ('stopping 'error)
+             (_ 'font-lock-keyword-face)))))
+
+(defun chat-work-shelf--run-details (projection)
+  "Return bounded active Agent run details for PROJECTION."
+  (let ((pending (plist-get projection :pending-tools))
+        (running (plist-get projection :running-tools))
+        (unknown (plist-get projection :unknown-tools)))
+    (delq
+     nil
+     (list
+      (format "Boundary: %s"
+              (or (plist-get projection :boundary) 'not-reached))
+      (format "Tools: %d running · %d pending · %d unknown"
+              running pending unknown)
+      (when-let* ((classification
+                   (plist-get projection :restart-classification)))
+        (propertize (format "Restart: %s" classification) 'face 'warning))
+      (unless (plist-get projection :live-runtime)
+        (propertize "Runtime: restored; executable continuation unavailable"
+                    'face 'warning))
+      (cond
+       ((not (plist-get projection :live-runtime))
+        (propertize "Controls: unavailable until runtime attachment"
+                    'face 'shadow))
+       ((plist-get projection :stop-enabled)
+        "Controls: /pause /hold /resume /stop")
+       (t
+        (propertize "Controls: stopping" 'face 'shadow)))))))
 
 (defun chat-work-shelf--todo-project (session)
   "Return SESSION's active TODO projection."
@@ -534,6 +575,19 @@
 
 (defun chat-work-shelf-install-default-providers ()
   "Install the canonical initial work-shelf providers."
+  (chat-work-shelf-register-provider
+   (chat-work-shelf-provider-create
+    :id 'run :priority 5
+    :project-fn #'chat-run-intervention-ui-projection
+    :summary-fn #'chat-work-shelf--run-summary
+    :details-fn #'chat-work-shelf--run-details
+    :event-types
+    '(run-intervention-opened run-intervention-transitioned
+      run-intervention-boundary-reached run-intervention-stopped
+      run-intervention-closed run-intervention-recovered
+      run-intervention-conflicted run-tool-batch-planned
+      run-tool-call-transitioned run-tool-call-reconciled
+      run-tool-batch-recovered)))
   (chat-work-shelf-register-provider
    (chat-work-shelf-provider-create
     :id 'todo :priority 10

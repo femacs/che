@@ -1,6 +1,6 @@
 # Session Control And Introspection
 
-Status: planned
+Status: active; creation and naming implemented, remaining M24 controls planned
 Date: 2026-09-07
 Roadmap: M24
 Depends on: Specs 004, 009, 027, 036 and 039
@@ -32,6 +32,34 @@ these semantics:
 - `chat-cmd` enters the same command registry and authorization path as slash input;
 - neither API bypasses Guard, Goal, Plan, workspace, queue or event recording;
 - return values are typed operation handles/results, never echo-area-only text.
+
+## Creation, Naming And Recent Work
+
+Interactive session creation asks for a working directory before any optional
+identity. A new conversation is created anonymously: its stable session id is the
+identity, while the UI derives a unique temporary `Untitled <id-suffix>` label.
+The temporary label is never written as the session name and therefore cannot be
+mistaken for a person's naming decision.
+
+The first completed ordinary Agent request triggers one isolated low-budget title
+request through the exact provider and model used by that run. It receives only a
+bounded copy of the first user message, never tools, project context, transcript
+history or authority. Its output must be one non-empty plain-text line, normalized
+and truncated to the configured display-width limit. The request and its
+`pending`, `requesting`, `complete` or `failed` state are session metadata; the
+generated text is a session property, not a chat message. Naming failure never
+changes the outcome of the user's task and may be retried only within a bounded
+attempt count.
+
+Automatic naming is compare-and-set: it applies only while the durable name is
+still empty. `/rename <name>` and `M-x chat-rename-session` mark the name as manual
+and permanently win over a late automatic callback. Renaming updates persistence,
+indexes, the active buffer name and the next transcript projection without
+changing the session id, root, working directory or model.
+
+A future recent-work subtitle is a separate bounded metadata field. A session
+that already has an explicit name is never renamed by a work-summary result;
+name and subtitle must not share ownership or overwrite one another.
 
 ## Buffer And Prompt Invariants
 
@@ -90,6 +118,14 @@ messages.
 ## Acceptance
 
 - two new sessions open two independent buffers and can stream concurrently;
+- creating a session prompts for and persists its working directory without
+  prompting for a name;
+- two anonymous sessions have different temporary labels while both durable names
+  remain empty;
+- the first successful request names an anonymous session with one bounded isolated
+  model request, while title failure leaves the main request successful;
+- a manual rename made before an automatic callback returns cannot be overwritten;
+- named sessions do not issue an automatic rename request;
 - id, unique-name and current-buffer API targeting reach the intended session;
 - an ambiguous name, missing current session or invalid command performs no send;
 - API sends produce the same checkpoint, admission, wire and transcript records as

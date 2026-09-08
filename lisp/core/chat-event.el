@@ -44,6 +44,11 @@
     workspace-merge-conflicted
     execution-started execution-ended execution-interrupted
     execution-retry-refused
+    run-intervention-opened run-intervention-transitioned
+    run-intervention-boundary-reached run-intervention-conflicted
+    run-intervention-stopped run-intervention-closed run-intervention-recovered
+    run-tool-batch-planned run-tool-call-transitioned
+    run-tool-call-reconciled run-tool-batch-recovered
     review-started review-finding review-completed)
   "Canonical lifecycle event types.
 

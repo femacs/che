@@ -1,6 +1,6 @@
 # Agent Run Intervention
 
-Status: planned
+Status: active; M23.1-M23.4 durable state, runtime gates, reconciliation and controls delivered
 Date: 2026-09-07
 Roadmap: M23
 Depends on: Specs 009, 016, 018, 022, 027 and 038
@@ -24,22 +24,80 @@ This is one persistent intervention state machine with four user operations.
 Goal lifecycle pause remains separate. Pausing one run does not pause its Goal,
 and resuming a Goal does not implicitly resume a paused run.
 
+## Delivery State
+
+M23.1 establishes the provider-neutral durable control record in
+`chat-run-intervention`. Session metadata owns one authoritative record per run;
+strict schema validation refuses unknown representations, compare-and-swap
+revisions serialize control changes, operation and boundary ids make retries
+idempotent, and bounded lifecycle events distinguish requested operations from
+reached execution boundaries. Restart normalization converts only unsafe active
+states into explicit paused, held or stopped reconciliation states. Active
+records cannot be evicted by terminal history.
+
+M23.2 connects that owner to the Agent loop. Completed model responses are
+normalized and persisted before parsing; parsing reaches a second gate before
+effects; the scheduler drains only already-started calls and gates every later
+tool wave; and `hold` stops before the next model request without consuming
+queued steering. Normal completion closes its intervention record instead of
+leaving an active record behind. The process-local continuation is always a
+projection of the durable boundary and never a second pause state.
+
+M23.3 stores the ordered tool batch under that same record before execution.
+Every call retains its identity, argument digest, conservative idempotency class,
+status, bounded model-visible result and optional execution identity. Session load
+automatically converts unresolved `running` calls to
+`unknown-after-restart`. Read-only and declared-idempotent calls require an
+observed absent postcondition before retry; non-idempotent calls additionally
+require renewed authorization. Continuation reconstruction returns unknown calls
+as reconciliation work, never as executable pending calls. Completed batches stay
+available as audit evidence and may be replaced only by a later persisted response.
+
+M23.4 exposes `/pause`, `/hold`, `/resume` and `/stop` plus matching interactive
+Emacs commands through the same durable operations. The Run work-shelf provider
+projects state, phase, elapsed time, boundary, tool status, restart classification
+and a direct force-stop action without moving point. `/cancel` aliases force stop
+only for an active Agent run and retains direct request cancellation otherwise.
+Every accepted control is also a durable localized system-detail record.
+
+Force stop cancels the current model transport and controllable tool handles before
+closing the run, and late callbacks cannot schedule later effects. Cancellation
+handles return structured outcomes. A failed or unavailable cancellation remains
+an unresolved operation, keeps its tool call nonterminal and classifies the record
+as `effect-reconciliation-required`; it is never rewritten as successful
+cancellation.
+
+The current runtime does not reconstruct a process-local executable continuation
+after Emacs restart. Reloaded paused, held or reconciliation records remain
+durable and visible, but the Run shelf labels them `Unattached` and resume/stop
+commands refuse to pretend a live run exists. Executable restart attachment is
+the remaining M23 closure item.
+
 ## State Contract
 
 A run has exactly one intervention state:
 
 ```text
-running | pause-pending | paused | hold-pending | held | stopping | stopped
+running | pause-pending | paused | hold-pending | held | stopping | stopped | closed
 ```
 
 `pause-pending` and `hold-pending` mean that an atomic operation is already in
 flight and may finish, but the scheduler may not start work beyond the requested
 boundary. `paused` and `held` are durable, restart-equivalent states. `stopping`
-is destructive control of the run rather than a resumable boundary.
+is destructive control of the run rather than a resumable boundary. `stopped`
+is the explicit stop terminal state; `closed` records ordinary completed,
+stopped-by-runtime, error or cancelled outcomes without occupying active
+retention.
 
 Every transition is compare-and-swap against run id and revision. Duplicate
 commands are idempotent and every accepted or refused transition emits one
 bounded session event.
+
+Every live record also names its owning Emacs runtime instance. Loading the same
+session again inside that process is observation, not restart. Restart
+normalization runs only when the persisted owner differs from the current
+instance, preventing another buffer from turning live work into an unknown
+attempt merely by reading the session.
 
 ## Safe Boundaries
 
@@ -107,10 +165,21 @@ While held, the queue does not drain automatically. The three exits are:
 
 `chat-run-intervention` stores run/session/turn/task/Goal/plan ids, state and
 revision, request time, requested operation, reached phase and boundary, response
-or effect-plan references, tool-batch identity, per-call status, next action and
-restart classification.
+or effect-plan references, the complete bounded tool batch, next action, the
+underlying continuation action, terminal outcome and restart classification.
+The tool batch is strict and digest-protected. It stores stable order, call id,
+tool name, argument digest, idempotency, status, execution id, bounded result,
+restart disposition and transition times. Full process output does not enter this
+record.
 
-Normalized responses and bounded tool-result summaries remain in the session wire.
+Pending normalized responses live in strict versioned session metadata until
+their assistant/tool transcript messages are committed. They contain response
+identity, finish reason, content, reasoning and normalized tool calls, but never
+raw request or response bodies. Native tool calls are stored with the response;
+tool calls parsed from textual JSON are added exactly once after parsing and
+before the effects gate. A conflicting parsed list is rejected. The session wire
+remains an audit projection and does not carry message bodies merely to support
+pause.
 Full process output belongs to execution/task artifacts and is referenced by id.
 Raw diagnostic chunks are opt-in, size-bounded and subject to session retention and
 quota. Pause never creates an unbounded second transcript.
@@ -166,7 +235,7 @@ remaining operation identity, never as successful termination.
 - repeated control commands are idempotent and auditable;
 - retained intervention data obeys configured size and age quotas;
 - deterministic replay covers every phase boundary, restart boundary and command
-  race before a focused live-model acceptance run.
+  race before a focused live-model acceptance run;
 - the force-stop button, `/stop` and the interactive command produce the same
   operation/event identity, prevent all later work and expose partial cancellation;
 - 1,000 Run-provider refreshes neither move point nor make the force-stop control

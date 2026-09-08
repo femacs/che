@@ -40,6 +40,11 @@
          (match-string 1 content))))
    (reverse messages)))
 
+(defun chat-representative-session-test--durable-session ()
+  "Return the representative Session through its durable public store."
+  (or (car (chat-session-list))
+      (error "Representative session was not persisted")))
+
 (defun chat-representative-session-test--model-event
     (type provider model request-id sequence &optional payload)
   "Build one normalized model event for the deterministic transport."
@@ -57,6 +62,73 @@
   (should (equal "k3-256k"
                  (chat-representative-session--validate-model
                   'kimi-code "k3-256k"))))
+
+(ert-deftest chat-representative-session-maps-safe-results-to-exit-codes ()
+  "A structured failure cannot look successful to a batch caller."
+  (should (= 0 (chat-representative-session--result-exit-code
+                '((status . "ready")))))
+  (should (= 0 (chat-representative-session--result-exit-code
+                '((status . "passed")))))
+  (should (= 1 (chat-representative-session--result-exit-code
+                '((status . "failed")))))
+  (should (= 1 (chat-representative-session--result-exit-code
+                '((status . "error"))))))
+
+(ert-deftest chat-representative-session-wire-accepts-recoverable-tool-errors ()
+  "Prepared failures remain complete calls without fake start events."
+  (let ((calls '((:id "ok-1" :name "files_read")
+                 (:id "bad-1" :name "vcs_workspace")))
+        (records
+         '(((kind . "pre-tool")
+            (payload . ((tool_call_id . "ok-1"))))
+           ((kind . "post-tool")
+            (payload . ((tool_call_id . "ok-1"))))
+           ((kind . "pre-tool")
+            (payload . ((tool_call_id . "bad-1"))))
+           ((kind . "post-tool")
+            (payload . ((tool_call_id . "bad-1"))))
+           ((kind . "tool-event")
+            (payload . ((tool_event . "tool-call") (call_id . "ok-1"))))
+           ((kind . "tool-event")
+            (payload . ((tool_event . "tool-result") (call_id . "ok-1"))))
+           ((kind . "tool-event")
+            (payload . ((tool_event . "tool-error") (call_id . "bad-1")))))))
+    (cl-letf (((symbol-function 'chat-session-wire-read)
+               (lambda (_session-id) records)))
+      (let ((analysis
+             (chat-representative-session--wire-analysis "session-1" calls)))
+        (should (eq t (alist-get 'passed analysis)))
+        (should (= 2 (alist-get 'lifecycleCallIds analysis)))
+        (should (= 2 (alist-get 'terminalCallIds analysis)))
+        (should (= 1 (alist-get 'observerCallIds analysis)))))))
+
+(ert-deftest chat-representative-session-failure-cleans-isolated-runtime ()
+  "A failed record returns through the cleanup boundary before process exit."
+  (chat-test-with-temp-dir
+   (let ((process-environment (copy-sequence process-environment))
+         (record '((status . "failed")))
+         runtime)
+     (setenv "CHAT_CAMPAIGN_RUNTIME_HOME" nil)
+     (should
+      (equal
+       record
+       (chat-representative-session--call-with-isolated-runtime
+        (lambda (path)
+          (setq runtime path)
+          (chat-representative-session--finish
+           record (expand-file-name "result.json" temp-dir))))))
+     (should runtime)
+     (should-not (file-exists-p runtime)))))
+
+(ert-deftest chat-representative-session-redacts-provider-failure-content ()
+  "Persisted failure evidence keeps a class and digest, not raw text."
+  (let* ((reason (concat "You've reached your monthly usage limit. "
+                         "secret provider response"))
+         (detail (chat-representative-session--failure-detail reason))
+         (encoded (json-encode detail)))
+    (should (equal "provider-quota-exhausted" (alist-get 'code detail)))
+    (should (= 64 (length (alist-get 'digest detail))))
+    (should-not (string-match-p "secret provider response" encoded))))
 
 (ert-deftest chat-representative-session-composes-the-production-workflow ()
   "One deterministic replay closes the representative session contract."
@@ -85,6 +157,7 @@
           (provider 'kimi-code)
           (model "k3-256k")
           (manifest (chat-representative-session-load-manifest))
+          (verification-command "node verify.js 250")
           (request-number 0)
           (follow-up-visible nil)
           workspace-path workspace-id result)
@@ -92,6 +165,8 @@
      (chat-tool-workspace-register-built-in-tool)
      (chat-work-register-tools)
      (chat-capability-register-tools)
+     (setf (alist-get 'verificationCommand manifest)
+           '("node" "verify.js" "250"))
      (cl-letf
          (((symbol-function 'chat-approval-guard-request)
            (lambda (_tool _call _session callback)
@@ -134,7 +209,8 @@
                     "representative-inspect-absent" "vcs_workspace"
                     '(("operation" . "inspect"))))
                   (4
-                   (let* ((session chat-tool-caller-current-state-session)
+                   (let* ((session
+                           (chat-representative-session-test--durable-session))
                           (source (chat-session-root-directory session))
                           (revision
                            (chat-workspace-observation-revision
@@ -145,9 +221,9 @@
                         ("source_root" . ,source)
                         ("observation_revision" . ,revision)))))
                   (5
-                   (let ((workspace
-                          (chat-workspace-get
-                           chat-tool-caller-current-state-session)))
+                   (let* ((session
+                           (chat-representative-session-test--durable-session))
+                          (workspace (chat-workspace-get session)))
                      (unless workspace
                        (error "Workspace create did not persist: %S"
                               (mapcar #'chat-message-content
@@ -180,7 +256,7 @@
                   (9
                    (chat-representative-session-test--tool-response
                     "representative-compile" "programming_compile_task"
-                    `(("command" . "node verify.js")
+                    `(("command" . ,verification-command)
                       ("directory" . ,workspace-path))))
                   (10
                    (let* ((summary (car (chat-work-task-list)))
@@ -201,7 +277,8 @@
                     `(("operation" . "inspect")
                       ("workspace_id" . ,workspace-id))))
                   (12
-                   (let* ((session chat-tool-caller-current-state-session)
+                   (let* ((session
+                           (chat-representative-session-test--durable-session))
                           (observation
                            (chat-workspace-inspect session workspace-id)))
                      (chat-representative-session-test--tool-response
@@ -212,7 +289,8 @@
                          ,(chat-workspace-observation-revision observation))
                         ("discard_changes" . t)))))
                   (13
-                   (let* ((session chat-tool-caller-current-state-session)
+                   (let* ((session
+                           (chat-representative-session-test--durable-session))
                           (plan (chat-work-plan-current session))
                           (item (car (chat-work-plan-items plan)))
                           (evidence
@@ -247,6 +325,11 @@
      (should follow-up-visible)
      (should workspace-path)
      (should-not (file-exists-p workspace-path))
+     (should-not (assq 'requests result))
+     (let ((encoded (json-encode result)))
+       (should-not (string-match-p "representative-01" encoded))
+       (should-not (string-match-p (regexp-quote workspace-path) encoded))
+       (should-not (string-match-p "FOLLOWUP-ACK normalizeName" encoded)))
      (should
       (seq-every-p (lambda (check) (eq t (alist-get 'passed check)))
                    (alist-get 'checks result))))))

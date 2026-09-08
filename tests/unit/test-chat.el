@@ -122,11 +122,84 @@
       (chat--select-or-create-session sessions))
     (setq collections (nreverse collections))
     (should (equal (car collections)
-                   '("Session 1" "Session 2" "More sessions...")))
-    (should (equal (cadr collections)
-                   '("Session 1" "Session 2" "Session 3" "Session 4"
+                   '("New session..." "Session 1" "Session 2"
                      "More sessions...")))
+    (should (equal (cadr collections)
+                   '("New session..." "Session 1" "Session 2" "Session 3"
+                     "Session 4" "More sessions...")))
     (should (equal (chat-session-id opened) "session-3"))))
+
+(ert-deftest chat-new-session-asks-for-directory-and-stays-anonymous ()
+  "Interactive creation establishes filesystem context without naming first."
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+         opened
+         prompt)
+     (cl-letf (((symbol-function 'read-string)
+                (lambda (label &rest _)
+                  (setq prompt label)
+                  temp-dir))
+               ((symbol-function 'chat--open-session)
+                (lambda (session) (setq opened session))))
+       (call-interactively #'chat-new-session))
+     (should (string-prefix-p "Working directory (default " prompt))
+     (should (chat-session-anonymous-p opened))
+     (should (equal (file-name-as-directory (file-truename temp-dir))
+                    (chat-session-working-directory opened)))
+     (should (equal (file-name-as-directory (file-truename temp-dir))
+                    (chat-session-root-directory opened))))))
+
+(ert-deftest chat-new-session-accepts-one-shot-pasted-directory-paths ()
+  "A quoted absolute path with spaces is accepted without directory traversal."
+  (chat-test-with-temp-dir
+   (let* ((target (expand-file-name "pasted project" temp-dir))
+          (chat-session-directory (expand-file-name "sessions/" temp-dir))
+          opened)
+     (make-directory target t)
+     (cl-letf (((symbol-function 'read-string)
+                (lambda (&rest _) (format "  \"%s\"  " target)))
+               ((symbol-function 'chat--open-session)
+                (lambda (session) (setq opened session))))
+       (call-interactively #'chat-new-session))
+     (should (equal (file-name-as-directory (file-truename target))
+                    (chat-session-working-directory opened)))
+     (should (equal (chat-session-working-directory opened)
+                    (chat-session-root-directory opened))))))
+
+(ert-deftest chat-new-session-empty-directory-input-uses-the-current-directory ()
+  "Submitting the empty path keeps one-key creation for the current directory."
+  (chat-test-with-temp-dir
+   (let ((default-directory (file-name-as-directory temp-dir)))
+     (cl-letf (((symbol-function 'read-string)
+                (lambda (&rest _) "")))
+       (should (equal (file-name-as-directory
+                       (file-truename default-directory))
+                      (chat--read-working-directory)))))))
+
+(ert-deftest chat-new-session-rejects-a-missing-pasted-directory ()
+  "A pasted missing path fails before a session buffer can be opened."
+  (chat-test-with-temp-dir
+   (let ((missing (expand-file-name "not-created" temp-dir))
+         opened)
+     (cl-letf (((symbol-function 'read-string)
+                (lambda (&rest _) missing))
+               ((symbol-function 'chat--open-session)
+                (lambda (_session) (setq opened t))))
+       (should-error (call-interactively #'chat-new-session)
+                     :type 'user-error))
+     (should-not opened))))
+
+(ert-deftest chat-session-picker-new-action-enters-directory-first-creation ()
+  "The picker has one explicit creation action, not an implicit name field."
+  (let ((sessions (list (make-chat-session
+                         :id "existing" :name "Existing" :model-id 'kimi)))
+        created)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) chat--new-session-label))
+              ((symbol-function 'chat-new-session)
+               (lambda (&rest args) (setq created args))))
+      (chat--select-or-create-session sessions))
+    (should (equal created nil))))
 
 (ert-deftest chat-session-list-buffer-reveals-more-with-a-button ()
   "The list buffer renders one recent page and expands on demand."
@@ -400,6 +473,11 @@ passing badge on it."
 (ert-deftest chat-buffer-name-uses-session-name ()
   (let ((session (make-chat-session :name "Demo Session")))
     (should (string= (chat--buffer-name session) "*chat:Demo Session*"))))
+
+(ert-deftest chat-buffer-name-derives-anonymous-session-label-from-id ()
+  (let ((session (make-chat-session :id "session-12345678" :name nil)))
+    (should (string= (chat--buffer-name session)
+                     "*chat:Untitled 12345678*"))))
 
 (ert-deftest chat-reading-session-name-prefers-file-name ()
   (should (string= (chat--reading-session-name "/tmp/demo.el") "Read: demo.el")))

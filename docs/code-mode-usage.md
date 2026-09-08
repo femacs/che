@@ -139,7 +139,7 @@ M-x chat-code-from-chat          ; 从普通聊天切换
 | `RET` | `chat-ui-send-message` | 发送消息 |
 | `S-RET` | `chat-ui-insert-newline` | 在输入区插入换行而不直接发送 |
 | `C-g` | `chat-cancel-request` | 取消当前请求 |
-| `C-c C-n` | `chat-new-session` | 新建会话 |
+| `C-c C-n` | `chat-new-session` | 粘贴或输入工作目录并直接确认，再匿名新建会话 |
 | `C-c C-l` | `chat-list-sessions` | 列出会话 |
 | `C-c C-m` | `chat-set-model` | 切换本会话的模型 |
 | `C-c C-e` | `chat-edit-last-user-message` | 编辑并重发最后一条用户消息 |
@@ -156,6 +156,12 @@ M-x chat-code-from-chat          ; 从普通聊天切换
 | `C-c C-v` | `chat-code-view-preview` | 查看预览（需代码能力） |
 | `C-c C-f` | `chat-code-focus-file` | 更改焦点文件（需代码能力） |
 | `C-c C-r` | `chat-code-refresh-context` | 重建项目上下文（需代码能力） |
+
+新会话先建立工作目录和根目录，不要求预先命名。第一次成功的 Agent 运行结束后，
+系统用同一模型发起一次与正文隔离的短标题请求；也可以随时使用 `/rename` 或
+`M-x chat-rename-session` 手动命名，人工名称不会被迟到的自动结果覆盖。
+目录提示接受完整路径粘贴后按一次 `RET` 直接确认，不再把回车解释为逐层进入候选；
+空输入使用当前目录，带空格的成对引号路径、`~` 和环境变量会先归一化再校验。
 
 `C-c C-a` 曾在两张键位表里各有含义：一边接受修改，一边自动批准。
 合表时自动批准让到 `C-c C-t`。

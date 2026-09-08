@@ -391,6 +391,45 @@
                       (alist-get 'name (car (alist-get 'data remote)))))
        (should-not (string-match-p "secret\\|token=x" printed))))))
 
+(ert-deftest chat-tool-vcs-runs-inspection-inside-a-linked-worktree ()
+  "Restricted Git reads include exact linked-worktree metadata directories."
+  (chat-test-with-temp-dir
+   (chat-tool-vcs-test--repository temp-dir)
+   (let ((worktree (expand-file-name "linked" temp-dir)))
+     (chat-tool-vcs-test--git
+      temp-dir "worktree" "add" "-q" "-b" "linked-test" worktree "HEAD")
+     (let* ((chat-execution-directory
+             (expand-file-name "executions/" chat-state-dir))
+            (chat-execution--records (make-hash-table :test 'equal))
+            (chat-execution--backends (make-hash-table :test 'eq))
+            (chat-execution--network-authorizations
+             (make-hash-table :test 'equal))
+            (session (make-chat-session :id "vcs-linked-worktree"))
+            (chat-tool-caller-current-session session)
+            (chat-tool-caller-current-state-session session)
+            (chat-files-allowed-directories (list temp-dir)))
+       (chat-session-set-working-directory session worktree)
+       (let* ((plan (chat-tool-vcs--query-plan '(("operation" . "status"))))
+              (metadata-roots (alist-get 'gitMetadataRoots plan)))
+         (should (= 2 (length metadata-roots)))
+         (should (seq-every-p #'file-directory-p metadata-roots))
+         (chat-execution-initialize)
+         (condition-case nil
+             (chat-execution-backend-for-policy 'inspect)
+           (chat-execution-capability-unavailable
+            (ert-skip "No measured inspect backend is available")))
+         (let* ((pair (chat-tool-vcs-test--await plan))
+                (result (car pair))
+                (request (chat-execution-record-request
+                          (plist-get (cdr pair) :record))))
+           (should (string-prefix-p
+                    "linked-test"
+                    (alist-get 'branch (alist-get 'data result))))
+           (should (equal (cons (file-name-as-directory
+                                 (file-truename worktree))
+                                metadata-roots)
+                          (chat-execution-request-read-roots request)))))))))
+
 (ert-deftest chat-tool-vcs-reports-failure-after-asynchronous-stderr-closes ()
   "Command and stderr completion converge without a synchronous drain loop."
   (chat-test-with-temp-dir

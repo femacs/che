@@ -152,11 +152,13 @@ Returns the list of files that were loaded."
 (require 'chat-llm-gemini)
 (require 'chat-llm-ark)
 (require 'chat-model-runtime)
+(require 'chat-session-title)
 
 ;; Load declarative agent extensions before built-in profiles.
 (require 'chat-skill)
 (require 'chat-agent-profile)
 (require 'chat-run-capability)
+(require 'chat-run-intervention)
 
 ;; Load tool modules.
 (require 'chat-command-gate)
@@ -281,7 +283,11 @@ size when the user chooses the more-sessions action."
   /stage recall N       - Restore draft N to the input area
   /stage drop [N|all]   - Discard a position, the last draft, or all drafts
   /stage clear          - Discard every staged draft
-  /cancel               - Cancel current AI request
+  /pause                - Pause at the earliest safe persisted boundary
+  /hold                 - Hold immediately before the next model request
+  /resume               - Continue the paused or held Agent run exactly once
+  /stop                 - Force-stop the Agent run and all controllable work
+  /cancel               - Alias /stop for Agent runs; otherwise cancel a request
   /deadline <time> <message>
                         - Queue work with an RFC3339 deadline; preempt only when
                           a bounded runtime checkpoint would miss it
@@ -304,7 +310,8 @@ the conversation -- nothing is recorded and no tools are used, which is
 what makes it cheap and what makes it forgettable.
 
 Sessions:
-  /new                  - Create new session
+  /new                  - Choose a working directory and create anonymously
+  /rename [name]        - Rename the current session
   /list                 - List all sessions
   /save                 - Save current session
   /clear                - Discard this conversation, keeping the session
@@ -477,6 +484,37 @@ any other."
 ;; Main Entry Points
 ;; ------------------------------------------------------------------
 
+(defvar chat-working-directory-history nil
+  "Working directories entered when creating chat sessions.")
+
+(defun chat--unquote-pasted-path (path)
+  "Remove one matching quote pair around pasted PATH."
+  (let ((text (string-trim (or path ""))))
+    (if (and (> (length text) 1)
+             (memq (aref text 0) '(?\" ?'))
+             (= (aref text 0) (aref text (1- (length text)))))
+        (substring text 1 -1)
+      text)))
+
+(defun chat--read-working-directory ()
+  "Read and validate one working directory without navigational RET semantics.
+
+The minibuffer starts empty so an absolute path pasted from the clipboard is
+never appended to `default-directory'.  Empty input still chooses the current
+directory."
+  (let* ((input
+          (read-string
+           (format "Working directory (default %s): " default-directory)
+           nil 'chat-working-directory-history default-directory))
+         (path (chat--unquote-pasted-path input))
+         (expanded
+          (expand-file-name
+           (substitute-in-file-name
+            (if (string-empty-p path) default-directory path)))))
+    (unless (file-directory-p expanded)
+      (user-error "Working directory does not exist: %s" expanded))
+    (file-name-as-directory (file-truename expanded))))
+
 ;;;###autoload
 (defun chat ()
   "Start or resume a chat session.
@@ -490,19 +528,52 @@ Otherwise, creates a new session."
       (chat-new-session))))
 
 ;;;###autoload
-(defun chat-new-session (&optional name model)
-  "Create a new chat session.
+(defun chat-new-session (&optional directory model name)
+  "Create and open a session rooted at DIRECTORY.
 
-NAME is an optional session name, prompts if not provided.
-MODEL is an optional model identifier, uses chat-default-model if not provided."
+Interactive creation asks for the working directory first and creates an
+anonymous session.  MODEL defaults to `chat-default-model'.  NAME exists for
+programmatic callers that deliberately create an already named session."
   (interactive)
-  (let* ((session-name (or name
-                           (read-string "Session name: "
-                                        (format "Chat %s"
-                                                (format-time-string "%Y-%m-%d %H:%M")))))
+  (let* ((working-directory
+          (file-name-as-directory
+           (expand-file-name
+            (or directory
+                (chat--read-working-directory)))))
          (model-id (or model chat-default-model))
-         (session (chat-session-create session-name model-id)))
+         (auto-save chat-session-auto-save)
+         session)
+    (unless (file-directory-p working-directory)
+      (user-error "Working directory does not exist: %s" working-directory))
+    (let ((chat-session-auto-save nil))
+      (setq session (chat-session-create name model-id))
+      (chat-session-set-working-directory session working-directory)
+      (chat-session-set-root-directory session working-directory))
+    (when auto-save
+      (chat-session-save session))
     (chat--open-session session)))
+
+;;;###autoload
+(defun chat-rename-session (&optional name)
+  "Rename the current chat session to NAME.
+
+An interactive call prompts for NAME.  Manual naming always wins over an
+automatic title request already in flight."
+  (interactive)
+  (unless chat--current-session
+    (user-error "No session here"))
+  (let ((new-name
+         (or name
+             (read-string "Session name: "
+                          (unless (chat-session-anonymous-p
+                                   chat--current-session)
+                            (chat-session-name chat--current-session))))))
+    (chat-session-set-name chat--current-session new-name 'manual)
+    (rename-buffer (chat--buffer-name chat--current-session) t)
+    (when (fboundp 'chat-ui--redraw-conversation)
+      (chat-ui--redraw-conversation))
+    (message "Session renamed to %s"
+             (chat-session-display-name chat--current-session))))
 
 ;;;###autoload
 (defun chat-list-sessions ()
@@ -523,6 +594,9 @@ MODEL is an optional model identifier, uses chat-default-model if not provided."
 
 (defconst chat--more-sessions-label "More sessions..."
   "Completion candidate used to reveal another page of sessions.")
+
+(defconst chat--new-session-label "New session..."
+  "Completion candidate used to create an anonymous session by directory.")
 
 (defvar-local chat--session-list-sessions nil
   "Complete ordered session list behind the session-list buffer.")
@@ -550,7 +624,7 @@ MODEL is an optional model identifier, uses chat-default-model if not provided."
           (insert (format "Showing %d of %d, newest first\n\n"
                           visible-count total))
           (dolist (session (seq-take sessions visible-count))
-            (insert (format "• %s\n" (chat-session-name session)))
+            (insert (format "• %s\n" (chat-session-display-name session)))
             (insert (format "  ID: %s\n" (chat-session-id session)))
             (insert (format "  Model: %s\n" (chat-session-model-id session)))
             (insert (format "  Updated: %s\n\n"
@@ -586,27 +660,32 @@ candidate adds another page without discarding the current candidates."
         names)
     (while
         (progn
-          (setq names (mapcar #'chat-session-name
+          (setq names (mapcar #'chat-session-display-name
                               (seq-take sessions visible-count)))
           (setq choice
                 (completing-read
-                 "Select session (or type new name): "
-                 (append names
+                 "Select session: "
+                 (append (list chat--new-session-label)
+                         names
                          (when (< visible-count (length sessions))
                            (list chat--more-sessions-label)))
                  nil
-                 nil))
+                 t))
           (when (string= choice chat--more-sessions-label)
             (setq visible-count
                   (min (length sessions)
                        (+ visible-count (chat--session-page-size))))
             t)))
-    (if (member choice names)
-        (let ((session (cl-find choice sessions
-                               :key #'chat-session-name
-                               :test #'string=)))
-          (chat--open-session session))
-      (chat-new-session choice))))
+    (cond
+     ((string= choice chat--new-session-label)
+      (chat-new-session))
+     ((member choice names)
+      (let ((session (cl-find choice sessions
+                              :key #'chat-session-display-name
+                              :test #'string=)))
+        (chat--open-session session)))
+     (t
+      (user-error "Unknown session: %s" choice)))))
 
 (defun chat--open-session (session)
   "Open SESSION in a chat buffer.
@@ -691,7 +770,7 @@ how it is drawn, which is why it does not belong in either display."
 
 (defun chat--buffer-name (session)
   "Return the chat buffer name for SESSION."
-  (format "*chat:%s*" (chat-session-name session)))
+  (format "*chat:%s*" (chat-session-display-name session)))
 
 ;; ------------------------------------------------------------------
 ;; Chat Mode
@@ -931,7 +1010,8 @@ the header and in which commands do anything."
   (let ((inhibit-read-only t))
     (erase-buffer)
     (when chat--current-session
-      (insert (format "Session: %s\n" (chat-session-name chat--current-session)))
+      (insert (format "Session: %s\n"
+                      (chat-session-display-name chat--current-session)))
       (insert (format "Model: %s\n\n" (chat-session-model-id chat--current-session)))
       (dolist (msg (chat-session-messages chat--current-session))
         (insert (format "%s: %s\n\n"
@@ -984,7 +1064,7 @@ user can say which one is in force."
                      'guarded)))
         (chat-approval-set-mode mode session)
         (message "Session '%s': %s"
-                 (chat-session-name session)
+                 (chat-session-display-name session)
                  (chat-approval-mode-report session)))
     (message "No active session")))
 

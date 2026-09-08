@@ -29,6 +29,7 @@
 (require 'chat-closeout)
 (require 'chat-work-plan)
 (require 'chat-workspace)
+(require 'chat-run-intervention)
 
 (defconst chat-agent-config-protocol-version 2
   "Version of the provider plus concrete-model Agent configuration contract.")
@@ -550,6 +551,13 @@ Events are delivered synchronously through :on-event.  The final
                 (chat-agent-cancel run)))))
     (condition-case err
         (progn
+          (when (and session
+                     (chat-session-id session)
+                     (chat-session-created-at session)
+                     (chat-session-updated-at session))
+            (chat-run-intervention-open
+             session run-id :task-id (chat-agent-run-state-task-id run)
+             :phase 'preparing :next-action 'dispatch-model))
           (chat-agent--emit run 'agent-start)
           (when (chat-agent-run-state-profile run)
             (chat-agent--emit run 'profile-resolved
@@ -563,23 +571,86 @@ Events are delivered synchronously through :on-event.  The final
        (chat-agent--set-active-task-id session previous-active-id)
        (signal (car err) (cdr err)))))))
 
+(defun chat-agent--cancel-owned-work (run)
+  "Cancel transport and tool work owned by RUN and return unresolved IDs."
+  (let (unresolved)
+    (dolist (fn (chat-agent-run-state-cancel-functions run))
+      (condition-case _err
+          (let ((outcome (funcall fn run)))
+            (setq unresolved
+                  (append (plist-get outcome :uncancelled-call-ids)
+                          unresolved)))
+        (error (push "tool-scheduler" unresolved))))
+    (let ((handle (chat-agent-run-state-handle run)))
+      (condition-case _err
+          (cond
+           ((functionp handle)
+            (let ((outcome (funcall handle)))
+              (when (and (listp outcome)
+                         (plist-member outcome :status)
+                         (not (memq (plist-get outcome :status)
+                                    '(cancelled already-terminal))))
+                (push "model-request" unresolved))))
+           ((and handle (buffer-live-p handle))
+            (chat-llm-cancel-request handle))
+           ((processp handle)
+            (when (process-live-p handle)
+              (delete-process handle)))
+           ((timerp handle)
+            (cancel-timer handle))
+           (handle (push "model-request" unresolved)))
+        (error (push "model-request" unresolved))))
+    (setf (chat-agent-run-state-handle run) nil)
+    (delete-dups (nreverse unresolved))))
+
 (defun chat-agent-cancel (run)
   "Cancel RUN and return non-nil when a live run was cancelled."
   (when (chat-agent-active-p run)
     (setf (chat-agent-run-state-cancelled run) t)
-    (dolist (fn (chat-agent-run-state-cancel-functions run))
-      (ignore-errors (funcall fn run)))
-    (let ((handle (chat-agent-run-state-handle run)))
-      (cond
-       ((and handle (buffer-live-p handle))
-        (chat-llm-cancel-request handle))
-       ((processp handle)
-        (when (process-live-p handle)
-          (delete-process handle)))
-       ((timerp handle)
-        (cancel-timer handle))))
+    (chat-agent--cancel-owned-work run)
     (chat-agent--finish run 'cancelled nil)
     t))
+
+(defun chat-agent--intervention-operation-id (run operation)
+  "Return a fresh durable identity for RUN's control OPERATION."
+  (chat-session-new-message-id
+   (format "%s-%s" (chat-agent-run-state-run-id run) operation)))
+
+(defun chat-agent--request-intervention (run operation &optional operation-id)
+  "Request OPERATION for live RUN through its durable state machine."
+  (when (chat-agent-active-p run)
+    (let* ((session (chat-agent-run-state-session run))
+           (run-id (chat-agent-run-state-run-id run))
+           (record (and session
+                        (chat-run-intervention-current session run-id)))
+           (state (and record (chat-run-intervention-state record))))
+      (unless record
+        (user-error "This run has no durable intervention record"))
+      (cond
+       ((or (and (eq operation 'pause) (memq state '(pause-pending paused)))
+            (and (eq operation 'hold) (memq state '(hold-pending held)))
+            (and (eq operation 'resume) (eq state 'running))
+            (and (eq operation 'stop) (memq state '(stopping stopped))))
+        record)
+       (t
+        (chat-run-intervention-request
+         session run-id (chat-run-intervention-revision record) operation
+         (or operation-id
+             (chat-agent--intervention-operation-id run operation))))))))
+
+(defun chat-agent-pause (run &optional operation-id)
+  "Pause RUN at its next safe boundary without cancelling current work."
+  (chat-agent--request-intervention run 'pause operation-id))
+
+(defun chat-agent-hold (run &optional operation-id)
+  "Hold RUN immediately before its next model request boundary."
+  (chat-agent--request-intervention run 'hold operation-id))
+
+(defun chat-agent-resume (run &optional operation-id)
+  "Resume paused or held RUN exactly once."
+  (when-let* ((record
+               (chat-agent--request-intervention run 'resume operation-id)))
+    (or (chat-agent-continue-intervention run) record)))
 
 (defun chat-agent-add-cancel-function (run function)
   "Register FUNCTION to run when RUN is cancelled."
@@ -633,11 +704,30 @@ alone.  This keeps UI supersession from cancelling intent it did not create."
         (setf (chat-agent-run-state-pending-model-switch run) nil)
         t))))
 
-(defun chat-agent-stop (run &optional reason)
-  "Stop RUN without treating it as an error."
+(defun chat-agent-stop (run &optional reason operation-id)
+  "Force-stop RUN and all work it owns without starting later effects."
   (when (chat-agent-active-p run)
-    (chat-agent--finish run 'stopped (or reason 'stopped))
-    t))
+    (let* ((session (chat-agent-run-state-session run))
+           (run-id (chat-agent-run-state-run-id run)))
+      (when (and session
+                 (chat-run-intervention-current session run-id))
+        (chat-agent--request-intervention run 'stop operation-id))
+      ;; Set first so transport and tool callbacks racing cancellation are
+      ;; observational only and cannot schedule another request or effect.
+      (setf (chat-agent-run-state-cancelled run) t)
+      (let ((unresolved (chat-agent--cancel-owned-work run)))
+        (when (and session
+                   (chat-run-intervention-current session run-id))
+          (chat-run-intervention-cancel-open-tool-calls
+           session run-id (format "%s" (or reason 'force-stopped))
+           unresolved))
+        (chat-agent--finish
+         run 'stopped
+         (if unresolved
+             (list :kind (or reason 'force-stopped)
+                   :uncancelled-operation-ids unresolved)
+           (or reason 'force-stopped))))
+      t)))
 
 (defun chat-agent--queue-message (run queue message)
   "Queue MESSAGE on RUN QUEUE respecting queue mode."

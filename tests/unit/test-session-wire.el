@@ -401,6 +401,9 @@ answer it."
        (should (member "turn-ended" kinds))
        (should (member "tool-event" kinds))
        (should (member "agent-end" kinds))
+       (should (member "run-intervention-opened" kinds))
+       (should (member "run-intervention-boundary-reached" kinds))
+       (should (member "run-intervention-closed" kinds))
        ;; Two turns, because the tool result had to go back.
        (should (= 2 (cl-count "turn-start" kinds :test #'equal)))
        (should (= 2 (cl-count "turn-ended" kinds :test #'equal)))
@@ -411,8 +414,9 @@ answer it."
          (should (equal chat-event-schema-version
                         (alist-get 'event_schema_version record)))
          (should (equal "agent" (alist-get 'source record)))))
-     ;; The whole run stays compact, and no individual event can hide an
-     ;; unbounded transcript or tool result inside that aggregate.
+     ;; The whole run, including its durable intervention audit trail, stays
+     ;; compact.  No individual event can hide an unbounded transcript or tool
+     ;; result inside that aggregate.
      (let* ((records (chat-session-wire-read (chat-session-id session)))
             (record-sizes
              (mapcar (lambda (record)
@@ -423,7 +427,7 @@ answer it."
                                      (chat-session-id session))))))
        (should (cl-every (lambda (record-size) (< record-size 2048))
                          record-sizes))
-       (should (< size 10240))))))
+       (should (< size 16384))))))
 
 (ert-deftest chat-wire-records-say-which-turn-they-belong-to ()
   "Events carry the turn, so a run's rounds can be told apart."

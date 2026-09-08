@@ -242,6 +242,14 @@ inspection, external diff and text conversion, and executes through the durable
 bounded `inspect` backend. Structured results reject truncation; only diff text
 may report an explicit bounded partial result.
 
+A linked worktree or submodule is a normal repository topology, not evidence of
+corruption. Its normalized plan resolves the `.git` file once and freezes the
+canonical gitdir plus optional commondir as `gitMetadataRoots`. Restricted
+execution grants those exact directories read-only in addition to the checkout
+root, so `git -C <worktree>` can read its index, refs and common object database.
+The roots participate in the plan digest and are recomputed during prepared-plan
+validation; they never become write roots or a general parent-directory grant.
+
 `vcs_remote` version 1 accepts `inspect` and `refs`. `inspect` reads local
 repository remote configuration and returns secret-safe transport, host and
 repository identity metadata without contacting a server, reading credentials
@@ -289,6 +297,15 @@ call. The runtime records finish reason, reconstructed-call count and bounded
 argument lengths, discards all partial calls without executing them, and may
 retry the model turn once with a reduced active tool menu. Repeated truncation
 ends as `failed:model-output-truncated`.
+
+Tool preparation and resource classification run inside one typed asynchronous
+failure boundary. A malformed call retains its original call identity, receives
+conservative exclusive scheduling resources and becomes a
+`tool-preparation-failed` result visible to the model and session wire. It cannot
+escape a process sentinel or scheduler callback. Other calls in the same ordered
+batch continue, and the next model request receives every result in original
+order. Every emitted `tool-batch-start` therefore converges to `tool-batch-end` or
+an explicit run-terminal failure; silence is not a terminal state.
 
 ### 5. Scoped Authorization
 
@@ -472,7 +489,12 @@ item stays explicitly pending.
 2. Expose workspace and safe remote-query tools through the normal capability
    pack. **Complete.** Workspace, local typed query, secret-safe remote
    configuration inspection and bounded outbound remote refs all use the same
-   normalized approval, execution and evidence path.
+   normalized approval, execution and evidence path. Guarded mode may
+   deterministically allow workspace create or release only when the normalized
+   plan matches the current session, a fresh immutable observation revision,
+   exact source/workspace roots and the observed workspace ID. Dirty release
+   additionally requires explicit discard authority. Stale, foreign, wrong-root
+   or unknown operations remain policy-silent and fail closed.
 3. Implement one-revision workspace inspection and idempotent release.
    **Complete.**
 4. Bind checkpoints and default directories to the frozen workspace id.
@@ -545,11 +567,17 @@ item stays explicitly pending.
    provenance participates in the fragment digest.
 2. Coalesce tool-call deltas and bound diagnostic capture. **Complete.**
    Normal session wire drops token-sized
-   model tool-call deltas and retains only the assembled `tool-call` plus final
-   `tool-result`/`tool-error`, joined by call identity with bounded summaries
-   and digests. Raw provider diagnostics are default-off, request-private,
-   separate from ordinary snapshots and observers, and bounded by event count,
-   per-event bytes and per-request bytes.
+   model tool-call deltas and retains one durable `pre-tool`/`post-tool`
+   lifecycle pair plus exactly one final `tool-result` or `tool-error`, joined
+   by call identity with bounded summaries and digests. A call rejected during
+   preparation has no fabricated execution-start event; its typed error is the
+   terminal observer event. Raw provider diagnostics are default-off,
+   request-private, separate from ordinary snapshots and observers, and bounded
+   by event count, per-event bytes and per-request bytes.
+   Representative acceptance records likewise persist only aggregate request
+   counts, exact provider/model identity, booleans, fixed tool cardinalities and
+   classified failure digests. They never persist request IDs, response text,
+   provider error bodies, prompts, tool payloads or temporary filesystem paths.
 3. Add private-data classification and retention metadata. **Complete.** Every
    normal wire envelope declares a compact versioned
    policy profile resolving to session-private metadata, bounded-rotating
@@ -591,8 +619,9 @@ closeout. RS-002 starts a real background process, suspends the tracked Agent
 through `programming_task_await`, admits steering while waiting and resumes
 from the committed terminal event. It makes exactly three model-boundary
 dispatches, calls no task-output polling tool and proves an unrelated Emacs
-timer can run during the wait. Both replays assert two durable assembled-call
-and final-result records per completed call and zero durable raw tool deltas.
+timer can run during the wait. Both replays assert one durable `pre-tool` and
+one `post-tool` record plus one terminal result or error per declared call, and
+zero durable raw tool deltas.
 
 This closes the deterministic executable-replay slice, not M22. The exact
 clean-revision canonical gate, paired five-run provider evidence and one
@@ -649,6 +678,12 @@ directories and workspaces must be empty after every gate.
   postconditions visible and permits an idempotent cleanup retry.
 - One truncated model response creates one bounded failure event and executes
   zero partial calls.
+- A malformed call in a multi-call response records one correlated
+  `tool-preparation-failed`, preserves the remaining call order, executes healthy
+  siblings and reaches a batch and run terminal event.
+- A linked-worktree `status` query succeeds through the restricted backend with
+  only its checkout, gitdir and commondir in the read set; those metadata roots
+  receive no write authority.
 
 ### Persistence and context
 

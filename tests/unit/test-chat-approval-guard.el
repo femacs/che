@@ -42,6 +42,11 @@
   "Return a `shell_execute' call of COMMAND."
   (list :name "shell_execute" :arguments (list (cons "command" command))))
 
+(defun test-chat-guard-workspace-call (plan)
+  "Return a prepared `vcs_workspace' call carrying normalized PLAN."
+  (list :name "vcs_workspace"
+        :arguments (list (cons "__normalized_plan" plan))))
+
 (defun test-chat-guard-process-call (text &optional writes directory)
   "Return a typed process call printing TEXT and optionally declaring WRITES."
   (let ((base (or directory
@@ -716,6 +721,149 @@ code matches against."
      (should (equal (chat-approval-guard-verdict-model verdict) "guard-rule"))
      (should (equal (chat-approval-guard-verdict-matched-rule verdict)
                     chat-approval-guard--ordinary-project-write-rule)))))
+
+(ert-deftest chat-approval-guard-allows-exact-owned-workspace-create ()
+  "A fresh absent observation authorizes only its exact create request."
+  (chat-test-with-temp-dir
+   (let* ((project (expand-file-name "project/" temp-dir))
+          (session (make-chat-session :id "workspace-create"))
+          (tool (test-chat-guard-tool 'vcs_workspace '(read write state)))
+          (observation
+           (chat-workspace-observation-create
+            :revision "create-r1" :session-id (chat-session-id session)
+            :state 'absent))
+          (chat-approval-guard-provider 'test-provider)
+          verdict)
+     (make-directory project t)
+     (cl-letf (((symbol-function 'chat-tool-caller--code-project-root)
+                (lambda (&optional _session) project))
+               ((symbol-function 'chat-tool-caller--execution-directory)
+                (lambda (&optional _session) project))
+               ((symbol-function 'chat-workspace-inspect)
+                (lambda (&rest _) observation))
+               ((symbol-function 'chat-model-request-result)
+                (lambda (&rest _)
+                  (ert-fail "exact owned workspace create must be local"))))
+       (chat-approval-guard-request
+        tool
+        (test-chat-guard-workspace-call
+         `((operation . "workspace.create")
+           (action . "create")
+           (workspaceId . nil)
+           (observationRevision . "create-r1")
+           (sourceRoot . ,project)
+           (baseRevision . "HEAD")
+           (discardChanges . nil)))
+        session (lambda (result) (setq verdict result))))
+     (should (chat-approval-guard-verdict-allows-p verdict))
+     (should (equal (chat-approval-guard-verdict-matched-rule verdict)
+                    chat-approval-guard--owned-workspace-lifecycle-rule))
+     (should (equal (chat-approval-guard-verdict-model verdict)
+                    "guard-rule")))))
+
+(ert-deftest chat-approval-guard-rejects-stale-or-foreign-workspace-authority ()
+  "Stale create and cross-session release observations use the guard model."
+  (chat-test-with-temp-dir
+   (let* ((project (expand-file-name "project/" temp-dir))
+          (workspace (expand-file-name "workspace/" temp-dir))
+          (session (make-chat-session :id "workspace-owner"))
+          (tool (test-chat-guard-tool
+                 'vcs_workspace '(read write destructive state)))
+          (chat-approval-guard-provider 'test-provider)
+          (requests 0)
+          observation)
+     (make-directory project t)
+     (make-directory workspace t)
+     (cl-letf (((symbol-function 'chat-tool-caller--code-project-root)
+                (lambda (&optional _session) workspace))
+               ((symbol-function 'chat-tool-caller--execution-directory)
+                (lambda (&optional _session) workspace))
+               ((symbol-function 'chat-workspace-inspect)
+                (lambda (&rest _) observation))
+               ((symbol-function 'chat-model-request-result)
+                (lambda (_provider _messages success _error &rest _)
+                  (setq requests (1+ requests))
+                  (funcall
+                   success
+                   '(:content
+                     "{\"decision\":\"deny\",\"reason\":\"authority mismatch\",\"confidence\":\"high\"}")))))
+       (setq observation
+             (chat-workspace-observation-create
+              :revision "actual-r2" :session-id (chat-session-id session)
+              :state 'absent))
+       (let (verdict)
+         (chat-approval-guard-request
+          tool
+          (test-chat-guard-workspace-call
+           `((operation . "workspace.create")
+             (action . "create")
+             (workspaceId . nil)
+             (observationRevision . "stale-r1")
+             (sourceRoot . ,project)
+             (baseRevision . "HEAD")
+             (discardChanges . nil)))
+          session (lambda (result) (setq verdict result)))
+         (should (eq (chat-approval-guard-verdict-decision verdict) 'deny)))
+       (setq observation
+             (chat-workspace-observation-create
+              :revision "release-r1" :workspace-id "workspace-1"
+              :session-id "another-session" :state 'dirty
+              :source-root project :path workspace :dirty t))
+       (let (verdict)
+         (chat-approval-guard-request
+          tool
+          (test-chat-guard-workspace-call
+           `((operation . "workspace.release")
+             (action . "release")
+             (workspaceId . "workspace-1")
+             (observationRevision . "release-r1")
+             (sourceRoot . ,project)
+             (baseRevision . "HEAD")
+             (discardChanges . t)))
+          session (lambda (result) (setq verdict result)))
+         (should (eq (chat-approval-guard-verdict-decision verdict) 'deny)))
+       (should (= requests 2))))))
+
+(ert-deftest chat-approval-guard-allows-exact-owned-workspace-release ()
+  "A current-session dirty workspace may be explicitly discarded and released."
+  (chat-test-with-temp-dir
+   (let* ((project (expand-file-name "project/" temp-dir))
+          (workspace (expand-file-name "workspace/" temp-dir))
+          (session (make-chat-session :id "workspace-release"))
+          (tool (test-chat-guard-tool
+                 'vcs_workspace '(read write destructive state)))
+          (observation
+           (chat-workspace-observation-create
+            :revision "release-r1" :workspace-id "workspace-1"
+            :session-id (chat-session-id session) :state 'dirty
+            :source-root project :path workspace :dirty t))
+          (chat-approval-guard-provider 'test-provider)
+          verdict)
+     (make-directory project t)
+     (make-directory workspace t)
+     (cl-letf (((symbol-function 'chat-tool-caller--code-project-root)
+                (lambda (&optional _session) workspace))
+               ((symbol-function 'chat-tool-caller--execution-directory)
+                (lambda (&optional _session) workspace))
+               ((symbol-function 'chat-workspace-inspect)
+                (lambda (&rest _) observation))
+               ((symbol-function 'chat-model-request-result)
+                (lambda (&rest _)
+                  (ert-fail "exact owned workspace release must be local"))))
+       (chat-approval-guard-request
+        tool
+        (test-chat-guard-workspace-call
+         `((operation . "workspace.release")
+           (action . "release")
+           (workspaceId . "workspace-1")
+           (observationRevision . "release-r1")
+           (sourceRoot . ,project)
+           (baseRevision . "HEAD")
+           (discardChanges . t)))
+        session (lambda (result) (setq verdict result))))
+     (should (chat-approval-guard-verdict-allows-p verdict))
+     (should (equal (chat-approval-guard-verdict-matched-rule verdict)
+                    chat-approval-guard--owned-workspace-lifecycle-rule)))))
 
 (ert-deftest chat-approval-guard-sensitive-project-writes-still-use-the-model ()
   "Credential, VCS, startup and key paths never take the write fast path."

@@ -1,6 +1,6 @@
 # Phase One Conversational Coding Readiness
 
-Status: active; M22 foreground, M23-M26 planned
+Status: active; M22 closure gate external, M23 restart attachment remains
 Date: 2026-09-07
 Priority: P1
 Roadmap: M22-M26
@@ -29,9 +29,10 @@ has become:
 | M0-M19 | complete | runtime foundation, coding baseline, Goal, work plan/TODO, Plan Mode, isolation, review and product acceptance infrastructure have revision-bound evidence |
 | M20 | active | seven-language qualification is not yet closed; it may continue without displacing the P1 foreground |
 | M21 | complete | the accepted cross-provider adaptive-reliability stage is closed |
-| input work shelf, context-budget core, stop/cancel core and Agent profiles | implemented baseline | typed owners and focused tests exist; the P1 product controls and composition named below remain incomplete |
-| M22 | active foreground | real-session execution composition and deterministic failure replays are the next construction target |
-| M23-M26 | planned | persistent intervention, session topology/control, exact connectivity and accessible artifact/UI closure are not implemented as complete stages |
+| input work shelf, context-budget core and Agent profiles | implemented baseline | typed owners and focused tests exist; remaining P1 composition named below is incomplete |
+| M22 | active external closure | exact DeepSeek passed; exact Kimi remains readiness-blocked, and sanitized RS-003 replay must precede another live campaign |
+| M23 | active foreground | M23.1-M23.4 persistent state, runtime gates, durable tool reconciliation, commands, truthful force stop and Run shelf are implemented; executable continuation attachment after Emacs restart remains incomplete |
+| M24-M26 | planned or partial | one M24 creation slice exists; remaining session control, exact connectivity and accessible artifact/UI closure are not implemented as complete stages |
 | M27 Roadmap | accepted design, runtime planned | shared runtime implementation begins only after P1 acceptance |
 | Specs 044-049 | planned or exploratory | discussion, composite sessions, settings, independent computer control and multi-session transfer are not current product claims |
 
@@ -153,6 +154,11 @@ families:
 - configured model identity differs from the transport-start identity;
 - one response carries multiple tool calls and only a prefix is executed or
   persisted.
+- active partial prose appears as a committed assistant answer before transport
+  or run completion;
+- repeated equivalent diagnostics do not converge to a bounded failure and a
+  prolonged no-chunk stream exposes no durable terminal outcome;
+- user and assistant Markdown bypass different parts of the document renderer.
 
 Fixtures preserve normalized event shapes and expected state transitions, never
 private transcript text, local paths or external project identities.
@@ -175,7 +181,8 @@ fence. `append` is the only current name for active-run continuation.
 ### P1.3: Session Topology And Self-Awareness
 
 Complete M24: session root, working directory, work targets, concurrent buffers,
-public send/command APIs, prompt invariants and bounded session-runtime facts.
+directory-first anonymous creation, bounded first-turn automatic naming, manual
+rename, public send/command APIs, prompt invariants and bounded session-runtime facts.
 Add the input-shelf Context summary/detail projection and the native user
 personalization/general-rule settings surface without creating new context or
 profile owners.

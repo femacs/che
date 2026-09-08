@@ -93,12 +93,14 @@
        :language 'elisp
        :source-code "(lambda () t)"
        :effects '(state)
+       :idempotency 'idempotent
        :capability-fields '(toolMenuVersion toolSchemas plan)
        :is-active t))
      (chat-tool-forge-unload 'stateful-tool)
      (chat-tool-forge-load-all)
      (let ((tool (chat-tool-forge-get 'stateful-tool)))
        (should tool)
+       (should (eq 'idempotent (chat-forged-tool-idempotency tool)))
        (should (equal '(toolMenuVersion toolSchemas plan)
                       (chat-forged-tool-capability-fields tool)))))))
 

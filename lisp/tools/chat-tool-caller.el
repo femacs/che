@@ -1011,31 +1011,23 @@ approved by Guard are exactly the values the runner receives."
         prepared)
     (list :tool tool :call call)))
 
-(defun chat-tool-caller-prepare-call (call)
-  "Return registered tool and deterministic prepared CALL.
+(defun chat-tool-caller--preparation-error-text (call err)
+  "Return a stable model-visible preparation failure for CALL and ERR."
+  (format "Error: Tool '%s' preparation failed: %s"
+          (or (plist-get call :name) "unknown")
+          (error-message-string err)))
 
-The returned plist contains `:tool' and `:call'.  Unknown tools retain CALL and
-use a nil tool so callers can still produce a stable local failure identity."
-  (if-let ((tool (chat-tool-caller-call-tool call)))
-      (chat-tool-caller--prepare-call tool call)
-    (list :tool nil :call call)))
+(defun chat-tool-caller--preparation-failure-accesses (call)
+  "Return fail-closed scheduler accesses for malformed CALL."
+  (list (list :resource
+              (format "tool-preparation:%s"
+                      (or (plist-get call :name) "unknown"))
+              :mode 'write
+              :exclusive t)))
 
-(defun chat-tool-caller-call-approval-required-p (call)
-  "Return non-nil when CALL requires serialized approval."
-  (when-let ((tool (chat-tool-caller-call-tool call)))
-    (let ((prepared (chat-tool-caller--prepare-call tool call)))
-      (chat-approval-tool-required-p (plist-get prepared :tool)
-                                     (plist-get prepared :call)))))
-
-(defun chat-tool-caller-call-resource-accesses (call)
-  "Return resource access plists for scheduling CALL.
-An access contains :resource, :mode, and optional :exclusive."
-  (let* ((base-tool (chat-tool-caller-call-tool call))
-         (prepared (and base-tool
-                        (chat-tool-caller--prepare-call base-tool call)))
-         (tool (and prepared (plist-get prepared :tool)))
-         (call (or (and prepared (plist-get prepared :call)) call))
-         (resource-fn (and tool (chat-forged-tool-resource-function tool)))
+(defun chat-tool-caller--prepared-resource-accesses (tool call)
+  "Return resource accesses for already prepared TOOL and CALL."
+  (let* ((resource-fn (and tool (chat-forged-tool-resource-function tool)))
          (effects (and tool (chat-forged-tool-effects tool)))
          (tool-id (and tool (chat-forged-tool-id tool)))
          (approval (and tool
@@ -1055,16 +1047,101 @@ An access contains :resource, :mode, and optional :exclusive."
             accesses))
     (nreverse accesses)))
 
+(defun chat-tool-caller-inspect-call (call)
+  "Prepare CALL once and return execution facts without signaling.
+
+The result always contains `:tool', `:call' and `:accesses'.  A deterministic
+preparation or resource-classification failure keeps the original call,
+returns conservative exclusive accesses and adds `:error', `:error-type' and
+`:error-text'.  Schedulers and audit paths use this boundary so malformed
+model output becomes a normal tool result instead of escaping an asynchronous
+callback or process sentinel."
+  (condition-case err
+      (let* ((prepared (chat-tool-caller-prepare-call call))
+             (tool (plist-get prepared :tool))
+             (prepared-call (plist-get prepared :call)))
+        (append prepared
+                (list :accesses
+                      (chat-tool-caller--prepared-resource-accesses
+                       tool prepared-call))))
+    (error
+     (list :tool (chat-tool-caller-call-tool call)
+           :call call
+           :accesses (chat-tool-caller--preparation-failure-accesses call)
+           :error err
+           :error-type 'tool-preparation-failed
+           :error-text (chat-tool-caller--preparation-error-text call err)))))
+
+(defun chat-tool-caller-inspection-idempotency (inspection)
+  "Return conservative restart classification for prepared INSPECTION."
+  (let* ((tool (plist-get inspection :tool))
+         (declared (and tool (chat-forged-tool-idempotency tool)))
+         (effects (and tool (chat-forged-tool-effects tool))))
+    (cond
+     ((memq declared '(read-only idempotent non-idempotent)) declared)
+     ((and effects
+           (seq-every-p (lambda (effect) (eq effect 'read)) effects))
+      'read-only)
+     (t 'non-idempotent))))
+
+(defun chat-tool-caller-prepare-call (call)
+  "Return registered tool and deterministic prepared CALL.
+
+The returned plist contains `:tool' and `:call'.  Unknown tools retain CALL and
+use a nil tool so callers can still produce a stable local failure identity."
+  (if-let ((tool (chat-tool-caller-call-tool call)))
+      (chat-tool-caller--prepare-call tool call)
+    (list :tool nil :call call)))
+
+(defun chat-tool-caller-call-approval-required-p (call)
+  "Return non-nil when CALL requires serialized approval."
+  (let ((inspection (chat-tool-caller-inspect-call call)))
+    (or (plist-get inspection :error)
+        (when-let ((tool (plist-get inspection :tool)))
+          (chat-approval-tool-required-p
+           tool (plist-get inspection :call))))))
+
+(defun chat-tool-caller-call-resource-accesses (call)
+  "Return resource access plists for scheduling CALL.
+An access contains :resource, :mode, and optional :exclusive."
+  (plist-get (chat-tool-caller-inspect-call call) :accesses))
+
+(defun chat-tool-caller--normalize-cancel-outcome (outcome)
+  "Return structured cancellation OUTCOME without inventing success."
+  (if (and (listp outcome) (plist-member outcome :status))
+      outcome
+    '(:status cancelled)))
+
 (defun chat-tool-caller-cancel-handle (handle)
-  "Cancel asynchronous tool HANDLE when possible."
+  "Cancel asynchronous tool HANDLE and return a structured outcome."
+  (condition-case err
+      (cond
+       ((functionp handle)
+        (chat-tool-caller--normalize-cancel-outcome (funcall handle)))
+       ((processp handle)
+        (if (process-live-p handle)
+            (progn
+              (delete-process handle)
+              '(:status cancelled))
+          '(:status already-terminal)))
+       ((and (consp handle) (functionp (plist-get handle :cancel)))
+        (chat-tool-caller--normalize-cancel-outcome
+         (funcall (plist-get handle :cancel))))
+       (t
+        '(:status unavailable :reason "No cancellable tool handle")))
+    (error
+     (list :status 'failed :reason (error-message-string err)))))
+
+(defun chat-tool-caller-handle-execution-id (handle)
+  "Return the durable execution id reachable through tool HANDLE."
   (cond
-   ((functionp handle)
-    (ignore-errors (funcall handle)))
    ((processp handle)
-    (when (process-live-p handle)
-      (delete-process handle)))
-   ((and (consp handle) (functionp (plist-get handle :cancel)))
-    (ignore-errors (funcall (plist-get handle :cancel))))))
+    (when-let* ((record (process-get handle 'chat-execution-record)))
+      (and (fboundp 'chat-execution-record-id)
+           (chat-execution-record-id record))))
+   ((and (consp handle)
+         (functionp (plist-get handle :execution-id)))
+    (funcall (plist-get handle :execution-id)))))
 
 (defmacro chat-tool-caller--with-execution-context (session &rest body)
   "Run BODY with the file boundary and working directory SESSION implies.
@@ -1208,7 +1285,10 @@ the call from authorization into asynchronous execution."
            :cancel
            (lambda ()
              (setq cancelled t)
-             (chat-tool-caller-cancel-handle active-handle)))))
+             (chat-tool-caller-cancel-handle active-handle))
+           :execution-id
+           (lambda ()
+             (chat-tool-caller-handle-execution-id active-handle)))))
     (condition-case err
         (progn
           (chat-tool-caller--with-execution-context actual-session
@@ -1262,14 +1342,26 @@ the call from authorization into asynchronous execution."
                  (list :type 'tool-error :tool name :result-summary text))
                 (funcall success text)))
              (t
-              (let* ((prepared (chat-tool-caller--prepare-call tool call))
-                     (tool (plist-get prepared :tool))
-                     (call (plist-get prepared :call))
-                     (arguments (plist-get call :arguments))
-                     (authorization-handle
-                     (chat-approval-authorize-async
-                      tool call actual-session observer
-                      (lambda (consent reason receipt)
+              (let* ((inspection (chat-tool-caller-inspect-call call))
+                     (preparation-error (plist-get inspection :error)))
+                (if preparation-error
+                    (let ((text (plist-get inspection :error-text)))
+                      (chat-tool-caller--notify
+                       observer
+                       (list :type 'tool-error
+                             :tool name
+                             :error-type
+                             (plist-get inspection :error-type)
+                             :result-summary
+                             (chat-tool-caller--compact-text text)))
+                      (funcall error-callback text))
+                  (let* ((tool (plist-get inspection :tool))
+                         (call (plist-get inspection :call))
+                         (arguments (plist-get call :arguments))
+                         (authorization-handle
+                          (chat-approval-authorize-async
+                           tool call actual-session observer
+                           (lambda (consent reason receipt)
                         ;; Re-established here: with a guard this callback runs
                         ;; from an HTTP response, by which time the bindings
                         ;; above are gone.  A cancelled call ignores a late
@@ -1308,11 +1400,11 @@ the call from authorization into asynchronous execution."
                                  (chat-tool-caller--execute-authorized
                                   tool call actual-session observer
                                   consent receipt)))))))))))
-                ;; Fast-path approval may invoke the callback synchronously.
-                ;; Preserve the actual tool handle installed by that callback;
-                ;; otherwise track the still-pending authorization request.
-                (unless active-handle
-                  (setq active-handle authorization-handle))))))
+                    ;; Fast-path approval may invoke the callback synchronously.
+                    ;; Preserve the actual tool handle installed by that callback;
+                    ;; otherwise track the still-pending authorization request.
+                    (unless active-handle
+                      (setq active-handle authorization-handle))))))))
           stable-handle)
       (error
        (let ((text (format "Error executing tool '%s': %s"

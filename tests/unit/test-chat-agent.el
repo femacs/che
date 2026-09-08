@@ -1700,6 +1700,86 @@ steps spent on the question left the correction two."
       (should (equal (chat-agent-run-state-tool-results run)
                      '("first" "second"))))))
 
+(ert-deftest chat-agent-preparation-failure-continues-the-ordered-tool-batch ()
+  "A malformed call is durable model feedback and does not strand later calls."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (transport-calls (list nil))
+         (executions 0)
+         events
+         run)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'revision-tool :name "Revision Tool" :language 'elisp
+       :parameters '((:name "revision" :type "string" :required nil))
+       :prepare-function
+       (lambda (tool call)
+         (unless (cdr (assoc "revision" (plist-get call :arguments)))
+           (error "mutation requires revision from inspect"))
+         (list :tool tool :call call))
+       :compiled-function
+       (lambda (_revision) (cl-incf executions) "mutated")
+       :effects '(write) :is-active t))
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'healthy-read :name "Healthy Read" :language 'elisp
+       :compiled-function (lambda () (cl-incf executions) "observed")
+       :effects '(read) :is-active t))
+     (let ((session (chat-session-create "Preparation boundary" 'kimi)))
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (chat-agent-test--stub-transport
+                   '((:content "" :tool-calls
+                               ((:id "bad-1" :name "revision-tool"
+                                 :arguments nil)
+                                (:id "good-2" :name "healthy-read"
+                                 :arguments nil)))
+                     (:content "recovered after the tool feedback"))
+                   transport-calls)))
+         (setq run
+               (chat-agent-start
+                (list :provider 'kimi :session session
+                      :messages (list (chat-agent-test--user-message))
+                      :on-event (lambda (event) (push event events))))))
+       (should (chat-agent-run-state-done run))
+       (should (equal (chat-agent-run-state-content run)
+                      "recovered after the tool feedback"))
+       (should (= executions 1))
+       (should (= (length (car transport-calls)) 2))
+       (let* ((followup (cadr (car transport-calls)))
+              (tool-messages
+               (seq-filter (lambda (message)
+                             (eq (chat-message-role message) :tool))
+                           followup)))
+         (should (equal (mapcar (lambda (message)
+                                  (plist-get (chat-message-metadata message)
+                                             :tool-call-id))
+                                tool-messages)
+                        '("bad-1" "good-2")))
+         (should (string-match-p
+                  "preparation failed"
+                  (chat-message-content (car tool-messages))))
+         (should (string= "observed"
+                          (chat-message-content (cadr tool-messages)))))
+       (should
+        (seq-some
+         (lambda (event)
+           (let ((tool-event (plist-get event :event)))
+             (and (eq (plist-get event :type) 'tool-event)
+                  (eq (plist-get tool-event :type) 'tool-error)
+                  (eq (plist-get tool-event :error-type)
+                    'tool-preparation-failed)
+                  (equal (plist-get tool-event :call-id) "bad-1"))))
+         events))
+       (let ((wire-error
+              (seq-find
+               (lambda (record)
+                 (and (equal (alist-get 'kind record) "tool-event")
+                      (equal (alist-get
+                              'error_type (alist-get 'payload record))
+                             "tool-preparation-failed")))
+               (chat-session-wire-read-all (chat-session-id session)))))
+         (should wire-error))))))
+
 (ert-deftest chat-agent-scheduler-serializes-write-effects ()
   "Test async writes never overlap even when their targets differ."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
@@ -1738,6 +1818,423 @@ steps spent on the question left the correction two."
       (funcall (cdr (car callbacks)) "first")
       (should (equal (mapcar #'car callbacks) '("one" "two")))
       (funcall (cdr (cadr callbacks)) "second"))))
+
+(ert-deftest chat-agent-pause-after-model-persists-before-parse ()
+  "A completed request pauses durably before response parsing."
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Pause response" 'kimi "k3-256k"))
+         callback
+         run)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages receiver _options)
+                  (setq callback receiver)
+                  'model-handle)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message)))))
+       (funcall callback
+                (chat-model-event-create
+                 :type 'started :request-id "request-pause"
+                 :provider 'kimi :model "k3-256k"))
+       (let ((record (chat-run-intervention-current
+                      session (chat-agent-run-state-run-id run))))
+         (chat-run-intervention-request
+          session (chat-agent-run-state-run-id run)
+          (chat-run-intervention-revision record) 'pause "pause-response"))
+       (funcall callback
+                (chat-model-event-create
+                 :type 'completed
+                 :payload '(:result (:content "durable answer"
+                                     :reasoning "reasoning"))))
+       (let* ((run-id (chat-agent-run-state-run-id run))
+              (record (chat-run-intervention-current session run-id))
+              (response-ref (chat-run-intervention-response-ref record)))
+         (should (eq 'paused (chat-run-intervention-state record)))
+         (should response-ref)
+         (should-not (chat-agent-run-state-done run))
+         (should-not (chat-agent-run-state-content run))
+         (should (equal "durable answer"
+                        (plist-get
+                         (chat-run-intervention-response-result
+                          (chat-session-load (chat-session-id session))
+                          response-ref)
+                         :content)))
+         (setq record
+               (chat-run-intervention-request
+                session run-id (chat-run-intervention-revision record)
+                'resume "resume-response"))
+         (should (chat-agent-continue-intervention run))
+         (should (chat-agent-run-state-done run))
+         (should (equal "durable answer"
+                        (chat-agent-run-state-content run)))
+         (should-not (chat-run-intervention-response-result
+                      session response-ref))
+         (setq record (chat-run-intervention-current session run-id))
+         (should (eq 'closed (chat-run-intervention-state record)))
+         (should (eq 'completed
+                     (chat-run-intervention-terminal-outcome record))))))))
+
+(ert-deftest chat-agent-control-api-pauses-and-resumes-exactly-once ()
+  "Public controls are idempotent projections over one durable run record."
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Control API" 'kimi "k3-256k"))
+         callback
+         cancelled
+         run)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages receiver _options)
+                  (setq callback receiver)
+                  (lambda () (setq cancelled t)))))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message)))))
+       (let ((first (chat-agent-pause run)))
+         (should (eq 'pause-pending
+                     (chat-run-intervention-state first)))
+         (should (= (chat-run-intervention-revision first)
+                    (chat-run-intervention-revision
+                     (chat-agent-pause run)))))
+       (should-not cancelled)
+       (funcall callback
+                (chat-model-event-create
+                 :type 'started :request-id "request-control"
+                 :provider 'kimi :model "k3-256k"))
+       (funcall callback
+                (chat-model-event-create
+                 :type 'completed :payload '(:result (:content "done"))))
+       (should (eq 'paused
+                   (chat-run-intervention-state
+                    (chat-run-intervention-current
+                     session (chat-agent-run-state-run-id run)))))
+       (should (chat-agent-resume run))
+       (should (chat-agent-run-state-done run))
+       (should-not (chat-agent-resume run))))))
+
+(ert-deftest chat-agent-force-stop-cancels-owned-work-without-late-effects ()
+  "A force stop closes the run and ignores callbacks arriving afterward."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-approval-enabled nil)
+         (session (chat-session-create "Force stop" 'kimi "k3-256k"))
+         (transport-calls (list nil))
+         callbacks
+         cancellations
+         run)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'stoppable-write :name "Stoppable Write" :language 'elisp
+       :parameters '((:name "key" :type "string" :required t))
+       :effects '(write)
+       :async-function
+       (lambda (argv success _error)
+         (setq callbacks (append callbacks (list (cons (car argv) success))))
+         (lambda () (setq cancellations (1+ (or cancellations 0)))))
+       :is-active t))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 (list
+                  '(:content "" :tool-calls
+                    ((:id "stop-1" :name "stoppable-write"
+                      :arguments (("key" . "one")))
+                     (:id "stop-2" :name "stoppable-write"
+                      :arguments (("key" . "two")))))
+                  '(:content "must not run"))
+                 transport-calls)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message))))))
+     (should (equal '("one") (mapcar #'car callbacks)))
+     (should (chat-agent-stop run 'user-force-stop))
+     (should (= 1 cancellations))
+     (should (chat-agent-run-state-done run))
+     (should (eq 'stopped (chat-agent-run-state-status run)))
+     (should (= 1 (length (car transport-calls))))
+     (let* ((record (chat-run-intervention-current
+                     session (chat-agent-run-state-run-id run)))
+            (batch (chat-run-intervention-tool-batch record)))
+       (should (eq 'stopped (chat-run-intervention-state record)))
+       (should (equal '("cancelled" "cancelled")
+                      (mapcar (lambda (call) (alist-get 'status call))
+                              (append (alist-get 'calls batch) nil)))))
+     (funcall (cdr (car callbacks)) "late success")
+     (should (= 1 (length (car transport-calls))))
+     (should-not (chat-agent-run-state-tool-results run)))))
+
+(ert-deftest chat-agent-force-stop-cancels-an-in-flight-model-request ()
+  "Force stop invokes the event transport cancellation handle exactly once."
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Stop model" 'kimi "k3-256k"))
+         receiver
+         (cancel-count 0)
+         run)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages callback _options)
+                  (setq receiver callback)
+                  (lambda () (cl-incf cancel-count)))))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message))))))
+     (should (chat-agent-stop run 'user-force-stop))
+     (should (= 1 cancel-count))
+     (should (eq 'stopped (chat-agent-run-state-status run)))
+     (funcall receiver
+              (chat-model-event-create
+               :type 'completed :payload '(:result (:content "late"))))
+     (should (eq 'stopped (chat-agent-run-state-status run)))
+     (should-not (chat-agent-run-state-content run)))))
+
+(ert-deftest chat-agent-force-stop-preserves-model-cancellation-failure ()
+  "A structured transport cancellation failure remains reconciliation work."
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Stop model failure" 'kimi "k3-256k"))
+         run)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages _callback _options)
+                  (lambda ()
+                    '(:status failed :reason "transport owns request")))))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message))))))
+     (should (chat-agent-stop run 'user-force-stop))
+     (should (member "model-request"
+                     (plist-get (chat-agent-run-state-reason run)
+                                :uncancelled-operation-ids)))
+     (should
+      (eq 'effect-reconciliation-required
+          (chat-run-intervention-restart-classification
+           (chat-run-intervention-current
+            session (chat-agent-run-state-run-id run))))))))
+
+(ert-deftest chat-agent-force-stop-preserves-failed-cancellation-as-unresolved ()
+  "A failed tool cancellation remains explicit instead of becoming success."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-approval-enabled nil)
+         (session (chat-session-create "Partial stop" 'kimi "k3-256k"))
+         (transport-calls (list nil))
+         run)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'uncancellable-write :name "Uncancellable Write" :language 'elisp
+       :parameters '((:name "key" :type "string" :required t))
+       :effects '(write)
+       :async-function
+       (lambda (_argv _success _error)
+         (lambda () (error "cancel refused")))
+       :is-active t))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 (list
+                  '(:content "" :tool-calls
+                    ((:id "unresolved-1" :name "uncancellable-write"
+                      :arguments (("key" . "one")))
+                     (:id "pending-2" :name "uncancellable-write"
+                      :arguments (("key" . "two")))))
+                  '(:content "must not run"))
+                 transport-calls)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message))))))
+     (should (chat-agent-stop run 'user-force-stop))
+     (let* ((record (chat-run-intervention-current
+                     session (chat-agent-run-state-run-id run)))
+            (calls (append
+                    (alist-get 'calls
+                               (chat-run-intervention-tool-batch record))
+                    nil)))
+       (should (eq 'effect-reconciliation-required
+                   (chat-run-intervention-restart-classification record)))
+       (should (equal '("running" "cancelled")
+                      (mapcar (lambda (call) (alist-get 'status call)) calls)))
+       (should (member "unresolved-1"
+                       (plist-get (chat-agent-run-state-reason run)
+                                  :uncancelled-operation-ids))))
+     (should (= 1 (length (car transport-calls)))))))
+
+(ert-deftest chat-agent-pause-after-parse-defers-tool-effects ()
+  "A pause requested during parsing prevents tools until resume."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (session (chat-session-create "Pause parse" 'kimi "k3-256k"))
+         (transport-calls (list nil))
+         (executions (list 0))
+         pause-requested
+         run)
+     (chat-agent-test--register-demo-tool executions)
+     (let ((original (symbol-function 'chat-agent--collect-tool-calls)))
+       (cl-letf (((symbol-function 'chat-agent--collect-tool-calls)
+                  (lambda (result content)
+                    (let ((calls (funcall original result content)))
+                      (unless pause-requested
+                        (setq pause-requested t)
+                        (let* ((seen-run run)
+                               (record
+                                (chat-run-intervention-current
+                                 session
+                                 (chat-agent-run-state-run-id seen-run))))
+                          (chat-run-intervention-request
+                           session (chat-agent-run-state-run-id seen-run)
+                           (chat-run-intervention-revision record)
+                           'pause "pause-after-parse")))
+                      calls)))
+                 ((symbol-function 'chat-llm-request-async)
+                  (chat-agent-test--stub-transport
+                   (list
+                    '(:content "" :tool-calls
+                      ((:id "parsed-call" :name "demo-tool"
+                        :arguments (("input" . "later")))))
+                    '(:content "done"))
+                   transport-calls)))
+         ;; The parser callback runs synchronously, so expose the constructed
+         ;; run through the event that precedes transport dispatch.
+         (setq run
+               (chat-agent-start
+                (list :provider 'kimi :model "k3-256k" :session session
+                      :messages (list (chat-agent-test--user-message))
+                      :on-event
+                      (lambda (event)
+                        (setq run (plist-get event :run))))))))
+     (let* ((run-id (chat-agent-run-state-run-id run))
+            (record (chat-run-intervention-current session run-id)))
+       (should (eq 'paused (chat-run-intervention-state record)))
+       (should (= 0 (car executions)))
+       (chat-run-intervention-request
+        session run-id (chat-run-intervention-revision record)
+        'resume "resume-after-parse")
+       (should (chat-agent-continue-intervention run))
+       (should (= 1 (car executions)))
+       (should (chat-agent-run-state-done run))))))
+
+(ert-deftest chat-agent-pause-between-tool-waves-does-not-start-next-call ()
+  "Pause drains an active write and freezes the next serialized write."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-approval-enabled nil)
+         (session (chat-session-create "Pause tools" 'kimi "k3-256k"))
+         (transport-calls (list nil))
+         callbacks
+         run)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'pause-write :name "Pause Write" :language 'elisp
+       :parameters '((:name "key" :type "string" :required t))
+       :effects '(write)
+       :async-function
+       (lambda (argv success _error)
+         (setq callbacks
+               (append callbacks (list (cons (car argv) success))))
+         #'ignore)
+       :is-active t))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 (list
+                  '(:content "" :tool-calls
+                    ((:id "pause-write-1" :name "pause-write"
+                      :arguments (("key" . "one")))
+                     (:id "pause-write-2" :name "pause-write"
+                      :arguments (("key" . "two")))))
+                  '(:content "done"))
+                 transport-calls)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message))))))
+     (should (equal (mapcar #'car callbacks) '("one")))
+     (let* ((run-id (chat-agent-run-state-run-id run))
+            (record (chat-run-intervention-current session run-id))
+            (batch (chat-run-intervention-current-tool-batch session run-id)))
+       (should batch)
+       (should
+        (equal '("running" "planned")
+               (mapcar (lambda (call) (alist-get 'status call))
+                       (append (alist-get 'calls batch) nil))))
+       (chat-run-intervention-request
+        session run-id (chat-run-intervention-revision record)
+        'pause "pause-tool-wave")
+       (funcall (cdr (car callbacks)) "first")
+       (setq record (chat-run-intervention-current session run-id))
+       (should (eq 'paused (chat-run-intervention-state record)))
+       (should (equal (mapcar #'car callbacks) '("one")))
+       (setq batch (chat-run-intervention-current-tool-batch session run-id))
+       (should
+        (equal '("succeeded" "planned")
+               (mapcar (lambda (call) (alist-get 'status call))
+                       (append (alist-get 'calls batch) nil))))
+       (chat-run-intervention-request
+        session run-id (chat-run-intervention-revision record)
+        'resume "resume-tool-wave")
+       (should (chat-agent-continue-intervention run))
+       (should (equal (mapcar #'car callbacks) '("one" "two")))
+       (setq batch (chat-run-intervention-current-tool-batch session run-id))
+       (should
+        (equal '("succeeded" "running")
+               (mapcar (lambda (call) (alist-get 'status call))
+                       (append (alist-get 'calls batch) nil))))
+       (funcall (cdr (cadr callbacks)) "second")
+       (should (chat-agent-run-state-done run))
+       (should (equal (chat-agent-run-state-tool-results run)
+                      '("first" "second")))
+       (setq batch (chat-run-intervention-current-tool-batch session run-id))
+       (should (equal "completed" (alist-get 'state batch)))
+       (should (equal '("first" "second")
+                      (mapcar (lambda (call) (alist-get 'result call))
+                              (append (alist-get 'calls batch) nil))))))))
+
+(ert-deftest chat-agent-hold-before-next-request-preserves-steering-queue ()
+  "Hold waits at dispatch and leaves queued steering untouched."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (session (chat-session-create "Hold next request" 'kimi "k3-256k"))
+         (transport-calls (list nil))
+         tool-success
+         run)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'hold-read :name "Hold Read" :language 'elisp
+       :effects '(read)
+       :async-function
+       (lambda (_argv success _error)
+         (setq tool-success success)
+         #'ignore)
+       :is-active t))
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 (list
+                  '(:content "" :tool-calls
+                    ((:id "hold-read-1" :name "hold-read" :arguments nil)))
+                  '(:content "continued"))
+                 transport-calls)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message)))))
+       (chat-agent-steer
+        run
+        (make-chat-message :id "steer-hold" :role :user
+                           :content "new direction" :timestamp (current-time)))
+       (let* ((run-id (chat-agent-run-state-run-id run))
+              (record (chat-run-intervention-current session run-id)))
+         (chat-run-intervention-request
+          session run-id (chat-run-intervention-revision record)
+          'hold "hold-before-request")
+         (funcall tool-success "observed")
+         (setq record (chat-run-intervention-current session run-id))
+         (should (eq 'held (chat-run-intervention-state record)))
+         (should (= 1 (length (chat-agent-run-state-steering-queue run))))
+         (should (= 1 (length (car transport-calls))))
+         (chat-run-intervention-request
+          session run-id (chat-run-intervention-revision record)
+          'resume "resume-held-request")
+         (should (chat-agent-continue-intervention run))
+         (should (chat-agent-run-state-done run))
+         (should-not (chat-agent-run-state-steering-queue run))
+         (should (= 2 (length (car transport-calls)))))))))
 
 (ert-deftest chat-agent-pre-tool-policy-blocks-execution-and-returns-a-result ()
   "A runtime refusal is fed back to the model without invoking the tool."

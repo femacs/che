@@ -1,6 +1,6 @@
 # Session Root, Working Directory And Work Targets
 
-Status: planned redesign
+Status: active; directory-first creation implemented, remaining topology planned
 Date: 2026-09-07
 Roadmap: M24
 Decision: —
@@ -32,6 +32,20 @@ shadow, fallback schema or dual write.
   one work target under the workspace ownership contract.
 
 ## Detection And Registration
+
+Interactive creation begins with an explicit working-directory choice, not a
+session-name prompt. The selected canonical directory is persisted before the new
+buffer opens and supplies the initial session root until an explicit `/root`
+change. Session naming is independent and may remain anonymous while directory,
+instruction and tool routing are already fully defined.
+
+The creation prompt is a direct path submission surface, not a navigational
+directory picker. It starts empty, accepts a pasted absolute or relative path on
+one `RET`, trims surrounding whitespace and one matching quote pair, expands `~`
+and environment variables, requires an existing directory, then persists its
+canonical `file-truename`. Empty input selects the current directory. `RET` never
+means "descend into this candidate" and therefore cannot force a user to choose
+the path one component at a time.
 
 Detection combines canonical filesystem identity, VCS evidence and recognized
 project markers. It records why a candidate was detected, nested-boundary evidence
@@ -110,3 +124,8 @@ a successful merge cannot hide a failed return.
 9. instruction fragments retain distinct source, scope and digest identities.
 10. all path discovery is bounded, read-only and covered by nested, symlink and
     multi-repository fixtures.
+11. creating a session selects and restores its working directory before naming,
+    and an anonymous session never loses that directory when its title arrives.
+12. a complete path pasted into the creation prompt is accepted by one `RET`,
+    including a quoted path containing spaces; empty input selects the canonical
+    current directory and a missing path fails without creating a session.

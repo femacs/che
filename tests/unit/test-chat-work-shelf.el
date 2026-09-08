@@ -218,5 +218,43 @@
     (should (equal '(closeout)
                    (chat-work-shelf-provider-ids-for-event closeout-event)))))
 
+(ert-deftest chat-work-shelf-projects-one-active-run-control-surface ()
+  "A nonterminal Agent run appears before ordinary work projections."
+  (chat-test-with-temp-dir
+   (let* ((session (chat-session-create "run shelf" 'kimi "k3-256k"))
+          (record (chat-run-intervention-open session "run-shelf")))
+     (setq record
+           (chat-run-intervention-request
+            session "run-shelf" (chat-run-intervention-revision record)
+            'hold "hold-shelf"))
+     (let* ((sections (chat-work-shelf-project session))
+            (section (car sections)))
+       (should (eq 'run (chat-work-shelf-section-id section)))
+       (should (string-match-p "hold-pending"
+                               (chat-work-shelf-section-summary section)))
+       (should (seq-some
+                (lambda (line) (string-match-p "/stop" line))
+                (chat-work-shelf-section-detail-lines section)))))))
+
+(ert-deftest chat-work-shelf-does-not-advertise-controls-without-a-runtime ()
+  "A restored record must describe its controls as unavailable."
+  (let ((details
+         (string-join
+          (chat-work-shelf--run-details
+           '(:pending-tools 0 :running-tools 0 :unknown-tools 1
+             :live-runtime nil :stop-enabled t))
+          "\n")))
+    (should (string-match-p "unavailable until runtime attachment" details))
+    (should-not (string-match-p "/pause" details))))
+
+(ert-deftest chat-work-shelf-run-events-invalidate-only-run-section ()
+  "Every durable run transition refreshes the Run projection."
+  (dolist (type '(run-intervention-transitioned
+                  run-intervention-boundary-reached
+                  run-tool-call-transitioned))
+    (let ((event (chat-event-create :type type)))
+      (should (equal '(run)
+                     (chat-work-shelf-provider-ids-for-event event))))))
+
 (provide 'test-chat-work-shelf)
 ;;; test-chat-work-shelf.el ends here

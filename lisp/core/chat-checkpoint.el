@@ -944,7 +944,7 @@ original state, so a repeated no-op write cannot masquerade as new progress."
          (chat-session-create-branch
           session
           (chat-checkpoint-conversation-head-id checkpoint)
-          (format "%s / recovery" (chat-session-name session))
+          (format "%s / recovery" (chat-session-display-name session))
           `((rollback-checkpoint-id . ,(chat-checkpoint-id checkpoint))))))
     (chat-checkpoint--record-rollback
      checkpoint 'conversation 'completed

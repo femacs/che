@@ -107,6 +107,50 @@ The help text has always advertised this command."
                          #'string<)
                    '("kimi" "kimi-code")))))
 
+(ert-deftest chat-ui-rename-command-persists-a-manual-session-name ()
+  "The slash command updates durable identity and the open buffer together."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-test-silently (chat-session-create nil 'kimi))))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-test-silently
+        (chat-ui--command-rename "Investigate session creation"))
+       (should (equal "Investigate session creation"
+                      (chat-session-name session)))
+       (should (eq 'manual
+                   (chat-session-metadata-get session 'name-origin)))
+       (should (equal "*chat:Investigate session creation*"
+                      (buffer-name)))))))
+
+(ert-deftest chat-ui-agent-end-titles-only-a-completed-task ()
+  "Partial Agent termination cannot make an unfinished task look settled."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-test-silently (chat-session-create nil 'deepseek)))
+          (outcome 'partial)
+          title-requests)
+     (cl-letf (((symbol-function 'chat-ui--agent-task-outcome)
+                (lambda (_event) outcome))
+               ((symbol-function 'chat-ui--agent-outcome-summary)
+                (lambda (&rest _) "outcome"))
+               ((symbol-function 'chat-ui--finalize-response)
+                (lambda (&rest _) nil))
+               ((symbol-function 'chat-session-title-request)
+                (lambda (_session provider model &optional _callback)
+                  (push (list provider model) title-requests))))
+       (let ((handler
+              (chat-ui--make-agent-event-handler
+               session "message" nil nil "request" 'deepseek
+               "deepseek-v4-flash")))
+         (funcall handler '(:type agent-end :status completed :content "partial"))
+         (should-not title-requests)
+         (setq outcome 'completed)
+         (funcall handler '(:type agent-end :status completed :content "done"))
+         (should (equal title-requests
+                        '((deepseek "deepseek-v4-flash")))))))))
+
 (ert-deftest chat-ui-finalize-response-renders-without-rebundling-tools ()
   "Test finalized responses render without writing bundled tool history."
   (chat-test-with-temp-dir
@@ -1138,8 +1182,9 @@ gone by the next command."
 
 (ert-deftest chat-ui-slash-commands-cover-the-documented-names ()
   "Every command named in the help text has a handler."
-  (dolist (name '("cancel" "deadline" "help" "model" "send" "quick" "?" "cmd" "!"
-                  "stage" "cd" "pwd" "new" "list" "save"
+  (dolist (name '("cancel" "pause" "hold" "resume" "stop"
+                  "deadline" "help" "model" "send" "quick" "?" "cmd" "!"
+                  "stage" "cd" "pwd" "new" "rename" "list" "save"
                   "clear" "goal" "plan" "repl" "auto"))
     (let ((handler (chat-ui--command-handler name)))
       (should handler)
@@ -1158,6 +1203,10 @@ gone by the next command."
 (ert-deftest chat-ui-control-command-limits-what-runs-during-a-response ()
   "Only explicitly independent controls run while a response is in flight."
   (should (chat-ui--control-command (chat-command-parse "/cancel")))
+  (should (chat-ui--control-command (chat-command-parse "/pause")))
+  (should (chat-ui--control-command (chat-command-parse "/hold")))
+  (should (chat-ui--control-command (chat-command-parse "/resume")))
+  (should (chat-ui--control-command (chat-command-parse "/stop")))
   (should (chat-ui--control-command
            (chat-command-parse "/deadline 2030-01-01T00:00:00Z repair")))
   (should (chat-ui--control-command (chat-command-parse "／model kimi")))
@@ -1268,7 +1317,7 @@ is answering a different question."
            (model (chat-ui--command-hint-model))
            (names (mapcar #'chat-input-hint-candidate-display
                           (chat-input-hint-visible-candidates model))))
-      (should (equal names '("/save" "/send" "/stage"))))
+      (should (equal names '("/save" "/send" "/stage" "/stop"))))
     (insert " argument")
     (should-not (chat-ui--command-hint-model))))
 
@@ -1288,7 +1337,7 @@ is answering a different question."
               (model (chat-ui--command-hint-model))
               (names (mapcar #'chat-input-hint-candidate-display
                              (chat-input-hint-visible-candidates model))))
-         (should (equal names '("/send" "/stage" "/save"))))))))
+         (should (equal names '("/send" "/stage" "/save" "/stop"))))))))
 
 (ert-deftest chat-ui-tab-completes-one-command-without-a-frontend ()
   (with-temp-buffer
@@ -1478,6 +1527,84 @@ request for the command list with a tool error."
                        (chat-ui--set-stage nil))
                      (push content sent))))
           ,@body)))))
+
+(ert-deftest chat-ui-run-controls-share-command-and-button-paths ()
+  "Slash commands and the shelf button invoke the same Agent controls."
+  (chat-ui-auto-test--with-session
+    (let ((chat-ui--active-agent-run 'live-run)
+          calls)
+      (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_run) t))
+                ((symbol-function 'chat-agent-pause)
+                 (lambda (_run) (push 'pause calls) 'paused))
+                ((symbol-function 'chat-agent-hold)
+                 (lambda (_run) (push 'hold calls) 'held))
+                ((symbol-function 'chat-agent-resume)
+                 (lambda (_run) (push 'resume calls) t))
+                ((symbol-function 'chat-agent-stop)
+                 (lambda (_run &optional _reason) (push 'stop calls) t))
+                ((symbol-function 'chat-ui--record-run-control-message)
+                 (lambda (&rest _args) nil)))
+        (chat-ui--command-pause "")
+        (chat-ui--command-hold "")
+        (chat-ui--command-resume "")
+        (chat-ui--command-stop "")
+        (chat-ui--command-cancel "")
+        (chat-ui-stop-run-from-shelf nil)
+        (should (equal '(stop stop stop resume hold pause) calls))))))
+
+(ert-deftest chat-ui-run-control-persists-a-system-detail-record ()
+  "An accepted control remains visible and auditable after buffer reload."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-auto-save t)
+          (session (chat-session-create "Control record" 'kimi))
+          (run-id "run-control-record")
+          (run (chat-agent--run-create
+                :provider 'kimi :session session :run-id run-id
+                :messages nil :max-steps 10)))
+     (chat-run-intervention-open session run-id :phase 'model-request)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (setq-local chat-ui--active-agent-run run)
+       (chat-ui-setup-buffer session)
+       (chat-ui--command-pause "")
+       (let* ((saved (car (last (chat-session-messages session))))
+              (metadata (chat-message-metadata saved)))
+         (should (eq :system (chat-message-role saved)))
+         (should (eq 'pause (plist-get metadata :run-control)))
+         (should (equal run-id (plist-get metadata :run-id)))
+         (should (string-match-p
+                  "Run control accepted: pause"
+                  (buffer-substring-no-properties (point-min) (point-max)))))
+       (let* ((reloaded (chat-session-load (chat-session-id session)))
+              (saved (car (last (chat-session-messages reloaded)))))
+         (should (equal "pause"
+                        (plist-get (chat-message-metadata saved)
+                                   :run-control))))))))
+
+(ert-deftest chat-ui-run-shelf-refresh-is-point-stable-at-high-frequency ()
+  "A thousand Run refreshes preserve the input draft and cursor exactly."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Run refresh" 'kimi))
+          (event (chat-event-create :type 'run-intervention-boundary-reached)))
+     (chat-run-intervention-open session "run-refresh" :phase 'model-request)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq-local chat-ui--work-shelf-open t)
+       (chat-ui--render-work-shelf)
+       (goto-char (point-max))
+       (insert "draft remains here")
+       (let ((original-point (point)))
+         (dotimes (_ 1000)
+           (chat-ui--refresh-work-shelf-sections event))
+         (should (= original-point (point)))
+         (should (equal "draft remains here" (chat-ui--input-text))))
+       (let ((rendered (buffer-substring-no-properties
+                        chat-ui--work-shelf-start chat-ui--work-shelf-end)))
+         (should (= 1 (how-many "Run \\[" (point-min) (point-max))))
+         (should (string-match-p "■ Stop" rendered)))))))
 
 (ert-deftest chat-ui-ret-sends-once-while-a-passive-hint-exists ()
   "A display overlay cannot turn RET into candidate acceptance."

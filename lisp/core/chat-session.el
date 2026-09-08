@@ -18,6 +18,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'subr-x)
 (require 'chat-content)
 
 ;; ------------------------------------------------------------------
@@ -38,6 +39,14 @@
   "Whether to automatically save sessions after modifications."
   :type 'boolean
   :group 'chat-session)
+
+(defcustom chat-session-display-name-prefix "Untitled"
+  "Prefix used to display an anonymous session before it has a title."
+  :type 'string
+  :group 'chat-session)
+
+(defvar chat-session-after-load-functions nil
+  "Functions called with a session immediately after it is loaded.")
 
 ;; ------------------------------------------------------------------
 ;; Data Structures
@@ -133,6 +142,46 @@ place after a regenerate."
           (setq merged (cons (cons symbol (cdr entry)) merged)))))
     merged))
 
+(defun chat-session-anonymous-p (session)
+  "Return non-nil when SESSION has no durable name yet."
+  (let ((name (and session (chat-session-name session))))
+    (or (null name)
+        (and (stringp name) (string-blank-p name)))))
+
+(defun chat-session-display-name (session)
+  "Return the non-empty, unique display name for SESSION.
+
+Anonymous sessions derive a temporary label from their stable id.  The
+derived label is never persisted as the session name, so automatic title
+generation can still distinguish an unnamed session from one named by a
+person."
+  (if (not (chat-session-anonymous-p session))
+      (chat-session-name session)
+    (let* ((id (or (and session (chat-session-id session)) "new"))
+           (suffix-width (min 8 (length id)))
+           (suffix (substring id (- (length id) suffix-width))))
+      (format "%s %s" chat-session-display-name-prefix suffix))))
+
+(defun chat-session-set-name (session name &optional origin)
+  "Set SESSION to the validated NAME and persist it.
+
+ORIGIN records who owns the decision and defaults to `manual'.  A manual
+name also closes any pending automatic-title request so a delayed callback
+cannot overwrite it."
+  (let ((normalized
+         (replace-regexp-in-string
+          "[[:space:]\n\r]+" " " (string-trim (or name "")))))
+    (when (string-empty-p normalized)
+      (user-error "Session name cannot be empty"))
+    (setf (chat-session-name session) normalized
+          (chat-session-updated-at session) (current-time))
+    (chat-session-metadata-set session 'name-origin (or origin 'manual))
+    (chat-session-metadata-set session 'auto-title-state 'complete)
+    (chat-session-metadata-set session 'auto-title-requested-at nil)
+    (when chat-session-auto-save
+      (chat-session-save session))
+    normalized))
+
 (defun chat-session-working-directory (session)
   "Return the working directory recorded for SESSION, or nil.
 A recorded directory that no longer exists reads as nil so a stale value
@@ -214,10 +263,12 @@ stored directory."
   (unless (file-directory-p chat-session-directory)
     (make-directory chat-session-directory t)))
 
-(defun chat-session-create (name &optional model-id model-name)
-  "Create a new chat session with NAME and optional MODEL-ID.
+(defun chat-session-create (&optional name model-id model-name)
+  "Create a new chat session with optional NAME and MODEL-ID.
 
-NAME is a string identifying the session.
+Nil or blank NAME creates an anonymous session.  Its temporary display
+label is derived from the stable session id and is replaced only by an
+automatic first-turn title or an explicit rename.
 MODEL-ID is the provider symbol to reach, defaults to
 chat-default-model if nil.
 MODEL-NAME is the remote model id to ask that provider for.  Left nil,
@@ -229,9 +280,13 @@ Returns the newly created chat-session struct."
   (chat-session--ensure-directory)
   (let* ((id (chat-session--generate-id))
          (now (current-time))
+         (normalized-name
+          (and (stringp name)
+               (let ((trimmed (string-trim name)))
+                 (unless (string-empty-p trimmed) trimmed))))
          (session (make-chat-session
                    :id id
-                   :name name
+                   :name normalized-name
                    :created-at now
                    :updated-at now
                    :model-id (or model-id (bound-and-true-p chat-default-model) 'kimi)
@@ -244,7 +299,11 @@ Returns the newly created chat-session struct."
                    :leaf-message-id nil
                    :summaries nil
                    :recovery-state nil
-                   :metadata nil)))
+                   :metadata
+                   (list (cons 'name-origin
+                               (if normalized-name 'explicit 'anonymous))
+                         (cons 'auto-title-state
+                               (if normalized-name 'complete 'pending))))))
     (when chat-session-auto-save
       (chat-session-save session))
     session))
@@ -471,23 +530,30 @@ Reads the JSONL file when present.  A legacy JSON file is loaded and
 migrated to JSONL transparently.
 Returns the chat-session struct, or nil if not found or unreadable."
   (let ((filename (chat-session--file-name session-id))
-        (legacy (chat-session--legacy-file-name session-id)))
-    (cond
-     ((file-exists-p filename)
-      (condition-case nil
-          (chat-session--load-jsonl filename)
-        (error nil)))
-     ((file-exists-p legacy)
-      (let ((session (condition-case nil
-                         (with-temp-buffer
-                           (insert-file-contents legacy)
-                           (chat-session--deserialize
-                            (json-read-from-string (buffer-string))))
-                       (error nil))))
-        (when session
-          (when (chat-session-save session)
-            (delete-file legacy)))
-        session)))))
+        (legacy (chat-session--legacy-file-name session-id))
+        session)
+    (setq
+     session
+     (cond
+      ((file-exists-p filename)
+       (condition-case nil
+           (chat-session--load-jsonl filename)
+         (error nil)))
+      ((file-exists-p legacy)
+       (setq session
+             (condition-case nil
+                 (with-temp-buffer
+                   (insert-file-contents legacy)
+                   (chat-session--deserialize
+                    (json-read-from-string (buffer-string))))
+               (error nil)))
+       (when session
+         (when (chat-session-save session)
+           (delete-file legacy)))
+       session)))
+    (when session
+      (run-hook-with-args 'chat-session-after-load-functions session))
+    session))
 
 (defun chat-session-delete (session-id)
   "Delete session with SESSION-ID from disk.
@@ -508,9 +574,7 @@ Returns t if deleted, nil if file did not exist."
   "Rename session with SESSION-ID to NEW-NAME."
   (let ((session (chat-session-load session-id)))
     (when session
-      (setf (chat-session-name session) new-name)
-      (setf (chat-session-updated-at session) (current-time))
-      (chat-session-save session)
+      (chat-session-set-name session new-name 'manual)
       t)))
 
 ;; ------------------------------------------------------------------
@@ -655,7 +719,9 @@ branch starts with no messages. SESSION is never truncated."
            (branch
             (make-chat-session
              :id id
-             :name (or name (format "%s / branch" (chat-session-name session)))
+             :name (or name
+                       (format "%s / branch"
+                               (chat-session-display-name session)))
              :created-at now
              :updated-at now
              :model-id (chat-session-model-id session)

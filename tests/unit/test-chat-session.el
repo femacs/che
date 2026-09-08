@@ -92,6 +92,39 @@
      (should (eq (chat-session-model-id session) 'gpt-4o))
      (should (stringp (chat-session-id session))))))
 
+(ert-deftest chat-session-anonymous-name-stays-empty-with-unique-display-label ()
+  "Anonymous identity is the id; its temporary UI label is derived only."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (first (chat-test-silently (chat-session-create nil 'kimi)))
+          (second (chat-test-silently (chat-session-create nil 'kimi))))
+     (should (chat-session-anonymous-p first))
+     (should (null (chat-session-name first)))
+     (should (string-prefix-p "Untitled "
+                              (chat-session-display-name first)))
+     (should-not (equal (chat-session-display-name first)
+                        (chat-session-display-name second)))
+     (should (eq 'anonymous
+                 (chat-session-metadata-get first 'name-origin)))
+     (should (eq 'pending
+                 (chat-session-metadata-get first 'auto-title-state))))))
+
+(ert-deftest chat-session-manual-name-normalizes-and-closes-auto-title ()
+  "An explicit name is durable and owns the title against late automation."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-test-silently (chat-session-create nil 'kimi))))
+     (chat-session-set-name session "  Fix   session\ncreation  " 'manual)
+     (should (equal "Fix session creation" (chat-session-name session)))
+     (should (eq 'manual
+                 (chat-session-metadata-get session 'name-origin)))
+     (should (eq 'complete
+                 (chat-session-metadata-get session 'auto-title-state)))
+     (let ((loaded (chat-session-load (chat-session-id session))))
+       (should (equal "Fix session creation" (chat-session-name loaded)))
+       (should (equal "manual"
+                      (chat-session-metadata-get loaded 'name-origin)))))))
+
 ;; Test session persistence
 (ert-deftest chat-session-save-and-load-test ()
   "Test saving and loading a session."

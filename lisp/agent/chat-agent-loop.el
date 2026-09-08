@@ -22,6 +22,7 @@
 (require 'chat-agent-progress)
 (require 'chat-agent-failure)
 (require 'chat-run-capability)
+(require 'chat-run-intervention)
 (require 'chat-log)
 (require 'chat-session)
 (require 'chat-transcript)
@@ -54,6 +55,93 @@
         (chat-agent-run-state-safe-checkpoint-at-ms run) checkpoint-at-ms
         (chat-agent-run-state-safe-checkpoint-basis run) basis)
   run)
+
+(defun chat-agent--durable-intervention-p (run)
+  "Return non-nil when RUN has a durable intervention owner."
+  (let ((session (chat-agent-run-state-session run)))
+    (and session
+         (chat-session-id session)
+         (chat-session-created-at session)
+         (chat-session-updated-at session)
+         (chat-run-intervention-current
+          session (chat-agent-run-state-run-id run)))))
+
+(defun chat-agent--intervention-boundary-id (run boundary)
+  "Return a stable execution boundary id for RUN and BOUNDARY."
+  (format "%s:%d:%s"
+          (chat-agent-run-state-run-id run)
+          (chat-agent-run-state-step run)
+          boundary))
+
+(cl-defun chat-agent--reach-intervention-boundary
+    (run phase boundary next-action continuation
+         &key response-ref effect-plan-ref tool-batch-id boundary-id)
+  "Persist RUN at BOUNDARY, invoking or retaining CONTINUATION."
+  (if (not (chat-agent--durable-intervention-p run))
+      (funcall continuation)
+    (let* ((session (chat-agent-run-state-session run))
+           (run-id (chat-agent-run-state-run-id run))
+           (base-id (or boundary-id
+                        (chat-agent--intervention-boundary-id run boundary)))
+           (record (chat-run-intervention-current session run-id)))
+      (setf (chat-agent-run-state-intervention-continuation run) continuation
+            (chat-agent-run-state-intervention-boundary-id run) base-id)
+      (when (memq (chat-run-intervention-state record)
+                  '(running pause-pending hold-pending))
+        (setq record
+              (chat-run-intervention-reach-boundary
+               session run-id (chat-run-intervention-revision record)
+               phase boundary base-id
+               :response-ref response-ref
+               :effect-plan-ref effect-plan-ref
+               :tool-batch-id tool-batch-id
+               :next-action next-action)))
+      ;; Boundary observers may request pause synchronously.  Materialize that
+      ;; request at this same safe point before any continuation can run.
+      (setq record (chat-run-intervention-current session run-id))
+      (when (or (eq 'pause-pending (chat-run-intervention-state record))
+                (and (eq boundary 'before-model-request)
+                     (eq 'hold-pending
+                         (chat-run-intervention-state record))))
+        (setq record
+              (chat-run-intervention-reach-boundary
+               session run-id (chat-run-intervention-revision record)
+               phase boundary
+               (format "%s:%d" base-id
+                       (chat-run-intervention-revision record))
+               :response-ref response-ref
+               :effect-plan-ref effect-plan-ref
+               :tool-batch-id tool-batch-id
+               :next-action next-action)))
+      (pcase (chat-run-intervention-state record)
+        ('running
+         (setf (chat-agent-run-state-intervention-continuation run) nil
+               (chat-agent-run-state-intervention-boundary-id run) nil)
+         (funcall continuation))
+        ((or 'paused 'held)
+         (chat-agent--set-phase run (chat-run-intervention-state record)))
+        ((or 'stopping 'stopped 'closed) nil)
+        ;; A hold requested before an earlier boundary remains armed while the
+        ;; current continuation advances toward before-model-request.
+        ('hold-pending
+         (setf (chat-agent-run-state-intervention-continuation run) nil
+               (chat-agent-run-state-intervention-boundary-id run) nil)
+         (funcall continuation))))))
+
+(defun chat-agent-continue-intervention (run)
+  "Continue RUN after its durable intervention was resumed."
+  (let* ((session (chat-agent-run-state-session run))
+         (record (and session
+                      (chat-run-intervention-current
+                       session (chat-agent-run-state-run-id run))))
+         (continuation
+          (chat-agent-run-state-intervention-continuation run)))
+    (when (and record (eq 'running (chat-run-intervention-state record))
+               continuation (not (chat-agent-run-state-done run)))
+      (setf (chat-agent-run-state-intervention-continuation run) nil
+            (chat-agent-run-state-intervention-boundary-id run) nil)
+      (funcall continuation)
+      t)))
 
 (defcustom chat-agent-work-plan-finalization-max-attempts 2
   "Maximum prompted attempts to close an active work plan before stopping."
@@ -127,20 +215,23 @@ watching a run must not be able to change what the run does.")
      ((chat-agent-budget-exhausted-p
        (chat-agent-run-state-max-steps run)
        (chat-agent-run-state-step run))
-      (chat-agent--finish run 'stopped 'max-steps))
+     (chat-agent--finish run 'stopped 'max-steps))
      (t
-      (chat-agent--apply-pending-model-switch run)
-      (when (chat-agent--synchronize-capability-snapshot run)
-        (setf (chat-agent-run-state-step run)
-              (1+ (chat-agent-run-state-step run)))
-        (chat-agent--apply-steering run)
-        (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
-        (chat-log-timing-mark "steer")
-        (chat-agent--transform-context run)
-        (chat-log-timing-mark "transform")
-        (setf (chat-agent-run-state-turn-open run) t)
-        (chat-agent--emit run 'turn-start)
-        (chat-agent--dispatch run))))))
+      (chat-agent--reach-intervention-boundary
+       run 'next-request 'before-model-request 'dispatch-model
+       (lambda ()
+         (chat-agent--apply-pending-model-switch run)
+         (when (chat-agent--synchronize-capability-snapshot run)
+           (setf (chat-agent-run-state-step run)
+                 (1+ (chat-agent-run-state-step run)))
+           (chat-agent--apply-steering run)
+           (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
+           (chat-log-timing-mark "steer")
+           (chat-agent--transform-context run)
+           (chat-log-timing-mark "transform")
+           (setf (chat-agent-run-state-turn-open run) t)
+           (chat-agent--emit run 'turn-start)
+           (chat-agent--dispatch run))))))))
 
 (defun chat-agent--apply-pending-model-switch (run)
   "Atomically apply RUN's pending model switch before a request starts."
@@ -425,6 +516,27 @@ on screen, where the marker would be noise.  It belongs on the wire only."
   "Finish RUN once with STATUS and REASON and emit the final event."
   (unless (chat-agent-run-state-done run)
     (chat-agent--close-turn run status reason)
+    (when-let* ((response-ref
+                 (chat-agent-run-state-pending-response-ref run))
+                (session (chat-agent-run-state-session run)))
+      (chat-run-intervention-clear-response session response-ref)
+      (setf (chat-agent-run-state-pending-response-ref run) nil))
+    (when (chat-agent--durable-intervention-p run)
+      (let* ((session (chat-agent-run-state-session run))
+             (run-id (chat-agent-run-state-run-id run))
+             (record (chat-run-intervention-current session run-id))
+             (completion-id
+              (format "%s:finished:%s" run-id status)))
+        (if (eq 'stopping (chat-run-intervention-state record))
+            (chat-run-intervention-complete-stop
+             session run-id (chat-run-intervention-revision record)
+             completion-id
+             (and (listp reason)
+                  (plist-get reason :uncancelled-operation-ids)
+                  'effect-reconciliation-required))
+          (chat-run-intervention-close
+           session run-id (chat-run-intervention-revision record)
+           completion-id status))))
     (setf (chat-agent-run-state-done run) t
           (chat-agent-run-state-status run) status
           (chat-agent-run-state-reason run) reason)
@@ -864,6 +976,7 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
          (content (chat-agent--stream-text-create))
          (reasoning (chat-agent--stream-text-create))
          (received-payload nil)
+         (request-id nil)
          (attempt (or retry-attempt 0))
          (request-messages
           (prog1 (chat-agent--request-messages run)
@@ -888,6 +1001,7 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
           (let ((payload (chat-model-event-payload event)))
             (pcase (chat-model-event-type event)
               ('started
+               (setq request-id (chat-model-event-request-id event))
                (chat-agent--emit
                 run 'model-request-started
                 :provider (chat-model-event-provider event)
@@ -928,7 +1042,46 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                     :content (plist-get result :content)
                     :reasoning (plist-get result :reasoning)
                     :native result))
-                 (chat-agent--handle-result run result)))
+                 (setf (chat-agent-run-state-raw-request run)
+                       (plist-get result :raw-request)
+                       (chat-agent-run-state-raw-response run)
+                       (plist-get result :raw-response))
+                 (if (chat-agent--durable-intervention-p run)
+                     (let* ((response-ref
+                             (format "response-%s-%d"
+                                     (chat-agent-run-state-run-id run)
+                                     (chat-agent-run-state-step run)))
+                            (_stored
+                             (chat-run-intervention-persist-response
+                              (chat-agent-run-state-session run)
+                              (chat-agent-run-state-run-id run)
+                              (chat-agent-run-state-step run)
+                              response-ref request-id
+                              (chat-agent-run-state-provider run)
+                              (chat-agent-run-state-model run) result)))
+                       (setf (chat-agent-run-state-pending-response-ref run)
+                             response-ref)
+                       (chat-agent--reach-intervention-boundary
+                        run 'response-ready
+                        'response-persisted-before-parse 'parse-response
+                        (lambda ()
+                          (let ((rebuilt
+                                 (chat-run-intervention-response-result
+                                  (chat-agent-run-state-session run)
+                                  response-ref)))
+                            (unless rebuilt
+                              (error "Pending Agent response is missing: %s"
+                                     response-ref))
+                            (setq rebuilt
+                                  (plist-put
+                                   (plist-put rebuilt :raw-request
+                                              (chat-agent-run-state-raw-request
+                                               run))
+                                   :raw-response
+                                   (chat-agent-run-state-raw-response run)))
+                            (chat-agent--handle-result run rebuilt)))
+                        :response-ref response-ref))
+                   (chat-agent--handle-result run result))))
               ('error
                (let ((message (plist-get payload :message))
                      (class (plist-get payload :class)))
@@ -1108,6 +1261,10 @@ Only asynchronous, non-conflicting calls overlap. Writes and calls that
 need approval carry exclusive accesses and therefore remain serialized."
   (chat-agent--set-phase run 'tool-batch)
   (let* ((count (length calls))
+         (batch-id
+          (format "%s:%d" (chat-agent-run-state-run-id run)
+                  (chat-agent-run-state-step run)))
+         (durable-batch (chat-agent--durable-intervention-p run))
          (results (make-vector count nil))
          (failures (make-vector count nil))
          (progresses (make-vector count 'untracked))
@@ -1118,6 +1275,8 @@ need approval carry exclusive accesses and therefore remain serialized."
          (finished 0)
          (cancelled nil)
          (pumping nil)
+         (boundary-required nil)
+         (wave 0)
          (reported nil)
          (blocked nil)
          (report-fn nil)
@@ -1125,6 +1284,20 @@ need approval carry exclusive accesses and therefore remain serialized."
          (complete-fn nil)
          (launch-fn nil)
          (pump-fn nil))
+    (when durable-batch
+      (chat-run-intervention-plan-tool-batch
+       (chat-agent-run-state-session run)
+       (chat-agent-run-state-run-id run)
+       batch-id
+       (chat-agent-run-state-pending-response-ref run)
+       (chat-agent-run-state-step run)
+       (mapcar
+        (lambda (call)
+          (let ((inspection (chat-tool-caller-inspect-call call)))
+            (list :call call
+                  :idempotency
+                  (chat-tool-caller-inspection-idempotency inspection))))
+        calls)))
     (chat-agent--emit run 'tool-batch-start :count count)
     (setq
      report-fn
@@ -1157,101 +1330,119 @@ need approval carry exclusive accesses and therefore remain serialized."
          conflict))
      complete-fn
      (lambda (index call result &optional failed retry-refused)
-       (unless (or failed
-                   (null (chat-agent-run-state-session run)))
-         (condition-case err
-             (aset progresses index
-                   (chat-checkpoint-tool-change-status
-                    (chat-agent-run-state-session run)
-                    (chat-agent-run-state-turn run)
-                    call))
-           (error
-            (setq failed t
-                  result
-                  (format "Tool progress observation failed: %s"
-                          (error-message-string err))))))
-       (unless (or failed
-                   (null (chat-agent-run-state-session run)))
-         (condition-case err
-             (chat-checkpoint-complete-tool
-              (chat-agent-run-state-session run)
-              (chat-agent-run-state-turn run)
-              call)
-           (error
-            (setq failed t
-                  result
-                  (format "Tool changed files but checkpoint ownership failed: %s"
-                          (error-message-string err))))))
-       (unless (aref results index)
-         (aset results index result)
-         (aset failures index (and failed t))
-         (remhash index running)
-         (cl-incf finished)
-         (unless failed
-           (chat-agent--synchronize-execution-session run))
-         (unless failed
-           (chat-agent--request-tool-capability-refresh run call))
-         (when (and (not failed)
-                    (chat-agent-run-state-session run)
-                    (fboundp 'chat-code-session-project-root)
-                    (fboundp 'chat-repo-map-update-tool-call))
-           (when-let* ((root
-                        (chat-code-session-project-root
-                         (chat-agent-run-state-session run))))
-             (chat-repo-map-update-tool-call root call)))
-         (let* ((raw-result result)
-                (lifecycle
-                 (chat-agent--publish-tool-event run 'post-tool call result))
-                (evidence-id
-                 (and (not failed)
+       (let ((completed-job (gethash index running)))
+         (unless (or failed
+                     (null (chat-agent-run-state-session run)))
+           (condition-case err
+               (aset progresses index
+                     (chat-checkpoint-tool-change-status
                       (chat-agent-run-state-session run)
-                      (chat-agent-run-state-task-id run)
-                      (chat-event-id (car lifecycle)))))
-           (when evidence-id
-             (aset results index
-                   (chat-agent--result-with-evidence-id result evidence-id)))
-           (when (and failed (not retry-refused))
-             (let ((tool (chat-tool-caller-call-tool call))
-                   (accesses (chat-tool-caller-call-resource-accesses call))
-                   (snapshot (chat-agent-run-state-capability-snapshot run)))
-               (chat-agent-failure-record
-                (chat-agent--failure-state run)
-                call tool accesses raw-result
-                (chat-event-id (car lifecycle))
-                (and snapshot (chat-run-capability-snapshot-id snapshot))))))
-         (chat-agent--hook-all
-          'chat-plugin-after-tool-call-functions run call result))
+                      (chat-agent-run-state-turn run)
+                      call))
+             (error
+              (setq failed t
+                    result
+                    (format "Tool progress observation failed: %s"
+                            (error-message-string err))))))
+         (unless (or failed
+                     (null (chat-agent-run-state-session run)))
+           (condition-case err
+               (chat-checkpoint-complete-tool
+                (chat-agent-run-state-session run)
+                (chat-agent-run-state-turn run)
+                call)
+             (error
+              (setq failed t
+                    result
+                    (format "Tool changed files but checkpoint ownership failed: %s"
+                            (error-message-string err))))))
+         (unless (aref results index)
+           (aset results index result)
+           (aset failures index (and failed t))
+           (remhash index running)
+           (cl-incf finished)
+           (unless failed
+             (chat-agent--synchronize-execution-session run))
+           (unless failed
+             (chat-agent--request-tool-capability-refresh run call))
+           (when (and (not failed)
+                      (chat-agent-run-state-session run)
+                      (fboundp 'chat-code-session-project-root)
+                      (fboundp 'chat-repo-map-update-tool-call))
+             (when-let* ((root
+                          (chat-code-session-project-root
+                           (chat-agent-run-state-session run))))
+               (chat-repo-map-update-tool-call root call)))
+           (let* ((raw-result result)
+                  (lifecycle
+                   (chat-agent--publish-tool-event run 'post-tool call result))
+                  (evidence-id
+                   (and (not failed)
+                        (chat-agent-run-state-session run)
+                        (chat-agent-run-state-task-id run)
+                        (chat-event-id (car lifecycle)))))
+             (when evidence-id
+               (aset results index
+                     (chat-agent--result-with-evidence-id result evidence-id)))
+             (when durable-batch
+               (chat-run-intervention-finish-tool-call
+                (chat-agent-run-state-session run)
+                (chat-agent-run-state-run-id run)
+                batch-id
+                (chat-agent-tool-call-id call)
+                (if failed 'failed 'succeeded)
+                (aref results index)
+                :execution-id
+                (when-let* ((handle (plist-get completed-job :handle)))
+                  (chat-tool-caller-handle-execution-id handle))))
+             (when (and failed (not retry-refused))
+               (let ((tool (or (plist-get completed-job :tool)
+                               (chat-tool-caller-call-tool call)))
+                     (accesses
+                      (or (plist-get completed-job :accesses)
+                          (chat-tool-caller--preparation-failure-accesses call)))
+                     (snapshot (chat-agent-run-state-capability-snapshot run)))
+                 (chat-agent-failure-record
+                  (chat-agent--failure-state run)
+                  call tool accesses raw-result
+                  (chat-event-id (car lifecycle))
+                  (and snapshot (chat-run-capability-snapshot-id snapshot))))))
+           (chat-agent--hook-all
+            'chat-plugin-after-tool-call-functions run call result)
+           (setq boundary-required t)))
        (cond
         ((or cancelled (chat-agent-run-state-cancelled run))
          (setq cancelled t)
          (funcall report-fn))
-        ((= finished count)
-         (funcall report-fn))
         ((not pumping)
          (funcall pump-fn))))
      launch-fn
-     (lambda (entry)
+     (lambda (entry initial-inspection)
        (let* ((index (car entry))
-              (initial-prepared (chat-tool-caller-prepare-call (cdr entry)))
-              (initial-call (plist-get initial-prepared :call))
+              (initial-call (plist-get initial-inspection :call))
               (display-index (1+ index))
               (lifecycle (chat-agent--publish-tool-event
                           run 'pre-tool initial-call))
               (lifecycle-event (car lifecycle))
               (lifecycle-outcome (cdr lifecycle))
-              (effective-prepared
-               (chat-tool-caller-prepare-call
+              (effective-inspection
+               (chat-tool-caller-inspect-call
                 (chat-event-subject lifecycle-event)))
-              (prepared-tool (plist-get effective-prepared :tool))
-              (call (plist-get effective-prepared :call))
-              (accesses (chat-tool-caller-call-resource-accesses call))
+              (preparation-error (plist-get effective-inspection :error))
+              (prepared-tool (plist-get effective-inspection :tool))
+              (call (plist-get effective-inspection :call))
+              (accesses (plist-get effective-inspection :accesses))
               (blocked (chat-agent--hook-until
                         'chat-plugin-before-tool-call-functions
                         run call))
               (snapshot (chat-agent-run-state-capability-snapshot run))
+              (idempotency
+               (chat-tool-caller-inspection-idempotency effective-inspection))
               retry-refusal
               plan-mode-refusal)
-         (puthash index (list :call call :accesses accesses :handle nil)
+         (puthash index (list :call call :tool prepared-tool
+                              :accesses accesses :handle nil
+                              :idempotency idempotency)
                   running)
          (cond
           ((not (chat-event-allowed-p lifecycle-outcome))
@@ -1264,6 +1455,18 @@ need approval carry exclusive accesses and therefore remain serialized."
                     (or (plist-get blocked :reason)
                         "Tool execution was blocked")
                     t))
+          (preparation-error
+           (let ((text (plist-get effective-inspection :error-text)))
+             (funcall observer
+                      (list :type 'tool-error
+                            :tool (plist-get call :name)
+                            :index display-index
+                            :call-id (chat-agent-tool-call-id call)
+                            :error-type
+                            (plist-get effective-inspection :error-type)
+                            :result-summary
+                            (chat-tool-caller--compact-text text)))
+             (funcall complete-fn index call text t)))
           ((setq retry-refusal
                  (chat-agent-failure-check-retry
                   (chat-agent--failure-state run)
@@ -1284,6 +1487,13 @@ need approval carry exclusive accesses and therefore remain serialized."
           (t
            (condition-case err
                (progn
+                 (when durable-batch
+                   (chat-run-intervention-start-tool-call
+                    (chat-agent-run-state-session run)
+                    (chat-agent-run-state-run-id run)
+                    batch-id
+                    (chat-agent-tool-call-id call)
+                    idempotency))
                  (when (chat-agent-run-state-session run)
                    (chat-checkpoint-before-tool
                     (chat-agent-run-state-session run)
@@ -1294,21 +1504,24 @@ need approval carry exclusive accesses and therefore remain serialized."
                          call
                          (chat-agent-run-execution-session run)
                          (lambda (event)
-                           (let ((indexed (copy-tree event)))
-                             (setq indexed
-                                   (plist-put indexed :index display-index))
-                             (setq indexed
-                                   (plist-put indexed :call-id
-                                              (chat-agent-tool-call-id call)))
-                             (funcall observer indexed)))
+                           (unless (chat-agent-run-state-done run)
+                             (let ((indexed (copy-tree event)))
+                               (setq indexed
+                                     (plist-put indexed :index display-index))
+                               (setq indexed
+                                     (plist-put indexed :call-id
+                                                (chat-agent-tool-call-id call)))
+                               (funcall observer indexed))))
                          (lambda (result)
-                           (funcall
-                            complete-fn index call result
-                            (and (stringp result)
-                                 (string-match-p
-                                  "\\`\\(?:Error\\|Denied\\):" result))))
+                           (unless (chat-agent-run-state-done run)
+                             (funcall
+                              complete-fn index call result
+                              (and (stringp result)
+                                   (string-match-p
+                                    "\\`\\(?:Error\\|Denied\\):" result)))))
                          (lambda (result)
-                           (funcall complete-fn index call result t))
+                           (unless (chat-agent-run-state-done run)
+                             (funcall complete-fn index call result t)))
                          (list
                           :session-id
                           (and (chat-agent-run-state-session run)
@@ -1331,7 +1544,17 @@ need approval carry exclusive accesses and therefore remain serialized."
                           :read-set (chat-agent-run-state-read-set run))
                          (chat-agent-run-state-session run))))
                    (when-let* ((job (gethash index running)))
-                     (puthash index (plist-put job :handle handle) running))))
+                     (puthash index (plist-put job :handle handle) running))
+                   (when-let* ((execution-id
+                                (and durable-batch
+                                     (chat-tool-caller-handle-execution-id
+                                      handle))))
+                     (chat-run-intervention-attach-tool-execution
+                      (chat-agent-run-state-session run)
+                      (chat-agent-run-state-run-id run)
+                      batch-id
+                      (chat-agent-tool-call-id call)
+                      execution-id))))
              (error
               (funcall complete-fn index call
                        (format "Tool checkpoint failed: %s"
@@ -1340,45 +1563,86 @@ need approval carry exclusive accesses and therefore remain serialized."
      pump-fn
      (lambda ()
        (unless (or reported cancelled)
-         (setq pumping t)
-         (unwind-protect
-             (let ((blocker (or blocked
-                                (chat-agent--requirement-blocker run)))
-                   launched)
-               (when blocker
-                 (setq blocked blocker
-                       pending nil))
-               (unless blocked
-                 (while
-                     (progn
-                       (setq launched nil)
-                       (let ((rest pending))
-                         (while (and rest (not launched))
-                           (let* ((entry (car rest))
-                                  (accesses
-                                   (chat-tool-caller-call-resource-accesses
-                                    (cdr entry))))
-                             (if (funcall conflict-fn accesses)
-                                 (setq rest (cdr rest))
-                               (setq pending (delq entry pending)
-                                     launched t)
-                               (funcall launch-fn entry))))
-                         launched))))
-               (when (and (zerop (hash-table-count running))
-                          (or blocked
-                              (and (null pending) (= finished count))))
-                 (funcall report-fn)))
-           (setq pumping nil)))))
+         (cond
+          ((and boundary-required (zerop (hash-table-count running)))
+           (setq boundary-required nil)
+           (cl-incf wave)
+           (chat-agent--reach-intervention-boundary
+            run 'tool-batch 'tool-wave-complete 'continue-tool-batch
+            pump-fn
+            :response-ref (chat-agent-run-state-pending-response-ref run)
+            :tool-batch-id
+            batch-id
+            :boundary-id
+            (format "%s:%d:tool-wave-complete:%d"
+                    (chat-agent-run-state-run-id run)
+                    (chat-agent-run-state-step run) wave)))
+          ((zerop (hash-table-count running))
+           (setq pumping t)
+           (unwind-protect
+               (let ((blocker (or blocked
+                                  (chat-agent--requirement-blocker run)))
+                     launched)
+                 (when blocker
+                   (setq blocked blocker
+                         pending nil))
+                 (unless blocked
+                   (while
+                       (and (not boundary-required)
+                            (progn
+                              (setq launched nil)
+                              (let ((rest pending))
+                                (while (and rest (not launched))
+                                  (let* ((entry (car rest))
+                                         (inspection
+                                          (chat-tool-caller-inspect-call
+                                           (cdr entry)))
+                                         (accesses
+                                          (plist-get inspection :accesses)))
+                                    (if (funcall conflict-fn accesses)
+                                        (setq rest (cdr rest))
+                                      (setq pending (delq entry pending)
+                                            launched t)
+                                      (funcall launch-fn entry inspection))))
+                                launched)))))
+                 (when (and (not boundary-required)
+                            (zerop (hash-table-count running))
+                            (or blocked
+                                (and (null pending) (= finished count))))
+                   (funcall report-fn)))
+             (setq pumping nil))
+           (when (and boundary-required
+                      (zerop (hash-table-count running))
+                      (not reported) (not cancelled))
+             (funcall pump-fn)))))))
     (chat-agent-add-cancel-function
      run
      (lambda (_run)
        (setq cancelled t
              pending nil)
-       (maphash
-        (lambda (_index job)
-          (chat-tool-caller-cancel-handle (plist-get job :handle)))
-        running)
-       (funcall report-fn)))
+       (let (uncancelled)
+         (maphash
+          (lambda (_index job)
+            (let ((outcome
+                   (chat-tool-caller-cancel-handle
+                    (plist-get job :handle))))
+              (unless (memq (plist-get outcome :status)
+                            '(cancelled already-terminal))
+                (push (chat-agent-tool-call-id (plist-get job :call))
+                      uncancelled))))
+          running)
+         (let* ((session (chat-agent-run-state-session run))
+                (record
+                 (and session
+                      (chat-run-intervention-current
+                       session (chat-agent-run-state-run-id run)))))
+           (unless (or (chat-agent-run-state-done run)
+                       (and record
+                            (eq 'stopping
+                                (chat-run-intervention-state record))))
+             (funcall report-fn)))
+         (and uncancelled
+              (list :uncancelled-call-ids (nreverse uncancelled))))))
     (if (zerop count)
         (funcall report-fn)
       (funcall pump-fn))))
@@ -1524,6 +1788,11 @@ TRUNCATED is non-nil when tool calls were refused for length."
         (chat-agent-run-state-tool-events run)
         (append (chat-agent-run-state-tool-events run)
                 (plist-get processed :tool-events)))
+  (when-let* ((response-ref
+               (chat-agent-run-state-pending-response-ref run))
+              (session (chat-agent-run-state-session run)))
+    (chat-run-intervention-clear-response session response-ref)
+    (setf (chat-agent-run-state-pending-response-ref run) nil))
   (chat-agent--emit run 'response :processed processed)
   (chat-agent--close-turn run 'completed)
   (chat-agent--hook-all 'chat-plugin-post-turn-functions run processed)
@@ -1563,16 +1832,10 @@ TRUNCATED is non-nil when tool calls were refused for length."
     (chat-agent--queue-followup run processed)
     (chat-agent--turn run))))
 
-(defun chat-agent--handle-result (run result)
-  "Process transport RESULT for RUN and continue or finish the loop."
-  (setf (chat-agent-run-state-raw-request run) (plist-get result :raw-request)
-        (chat-agent-run-state-raw-response run) (plist-get result :raw-response))
-  (let* ((content (or (plist-get result :content) ""))
-         (calls (chat-agent--collect-tool-calls result content))
-         (blocker (chat-agent--requirement-blocker run))
-         (truncated (and (equal (plist-get result :finish-reason) "length")
-                         calls)))
-    (cond
+(defun chat-agent--execute-result-plan
+    (run result content calls blocker truncated)
+  "Execute the already parsed response plan for RUN."
+  (cond
      (blocker
       (chat-agent--block-for-requirement run blocker))
      (truncated
@@ -1625,7 +1888,28 @@ TRUNCATED is non-nil when tool calls were refused for length."
         (chat-agent-run-execution-session run)
         (lambda (event)
           (chat-agent--emit run 'tool-event :event event)))
-       nil)))))
+       nil))))
+
+(defun chat-agent--handle-result (run result)
+  "Parse transport RESULT for RUN, then stop before any effects if requested."
+  (setf (chat-agent-run-state-raw-request run) (plist-get result :raw-request)
+        (chat-agent-run-state-raw-response run) (plist-get result :raw-response))
+  (let* ((content (or (plist-get result :content) ""))
+         (calls (chat-agent--collect-tool-calls result content))
+         (blocker (chat-agent--requirement-blocker run))
+         (truncated (and (equal (plist-get result :finish-reason) "length")
+                         calls)))
+    (when (chat-agent--durable-intervention-p run)
+      (chat-run-intervention-set-response-tool-calls
+       (chat-agent-run-state-session run)
+       (chat-agent-run-state-pending-response-ref run)
+       calls))
+    (chat-agent--reach-intervention-boundary
+     run 'response-parsed 'response-parsed-before-effects 'execute-effects
+     (lambda ()
+       (chat-agent--execute-result-plan
+        run result content calls blocker truncated))
+     :response-ref (chat-agent-run-state-pending-response-ref run))))
 
 (defun chat-agent--queue-followup (run processed)
   "Queue parse-error or caller follow-up text after PROCESSED.
