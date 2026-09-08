@@ -418,6 +418,7 @@ CONFIG is a plist with these keys:
   :task-kind       optional task kind, default `agent'
   :task-metadata   durable alist linking admitted input and requirement ids
   :transport       `sync' (default) or `stream'
+  :send-mode       input behavior active when this run was dispatched
   :on-event        event callback (lambda (event))
   :should-stop-fn  optional stop predicate (lambda (run processed))
   :steering-fn     optional (lambda (run)) returning extra messages
@@ -443,7 +444,9 @@ Events are delivered synchronously through :on-event.  The final
 :tool-results, :tool-events, :raw-request, :raw-response, and :steps."
   (setq config (chat-agent-profile-prepare-config config))
   (let* ((session (plist-get config :session))
-         (provider (plist-get config :provider)))
+         (provider (plist-get config :provider))
+         (attach-record (plist-get config :attach-record))
+         (attach-plan (plist-get config :attach-plan)))
     (unless (symbolp provider)
       (error "Agent run requires a provider symbol"))
     (let* ((model (or (plist-get config :model)
@@ -458,6 +461,27 @@ Events are delivered synchronously through :on-event.  The final
            (_validated-model
             (unless (and (stringp model) (not (string-blank-p model)))
               (error "Agent run requires a concrete model for %s" provider)))
+           (_validated-attachment
+            (when attach-record
+              (let* ((context
+                      (chat-run-intervention-execution-context attach-record))
+                     (stored-profile
+                      (chat-run-intervention-execution-context-get
+                       context 'profileId))
+                     (resolved-profile (plist-get config :profile-resolved)))
+                (unless (and
+                         (equal (symbol-name provider)
+                                (chat-run-intervention-execution-context-get
+                                 context 'provider))
+                         (equal model
+                                (chat-run-intervention-execution-context-get
+                                 context 'model))
+                         (equal stored-profile
+                                (and resolved-profile
+                                     (symbol-name
+                                      (chat-agent-profile-id
+                                       resolved-profile)))))
+                  (error "Agent restart provider, model, or profile changed")))))
            (run-id (or (plist-get config :run-id)
                        (chat-session-new-message-id "agent-run")))
            (config (plist-put
@@ -466,11 +490,13 @@ Events are delivered synchronously through :on-event.  The final
                      :request-options request-options)
                     :run-id run-id))
          (previous-active-id
-          (and session
+          (and (null attach-record) session
                (cdr (assoc 'activeTaskId
                            (chat-session-metadata session)))))
-         (task (and (plist-get config :track-task)
-                    (chat-agent--create-task config)))
+         (task (if attach-record
+                   (chat-task-get (chat-run-intervention-task-id attach-record))
+                 (and (plist-get config :track-task)
+                      (chat-agent--create-task config))))
          (on-event (plist-get config :on-event))
          (run (chat-agent--run-create
               :provider provider
@@ -487,6 +513,7 @@ Events are delivered synchronously through :on-event.  The final
               :progress-state (chat-agent-progress-state-create)
               :failure-state (chat-agent-failure-state-create)
               :transport (or (plist-get config :transport) 'sync)
+              :send-mode (plist-get config :send-mode)
               :on-event
               (lambda (event)
                 (when (and task (eq (plist-get event :type) 'agent-end))
@@ -540,6 +567,12 @@ Events are delivered synchronously through :on-event.  The final
               :native-tools (if (plist-member config :native-tools)
                                 (plist-get config :native-tools)
                               chat-agent-native-tools))))
+    (when attach-record
+      (unless (and task (not (chat-task-terminal-p task)))
+        (error "Agent restart task is missing or terminal: %s"
+               (chat-run-intervention-task-id attach-record)))
+      (chat-agent--restore-execution-context
+       run (chat-run-intervention-execution-context attach-record)))
     (when task
       (chat-agent--set-active-task-id session (chat-task-id task))
       (when-let ((execution (chat-agent-run-state-execution-session run)))
@@ -551,25 +584,73 @@ Events are delivered synchronously through :on-event.  The final
                 (chat-agent-cancel run)))))
     (condition-case err
         (progn
-          (when (and session
+          (if attach-record
+              (progn
+                (chat-run-intervention-attach-runtime
+                 session run-id (chat-run-intervention-revision attach-record)
+                 run)
+                (chat-agent--install-restart-continuation run attach-plan))
+            (when (and session
                      (chat-session-id session)
                      (chat-session-created-at session)
                      (chat-session-updated-at session))
             (chat-run-intervention-open
              session run-id :task-id (chat-agent-run-state-task-id run)
-             :phase 'preparing :next-action 'dispatch-model))
-          (chat-agent--emit run 'agent-start)
-          (when (chat-agent-run-state-profile run)
-            (chat-agent--emit run 'profile-resolved
-                              :profile (chat-agent-run-state-profile run)))
-          (chat-agent--turn run)
+             :phase 'preparing :next-action 'dispatch-model
+             :execution-context (chat-agent--execution-context run))
+              (chat-run-intervention-register-runtime session run-id run))
+            (chat-agent--emit run 'agent-start)
+            (when (chat-agent-run-state-profile run)
+              (chat-agent--emit run 'profile-resolved
+                                :profile (chat-agent-run-state-profile run)))
+            (chat-agent--turn run))
           run)
       (error
+       (when session
+         (chat-run-intervention-unregister-runtime session run-id run))
        (when (and task (not (chat-task-terminal-p task)))
          (chat-task-transition task 'failed
                                :error (error-message-string err)))
        (chat-agent--set-active-task-id session previous-active-id)
        (signal (car err) (cdr err)))))))
+
+(defun chat-agent-attach (config)
+  "Attach CONFIG callbacks and runtime services to one durable paused run."
+  (let* ((session (plist-get config :session))
+         (run-id (or (plist-get config :run-id)
+                     (when-let* ((active (and session
+                                              (chat-run-intervention-active
+                                               session))))
+                       (chat-run-intervention-run-id active))))
+         (record (and session run-id
+                      (chat-run-intervention-current session run-id))))
+    (unless record
+      (user-error "No durable Agent run is available to attach"))
+    (let ((existing (chat-run-intervention-runtime-run session run-id)))
+      (if existing
+          existing
+        (unless (memq (chat-run-intervention-state record) '(paused held))
+          (user-error "Agent run is not paused or held: %s"
+                      (chat-run-intervention-state record)))
+        (let* ((context (chat-run-intervention-execution-context record))
+               (get (lambda (key)
+                      (chat-run-intervention-execution-context-get context key)))
+               (profile-id (funcall get 'profileId))
+               (provider (intern (funcall get 'provider)))
+               (model (funcall get 'model))
+               (transport (intern (funcall get 'transport)))
+               (plan (chat-run-intervention-reconstruct-continuation
+                      session run-id)))
+          (unless (plist-get plan :ready)
+            (user-error
+             "Agent run has unresolved tool effects; reconcile them first"))
+          (chat-agent-start
+           (append
+            (list :session session :provider provider :model model
+                  :profile (and profile-id (intern profile-id))
+                  :transport transport :run-id run-id :track-task t
+                  :attach-record record :attach-plan plan)
+            config)))))))
 
 (defun chat-agent--cancel-owned-work (run)
   "Cancel transport and tool work owned by RUN and return unresolved IDs."
@@ -758,6 +839,18 @@ original limit still bounds a model going in circles."
     (when-let ((budget (chat-agent-run-state-step-budget run)))
       (setf (chat-agent-run-state-max-steps run)
             (+ (chat-agent-run-state-step run) budget)))
+    (when-let* ((session (chat-agent-run-state-session run))
+                (run-id (chat-agent-run-state-run-id run))
+                (record (chat-run-intervention-current session run-id)))
+      (if (eq 'held (chat-run-intervention-state record))
+          (progn
+            (chat-run-intervention-request
+             session run-id (chat-run-intervention-revision record)
+             'resume
+             (chat-agent--intervention-operation-id run 'append-resume)
+             :execution-context (chat-agent--execution-context run))
+            (chat-agent-continue-intervention run))
+        (chat-agent--persist-execution-context run)))
     message))
 
 (defun chat-agent-follow-up (run message)

@@ -588,6 +588,90 @@ automatic title request already in flight."
       (chat--render-session-list)
       (pop-to-buffer (current-buffer)))))
 
+(define-error 'chat-session-target-error
+  "Cannot resolve chat session" 'user-error)
+
+(define-error 'chat-session-target-ambiguous
+  "Chat session name is ambiguous" 'chat-session-target-error)
+
+(defun chat-resolve-session (&optional session)
+  "Resolve SESSION to one authoritative `chat-session'.
+
+SESSION may be a session object, an exact id or a unique durable name.  Nil
+means the current chat buffer's session and fails outside one.  Exact ids win
+over names; an ambiguous name never selects an arbitrary session."
+  (cond
+   ((chat-session-p session) session)
+   ((null session)
+    (or (and (boundp 'chat--current-session) chat--current-session)
+        (signal 'chat-session-target-error '("No current chat session"))))
+   ((not (and (stringp session) (not (string-empty-p session))))
+    (signal 'chat-session-target-error
+            (list "Session must be an object, exact id, or unique name")))
+   ((chat-session-exists-p session)
+    (chat-session-load session))
+   (t
+    (let ((matches
+           (seq-filter
+            (lambda (candidate)
+              (equal session (chat-session-name candidate)))
+            (chat-session-list))))
+      (pcase (length matches)
+        (1 (car matches))
+        (0 (signal 'chat-session-target-error
+                   (list (format "Session not found: %s" session))))
+        (_ (signal 'chat-session-target-ambiguous
+                   (list (format "Session name is ambiguous: %s" session)))))))))
+
+(defun chat--read-session-reference ()
+  "Read one session reference with id-qualified display labels."
+  (let* ((sessions (chat-session-list))
+         (candidates
+          (mapcar
+           (lambda (session)
+             (cons (format "%s [%s]"
+                           (chat-session-display-name session)
+                           (chat-session-id session))
+                   (chat-session-id session)))
+           sessions))
+         (choice (completing-read "Open session: " candidates nil t)))
+    (or (cdr (assoc choice candidates))
+        (signal 'chat-session-target-error '("No session selected")))))
+
+;;;###autoload
+(defun chat-open-session (&optional session)
+  "Open SESSION and return its chat buffer.
+
+Programmatic callers may pass a session object, exact id or unique name."
+  (interactive (list (chat--read-session-reference)))
+  (chat--open-session (chat-resolve-session session)))
+
+;;;###autoload
+(defun chat-send (text &optional session mode content-parts)
+  "Send TEXT to SESSION through MODE and return its durable input entry.
+
+SESSION follows `chat-resolve-session'.  MODE is one of `append', `queue' or
+`interrupt' and defaults to the target buffer's current send mode.
+CONTENT-PARTS is a list of typed attachments.  The target buffer's visible
+draft and staged attachments are not changed."
+  (interactive (list (read-string "Message: ")))
+  (let* ((resolved (chat-resolve-session session))
+         (buffer (chat--ensure-session-buffer resolved)))
+    (with-current-buffer buffer
+      (chat-ui-submit-message text mode content-parts))))
+
+;;;###autoload
+(defun chat-cmd (command &optional session)
+  "Run COMMAND in SESSION and return its durable input entry.
+
+COMMAND may include or omit the leading slash.  It must resolve through the
+same command registry used by typed input."
+  (interactive (list (read-string "Chat command: /")))
+  (let* ((resolved (chat-resolve-session session))
+         (buffer (chat--ensure-session-buffer resolved)))
+    (with-current-buffer buffer
+      (chat-ui-submit-command command))))
+
 ;; ------------------------------------------------------------------
 ;; Internal Functions
 ;; ------------------------------------------------------------------
@@ -760,13 +844,29 @@ how it is drawn, which is why it does not belong in either display."
 
 (defun chat--open-chat-session (session)
   "Open SESSION on the plain chat surface."
-  (let* ((buffer-name (chat--buffer-name session))
-         (buffer (get-buffer-create buffer-name)))
-    (with-current-buffer buffer
-      (chat-mode)
-      (chat-prepare-session-buffer session)
-      (chat-ui-setup-buffer session))
-    (pop-to-buffer buffer)))
+  (pop-to-buffer (chat--ensure-session-buffer session)))
+
+(defun chat--session-buffer (session)
+  "Return the live buffer presenting SESSION, or nil."
+  (seq-find
+   (lambda (buffer)
+     (let ((candidate (buffer-local-value 'chat--current-session buffer)))
+       (and (chat-session-p candidate)
+            (equal (chat-session-id candidate)
+                   (chat-session-id session)))))
+   (buffer-list)))
+
+(defun chat--ensure-session-buffer (session)
+  "Return SESSION's existing buffer or create and initialize one."
+  (or (chat--session-buffer session)
+      (let ((buffer
+             (get-buffer-create
+              (generate-new-buffer-name (chat--buffer-name session)))))
+        (with-current-buffer buffer
+          (chat-mode)
+          (chat-prepare-session-buffer session)
+          (chat-ui-setup-buffer session))
+        buffer)))
 
 (defun chat--buffer-name (session)
   "Return the chat buffer name for SESSION."

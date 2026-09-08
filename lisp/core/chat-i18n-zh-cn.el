@@ -259,6 +259,7 @@ Wiki（/wiki <子命令>）：
    ;; Roles and labels in the transcript.
    (role-you . "你")
    (role-assistant . "助手")
+   (role-assistant-live . "助手（生成中）")
    (role-assistant-quick . "助手（快问）")
    (role-system . "系统")
    (detail-label . "细节")
@@ -313,7 +314,7 @@ Wiki（/wiki <子命令>）：
    (input-history-empty . "还没有输入历史")
    (input-history-oldest . "已经是最早的输入")
    (send-usage . "用法：/send <消息>；单独写 /send 则把攒下的内容发出。\n\
-运行中再发送：/send insert|queue|interrupt <消息>；只写模式名则改默认。")
+运行中再发送：/send append|queue|interrupt <消息>；只写模式名则改默认。")
    (deadline-usage . "用法：/deadline <带时区的 RFC3339 时间> <消息>")
    (deadline-invalid . "截止时间必须是有效的 RFC3339 时间，并带 Z 或数字时区")
    (send-mode-set . "运行中再发送，现在是：%s")

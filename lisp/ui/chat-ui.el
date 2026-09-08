@@ -108,7 +108,7 @@ indistinguishable from a hung one."
   "Currently active stream process for cancellation.")
 
 (defvar-local chat-ui--input-overlay nil
-  "Overlay for the input area in chat buffer.")
+  "Marker at the start of the editable input draft in a chat buffer.")
 
 (defvar-local chat-ui--messages-end nil
   "Marker for end of messages area.")
@@ -170,22 +170,24 @@ the binding is lexical and does nothing at all.")
 (defvar chat-ui--submitted-action nil
   "User-input ledger action for the current dispatch boundary.")
 
+(defvar chat-ui--submitted-source-surface "chat"
+  "Source surface recorded for the current dispatch boundary.")
+
 (defvar chat-ui--admission-boundary-active nil
   "Non-nil while one accepted input owns transient admission identities.")
 
-(defconst chat-ui-send-modes '(insert queue interrupt)
+(defconst chat-ui-send-modes '(append queue interrupt)
   "How input is handled when a run is already in progress.
 
-insert     add it to the run in progress, for the next step to see
+append     add it to the run in progress, for the next step to see
 queue      hold it until the run finishes, then send it as a new run
 interrupt  stop the run, keep what it produced, and send this instead")
 
-(defcustom chat-send-default-mode 'insert
+(defcustom chat-send-default-mode 'append
   "What pressing return during a run does when no mode is named.
 
-`insert' because that is what it has always done; changing the default
-would change the behaviour of every existing user without their asking."
-  :type '(choice (const insert) (const queue) (const interrupt))
+`append' continues the active run at its next model boundary."
+  :type '(choice (const append) (const queue) (const interrupt))
   :group 'chat)
 
 (defvar-local chat-ui--send-mode nil
@@ -1479,6 +1481,11 @@ any other language, leaving the note on screen under the answer.")
   "Face for assistant role labels."
   :group 'chat)
 
+(defface chat-ui-role-assistant-live
+  '((t :inherit (chat-ui-role-assistant shadow) :slant italic))
+  "Face for an assistant response that has not joined the transcript yet."
+  :group 'chat)
+
 (defface chat-ui-role-system
   '((t :inherit font-lock-comment-face :weight bold))
   "Face for system role labels."
@@ -1487,6 +1494,7 @@ any other language, leaving the note on screen under the answer.")
 (defconst chat-ui--role-faces
   '((user . chat-ui-role-user)
     (assistant . chat-ui-role-assistant)
+    (assistant-live . chat-ui-role-assistant-live)
     (assistant-quick . chat-ui-role-assistant)
     (system . chat-ui-role-system))
   "The face each role label is drawn in.")
@@ -1496,6 +1504,7 @@ any other language, leaving the note on screen under the answer.")
   (pcase role
     ('user (chat-i18n 'role-you "You"))
     ('assistant (chat-i18n 'role-assistant "Assistant"))
+    ('assistant-live (chat-i18n 'role-assistant-live "Assistant (live)"))
     ('assistant-quick (chat-i18n 'role-assistant-quick "Assistant (quick)"))
     ('system (chat-i18n 'role-system "System"))))
 
@@ -1536,7 +1545,7 @@ answer for the reader's attention."
       ('user
        (chat-ui--open-block)
        (chat-ui--insert-role-label 'user)
-       (insert text)
+       (chat-ui--insert-formatted-response text)
        (insert "\n\n"))
       ('ai-final
        (chat-ui--open-block)
@@ -1758,7 +1767,7 @@ prose, and the fence that would have closed it is never reconsidered."
           (setq body nil)
           (chat-ui--insert-live-reasoning)
           (unless (string-empty-p content)
-            (chat-ui--insert-role-label 'assistant)
+            (chat-ui--insert-role-label 'assistant-live)
             (setq body (point))
             (chat-ui--insert-formatted-response content)
             (insert "\n\n")))
@@ -2047,7 +2056,7 @@ never been announced by name."
 
 Shown only when it is not the default, and only when something is
 waiting.  A mode that is in force silently is a mode that cannot explain
-why the same keystroke inserted this time and queued last time; a mode
+why the same keystroke appended this time and queued last time; a mode
 shown always is clutter on a line most people never change."
   (let ((mode (chat-ui-send-mode))
         (waiting (length chat-ui--queued-sends)))
@@ -2074,6 +2083,21 @@ shown always is clutter on a line most people never change."
                 (point-min))
             end))))
 
+(defun chat-ui--record-prompt-reconstruction ()
+  "Record that this buffer reconstructed its missing input prompt.
+
+The event intentionally contains no prompt or draft text.  Its purpose is
+to make a presentation invariant failure diagnosable from the owning
+session without turning user input into diagnostic payload."
+  (when chat--current-session
+    (chat-event-emit
+     'presentation-invariant-repaired
+     :session-id (chat-session-id chat--current-session)
+     :source 'chat-ui
+     :payload '((projection . "input-prompt")
+                (condition . "missing")
+                (repair . "reconstructed")))))
+
 (defun chat-ui--render-input-prompt ()
   "Draw the input prompt, keeping the input marker just after it.
 
@@ -2093,6 +2117,7 @@ where some of it is."
            (drawn (and bounds (buffer-substring (car bounds) (cdr bounds)))))
       (unless (equal-including-properties drawn wanted)
         (let* ((inhibit-read-only t)
+               (missing (null bounds))
                (start (or (car bounds)
                           (marker-position chat-ui--input-overlay)))
                ;; How far into the input point sat, or nil when it sat
@@ -2106,16 +2131,35 @@ where some of it is."
                ;; input, and what was typed next went in front of it too.
                (offset (and (chat-ui--point-in-input-p)
                             (- (point)
-                               (marker-position chat-ui--input-overlay)))))
-          (save-excursion
-            (when bounds
-              (delete-region (car bounds) (cdr bounds)))
-            (goto-char start)
-            (insert wanted)
-            (set-marker chat-ui--input-overlay (point)))
-          (when offset
-            (goto-char (+ (marker-position chat-ui--input-overlay)
-                          offset))))))))
+                               (marker-position chat-ui--input-overlay))))
+               ;; Reconstructing text below a manually positioned window
+               ;; should not make redisplay choose a new start.  Keep one
+               ;; semantic anchor per live view and release it immediately.
+               (window-anchors
+                (mapcar
+                 (lambda (window)
+                   (cons window (copy-marker (window-start window) nil)))
+                 (seq-filter
+                  #'window-live-p
+                  (get-buffer-window-list (current-buffer) nil t)))))
+          (unwind-protect
+              (progn
+                (save-excursion
+                  (when bounds
+                    (delete-region (car bounds) (cdr bounds)))
+                  (goto-char start)
+                  (insert wanted)
+                  (set-marker chat-ui--input-overlay (point)))
+                (when offset
+                  (goto-char (+ (marker-position chat-ui--input-overlay)
+                                offset)))
+                (when missing
+                  (chat-ui--record-prompt-reconstruction)))
+            (dolist (entry window-anchors)
+              (when (and (window-live-p (car entry))
+                         (marker-position (cdr entry)))
+                (set-window-start (car entry) (cdr entry) t))
+              (set-marker (cdr entry) nil))))))))
 
 (defun chat-ui--repair-presentation-invariants ()
   "Restore durable display properties after a live or full redraw.
@@ -2606,7 +2650,7 @@ long transcript never scans the whole conversation."
                        ((or (eq kind 'slash)
                             (memq kind '(shell shell-repeat))) 'command)
                        ((and (chat-agent-active-p chat-ui--active-agent-run)
-                             (eq send-mode 'insert)) 'steering)
+                             (eq send-mode 'append)) 'steering)
                        (t 'send))))
     (list :command-name name :model-dispatch-p (and model-dispatch-p t)
           :send-mode send-mode :action action
@@ -3025,9 +3069,9 @@ two settings nobody can talk about."
     metadata))
 
 (defun chat-ui--active-admission-scope (session send-mode)
-  "Return TASK-ID and PLAN-ID for an active inserted follow-up.
+  "Return TASK-ID and PLAN-ID for an active appended follow-up.
 Queued work deliberately receives no current-run ownership."
-  (when (and (eq send-mode 'insert)
+  (when (and (eq send-mode 'append)
              (chat-agent-active-p chat-ui--active-agent-run))
     (when-let ((task-id
                 (chat-agent-run-state-task-id chat-ui--active-agent-run)))
@@ -3074,7 +3118,7 @@ return the same identities."
              :task-id task-id :plan-id plan-id
              :action (or action 'send) :outcome 'recorded
              :command-name chat-ui--submitted-command-name
-             :source-surface "chat"
+             :source-surface chat-ui--submitted-source-surface
              :model-provider (and target (chat-model-target-provider target))
              :model-name (and target (chat-model-target-model target))
              :dispatch-text content
@@ -3177,7 +3221,7 @@ is the immutable target captured when the input was submitted."
           (chat-ui--ensure-admission
            content attachments metadata
            :action (or chat-ui--submitted-action 'send)
-           :model-dispatch-p t :send-mode 'insert
+           :model-dispatch-p t :send-mode 'append
            :model-target model-target))
          (metadata (chat-ui--admission-message-metadata metadata))
          (metadata (plist-put metadata :model-provider
@@ -3293,7 +3337,7 @@ is what lets the display group them instead of guessing from position."
          (_admission
           (chat-ui--ensure-admission
            content nil metadata :action 'steering :model-dispatch-p t
-           :send-mode 'insert :model-target model-target))
+           :send-mode 'append :model-target model-target))
          (message-metadata
           (chat-ui--admission-message-metadata
            (and model-target
@@ -3330,7 +3374,7 @@ is what lets the display group them instead of guessing from position."
              (chat-message-metadata user-msg)))
       (chat-session-add-message chat--current-session user-msg)
       (chat-ui--transition-admission
-       'inserted nil "appended to the active run continuation")
+       'appended nil "appended to the active run continuation")
       (chat-ui--reconcile-submitted-plan-tail)
       (chat-ui--redraw-conversation)
       (when (and model-target
@@ -3587,10 +3631,62 @@ is what lets the display group them instead of guessing from position."
        (chat-message-stage-content-parts items)
        (chat-message-stage-batch-metadata items)))))
 
-(defun chat-ui--active-run-or-error ()
-  "Return this buffer's live Agent run or signal a useful error."
+(defun chat-ui--attach-active-agent-run (operation)
+  "Attach this buffer to a durable run for control OPERATION."
+  (let* ((session chat--current-session)
+         (record (and session (chat-run-intervention-active session))))
+    (unless (and record (memq (chat-run-intervention-state record)
+                              '(paused held)))
+      (user-error "No paused or held Agent run is available in this buffer"))
+    (unless (memq operation '(resume stop))
+      (user-error "The recovered Agent run is already %s"
+                  (chat-run-intervention-state record)))
+    (let* ((context (chat-run-intervention-execution-context record))
+           (provider
+            (intern (chat-run-intervention-execution-context-get
+                     context 'provider)))
+           (model (chat-run-intervention-execution-context-get context 'model))
+           (transport
+            (intern (chat-run-intervention-execution-context-get
+                     context 'transport)))
+           (msg-id (chat-session-new-message-id))
+           (ui-buffer (current-buffer))
+           (assistant-start chat-ui--live-start)
+           forward
+           (run
+            (chat-agent-attach
+             (list
+              :session session
+              :run-id (chat-run-intervention-run-id record)
+              :transform-context-fn
+              (lambda (_run step-messages)
+                (chat-context-prepare-messages
+                 step-messages
+                 (chat-context-budget-compaction-limit
+                  provider)
+                 session))
+              :followup-fn (chat-ui--goal-followup-function session)
+              :on-event (lambda (event)
+                          (when forward (funcall forward event)))))))
+      (setq chat-ui--active-agent-run run)
+      (setq chat-ui--live-response-content ""
+            chat-ui--live-reasoning-content ""
+            chat-ui--live-trailers nil
+            chat-ui--last-render nil)
+      (let ((request-id
+             (and (eq operation 'resume)
+                  (chat-ui--begin-request session provider model transport))))
+        (setq forward
+              (chat-ui--make-agent-event-handler
+               session msg-id ui-buffer assistant-start request-id
+               provider model)))
+      run)))
+
+(defun chat-ui--active-run-or-error (&optional operation)
+  "Return this buffer's live Agent run, attaching for OPERATION when safe."
   (unless (chat-agent-active-p chat-ui--active-agent-run)
-    (user-error "No live Agent run is available in this buffer"))
+    (setq chat-ui--active-agent-run
+          (chat-ui--attach-active-agent-run operation)))
   chat-ui--active-agent-run)
 
 (defun chat-ui--record-run-control-message (operation record)
@@ -3632,7 +3728,7 @@ is what lets the display group them instead of guessing from position."
 
 (defun chat-ui--run-control (operation)
   "Apply run control OPERATION through the canonical Agent API."
-  (let* ((run (chat-ui--active-run-or-error))
+  (let* ((run (chat-ui--active-run-or-error operation))
          (before
           (and (chat-agent-run-state-p run)
                (chat-agent-run-state-session run)
@@ -3957,7 +4053,7 @@ of one, which changes the mode for later ones."
   "Send CONTENT, handling a run already in progress according to MODE.
 
 With nothing running the three modes are the same thing, because there is
-nothing to insert into, wait for, or interrupt."
+nothing to append to, wait for, or interrupt."
   (if (not chat-ui--admission-boundary-active)
       (let ((chat-ui--admission-boundary-active t)
             (chat-ui--submitted-input-entry nil)
@@ -3970,7 +4066,7 @@ nothing to insert into, wait for, or interrupt."
         (chat-ui--send-in-mode content mode content-parts metadata))
     (let* ((parts (or content-parts chat-ui--send-content-parts))
          (active (chat-agent-active-p chat-ui--active-agent-run))
-         (effective-mode (if (and active parts (eq mode 'insert))
+         (effective-mode (if (and active parts (eq mode 'append))
                              'queue
                            mode))
         (chat-ui--submitted-model-target
@@ -3979,7 +4075,7 @@ nothing to insert into, wait for, or interrupt."
     (chat-ui--ensure-admission
      content parts metadata
      :action (cond (chat-ui--submitted-command-name 'command)
-                   ((and active (eq effective-mode 'insert)) 'steering)
+                   ((and active (eq effective-mode 'append)) 'steering)
                    (t 'send))
      :model-dispatch-p t :send-mode effective-mode
      :model-target chat-ui--submitted-model-target)
@@ -3992,6 +4088,107 @@ nothing to insert into, wait for, or interrupt."
       (chat-ui--interrupt-with content parts nil metadata))
      (parts (chat-ui--queue-send content parts metadata))
      (t (chat-ui--steer-active-agent content))))))
+
+(defun chat-ui--programmatic-submit (raw-text dispatch)
+  "Run DISPATCH through one API admission boundary for RAW-TEXT.
+
+Return the durable `chat-user-input-entry' produced by the operation.  The
+caller has already validated the operation, so a missing entry is an invariant
+failure rather than an echo-area-only result."
+  (let ((chat-ui--send-content-parts nil)
+        (chat-ui--send-content-parts-consumed nil)
+        (chat-ui--submitted-input-entry nil)
+        (chat-ui--submitted-requirement nil)
+        (chat-ui--submitted-raw-text raw-text)
+        (chat-ui--submitted-command-name nil)
+        (chat-ui--submitted-model-target nil)
+        (chat-ui--submitted-model-dispatch-p nil)
+        (chat-ui--submitted-action nil)
+        (chat-ui--submitted-source-surface "emacs-api")
+        (chat-ui--admission-boundary-active t))
+    (condition-case err
+        (progn
+          (chat-input-history-add raw-text)
+          (chat-input-history-reset-position)
+          (funcall dispatch)
+          (when chat-ui--submitted-input-entry
+            (cond
+             ((not chat-ui--submitted-model-dispatch-p)
+              (chat-ui--transition-admission
+               (if (eq chat-ui--submitted-action 'stage) 'staged 'executed)
+               'completed "local command completed"))
+             ((eq chat-ui--submitted-action 'quick)
+              (chat-ui--transition-admission
+               'executed nil "direct model request started"))))
+          (or chat-ui--submitted-input-entry
+              (error "Programmatic submission produced no durable input")))
+      (error
+       (when chat-ui--submitted-input-entry
+         (chat-ui--transition-admission
+          'failed 'rejected (error-message-string err)))
+       (signal (car err) (cdr err))))))
+
+(defun chat-ui-submit-message (text &optional mode content-parts)
+  "Submit TEXT and CONTENT-PARTS through the canonical send MODE.
+
+This entry is for Emacs Lisp callers.  It leaves the visible input draft and
+staged attachments untouched and returns a durable `chat-user-input-entry'."
+  (unless chat--current-session
+    (user-error "No active chat session"))
+  (unless (stringp text)
+    (user-error "Message text must be a string"))
+  (let* ((raw-text text)
+         (content (string-trim text))
+         (mode (or mode (chat-ui-send-mode))))
+    (unless (memq mode chat-ui-send-modes)
+      (user-error "Unknown send mode: %s" mode))
+    (when (and (string-empty-p content) (null content-parts))
+      (user-error "%s" (chat-i18n 'empty-message "Cannot send empty message")))
+    (when (and (chat-ui--response-active-p)
+               (not (chat-agent-active-p chat-ui--active-agent-run)))
+      (user-error "%s"
+                  (chat-i18n
+                   'request-in-progress
+                   "A response is already in progress. Cancel it before sending another message.")))
+    (let ((chat-ui--send-content-parts content-parts))
+      (chat-ui--programmatic-submit
+       raw-text
+       (lambda ()
+         (chat-ui--send-in-mode content mode content-parts))))))
+
+(defun chat-ui-submit-command (command)
+  "Submit slash COMMAND through the canonical command registry.
+
+COMMAND may omit its leading slash.  Unknown commands are rejected instead of
+being converted into model prose.  Return the durable user-input entry."
+  (unless chat--current-session
+    (user-error "No active chat session"))
+  (unless (and (stringp command)
+               (not (string-empty-p (string-trim command))))
+    (user-error "Command must be a nonempty string"))
+  (let* ((trimmed (string-trim command))
+         (text (if (string-prefix-p "/" trimmed)
+                   trimmed
+                 (concat "/" trimmed)))
+         (parsed (chat-command-parse text))
+         (handler (and (eq (plist-get parsed :kind) 'slash)
+                       (chat-ui--command-handler
+                        (plist-get parsed :name))))
+         (control (and handler (chat-ui--control-command parsed))))
+    (unless handler
+      (user-error "Unknown chat command: %s" command))
+    (when (and (chat-ui--response-active-p)
+               (not (chat-agent-active-p chat-ui--active-agent-run))
+               (not control))
+      (user-error "%s"
+                  (chat-i18n
+                   'request-in-progress
+                   "A response is already in progress. Cancel it before sending another message.")))
+    (chat-ui--programmatic-submit
+     text
+     (lambda ()
+       (chat-ui--admit-command parsed nil)
+       (chat-ui--dispatch-command parsed)))))
 
 (defun chat-ui--draft (content parts &optional metadata model-target)
   "Return a queued draft for CONTENT, PARTS, METADATA and MODEL-TARGET."
@@ -4106,7 +4303,7 @@ nothing to insert into, wait for, or interrupt."
   "Send the first message waiting for a run that has just finished.
 
 One at a time, each as a run of its own.  Combining them would be
-`insert', and someone who chose `queue' chose not to combine them.  The
+`append', and someone who chose `queue' chose not to combine them.  The
 rest stay queued and follow as each run ends.
 
 Sent whatever the finished run's status was, cancelled and failed
@@ -5594,6 +5791,7 @@ that may be reused by an isolated automatic-title request."
                        default-directory)
                    :context-fragments (chat-ui--standing-context session)
                    :transport transport
+                   :send-mode (chat-ui-send-mode)
                    :max-steps chat-ui-tool-loop-max-steps
                    :transform-context-fn
                    (lambda (_run step-messages)

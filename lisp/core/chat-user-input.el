@@ -43,7 +43,7 @@
   "Accepted input action values.")
 
 (defconst chat-user-input-outcomes
-  '(recorded staged queued inserted interrupted executed refused failed
+  '(recorded staged queued appended interrupted executed refused failed
              cancelled superseded)
   "Accepted input dispatch outcomes.")
 

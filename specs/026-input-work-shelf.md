@@ -1,7 +1,7 @@
 # Spec 026: Input Work Shelf
 
-- Status: implemented baseline and M22 reliability providers; M23 Run and M24
-  Context providers planned
+- Status: implemented baseline, M22 reliability providers, M23 Run provider and
+  M24 Context provider
 - Scope: chat input-adjacent runtime projections
 - Depends on: typed work plans, Goal, Plan Mode, runtime-owned change evidence,
   requirement intake, durable timers and composed closeout
@@ -49,26 +49,30 @@ preserves input point, input text, window start and manual transcript scroll.
 Providers return nil when they have no relevant current data; nil sections are not
 rendered. Initial provider order is stable:
 
-1. **TODO**: the current durable work-plan projection. The summary shows completed
+1. **Run**: the current nonterminal Agent run. The summary shows state, phase and
+   elapsed time; details expose durable intervention facts and controls.
+2. **Context**: the latest request-boundary budget snapshot. The summary shows
+   percent of usable capacity and whether it is estimated or provider-reported.
+3. **TODO**: the current durable work-plan projection. The summary shows completed
    count, total count and current item. Details show the existing bounded item list.
-2. **Changed files**: files changed by this conversation's attributable runtime
+4. **Changed files**: files changed by this conversation's attributable runtime
    operations. The summary shows a unique file count. Details show project-relative
    paths and operation state, one file per line.
-3. **Requirements**: pending admitted user requirements. The summary shows count,
+5. **Requirements**: pending admitted user requirements. The summary shows count,
    immediate blockers, the next item and any linked non-success task outcome.
-4. **Waits**: unresolved durable Agent timers for this session. Armed timers show
+6. **Waits**: unresolved durable Agent timers for this session. Armed timers show
    as active; fired but undelivered and failed timers require attention. Details
    show continuation kind, owner, optional target, absolute deadline and bounded
    error. Delivered and cancelled timers disappear.
-5. **Closeout**: active or partial composed task closeouts. The summary separates
+7. **Closeout**: active or partial composed task closeouts. The summary separates
    unresolved and partial counts. Details show only unsatisfied conditions with
    task, scope, stable condition name, status and bounded reason. A completed
    closeout disappears even when its historical task remains partial.
-6. **Goal**: the selected nonterminal Goal contract. The summary shows status and
+8. **Goal**: the selected nonterminal Goal contract. The summary shows status and
    bounded objective. Details show stopping condition, criteria and blockers.
-7. **Plan**: active Plan Mode state. The summary shows mode status and revision.
+9. **Plan**: active Plan Mode state. The summary shows mode status and revision.
    Details show the existing bounded planning projection.
-8. **REPL**: the selected persistent REPL when one exists. The summary shows
+10. **REPL**: the selected persistent REPL when one exists. The summary shows
    adapter generation and state; details show its directory, active transaction
    and bounded recent transactions.
 
@@ -206,6 +210,13 @@ remaining tokens, compaction threshold/state, protected usage/cap and bounded
 category allocations. The provider computes no transcript scan while rendering;
 it consumes the latest typed budget snapshot and refreshes only on budget/model/
 compaction events.
+
+`chat-context-budget` is the sole snapshot owner. Immediately before dispatch,
+after model switching and context transformation/compaction, the Agent records a
+strict versioned snapshot of the final request messages. A completed model event
+may revise that snapshot with normalized provider input/output usage. It retains
+the local estimate as a separate field and never persists provider raw usage.
+`context-budget-updated` is content-free and invalidates only this provider.
 
 Tests must prove percentage math, exact-versus-estimated labelling, model-switch
 refresh, compaction transitions, bounded detail, zero synchronous I/O and stable

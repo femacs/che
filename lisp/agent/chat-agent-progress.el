@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 
 (defconst chat-agent-progress-warning-threshold 6
   "Inspection calls without recovery before the Agent receives a reminder.")
@@ -30,6 +31,51 @@
   (warning-count 0)
   reminder
   stop-reason)
+
+(defun chat-agent-progress-state-to-alist (state)
+  "Return a JSON-safe durable projection of progress STATE."
+  `((afterError . ,(and (chat-agent-progress-state-after-error-p state) t))
+    (inspectionAfterError .
+                          ,(chat-agent-progress-state-inspection-after-error
+                            state))
+    (inspectionAfterWarning .
+                            ,(chat-agent-progress-state-inspection-after-warning
+                              state))
+    (lastInspectionKey .
+                       ,(chat-agent-progress-state-last-inspection-key state))
+    (sameInspectionCount .
+                         ,(chat-agent-progress-state-same-inspection-count
+                           state))
+    (warningCount . ,(chat-agent-progress-state-warning-count state))
+    (reminder . ,(chat-agent-progress-state-reminder state))
+    (stopReason . ,(chat-agent-progress-state-stop-reason state))))
+
+(defun chat-agent-progress-state-from-alist (data)
+  "Rebuild and validate an Agent progress state from durable DATA."
+  (let* ((get (lambda (key) (or (cdr (assq key data))
+                                (cdr (assoc (symbol-name key) data)))))
+         (counts (mapcar (lambda (key) (funcall get key))
+                         '(inspectionAfterError inspectionAfterWarning
+                           sameInspectionCount warningCount))))
+    (unless (and (listp data)
+                 (seq-every-p (lambda (value)
+                                (and (integerp value) (>= value 0)))
+                              counts)
+                 (seq-every-p
+                  (lambda (value) (or (null value) (stringp value)))
+                  (list (funcall get 'lastInspectionKey)
+                        (funcall get 'reminder)
+                        (funcall get 'stopReason))))
+      (error "Invalid durable Agent progress state"))
+    (chat-agent-progress-state-create
+     :after-error-p (and (funcall get 'afterError) t)
+     :inspection-after-error (nth 0 counts)
+     :inspection-after-warning (nth 1 counts)
+     :last-inspection-key (funcall get 'lastInspectionKey)
+     :same-inspection-count (nth 2 counts)
+     :warning-count (nth 3 counts)
+     :reminder (funcall get 'reminder)
+     :stop-reason (funcall get 'stopReason))))
 
 (defun chat-agent-progress--reset (state)
   "Reset transient no-progress facts on STATE."

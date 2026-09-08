@@ -70,6 +70,7 @@ beyond the tokens the retry costs."
                (:constructor chat-agent--run-create)
                (:copier nil))
   provider model messages session execution-session profile transport task-id run-id
+  send-mode
   project-root context-target-path context-fragments last-context-bundle
   goal-projection-revision work-plan-projection-revision progress-state
   failure-state

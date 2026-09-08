@@ -85,8 +85,8 @@
   (let ((text (test-product-priority--contents
                "specs/042-phase-one-conversational-coding-readiness.md")))
     (dolist (required '("M0-M19" "M20" "M21" "implemented baseline"
-                        "M22" "active foreground" "M23" "active"
-                        "M24-M26" "planned or partial" "M27 Roadmap"
+                        "M22" "active external closure" "M23" "complete"
+                        "M24-M26" "active or partial" "M27 Roadmap"
                         "accepted design, runtime planned"))
       (should (string-match-p (regexp-quote required) text)))))
 

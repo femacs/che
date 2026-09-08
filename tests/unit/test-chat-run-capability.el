@@ -25,6 +25,79 @@
    :project-root (chat-session-root-directory session)
    :tool-definitions (chat-test-run-capability--tool-definitions session)))
 
+(ert-deftest chat-run-capability-survives-session-json-roundtrip ()
+  "A durable snapshot keeps its identity through the real JSON value shape."
+  (chat-test-with-temp-dir
+   (let* ((session
+           (make-chat-session
+            :id "snapshot-session"
+            :model-id 'kimi :model-name "kimi-k2.5"
+            :metadata `((root-directory . ,temp-dir)
+                        (working-directory . ,temp-dir))))
+          (snapshot (chat-test-run-capability--capture
+                     session 'kimi "kimi-k2.5" "run-json" 1))
+          (json-object-type 'alist)
+          (json-array-type 'vector)
+          (json-key-type 'symbol)
+          (stored (json-read-from-string
+                   (json-encode (chat-run-capability-to-alist snapshot))))
+          (restored (chat-run-capability-from-alist stored)))
+     (should (equal (chat-run-capability-snapshot-id snapshot)
+                    (chat-run-capability-snapshot-id restored)))
+     (should-not (chat-run-capability-diff snapshot restored)))))
+
+(ert-deftest chat-run-capability-survives-string-keyed-runtime-sealing ()
+  "A sealed in-process context cannot change an immutable snapshot identity."
+  (chat-test-with-temp-dir
+   (let* ((session
+           (make-chat-session
+            :id "snapshot-session"
+            :model-id 'kimi :model-name "kimi-k2.5"
+            :metadata `((root-directory . ,temp-dir)
+                        (working-directory . ,temp-dir))))
+          (snapshot (chat-test-run-capability--capture
+                     session 'kimi "kimi-k2.5" "run-string-keys" 1))
+          (json-object-type 'alist)
+          (json-array-type 'vector)
+          (json-key-type 'string)
+          (stored (json-read-from-string
+                   (json-encode (chat-run-capability-to-alist snapshot))))
+          (restored (chat-run-capability-from-alist stored)))
+     (should (equal (chat-run-capability-snapshot-id snapshot)
+                    (chat-run-capability-snapshot-id restored)))
+     (should-not (chat-run-capability-diff snapshot restored)))))
+
+(ert-deftest chat-run-capability-rejects-tampered-durable-facts ()
+  "Changing one sealed fact without its digest is rejected on restore."
+  (chat-test-with-temp-dir
+   (let* ((session
+           (make-chat-session
+            :id "snapshot-session"
+            :metadata `((root-directory . ,temp-dir)
+                        (working-directory . ,temp-dir))))
+          (snapshot (chat-test-run-capability--capture
+                     session 'kimi "kimi-k2.5" "run-tamper" 1))
+          (stored (chat-run-capability-to-alist snapshot))
+          (facts (alist-get 'facts stored)))
+     (setcdr (assq 'model facts) "changed-model")
+     (should-error (chat-run-capability-from-alist stored)))))
+
+(ert-deftest chat-run-capability-normalizes-inherited-approval-mode ()
+  "An unsaved nil override and its persisted inherit form mean one authority."
+  (chat-test-with-temp-dir
+   (let* ((session
+           (make-chat-session
+            :id "snapshot-session"
+            :approval-mode nil
+            :metadata `((root-directory . ,temp-dir)
+                        (working-directory . ,temp-dir))))
+          (before (chat-test-run-capability--capture
+                   session 'kimi "kimi-k2.5" "run-approval" 1)))
+     (setf (chat-session-approval-mode session) 'inherit)
+     (let ((after (chat-test-run-capability--capture
+                   session 'kimi "kimi-k2.5" "run-approval" 1)))
+       (should-not (chat-run-capability-diff before after))))))
+
 (ert-deftest chat-run-capability-is-deterministic-and-keeps-secrets-private ()
   "Equal facts produce one id and public projection contains no secret/path."
   (chat-test-with-temp-dir

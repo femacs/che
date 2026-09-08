@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "caseId": "RS-003",
+  "fixtureRevision": 1,
+  "events": [
+    {"kind": "message", "role": "user", "count": 2},
+    {"kind": "message", "role": "assistant", "count": 3},
+    {"kind": "failure", "stage": "transcript", "fingerprint": "transcript.active-as-committed", "count": 1},
+    {"kind": "failure", "stage": "diagnostic", "fingerprint": "diagnostic.repeat-unbounded", "count": 1},
+    {"kind": "failure", "stage": "transport", "fingerprint": "transport.no-chunk-nonterminal", "count": 1},
+    {"kind": "failure", "stage": "markdown", "fingerprint": "markdown.role-divergence", "count": 1},
+    {"kind": "transition", "entity": "request", "from": "idle", "to": "running", "count": 1},
+    {"kind": "transition", "entity": "request", "from": "running", "to": "failed", "count": 1},
+    {"kind": "context", "requests": 1, "measuredChars": 0, "measuredBytes": 0, "maxChars": 0, "maxBytes": 0},
+    {"kind": "persistence", "store": "session", "records": 1, "bytes": 128, "rawDeltaRecords": 0},
+    {"kind": "persistence", "store": "wire", "records": 1, "bytes": 64, "rawDeltaRecords": 0},
+    {"kind": "postcondition", "name": "live-tail-distinct", "status": "unsatisfied"},
+    {"kind": "postcondition", "name": "diagnostic-convergence", "status": "unsatisfied"},
+    {"kind": "postcondition", "name": "no-chunk-terminal", "status": "unsatisfied"},
+    {"kind": "postcondition", "name": "role-independent-markdown", "status": "unsatisfied"}
+  ],
+  "acceptance": {
+    "requiredPostconditions": ["live-tail-distinct", "diagnostic-convergence", "no-chunk-terminal", "role-independent-markdown"],
+    "zeroFingerprints": ["transcript.active-as-committed", "diagnostic.repeat-unbounded", "transport.no-chunk-nonterminal", "markdown.role-divergence"],
+    "maxWireBytes": 64,
+    "balancedTransitions": ["request"],
+    "requiredMetrics": ["context.measuredBytes"]
+  }
+}

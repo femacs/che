@@ -12,6 +12,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'json)
 (require 'seq)
 (require 'subr-x)
 (require 'chat-authorization)
@@ -56,6 +57,11 @@ instead of granting every successful tool authority to absorb runtime drift.")
   "One immutable capability revision used by a model turn and its effects."
   schema-version id revision run-id facts tool-definitions created-at)
 
+(defun chat-run-capability--stored-value (data key)
+  "Return KEY from durable alist DATA."
+  (or (cdr (assq key data))
+      (cdr (assoc (symbol-name key) data))))
+
 (defun chat-run-capability--canonical (value)
   "Return VALUE in a deterministic, printable shape."
   (cond
@@ -88,12 +94,25 @@ instead of granting every successful tool authority to absorb runtime drift.")
     (mapcar #'chat-run-capability--canonical value))
    (t value)))
 
+(defun chat-run-capability--json-stable (value)
+  "Return VALUE in the exact shape preserved by session JSON storage."
+  (let ((json-object-type 'alist)
+        (json-array-type 'vector)
+        (json-key-type 'symbol)
+        (json-false nil)
+        (json-null nil))
+    (json-read-from-string (json-encode value))))
+
 (defun chat-run-capability--digest (value)
-  "Return a stable SHA-256 digest of VALUE."
+  "Return a JSON-semantic SHA-256 digest of VALUE.
+Symbol and string object keys have the same durable identity."
   (secure-hash
    'sha256
    (encode-coding-string
-    (prin1-to-string (chat-run-capability--canonical value)) 'utf-8)))
+    (prin1-to-string
+     (chat-run-capability--canonical
+      (chat-run-capability--json-stable value)))
+    'utf-8)))
 
 (defun chat-run-capability--directory (value)
   "Return a stable absolute directory for VALUE, or nil."
@@ -172,9 +191,58 @@ instead of granting every successful tool authority to absorb runtime drift.")
       (taskId . ,(chat-work-plan-task-id plan)))))
 
 (defun chat-run-capability--copy-tool-definitions (definitions)
-  "Return a private copy of provider tool DEFINITIONS."
+  "Return a private durable copy of provider tool DEFINITIONS."
   (and definitions
-       (vconcat (mapcar #'copy-tree (append definitions nil)))))
+       (chat-run-capability--json-stable definitions)))
+
+(defun chat-run-capability-to-alist (snapshot)
+  "Return a JSON-safe durable representation of SNAPSHOT."
+  (when snapshot
+    `((schemaVersion .
+                     ,(chat-run-capability-snapshot-schema-version snapshot))
+      (id . ,(chat-run-capability-snapshot-id snapshot))
+      (revision . ,(chat-run-capability-snapshot-revision snapshot))
+      (runId . ,(chat-run-capability-snapshot-run-id snapshot))
+      (facts . ,(copy-tree (chat-run-capability-snapshot-facts snapshot)))
+      (toolDefinitions .
+                       ,(chat-run-capability--copy-tool-definitions
+                         (chat-run-capability-snapshot-tool-definitions
+                          snapshot)))
+      (createdAt . ,(chat-run-capability-snapshot-created-at snapshot)))))
+
+(defun chat-run-capability-from-alist (data)
+  "Rebuild and verify one immutable capability snapshot from DATA."
+  (when data
+    (let* ((schema (chat-run-capability--stored-value data 'schemaVersion))
+           (id (chat-run-capability--stored-value data 'id))
+           (revision (chat-run-capability--stored-value data 'revision))
+           (run-id (chat-run-capability--stored-value data 'runId))
+           (facts (chat-run-capability--stored-value data 'facts))
+           (definitions
+            (chat-run-capability--stored-value data 'toolDefinitions))
+           (created-at (chat-run-capability--stored-value data 'createdAt))
+           (expected
+            (and (integerp schema) (stringp run-id) (integerp revision)
+                 (chat-run-capability--digest
+                  `((schemaVersion . ,schema)
+                    (runId . ,run-id)
+                    (revision . ,revision)
+                    (facts . ,facts))))))
+      (unless (and (integerp schema)
+                   (= schema chat-run-capability-schema-version)
+                   (stringp id) (equal id expected)
+                   (> revision 0)
+                   (listp facts)
+                   (or (null definitions) (vectorp definitions)
+                       (listp definitions))
+                   (integerp created-at) (>= created-at 0))
+        (error "Invalid durable Agent capability snapshot"))
+      (chat-run-capability-snapshot-create-record
+       :schema-version schema :id id :revision revision :run-id run-id
+       :facts (chat-run-capability--json-stable facts)
+       :tool-definitions
+       (chat-run-capability--copy-tool-definitions definitions)
+       :created-at created-at))))
 
 (cl-defun chat-run-capability-capture
     (&key revision run-id provider model execution-session state-session
@@ -190,35 +258,38 @@ instead of granting every successful tool authority to absorb runtime drift.")
                 (chat-session-working-directory state-session))))
          (tool-facts (chat-run-capability--tool-facts tool-definitions))
          (facts
-          `((provider . ,(and provider (symbol-name provider)))
-            (model . ,model)
-            (protocol . ,(and provider
-                               (symbol-name
-                                (chat-llm-provider-protocol provider))))
-            (sessionId . ,(and state-session
-                                (chat-session-id state-session)))
-            (executionSessionId . ,(and execution-session
-                                         (chat-session-id execution-session)))
-            (taskId . ,task-id)
-            (root . ,root)
-            (workingDirectory . ,working-directory)
-            (repositoryIdentity . ,(and root
-                                        (chat-run-capability--digest root)))
-            (toolMenuVersion . ,(alist-get 'toolMenuVersion tool-facts))
-            (toolSchemas . ,(alist-get 'toolSchemas tool-facts))
-            (executionBackends . ,(chat-execution-backend-capability-snapshot))
-            (credential . ,(chat-run-capability--credential-facts provider))
-            (workspace . ,(chat-run-capability--workspace-facts state-session))
-            (plan . ,(chat-run-capability--plan-facts state-session))
-            (approvalMode . ,(and execution-session
-                                   (chat-session-approval-mode
-                                    execution-session)))
-            (authorizationIds .
-                              ,(chat-run-capability--authorization-ids
-                                execution-session))
-            (authorizations .
-                            ,(chat-run-capability--authorization-facts
-                              execution-session)))))
+          (chat-run-capability--json-stable
+           `((provider . ,(and provider (symbol-name provider)))
+             (model . ,model)
+             (protocol . ,(and provider
+                                (symbol-name
+                                 (chat-llm-provider-protocol provider))))
+             (sessionId . ,(and state-session
+                                 (chat-session-id state-session)))
+             (executionSessionId . ,(and execution-session
+                                          (chat-session-id execution-session)))
+             (taskId . ,task-id)
+             (root . ,root)
+             (workingDirectory . ,working-directory)
+             (repositoryIdentity . ,(and root
+                                         (chat-run-capability--digest root)))
+             (toolMenuVersion . ,(alist-get 'toolMenuVersion tool-facts))
+             (toolSchemas . ,(alist-get 'toolSchemas tool-facts))
+             (executionBackends . ,(chat-execution-backend-capability-snapshot))
+             (credential . ,(chat-run-capability--credential-facts provider))
+             (workspace . ,(chat-run-capability--workspace-facts state-session))
+             (plan . ,(chat-run-capability--plan-facts state-session))
+             (approvalMode . ,(and execution-session
+                                    (symbol-name
+                                     (chat-approval-effective-mode
+                                      execution-session))))
+             (approvalEnabled . ,(and chat-approval-enabled t))
+             (authorizationIds .
+                               ,(chat-run-capability--authorization-ids
+                                 execution-session))
+             (authorizations .
+                             ,(chat-run-capability--authorization-facts
+                               execution-session))))))
     (chat-run-capability-snapshot-create-record
      :schema-version chat-run-capability-schema-version
      :revision revision

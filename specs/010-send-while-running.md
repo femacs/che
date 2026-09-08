@@ -1,6 +1,6 @@
 # 010: 运行中再次发送 Spec
 
-Status: implemented baseline; append clean-break and race closure planned in M23
+Status: implemented
 
 ## Overview
 
@@ -249,3 +249,10 @@ from ordinary prose.
 
 Race tests must place an append and a queue message on both sides of every persisted
 pause boundary and prove one admission, one dispatch and stable identities.
+
+The executable restart context contains the ordered pending append queue. Appending
+while `held` seals that queue into the same durable revision that changes the run
+back to `running`, then invokes the retained continuation. A crash before the
+continuation therefore leaves a restartable running record with the exact message;
+a retry with the same control identity is idempotent, while a different payload is
+rejected.

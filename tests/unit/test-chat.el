@@ -479,6 +479,97 @@ passing badge on it."
     (should (string= (chat--buffer-name session)
                      "*chat:Untitled 12345678*"))))
 
+(ert-deftest chat-public-session-controls-are-commands ()
+  "The public Lisp entrypoints are also reachable through M-x."
+  (dolist (command '(chat-open-session chat-send chat-cmd))
+    (should (commandp command))))
+
+(ert-deftest chat-resolve-session-prefers-id-and-requires-a-unique-name ()
+  "Session references never silently choose between duplicate names."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (first (chat-session-create "Duplicate" 'kimi))
+          (second (chat-session-create "Duplicate" 'kimi))
+          (unique (chat-session-create "Unique" 'kimi)))
+     (should (eq first (chat-resolve-session first)))
+     (should (equal (chat-session-id second)
+                    (chat-session-id
+                     (chat-resolve-session (chat-session-id second)))))
+     (should (equal (chat-session-id unique)
+                    (chat-session-id (chat-resolve-session "Unique"))))
+     (should-error (chat-resolve-session "Duplicate")
+                   :type 'chat-session-target-ambiguous)
+     (should-error (chat-resolve-session "Missing")
+                   :type 'chat-session-target-error))))
+
+(ert-deftest chat-session-buffer-identity-is-id-based ()
+  "Reopening preserves a draft while duplicate names remain independent."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (first (chat-session-create "Same name" 'kimi))
+          (second (chat-session-create "Same name" 'kimi))
+          (first-buffer (chat--ensure-session-buffer first))
+          second-buffer)
+     (unwind-protect
+         (progn
+           (with-current-buffer first-buffer
+             (goto-char (point-max))
+             (insert "unfinished draft"))
+           (should (eq first-buffer (chat--ensure-session-buffer first)))
+           (with-current-buffer first-buffer
+             (should (string-suffix-p "unfinished draft"
+                                      (buffer-substring-no-properties
+                                       (marker-position chat-ui--input-overlay)
+                                       (point-max)))))
+           (setq second-buffer (chat--ensure-session-buffer second))
+           (should-not (eq first-buffer second-buffer))
+           (should-not (equal (buffer-name first-buffer)
+                              (buffer-name second-buffer)))
+           (should (equal (chat-session-id first)
+                          (chat-session-id
+                           (buffer-local-value 'chat--current-session
+                                               first-buffer))))
+           (should (equal (chat-session-id second)
+                          (chat-session-id
+                           (buffer-local-value 'chat--current-session
+                                               second-buffer)))))
+       (when (buffer-live-p first-buffer)
+         (kill-buffer first-buffer))
+       (when (buffer-live-p second-buffer)
+         (kill-buffer second-buffer))))))
+
+(ert-deftest chat-public-send-and-command-target-the-resolved-session ()
+  "Programmatic wrappers dispatch inside the exact target buffer."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "API target" 'kimi))
+          (session-id (chat-session-id session))
+          buffer
+          calls)
+     (unwind-protect
+         (cl-letf (((symbol-function 'chat-ui-submit-message)
+                    (lambda (text mode parts)
+                      (push (list 'send text mode parts
+                                  (chat-session-id chat--current-session))
+                            calls)
+                      'message-entry))
+                   ((symbol-function 'chat-ui-submit-command)
+                    (lambda (command)
+                      (push (list 'command command
+                                  (chat-session-id chat--current-session))
+                            calls)
+                      'command-entry)))
+           (should (eq 'message-entry
+                       (chat-send "hello" session-id 'queue '(part))))
+           (should (eq 'command-entry
+                       (chat-cmd "pwd" session-id)))
+           (setq buffer (chat--session-buffer session))
+           (should (equal calls
+                          `((command "pwd" ,session-id)
+                            (send "hello" queue (part) ,session-id)))))
+       (when (buffer-live-p buffer)
+         (kill-buffer buffer))))))
+
 (ert-deftest chat-reading-session-name-prefers-file-name ()
   (should (string= (chat--reading-session-name "/tmp/demo.el") "Read: demo.el")))
 

@@ -1,6 +1,6 @@
 # Agent Run Intervention
 
-Status: active; M23.1-M23.4 durable state, runtime gates, reconciliation and controls delivered
+Status: active; M23.1-M23.5 durable state, gates, reconciliation, controls and executable restart attachment delivered
 Date: 2026-09-07
 Roadmap: M23
 Depends on: Specs 009, 016, 018, 022, 027 and 038
@@ -67,11 +67,23 @@ an unresolved operation, keeps its tool call nonterminal and classifies the reco
 as `effect-reconciliation-required`; it is never rewritten as successful
 cancellation.
 
-The current runtime does not reconstruct a process-local executable continuation
-after Emacs restart. Reloaded paused, held or reconciliation records remain
-durable and visible, but the Run shelf labels them `Unattached` and resume/stop
-commands refuse to pretend a live run exists. Executable restart attachment is
-the remaining M23 closure item.
+M23.5 seals a bounded, digest-verified execution context under the durable record.
+It contains the exact message projection, step and turn counters, phase, directory
+identity, safe request options, accumulated response/tool state, pending response
+reference, Goal and work-plan revisions, pending model switch, capability
+snapshot, file read set, progress breaker and failure breaker. Raw transport
+bodies, callbacks, credentials and process handles are excluded.
+
+`chat-agent-attach` accepts only a paused or held record whose session, run, task,
+provider, concrete model and resolved profile still match. It reconstructs one of
+the explicit actions `dispatch-model`, `parse-response`, `execute-effects`,
+`continue-tool-batch` or `prepare-next-request` and reattaches the original task
+and run identities. A completed tool result remains in its original index and is
+never replayed. An unresolved effect keeps attachment blocked until reconciliation
+makes the continuation executable. The chat UI attaches lazily when the person
+issues resume or stop after reopening a buffer; a merely loaded record is still
+labelled `Unattached` until that explicit operation establishes the live runtime.
+The remaining M23 closure item is the clean `append` naming replacement.
 
 ## State Contract
 
@@ -184,6 +196,14 @@ Full process output belongs to execution/task artifacts and is referenced by id.
 Raw diagnostic chunks are opt-in, size-bounded and subject to session retention and
 quota. Pause never creates an unbounded second transcript.
 
+The executable context is strict and digest-protected. Capability definitions and
+facts are normalized through the same JSON value shape used by session storage,
+so a restart cannot create false drift from alist/vector or inherited approval
+representations. The capability snapshot records effective approval authority and
+the legacy approval enable gate separately, while credential facts remain
+non-secret. Invalid shapes, changed digests, identity drift and unknown actions
+fail attachment before any request or tool effect.
+
 ## Commands And UI
 
 The public commands are `/pause`, `/hold`, `/resume` and `/stop`, with matching
@@ -228,6 +248,14 @@ remaining operation identity, never as successful termination.
 - killing an in-flight process is possible but never caused by pause;
 - restart changes unresolved running attempts to `unknown-after-restart`, and a
   non-idempotent attempt is never automatically repeated;
+- restart attachment preserves the original task/run identity, parses a persisted
+  response without another request, and dispatches an interrupted in-flight model
+  request exactly once;
+- a restarted multi-tool batch retains completed results in order and executes
+  only its planned remainder; unresolved effects make attachment unavailable;
+- execution context, capability snapshot, progress breaker, failure breaker and
+  file read set survive session JSON roundtrip, while digest tampering and
+  provider/model/profile drift are rejected before execution;
 - hold always lands before the next model request, blocks queue draining and accepts
   exactly the three defined exits;
 - append from hold is admitted once, resumes once and preserves message identity;

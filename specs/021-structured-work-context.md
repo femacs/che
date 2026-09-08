@@ -199,6 +199,13 @@ details in the input work shelf. Spec 047 lets the user edit personalization and
 general rule fragments, but both continue through this context authority/scope
 graph and cannot become a second prompt-concatenation path.
 
+The UI projection reads only `contextBudgetSnapshot` from session metadata. The
+strict versioned snapshot is written at the final request boundary and revised
+when normalized provider usage arrives. It stores local estimate and reported
+input/output separately, excludes raw provider data, survives restart and emits
+one content-free `context-budget-updated` event. Rendering never scans transcript,
+project files or provider configuration.
+
 ## Compaction And Recovery
 
 Each request emits the selected bundle identity and rebuilds the active work

@@ -106,6 +106,16 @@ and a second step that answers."
     (when (search-forward needle chat-ui--messages-end t)
       (get-text-property (match-beginning 0) 'face))))
 
+(defun chat-ui-transcript-test--faces-of-all (needle)
+  "Return the faces covering every occurrence of NEEDLE."
+  (let (faces)
+    (save-excursion
+      (goto-char (point-min))
+      (while (search-forward needle nil t)
+        (let ((face (get-text-property (match-beginning 0) 'face)))
+          (push (if (listp face) face (list face)) faces))))
+    (nreverse faces)))
+
 ;; ------------------------------------------------------------------
 ;; Nothing is thrown away
 ;; ------------------------------------------------------------------
@@ -226,6 +236,53 @@ buffer region and the record was never read back."
 ;; ------------------------------------------------------------------
 ;; Typography
 ;; ------------------------------------------------------------------
+
+(ert-deftest chat-ui-transcript-renders-user-and-assistant-markdown-alike ()
+  "A Markdown construct has one projection regardless of who wrote it."
+  (with-temp-buffer
+    (let ((source "**Current diagnosis**: continue"))
+      (chat-ui--insert-part (list :category 'user :text source))
+      (chat-ui--insert-part (list :category 'ai-final :text source))
+      (let ((faces (chat-ui-transcript-test--faces-of-all
+                    "Current diagnosis")))
+        (should (= 2 (length faces)))
+        (dolist (face faces)
+          (should (memq 'bold face))))
+      ;; Rendering is non-destructive: the shared source remains available
+      ;; for copy, persistence, and marker toggling.
+      (should (= 8 (cl-count ?* (buffer-string)))))))
+
+(ert-deftest chat-ui-transcript-live-answer-has-a-transient-identity ()
+  "Partial stream text cannot look like committed assistant history."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Live identity" 'kimi)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq chat-ui--live-response-content "Still arriving")
+       (chat-ui--render-live-region)
+       (goto-char chat-ui--conversation-start)
+       (should (search-forward "Assistant (live):" chat-ui--messages-end t))
+       (should (eq (get-text-property (match-beginning 0) 'chat-ui-role)
+                   'assistant-live))
+       (should-not
+        (seq-find (lambda (message)
+                    (eq (chat-transcript-category message) 'ai-final))
+                  (chat-session-messages session)))
+       (chat-session-add-message
+        session
+        (chat-transcript-stamp
+         (make-chat-message :id "assistant-1" :role :assistant
+                            :content "Committed answer"
+                            :timestamp (current-time))
+         :category 'ai-final))
+       (setq chat-ui--live-response-content "")
+       (chat-ui--redraw-conversation)
+       (goto-char chat-ui--conversation-start)
+       (should (search-forward "Assistant:" chat-ui--messages-end t))
+       (should-not (search-forward "Assistant (live):"
+                                   chat-ui--messages-end t))))))
 
 (ert-deftest chat-ui-transcript-interim-prose-is-italic ()
   "Prose on the way to the answer is meant to be read, not mistaken for it."

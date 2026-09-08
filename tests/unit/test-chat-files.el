@@ -181,6 +181,29 @@
                             (buffer-string))
                           "new")))))))
 
+(ert-deftest chat-files-read-set-durable-roundtrip-preserves-observations ()
+  "Restart retains exact file evidence instead of silently rereading disk."
+  (chat-test-with-temp-dir
+   (let* ((path (expand-file-name "observed.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file path (insert "observed"))
+     (chat-test-with-enforced-read-set
+       (let ((chat-files-current-observation-context
+              '(:session-id "session-1" :turn-id 3 :run-id "run-4")))
+         (chat-files-read path))
+       (let* ((stored (chat-files-read-set-to-alist
+                       chat-files-current-read-set))
+              (restored (chat-files-read-set-from-alist stored))
+              (observation (gethash (file-truename path) restored)))
+         (should (= 1 (hash-table-count restored)))
+         (should (eq 'file (chat-file-observation-kind observation)))
+         (should (equal "session-1"
+                        (chat-file-observation-session-id observation)))
+         (should (equal (chat-file-observation-digest
+                         (gethash (file-truename path)
+                                  chat-files-current-read-set))
+                        (chat-file-observation-digest observation))))))))
+
 (ert-deftest chat-files-read-set-rejects-existing-write-without-read ()
   "An existing file cannot be changed without a run-local observation."
   (chat-test-with-temp-dir

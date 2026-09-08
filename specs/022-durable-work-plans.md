@@ -226,7 +226,7 @@ maintaining a second plan store.
   evidence-free completion are refused without durable mutation;
 - cancel, restart, compaction, repair and child tasks preserve plan identity,
   current item and evidence;
-- an inserted normal follow-up appends after the existing DAG leaves without
+- an appended normal follow-up appends after the existing DAG leaves without
   changing any prior item, while a queued follow-up acquires no active task or
   plan ownership;
 - an exact append retry creates no second item or revision, and cross-task

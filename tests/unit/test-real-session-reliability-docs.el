@@ -18,11 +18,11 @@
     (buffer-string)))
 
 (ert-deftest test-real-session-reliability-ledger-keeps-core-cases ()
-  "The canonical ledger must retain both originating cases and evidence rules."
+  "The canonical ledger must retain all originating cases and evidence rules."
   (let ((text
          (test-real-session-reliability--contents
           ".agents/30-records/lessons/real-session-reliability-ledger.md")))
-    (dolist (required '("Case RS-001" "Case RS-002"
+    (dolist (required '("Case RS-001" "Case RS-002" "RS-003"
                         "Frozen Replay Baseline"
                         "tests/fixtures/real-session-replay/"
                         "Context measured bytes" "not recorded"

@@ -21,6 +21,27 @@
   '((:resource "path:/tmp/project/input" :mode read))
   "Stable resource accesses used by failure tests.")
 
+(ert-deftest chat-agent-failure-durable-state-roundtrips ()
+  "Recorded failed operations retain their retry identity after restart."
+  (let* ((state (chat-agent-failure-state-create))
+         (tool (chat-agent-failure-test--tool))
+         (call (chat-agent-failure-test--call)))
+    (chat-agent-failure-record
+     state call tool chat-agent-failure-test--accesses
+     "Denied: exact permission missing" "event-1" "snapshot-1")
+    (chat-agent-failure-check-retry
+     state call tool chat-agent-failure-test--accesses "snapshot-1")
+    (let* ((stored (chat-agent-failure-state-to-alist state))
+           (restored (chat-agent-failure-state-from-alist stored)))
+      (should (equal stored
+                     (chat-agent-failure-state-to-alist restored)))
+      (should (= 2
+                 (plist-get
+                  (chat-agent-failure-check-retry
+                   restored call tool chat-agent-failure-test--accesses
+                   "snapshot-1")
+                  :repeat-count))))))
+
 (ert-deftest chat-agent-failure-fingerprint-removes-volatile-identifiers ()
   "Request ids and volatile execution ids do not defeat failure matching."
   (let ((tool (chat-agent-failure-test--tool))

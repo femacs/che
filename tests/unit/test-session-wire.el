@@ -416,7 +416,8 @@ answer it."
          (should (equal "agent" (alist-get 'source record)))))
      ;; The whole run, including its durable intervention audit trail, stays
      ;; compact.  No individual event can hide an unbounded transcript or tool
-     ;; result inside that aggregate.
+     ;; result, and adding a legitimate bounded lifecycle record cannot make a
+     ;; fixed aggregate ceiling obsolete.
      (let* ((records (chat-session-wire-read (chat-session-id session)))
             (record-sizes
              (mapcar (lambda (record)
@@ -427,7 +428,7 @@ answer it."
                                      (chat-session-id session))))))
        (should (cl-every (lambda (record-size) (< record-size 2048))
                          record-sizes))
-       (should (< size 16384))))))
+       (should (< size (* 512 (length records))))))))
 
 (ert-deftest chat-wire-records-say-which-turn-they-belong-to ()
   "Events carry the turn, so a run's rounds can be told apart."

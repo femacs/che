@@ -351,5 +351,117 @@ only after the window has filled."
   (should (= (chat-context-budget-usable 262144)
              (floor (* 262144 (- 1 chat-context-reply-reserve-ratio))))))
 
+;; ------------------------------------------------------------------
+;; Durable UI snapshot
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-context-budget-snapshot-persists-estimate-and-provider-usage ()
+  "The latest estimate and provider report survive a complete reload."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (session (chat-session-create "Budget snapshot" 'kimi "k3-256k"))
+          (state '(:window 1000 :usable 850 :used 340 :protected 40
+                   :protected-cap 297 :compactable 300
+                   :should-compact nil)))
+     (chat-context-budget-record-snapshot session state 'kimi "k3-256k")
+     (let ((estimated (chat-context-budget-current-snapshot session)))
+       (should (= 1 (chat-context-budget-snapshot-revision estimated)))
+       (should (eq 'estimated
+                   (chat-context-budget-snapshot-measurement estimated)))
+       (should (= 40 (chat-context-budget-snapshot-percent estimated)))
+       (should (= 150
+                  (chat-context-budget-snapshot-reserved-output estimated))))
+     (chat-context-budget-record-provider-usage
+      session 'kimi "k3-256k"
+      '(:input-tokens 425 :output-tokens 73 :raw ((secret . "ignored"))))
+     (let* ((loaded (chat-session-load (chat-session-id session)))
+            (reported (chat-context-budget-current-snapshot loaded)))
+       (should (= 2 (chat-context-budget-snapshot-revision reported)))
+       (should (eq 'provider-reported
+                   (chat-context-budget-snapshot-measurement reported)))
+       (should (= 340
+                  (chat-context-budget-snapshot-estimated-used reported)))
+       (should (= 425 (chat-context-budget-snapshot-provider-input reported)))
+       (should (= 73 (chat-context-budget-snapshot-provider-output reported)))
+       (should (= 50 (chat-context-budget-snapshot-percent reported)))
+       (should (eq 'within-limit
+                   (chat-context-budget-snapshot-compaction-state reported)))
+       (should-not
+        (string-match-p
+         "ignored"
+         (prin1-to-string
+         (chat-session-metadata-get
+           loaded chat-context-budget-snapshot-metadata-key))))))))
+
+(ert-deftest chat-context-budget-provider-usage-can-cross-compaction-threshold ()
+  "Exact provider input, not the earlier estimate, owns displayed pressure."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (session (chat-session-create "Exact pressure" 'kimi "k3-256k")))
+     (chat-context-budget-record-snapshot
+      session '(:window 1000 :usable 850 :used 100 :protected 10
+                :protected-cap 297 :compactable 90 :should-compact nil)
+      'kimi "k3-256k")
+     (chat-context-budget-record-provider-usage
+      session 'kimi "k3-256k" '(:input-tokens 700 :output-tokens 20))
+     (let ((snapshot (chat-context-budget-current-snapshot session)))
+       (should (eq 'required
+                   (chat-context-budget-snapshot-compaction-state snapshot)))
+       (should (= 82 (chat-context-budget-snapshot-percent snapshot)))))))
+
+(ert-deftest chat-context-budget-snapshot-tracks-model-and-compaction-state ()
+  "A new request replaces model facts and records the current pressure state."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (session (chat-session-create "Budget switch" 'kimi "k3-256k")))
+     (chat-context-budget-record-snapshot
+      session '(:window 1000 :usable 850 :used 100 :protected 10
+                :protected-cap 297 :compactable 90 :should-compact nil)
+      'kimi "k3-256k")
+     (chat-context-budget-record-snapshot
+      session '(:window 2000 :usable 1700 :used 1500 :protected 100
+                :protected-cap 595 :compactable 1400 :should-compact t)
+      'deepseek "deepseek-v4-flash")
+     (let ((snapshot (chat-context-budget-current-snapshot session)))
+       (should (= 2 (chat-context-budget-snapshot-revision snapshot)))
+       (should (eq 'deepseek
+                   (chat-context-budget-snapshot-provider snapshot)))
+       (should (equal "deepseek-v4-flash"
+                      (chat-context-budget-snapshot-model snapshot)))
+       (should (= 2000 (chat-context-budget-snapshot-window snapshot)))
+       (should (eq 'required
+                   (chat-context-budget-snapshot-compaction-state snapshot)))))))
+
+(ert-deftest chat-context-budget-snapshot-rejects-an-unknown-schema ()
+  "A pre-1.0 clean break rejects stale snapshot shapes explicitly."
+  (let ((session (make-chat-session :id "bad-budget")))
+    (chat-session-metadata-set
+     session chat-context-budget-snapshot-metadata-key
+     '((schemaVersion . 99)))
+    (should-error (chat-context-budget-current-snapshot session)
+                  :type 'chat-context-budget-invalid-snapshot)))
+
+(ert-deftest chat-context-budget-snapshot-rejects-unbounded-allocation-input ()
+  "Forged metadata cannot make one shelf refresh walk an unbounded array."
+  (let* ((session (make-chat-session :id "large-budget"))
+         (state '(:window 1000 :usable 850 :used 100 :protected 10
+                  :protected-cap 297 :compactable 90 :should-compact nil))
+         (chat-session-auto-save nil))
+    (chat-context-budget-record-snapshot session state 'kimi "k3-256k")
+    (let* ((record (chat-session-metadata-get
+                    session chat-context-budget-snapshot-metadata-key))
+           (row (aref (cdr (assq 'allocations record)) 0)))
+      (setcdr (assq 'allocations record)
+              (make-vector (1+ chat-context-budget-snapshot-max-allocations)
+                           row))
+      (should-error (chat-context-budget-current-snapshot session)
+                    :type 'chat-context-budget-invalid-snapshot))))
+
 (provide 'test-chat-context-budget)
 ;;; test-chat-context-budget.el ends here

@@ -1,6 +1,6 @@
 # Session Control And Introspection
 
-Status: active; creation and naming implemented, remaining M24 controls planned
+Status: active; creation, naming, public controls, buffer/prompt invariants and bounded runtime projection implemented
 Date: 2026-09-07
 Roadmap: M24
 Depends on: Specs 004, 009, 027, 036 and 039
@@ -32,6 +32,20 @@ these semantics:
 - `chat-cmd` enters the same command registry and authorization path as slash input;
 - neither API bypasses Guard, Goal, Plan, workspace, queue or event recording;
 - return values are typed operation handles/results, never echo-area-only text.
+
+The Emacs Lisp surface uses these concrete signatures:
+
+```elisp
+(chat-send text &optional session mode content-parts)
+(chat-cmd command &optional session)
+(chat-open-session &optional session)
+```
+
+Programmatic input is recorded with `emacs-api` as its source surface. It preserves
+the target buffer's visible draft and staged attachments, and returns the durable
+`chat-user-input-entry` produced by the same admission boundary. `chat-cmd` accepts
+an optional leading slash but rejects names absent from the command registry; an
+unknown command cannot silently become model prose.
 
 ## Creation, Naming And Recent Work
 
@@ -68,11 +82,20 @@ session selects its existing buffer unless an explicit second view is requested.
 Different session buffers keep independent point, window start, input draft,
 history cursor, shelf disclosure, active request and prompt state.
 
+Buffer ownership is keyed by stable session id, never display name. Two sessions
+with the same durable name receive distinct Emacs buffer names, while reopening
+one id reuses its initialized buffer without replaying setup over an unfinished
+draft.
+
 The input prompt is a derived projection anchored by a protected marker, not a
 piece of incidental text. Any redraw, locale change, transcript replay, role-face
 refresh or stream completion reconstructs a missing prompt without deleting or
 moving the user's draft. Prompt absence is a detectable invariant violation with
-one runtime event, not silent degradation.
+one `presentation-invariant-repaired` runtime event, not silent degradation. The
+event identifies only the missing projection and completed repair; prompt and
+draft text are prohibited from its payload. A healthy redraw emits nothing, so
+one incident cannot become an unbounded event stream through the post-command
+repair hook.
 
 ## Session Runtime Projection
 
@@ -93,6 +116,19 @@ This projection is self-awareness, not authority. It includes no credential valu
 private data from another session, raw process handle or capability that the active
 run does not possess. Files are exposed through scoped references and tools rather
 than by telling the model to guess local paths.
+
+The projection is assembled at the model-request boundary after the immutable run
+capability snapshot has been synchronized. `sendMode` is part of the sealed Agent
+execution context, so an attached run reports the same input behavior before and
+after restart. Frozen tool names are summarized as a bounded count, name sample and
+truncation flag; the complete schemas remain in the provider tool channel. Capability
+snapshot identity uses normalized JSON semantics, so symbol-keyed session decoding
+and string-keyed in-process sealing cannot create two identities for one fact set.
+
+Until Spec 036's work-target registry is implemented, `workTargets.registered` is an
+empty array and `workTargets.active` is null. This is an explicit absence of topology,
+not an inferred project list and not evidence that the remaining M24 target work is
+complete.
 
 The transcript and event references are query handles, not an instruction to load
 whole logs. Session inspection filters by message role, event/category, turn,

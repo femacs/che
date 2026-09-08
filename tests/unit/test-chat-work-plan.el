@@ -265,7 +265,7 @@
                     session "Also update the guide" :message-id "msg-tail"
                     :task-id "task-1" :plan-id (chat-work-plan-id plan)))
             (intake (chat-requirement-admit
-                     session input :active-run t :send-mode 'insert
+                     session input :active-run t :send-mode 'append
                      :model-dispatch-p t :task-id "task-1"
                      :plan-id (chat-work-plan-id plan)
                      :acceptance-description "The guide is updated")))
@@ -302,7 +302,7 @@
                   session "foreign" :message-id "msg-foreign"
                   :task-id "task-2" :plan-id (chat-work-plan-id plan)))
           (intake (chat-requirement-admit
-                   session input :active-run t :send-mode 'insert
+                   session input :active-run t :send-mode 'append
                    :model-dispatch-p t :task-id "task-2"
                    :plan-id (chat-work-plan-id plan))))
      (should-error

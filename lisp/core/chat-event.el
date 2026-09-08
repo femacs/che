@@ -36,7 +36,8 @@
     closeout-opened closeout-condition-recorded
     requirement-blocked
     subagent-started subagent-ended
-    pre-compact post-compact compaction-identity-stale
+    pre-compact post-compact compaction-identity-stale context-budget-updated
+    presentation-invariant-repaired
     checkpoint-created checkpoint-file-captured checkpoint-updated
     checkpoint-rolled-back
     workspace-created workspace-reconciled workspace-release-refused

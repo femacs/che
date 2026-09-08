@@ -5,6 +5,23 @@
 (require 'chat-agent-progress)
 (require 'chat-agent-loop)
 
+(ert-deftest chat-agent-progress-durable-state-roundtrips ()
+  "Stagnation counters and guidance survive executable run attachment."
+  (let ((state (chat-agent-progress-state-create
+                :after-error-p t
+                :inspection-after-error 4
+                :inspection-after-warning 2
+                :last-inspection-key "read:src"
+                :same-inspection-count 3
+                :warning-count 1
+                :reminder "change direction"
+                :stop-reason nil)))
+    (should
+     (equal (chat-agent-progress-state-to-alist state)
+            (chat-agent-progress-state-to-alist
+             (chat-agent-progress-state-from-alist
+              (chat-agent-progress-state-to-alist state)))))))
+
 (ert-deftest chat-agent-progress-warns-then-stops-after-error ()
   (let ((chat-agent-progress-warning-threshold 3)
         (chat-agent-progress-stop-threshold 5)

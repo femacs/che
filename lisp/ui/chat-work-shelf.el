@@ -15,6 +15,7 @@
 (require 'subr-x)
 (require 'chat-changed-files)
 (require 'chat-closeout)
+(require 'chat-context-budget)
 (require 'chat-goal)
 (require 'chat-plan-mode)
 (require 'chat-requirement)
@@ -159,6 +160,54 @@
     ('blocked "[!]")
     ('skipped "[-]")
     (_ "[ ]")))
+
+(defun chat-work-shelf--context-summary (snapshot)
+  "Return one-line context summary for SNAPSHOT."
+  (propertize
+   (format "Context %d%% (%s)"
+           (chat-context-budget-snapshot-percent snapshot)
+           (pcase (chat-context-budget-snapshot-measurement snapshot)
+             ('provider-reported "reported")
+             (_ "estimated")))
+   'face (if (eq (chat-context-budget-snapshot-compaction-state snapshot)
+                 'required)
+             'warning
+           'font-lock-keyword-face)))
+
+(defun chat-work-shelf--context-details (snapshot)
+  "Return bounded context-budget detail rows for SNAPSHOT."
+  (append
+   (list
+    (format "Model: %s/%s"
+            (chat-context-budget-snapshot-provider snapshot)
+            (chat-context-budget-snapshot-model snapshot))
+    (format "Window: %d · reply reserve: %d · usable: %d"
+            (chat-context-budget-snapshot-window snapshot)
+            (chat-context-budget-snapshot-reserved-output snapshot)
+            (chat-context-budget-snapshot-usable snapshot))
+    (format "Estimated input: %d"
+            (chat-context-budget-snapshot-estimated-used snapshot))
+    (format "Provider input: %s · output: %s"
+            (or (chat-context-budget-snapshot-provider-input snapshot)
+                "not reported")
+            (or (chat-context-budget-snapshot-provider-output snapshot)
+                "not reported"))
+    (format "Remaining: %d · compaction at: %d%% · state: %s"
+            (chat-context-budget-snapshot-remaining snapshot)
+            (chat-context-budget-snapshot-compaction-threshold-percent snapshot)
+            (chat-context-budget-snapshot-compaction-state snapshot))
+    (format "Protected: %d/%d · compactable: %d"
+            (chat-context-budget-snapshot-protected snapshot)
+            (chat-context-budget-snapshot-protected-cap snapshot)
+            (chat-context-budget-snapshot-compactable snapshot)))
+   (mapcar
+    (lambda (allocation)
+      (format "%s: %d (%d%% · %s)"
+              (plist-get allocation :label)
+              (plist-get allocation :tokens)
+              (round (* 100 (plist-get allocation :share)))
+              (plist-get allocation :policy)))
+    (chat-context-budget-snapshot-allocations snapshot))))
 
 (defun chat-work-shelf--status-face (status)
   "Return a face for TODO item STATUS."
@@ -588,6 +637,13 @@
       run-intervention-conflicted run-tool-batch-planned
       run-tool-call-transitioned run-tool-call-reconciled
       run-tool-batch-recovered)))
+  (chat-work-shelf-register-provider
+   (chat-work-shelf-provider-create
+    :id 'context :priority 7
+    :project-fn #'chat-context-budget-current-snapshot
+    :summary-fn #'chat-work-shelf--context-summary
+    :details-fn #'chat-work-shelf--context-details
+    :event-types '(context-budget-updated)))
   (chat-work-shelf-register-provider
    (chat-work-shelf-provider-create
     :id 'todo :priority 10

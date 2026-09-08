@@ -155,6 +155,44 @@ types reach this clause, several times per turn."
   (should (eq (default-value 'chat-ui-use-streaming) t))
   (should (custom-variable-p 'chat-ui-use-streaming)))
 
+(ert-deftest chat-ui-no-chunk-error-becomes-a-durable-terminal-outcome ()
+  "A failed stream must remain explicit after the transient tail is gone."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (chat-session-create "No chunk" 'deepseek))
+          (request-id
+           (chat-request-diagnostics-create 'chat 'deepseek "model")))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq chat-ui--current-request-id request-id
+             chat-ui--request-start-time (current-time))
+       (chat-request-diagnostics-record request-id 'stream-started)
+       (funcall
+        (chat-ui--make-agent-event-handler
+         session "assistant-pending" (current-buffer)
+         chat-ui--live-start request-id 'deepseek "model")
+        '(:type agent-end :status error :reason "no chunks received"))
+       (let* ((marker (car (last (chat-session-messages session))))
+              (metadata (chat-message-metadata marker)))
+         (should (eq (chat-transcript-category marker) 'turn-outcome))
+         (should (eq (plist-get metadata :terminal-state) 'failed))
+         (should (string-match-p "Failed: no chunks received"
+                                 (chat-message-content marker))))
+       (should (eq (chat-request-trace-phase
+                    (chat-request-diagnostics-get request-id))
+                   'failed))
+       (chat-session-save session)
+       (let* ((reloaded (chat-session-load (chat-session-id session)))
+              (marker (car (last (chat-session-messages reloaded)))))
+         (should (eq (chat-transcript-category marker) 'turn-outcome))
+         ;; JSON metadata values are strings after reload; the transcript
+         ;; category is normalized by its owning projection layer.
+         (should (equal (plist-get (chat-message-metadata marker)
+                                   :terminal-state)
+                        "failed")))))))
+
 ;; ------------------------------------------------------------------
 ;; Nothing on the request path may block
 ;; ------------------------------------------------------------------

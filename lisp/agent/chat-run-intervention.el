@@ -62,6 +62,18 @@
   '(interrupted-running pause-request-recovered hold-request-recovered
     stop-reconciliation-required restart-equivalent
     effect-reconciliation-required))
+(defconst chat-run-intervention-execution-context-keys
+  '("sessionId" "runId" "taskId" "provider" "model" "profileId"
+    "transport" "sendMode" "step" "stepBudget" "maxSteps" "turn" "phase" "turnOpen"
+    "projectRoot"
+    "contextTargetPath" "nativeTools" "requestOptions"
+    "followupRequestOptions" "messages" "steeringQueue" "content" "toolCalls"
+    "toolResults" "pendingResponseRef" "goalProjectionRevision"
+    "workPlanProjectionRevision"
+    "workPlanFinalizationAttempts" "streamResumeAttempts"
+    "pendingModelSwitch" "capabilitySnapshot" "readSet" "progressState"
+    "failureState" "digest")
+  "Exact fields accepted in a durable Agent execution context.")
 
 (define-error 'chat-run-intervention-invalid "Invalid run intervention")
 (define-error 'chat-run-intervention-not-found "Run intervention not found")
@@ -85,7 +97,7 @@
                          operation-id requested-at reached-phase
                          reached-boundary boundary-id response-ref
                          effect-plan-ref tool-batch-id tool-batch next-action
-                         continuation-action
+                         continuation-action execution-context
                          restart-classification created-at updated-at
                          terminal-outcome terminal-at)))
   schema-version run-id runtime-instance-id revision
@@ -93,8 +105,37 @@
   state requested-operation operation-id requested-at reached-phase
   reached-boundary boundary-id response-ref effect-plan-ref tool-batch-id
   tool-batch
-  next-action continuation-action restart-classification created-at updated-at
+  next-action continuation-action execution-context restart-classification
+  created-at updated-at
   terminal-outcome terminal-at)
+
+(defvar chat-run-intervention--runtime-runs (make-hash-table :test 'equal)
+  "Process-local executable runs keyed by session and durable run id.")
+
+(defun chat-run-intervention--runtime-key (session run-id)
+  "Return the process-local attachment key for SESSION and RUN-ID."
+  (cons (chat-session-id session) run-id))
+
+(defun chat-run-intervention-register-runtime (session run-id run)
+  "Register executable RUN as SESSION's live RUN-ID projection."
+  (unless run
+    (signal 'chat-run-intervention-invalid '("runtime attachment is empty")))
+  (puthash (chat-run-intervention--runtime-key session run-id)
+           run chat-run-intervention--runtime-runs)
+  run)
+
+(defun chat-run-intervention-runtime-run (session run-id)
+  "Return SESSION's process-local executable RUN-ID, or nil."
+  (gethash (chat-run-intervention--runtime-key session run-id)
+           chat-run-intervention--runtime-runs))
+
+(defun chat-run-intervention-unregister-runtime (session run-id &optional run)
+  "Forget SESSION's live RUN-ID when it is RUN or RUN is omitted."
+  (let* ((key (chat-run-intervention--runtime-key session run-id))
+         (current (gethash key chat-run-intervention--runtime-runs)))
+    (when (and current (or (null run) (eq current run)))
+      (remhash key chat-run-intervention--runtime-runs)
+      t)))
 
 (defun chat-run-intervention--now ()
   "Return Unix time in milliseconds."
@@ -178,8 +219,11 @@
     (continuationAction .
                         ,(and
                           (chat-run-intervention-continuation-action record)
-                          (symbol-name
+                           (symbol-name
                            (chat-run-intervention-continuation-action record))))
+    (executionContext .
+                      ,(chat-run-intervention--deep-copy
+                        (chat-run-intervention-execution-context record)))
     (restartClassification .
                            ,(and
                              (chat-run-intervention-restart-classification
@@ -234,6 +278,9 @@
     :continuation-action
     (chat-run-intervention--symbol
      (chat-run-intervention--get data 'continuationAction))
+    :execution-context
+    (chat-run-intervention--deep-copy
+     (chat-run-intervention--get data 'executionContext))
     :restart-classification
     (chat-run-intervention--symbol
      (chat-run-intervention--get data 'restartClassification))
@@ -283,6 +330,12 @@
                (memq
                 (chat-run-intervention-restart-classification record)
                 chat-run-intervention-restart-classifications))
+           (or (null (chat-run-intervention-execution-context record))
+               (chat-run-intervention-execution-context-valid-p
+                (chat-run-intervention-execution-context record)
+                (chat-run-intervention-session-id record)
+                (chat-run-intervention-run-id record)
+                (chat-run-intervention-task-id record)))
            (seq-every-p
             #'chat-run-intervention--optional-id-p
             (list (chat-run-intervention-turn-id record)
@@ -429,8 +482,9 @@
        :restart-classification classification
        :restart-risk (or (> unknown 0) classification)
        :live-runtime
-       (equal chat-run-intervention-runtime-instance-id
-              (chat-run-intervention-runtime-instance-id record))
+       (and (chat-run-intervention-runtime-run
+             session (chat-run-intervention-run-id record))
+            t)
        :stop-enabled (not (eq state 'stopping))))))
 
 (defun chat-run-intervention--save (session records)
@@ -543,7 +597,8 @@
             (list expected (chat-run-intervention-revision record)))))
 
 (cl-defun chat-run-intervention-open
-    (session run-id &key turn-id task-id goal-id plan-id phase next-action)
+    (session run-id &key turn-id task-id goal-id plan-id phase next-action
+             execution-context)
   "Open and persist RUN-ID's intervention state in SESSION."
   (when-let* ((existing (chat-run-intervention-current session run-id)))
     (unless (and (equal (chat-session-id session)
@@ -551,7 +606,11 @@
                  (equal turn-id (chat-run-intervention-turn-id existing))
                  (equal task-id (chat-run-intervention-task-id existing))
                  (equal goal-id (chat-run-intervention-goal-id existing))
-                 (equal plan-id (chat-run-intervention-plan-id existing)))
+                 (equal plan-id (chat-run-intervention-plan-id existing))
+                 (or (null execution-context)
+                     (equal execution-context
+                            (chat-run-intervention-execution-context
+                             existing))))
       (signal 'chat-run-intervention-operation-conflict (list run-id)))
     (cl-return-from chat-run-intervention-open existing))
   (let* ((now (chat-run-intervention--now))
@@ -562,6 +621,7 @@
             :turn-id turn-id :task-id task-id :goal-id goal-id :plan-id plan-id
             :state 'running :reached-phase phase :reached-boundary 'opened
             :next-action (or next-action 'dispatch-model)
+            :execution-context execution-context
             :created-at now :updated-at now))))
     (setq record (chat-run-intervention--replace session record))
     (chat-run-intervention--emit
@@ -587,19 +647,35 @@
     ('stopping 'none)))
 
 (cl-defun chat-run-intervention-request
-    (session run-id expected-revision operation operation-id)
-  "Request OPERATION for RUN-ID using EXPECTED-REVISION and OPERATION-ID."
+    (session run-id expected-revision operation operation-id
+             &key execution-context)
+  "Request OPERATION for RUN-ID using EXPECTED-REVISION and OPERATION-ID.
+When EXECUTION-CONTEXT is non-nil, validate and persist it in the same revision."
   (unless (and (memq operation chat-run-intervention-operations)
                (chat-run-intervention--optional-id-p operation-id)
                operation-id)
     (signal 'chat-run-intervention-invalid '("invalid control operation")))
   (let ((record (chat-run-intervention--require session run-id)))
+    (when execution-context
+      (unless (chat-run-intervention-execution-context-valid-p
+               execution-context (chat-session-id session) run-id
+               (chat-run-intervention-task-id record))
+        (signal 'chat-run-intervention-invalid
+                '("invalid Agent execution context"))))
     (when (equal operation-id (chat-run-intervention-operation-id record))
       (unless (eq operation
                   (chat-run-intervention-requested-operation record))
         (chat-run-intervention--emit
          'run-intervention-conflicted record operation operation-id nil nil
          "operation-id-reused")
+        (signal 'chat-run-intervention-operation-conflict
+                (list operation-id)))
+      (when (and execution-context
+                 (not (equal execution-context
+                             (chat-run-intervention-execution-context record))))
+        (chat-run-intervention--emit
+         'run-intervention-conflicted record operation operation-id nil nil
+         "operation-id-reused-with-different-context")
         (signal 'chat-run-intervention-operation-conflict
                 (list operation-id)))
       (chat-run-intervention--emit
@@ -616,18 +692,33 @@
         (signal 'chat-run-intervention-transition-invalid
                 (list (chat-run-intervention-state record) operation)))
       (setq record (chat-run-intervention--clone record))
-      (let ((now (chat-run-intervention--now)))
+      (let ((now (chat-run-intervention--now))
+            (resume-action
+             (or (chat-run-intervention-continuation-action record)
+                 (and (not (eq (chat-run-intervention-next-action record)
+                               'none))
+                      (chat-run-intervention-next-action record))
+                 'dispatch-model)))
         (setf (chat-run-intervention-revision record)
               (1+ (chat-run-intervention-revision record))
               (chat-run-intervention-state record) target
               (chat-run-intervention-requested-operation record) operation
               (chat-run-intervention-operation-id record) operation-id
               (chat-run-intervention-requested-at record) now
+              (chat-run-intervention-continuation-action record)
+              (if (eq operation 'resume)
+                  nil
+                (or (chat-run-intervention-continuation-action record)
+                    (and (not (eq (chat-run-intervention-next-action record)
+                                  'none))
+                         (chat-run-intervention-next-action record))))
               (chat-run-intervention-next-action record)
               (if (eq operation 'resume)
-                  (or (chat-run-intervention-continuation-action record)
-                      'dispatch-model)
+                  resume-action
                 (chat-run-intervention--request-next-action target))
+              (chat-run-intervention-execution-context record)
+              (or execution-context
+                  (chat-run-intervention-execution-context record))
               (chat-run-intervention-updated-at record) now
               (chat-run-intervention-terminal-at record) nil
               (chat-run-intervention-restart-classification record) nil))
@@ -653,7 +744,8 @@
 
 (cl-defun chat-run-intervention-reach-boundary
     (session run-id expected-revision phase boundary boundary-id
-             &key response-ref effect-plan-ref tool-batch-id next-action)
+             &key response-ref effect-plan-ref tool-batch-id next-action
+             execution-context)
   "Persist RUN-ID reaching a safe PHASE and BOUNDARY.
 
 BOUNDARY-ID makes repeated delivery idempotent."
@@ -705,6 +797,9 @@ BOUNDARY-ID makes repeated delivery idempotent."
             (chat-run-intervention--boundary-next-action target next-action)
             (chat-run-intervention-continuation-action record)
             (and (memq target '(paused held)) next-action)
+            (chat-run-intervention-execution-context record)
+            (or execution-context
+                (chat-run-intervention-execution-context record))
             (chat-run-intervention-updated-at record) now))
     (setq record (chat-run-intervention--replace session record))
     (chat-run-intervention--emit
@@ -824,7 +919,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
                     (chat-run-intervention--json-value (cdr entry))))
             value))
    ((listp value)
-    (mapcar #'chat-run-intervention--json-value value))
+    (vconcat (mapcar #'chat-run-intervention--json-value value)))
    ((stringp value) (substring-no-properties value))
    ((or (null value) (numberp value)
         (eq value t) (eq value :json-false))
@@ -844,6 +939,199 @@ BOUNDARY-ID makes repeated delivery idempotent."
     (secure-hash
      'sha256
      (encode-coding-string (prin1-to-string payload) 'utf-8))))
+
+(defun chat-run-intervention-seal-execution-context (context)
+  "Normalize and seal durable execution CONTEXT with a content digest."
+  (let* ((normalized (chat-run-intervention--json-value context))
+         (without-digest (assoc-delete-all "digest" normalized))
+         (digest (chat-run-intervention--digest without-digest)))
+    (append without-digest (list (cons "digest" digest)))))
+
+(defun chat-run-intervention-execution-context-get (context key)
+  "Return KEY from durable execution CONTEXT."
+  (chat-run-intervention--get context key))
+
+(defun chat-run-intervention--execution-options-valid-p (options)
+  "Return non-nil when OPTIONS is the bounded restart-safe flat sequence."
+  (and (or (listp options) (vectorp options))
+       (let ((items (append options nil)))
+         (and (zerop (% (length items) 2))
+              (cl-loop for (key _value) on items by #'cddr
+                       always (member key
+                                      '("temperature" "max-tokens"
+                                        "timeout")))))))
+
+(defun chat-run-intervention--execution-tool-call-valid-p (call)
+  "Return non-nil when CALL has the canonical durable tool-call shape."
+  (let ((id (chat-run-intervention--get call 'id))
+        (name (chat-run-intervention--get call 'name))
+        (keys (and (listp call) (mapcar #'car call))))
+    (and (listp call)
+         (= (length keys) (length (delete-dups (copy-sequence keys))))
+         (seq-every-p (lambda (key)
+                        (member key '("id" "name" "arguments")))
+                      keys)
+         (chat-run-intervention--optional-id-p id)
+         (chat-run-intervention--optional-id-p name)
+         name)))
+
+(defun chat-run-intervention--execution-message-valid-p (message)
+  "Return non-nil when MESSAGE can reconstruct one transcript message."
+  (let ((id (chat-run-intervention--get message 'id))
+        (role (chat-run-intervention--get message 'role))
+        (content (chat-run-intervention--get message 'content)))
+    (and (listp message)
+         (chat-run-intervention--optional-id-p id) id
+         (member role '(":system" ":user" ":assistant" ":tool"))
+         (stringp content)
+         (null (chat-run-intervention--get message 'rawRequest))
+         (null (chat-run-intervention--get message 'rawResponse)))))
+
+(defun chat-run-intervention--pending-model-switch-valid-p (switch)
+  "Return non-nil when SWITCH contains only executable non-secret facts."
+  (or
+   (null switch)
+   (and (listp switch)
+        (chat-run-intervention--optional-id-p
+         (chat-run-intervention--get switch 'provider))
+        (chat-run-intervention--get switch 'provider)
+        (chat-run-intervention--optional-id-p
+         (chat-run-intervention--get switch 'model))
+        (chat-run-intervention--get switch 'model)
+        (chat-run-intervention--optional-id-p
+         (chat-run-intervention--get switch 'operationId))
+        (chat-run-intervention--optional-id-p
+         (chat-run-intervention--get switch 'source))
+        (chat-run-intervention--execution-options-valid-p
+         (chat-run-intervention--get switch 'requestOptions)))))
+
+(defun chat-run-intervention-execution-context-valid-p
+    (context session-id run-id task-id)
+  "Return non-nil when CONTEXT is sealed and belongs to the given identities."
+  (condition-case nil
+      (let* ((normalized (chat-run-intervention--json-value context))
+             (keys (mapcar #'car normalized))
+             (digest (chat-run-intervention--get normalized 'digest))
+             (provider (chat-run-intervention--get normalized 'provider))
+             (model (chat-run-intervention--get normalized 'model))
+             (profile-id (chat-run-intervention--get normalized 'profileId))
+             (transport (chat-run-intervention--get normalized 'transport))
+             (send-mode (chat-run-intervention--get normalized 'sendMode))
+             (step (chat-run-intervention--get normalized 'step))
+             (step-budget (chat-run-intervention--get normalized 'stepBudget))
+             (max-steps (chat-run-intervention--get normalized 'maxSteps))
+             (turn (chat-run-intervention--get normalized 'turn))
+             (phase (chat-run-intervention--get normalized 'phase))
+             (project-root (chat-run-intervention--get normalized 'projectRoot))
+             (target (chat-run-intervention--get normalized
+                                                   'contextTargetPath))
+             (messages (chat-run-intervention--get normalized 'messages))
+             (steering-queue
+              (chat-run-intervention--get normalized 'steeringQueue))
+             (content (chat-run-intervention--get normalized 'content))
+             (tool-calls (chat-run-intervention--get normalized 'toolCalls))
+             (tool-results (chat-run-intervention--get normalized 'toolResults))
+             (pending-response-ref
+              (chat-run-intervention--get normalized 'pendingResponseRef))
+             (pending-switch
+              (chat-run-intervention--get normalized 'pendingModelSwitch)))
+        (and (listp normalized)
+             (= (length keys) (length (delete-dups (copy-sequence keys))))
+             (seq-every-p
+              (lambda (key)
+                (member key chat-run-intervention-execution-context-keys))
+              keys)
+             (equal session-id
+                    (chat-run-intervention--get normalized 'sessionId))
+             (equal run-id (chat-run-intervention--get normalized 'runId))
+             (equal task-id (chat-run-intervention--get normalized 'taskId))
+             (stringp provider) (not (string-empty-p provider))
+             (stringp model) (not (string-empty-p model))
+             (or (null profile-id) (stringp profile-id))
+             (member transport '("sync" "stream"))
+             (or (null send-mode)
+                 (member send-mode '("append" "queue" "interrupt")))
+             (seq-every-p (lambda (value)
+                            (and (integerp value) (>= value 0)))
+                          (list step step-budget max-steps))
+             (or (null turn) (and (integerp turn) (> turn 0)))
+             (or (null phase) (stringp phase))
+             (memq (chat-run-intervention--get normalized 'turnOpen)
+                   '(t nil :json-false))
+             (or (null project-root)
+                 (and (stringp project-root)
+                      (file-name-absolute-p project-root)))
+             (or (null target)
+                 (and (stringp target) (file-name-absolute-p target)))
+             (memq (chat-run-intervention--get normalized 'nativeTools)
+                   '(t nil :json-false))
+             (or (vectorp messages) (listp messages))
+             (seq-every-p #'chat-run-intervention--execution-message-valid-p
+                          (append messages nil))
+             (or (vectorp steering-queue) (listp steering-queue))
+             (seq-every-p #'chat-run-intervention--execution-message-valid-p
+                          (append steering-queue nil))
+             (stringp content)
+             (or (vectorp tool-calls) (listp tool-calls))
+             (seq-every-p #'chat-run-intervention--execution-tool-call-valid-p
+                          (append tool-calls nil))
+             (or (vectorp tool-results) (listp tool-results))
+             (seq-every-p (lambda (value)
+                            (or (null value) (stringp value)))
+                          (append tool-results nil))
+             (chat-run-intervention--optional-id-p pending-response-ref)
+             (chat-run-intervention--execution-options-valid-p
+              (chat-run-intervention--get normalized 'requestOptions))
+             (chat-run-intervention--execution-options-valid-p
+              (chat-run-intervention--get normalized
+                                           'followupRequestOptions))
+             (chat-run-intervention--pending-model-switch-valid-p
+              pending-switch)
+             (seq-every-p
+              (lambda (value)
+                (or (null value) (and (integerp value) (>= value 0))))
+              (mapcar
+               (lambda (key) (chat-run-intervention--get normalized key))
+               '(goalProjectionRevision workPlanProjectionRevision
+                 workPlanFinalizationAttempts streamResumeAttempts)))
+             (stringp digest)
+             (equal digest
+                    (chat-run-intervention--digest normalized "digest"))))
+    (error nil)))
+
+(defun chat-run-intervention-set-execution-context
+    (session run-id expected-revision execution-context)
+  "Replace RUN-ID's sealed EXECUTION-CONTEXT using EXPECTED-REVISION."
+  (let ((record (chat-run-intervention--require session run-id)))
+    (chat-run-intervention--assert-revision record expected-revision)
+    (unless (chat-run-intervention-execution-context-valid-p
+             execution-context (chat-session-id session) run-id
+             (chat-run-intervention-task-id record))
+      (signal 'chat-run-intervention-invalid
+              '("invalid Agent execution context")))
+    (setq record (chat-run-intervention--clone record))
+    (setf (chat-run-intervention-revision record)
+          (1+ (chat-run-intervention-revision record))
+          (chat-run-intervention-execution-context record)
+          (chat-run-intervention--deep-copy execution-context)
+          (chat-run-intervention-updated-at record)
+          (chat-run-intervention--now))
+    (chat-run-intervention--replace session record)))
+
+(defun chat-run-intervention-attach-runtime
+    (session run-id expected-revision run)
+  "Claim RUN-ID for executable RUN after a complete restart validation."
+  (let ((record (chat-run-intervention--require session run-id)))
+    (chat-run-intervention--assert-revision record expected-revision)
+    (when (memq (chat-run-intervention-state record)
+                chat-run-intervention-terminal-states)
+      (signal 'chat-run-intervention-transition-invalid
+              (list (chat-run-intervention-state record) 'attach)))
+    (unless (chat-run-intervention-execution-context record)
+      (signal 'chat-run-intervention-invalid
+              '("run has no executable restart context")))
+    (chat-run-intervention-register-runtime session run-id run)
+    record))
 
 (defun chat-run-intervention--call-arguments-digest (call)
   "Return a stable arguments digest for tool CALL."
@@ -1042,7 +1330,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
               '("tool batch no longer matches persisted response")))
     calls))
 
-(defun chat-run-intervention-plan-tool-batch
+(cl-defun chat-run-intervention-plan-tool-batch
     (session run-id batch-id response-ref step call-facts)
   "Persist CALL-FACTS as RUN-ID's ordered BATCH-ID before execution."
   (let* ((record (chat-run-intervention--require session run-id))
@@ -1323,16 +1611,18 @@ the number of calls changed."
 (defun chat-run-intervention-reconstruct-continuation (session run-id)
   "Rebuild RUN-ID's response and ordered tool continuation from SESSION."
   (let* ((record (chat-run-intervention--require session run-id))
+         (action (or (chat-run-intervention-continuation-action record)
+                     (chat-run-intervention-next-action record)))
          (response-ref (chat-run-intervention-response-ref record))
          (response (and response-ref
                         (chat-run-intervention-response-result
                          session response-ref)))
          (batch (chat-run-intervention-tool-batch record)))
-    (unless response
+    (unless (or response (memq action '(dispatch-model prepare-next-request)))
       (signal 'chat-run-intervention-invalid
               '("run continuation lacks a durable response")))
     (if (null batch)
-        (list :ready t :action (chat-run-intervention-next-action record)
+        (list :ready t :action action
               :response response)
       (let* ((stored-calls
               (chat-run-intervention--list
@@ -1365,8 +1655,9 @@ the number of calls changed."
                    (chat-run-intervention--get stored 'executionId))
                   unknown))))
         (list :ready (null unknown)
-              :action (chat-run-intervention-next-action record)
+              :action action
               :response response
+              :batch-id (chat-run-intervention--get batch 'batchId)
               :pending-calls (nreverse pending)
               :unknown-calls (nreverse unknown)
               :tool-results (nreverse results)
@@ -1581,7 +1872,7 @@ the number of calls changed."
 (defun chat-run-intervention--restart-state (state)
   "Return restart normalization facts for STATE."
   (pcase state
-    ('running '(paused pause interrupted-running reconcile-before-resume))
+    ('running '(paused pause interrupted-running resume-or-stop))
     ('pause-pending
      '(paused pause pause-request-recovered resume-or-stop))
     ('hold-pending
@@ -1632,6 +1923,11 @@ the number of calls changed."
                             (chat-run-intervention-revision record))
                     (chat-run-intervention-restart-classification record)
                     (nth 2 facts)
+                    (chat-run-intervention-continuation-action record)
+                    (or (chat-run-intervention-continuation-action record)
+                        (and (not (eq (chat-run-intervention-next-action record)
+                                      'none))
+                             (chat-run-intervention-next-action record)))
                     (chat-run-intervention-next-action record) (nth 3 facts)
                     (chat-run-intervention-tool-batch record)
                     (or recovered-batch

@@ -36,7 +36,10 @@
 
 (require 'cl-lib)
 (require 'chat-context)
+(require 'chat-event)
+(require 'chat-session)
 (require 'json)
+(require 'subr-x)
 
 (defgroup chat-context-budget nil
   "How much context a run may use, and what it is told about that."
@@ -72,6 +75,27 @@ its orders than doing the work, so the overflow is reported."
   "Share of usable context that triggers compaction and a warning."
   :type 'number
   :group 'chat-context-budget)
+
+(defconst chat-context-budget-snapshot-schema-version 1
+  "Current durable context-budget snapshot schema.")
+
+(defconst chat-context-budget-snapshot-metadata-key 'contextBudgetSnapshot
+  "Session metadata key that owns the latest context-budget snapshot.")
+
+(defconst chat-context-budget-snapshot-max-allocations 32
+  "Hard bound for allocation rows decoded from session metadata.")
+
+(define-error 'chat-context-budget-invalid-snapshot
+  "Invalid context-budget snapshot")
+
+(cl-defstruct
+    (chat-context-budget-snapshot
+     (:constructor chat-context-budget-snapshot-create))
+  "One immutable request-boundary context-budget projection."
+  schema-version revision captured-at-ms provider model window reserved-output
+  usable estimated-used provider-input provider-output used remaining percent
+  measurement protected protected-cap compactable compaction-threshold-percent
+  compaction-state allocations)
 
 ;; ------------------------------------------------------------------
 ;; Allocation
@@ -287,6 +311,247 @@ and `:should-compact'."
 (defun chat-context-budget-percent (state)
   "Return the share of usable context STATE reports as a whole number."
   (round (* 100 (plist-get state :ratio))))
+
+;; ------------------------------------------------------------------
+;; Durable UI snapshot
+;; ------------------------------------------------------------------
+
+(defun chat-context-budget--timestamp-ms ()
+  "Return the current Unix time in milliseconds."
+  (round (* 1000 (float-time))))
+
+(defun chat-context-budget--snapshot-allocation-record (allocation)
+  "Return the durable representation of ALLOCATION."
+  `((category . ,(symbol-name (plist-get allocation :category)))
+    (label . ,(plist-get allocation :label))
+    (region . ,(symbol-name (plist-get allocation :region)))
+    (policy . ,(symbol-name (plist-get allocation :policy)))
+    (share . ,(plist-get allocation :share))
+    (tokens . ,(plist-get allocation :tokens))))
+
+(defun chat-context-budget--snapshot-record (snapshot)
+  "Return SNAPSHOT as JSON-safe session metadata."
+  `((schemaVersion . ,(chat-context-budget-snapshot-schema-version snapshot))
+    (revision . ,(chat-context-budget-snapshot-revision snapshot))
+    (capturedAtMs . ,(chat-context-budget-snapshot-captured-at-ms snapshot))
+    (provider . ,(symbol-name (chat-context-budget-snapshot-provider snapshot)))
+    (model . ,(chat-context-budget-snapshot-model snapshot))
+    (window . ,(chat-context-budget-snapshot-window snapshot))
+    (reservedOutput . ,(chat-context-budget-snapshot-reserved-output snapshot))
+    (usable . ,(chat-context-budget-snapshot-usable snapshot))
+    (estimatedUsed . ,(chat-context-budget-snapshot-estimated-used snapshot))
+    (providerInput . ,(chat-context-budget-snapshot-provider-input snapshot))
+    (providerOutput . ,(chat-context-budget-snapshot-provider-output snapshot))
+    (used . ,(chat-context-budget-snapshot-used snapshot))
+    (remaining . ,(chat-context-budget-snapshot-remaining snapshot))
+    (percent . ,(chat-context-budget-snapshot-percent snapshot))
+    (measurement . ,(symbol-name
+                      (chat-context-budget-snapshot-measurement snapshot)))
+    (protected . ,(chat-context-budget-snapshot-protected snapshot))
+    (protectedCap . ,(chat-context-budget-snapshot-protected-cap snapshot))
+    (compactable . ,(chat-context-budget-snapshot-compactable snapshot))
+    (compactionThresholdPercent
+     . ,(chat-context-budget-snapshot-compaction-threshold-percent snapshot))
+    (compactionState . ,(symbol-name
+                         (chat-context-budget-snapshot-compaction-state snapshot)))
+    (allocations
+     . ,(vconcat
+         (mapcar #'chat-context-budget--snapshot-allocation-record
+                 (chat-context-budget-snapshot-allocations snapshot))))))
+
+(defun chat-context-budget--record-get (record key)
+  "Return KEY from durable snapshot RECORD."
+  (cdr (assq key record)))
+
+(defun chat-context-budget--snapshot-allocation (record)
+  "Decode and validate one allocation RECORD."
+  (let ((category (chat-context-budget--record-get record 'category))
+        (region (chat-context-budget--record-get record 'region))
+        (policy (chat-context-budget--record-get record 'policy)))
+    (unless (and (listp record)
+               (stringp category)
+               (assq (intern-soft category) chat-context-allocation)
+               (stringp (chat-context-budget--record-get record 'label))
+               (member region '("fixed" "compactable"))
+               (member policy '("demote" "compact" "trim" "warn"))
+               (numberp (chat-context-budget--record-get record 'share))
+               (integerp (chat-context-budget--record-get record 'tokens)))
+      (signal 'chat-context-budget-invalid-snapshot (list record)))
+    (list :category (intern category)
+          :label (chat-context-budget--record-get record 'label)
+          :region (intern region)
+          :policy (intern policy)
+          :share (chat-context-budget--record-get record 'share)
+          :tokens (chat-context-budget--record-get record 'tokens))))
+
+(defun chat-context-budget--optional-nonnegative-integer-p (value)
+  "Return non-nil when VALUE is nil or a nonnegative integer."
+  (or (null value) (and (integerp value) (>= value 0))))
+
+(defun chat-context-budget--decode-snapshot (record)
+  "Decode strict durable snapshot RECORD."
+  (unless (and (listp record)
+               (= (or (chat-context-budget--record-get record 'schemaVersion) -1)
+                  chat-context-budget-snapshot-schema-version))
+    (signal 'chat-context-budget-invalid-snapshot (list record)))
+  (let ((provider (chat-context-budget--record-get record 'provider))
+        (model (chat-context-budget--record-get record 'model))
+        (measurement (chat-context-budget--record-get record 'measurement))
+        (compaction-state
+         (chat-context-budget--record-get record 'compactionState))
+        (allocations (chat-context-budget--record-get record 'allocations)))
+    (unless (and (stringp provider) (not (string-empty-p provider))
+                 (stringp model) (not (string-empty-p model))
+                 (member measurement '("estimated" "provider-reported"))
+                 (member compaction-state '("within-limit" "required"))
+                 (vectorp allocations)
+                 (<= (length allocations)
+                     chat-context-budget-snapshot-max-allocations)
+                 (chat-context-budget--optional-nonnegative-integer-p
+                  (chat-context-budget--record-get record 'providerInput))
+                 (chat-context-budget--optional-nonnegative-integer-p
+                  (chat-context-budget--record-get record 'providerOutput))
+                 (cl-every
+                  #'integerp
+                  (mapcar
+                   (lambda (key) (chat-context-budget--record-get record key))
+                   '(revision capturedAtMs window reservedOutput usable
+                     estimatedUsed used remaining percent protected protectedCap
+                     compactable compactionThresholdPercent))))
+      (signal 'chat-context-budget-invalid-snapshot (list record)))
+    (chat-context-budget-snapshot-create
+     :schema-version chat-context-budget-snapshot-schema-version
+     :revision (chat-context-budget--record-get record 'revision)
+     :captured-at-ms (chat-context-budget--record-get record 'capturedAtMs)
+     :provider (intern provider)
+     :model model
+     :window (chat-context-budget--record-get record 'window)
+     :reserved-output (chat-context-budget--record-get record 'reservedOutput)
+     :usable (chat-context-budget--record-get record 'usable)
+     :estimated-used (chat-context-budget--record-get record 'estimatedUsed)
+     :provider-input (chat-context-budget--record-get record 'providerInput)
+     :provider-output (chat-context-budget--record-get record 'providerOutput)
+     :used (chat-context-budget--record-get record 'used)
+     :remaining (chat-context-budget--record-get record 'remaining)
+     :percent (chat-context-budget--record-get record 'percent)
+     :measurement (intern measurement)
+     :protected (chat-context-budget--record-get record 'protected)
+     :protected-cap (chat-context-budget--record-get record 'protectedCap)
+     :compactable (chat-context-budget--record-get record 'compactable)
+     :compaction-threshold-percent
+     (chat-context-budget--record-get record 'compactionThresholdPercent)
+     :compaction-state (intern compaction-state)
+     :allocations
+     (mapcar #'chat-context-budget--snapshot-allocation
+             (append allocations nil)))))
+
+(defun chat-context-budget-current-snapshot (session)
+  "Return SESSION's latest durable context-budget snapshot, or nil."
+  (when-let ((record (chat-session-metadata-get
+                      session chat-context-budget-snapshot-metadata-key)))
+    (chat-context-budget--decode-snapshot record)))
+
+(defun chat-context-budget--emit-snapshot (session snapshot)
+  "Publish the content-free update event for SESSION and SNAPSHOT."
+  (chat-event-emit
+   'context-budget-updated
+   :session-id (chat-session-id session)
+   :source 'context-budget
+   :payload
+   `((revision . ,(chat-context-budget-snapshot-revision snapshot))
+     (provider . ,(symbol-name
+                    (chat-context-budget-snapshot-provider snapshot)))
+     (model . ,(chat-context-budget-snapshot-model snapshot))
+     (percent . ,(chat-context-budget-snapshot-percent snapshot))
+     (measurement . ,(symbol-name
+                       (chat-context-budget-snapshot-measurement snapshot)))
+     (compaction_state
+      . ,(symbol-name
+          (chat-context-budget-snapshot-compaction-state snapshot))))))
+
+(defun chat-context-budget--store-snapshot (session snapshot)
+  "Persist SNAPSHOT as SESSION's latest projection and publish its event."
+  (chat-session-metadata-set
+   session chat-context-budget-snapshot-metadata-key
+   (chat-context-budget--snapshot-record snapshot))
+  (when chat-session-auto-save
+    (unless (chat-session-save session)
+      (error "Failed to persist context-budget snapshot")))
+  (chat-context-budget--emit-snapshot session snapshot)
+  snapshot)
+
+(cl-defun chat-context-budget-record-snapshot
+    (session state provider model &key provider-input provider-output)
+  "Record request STATE for SESSION, PROVIDER and concrete MODEL.
+
+PROVIDER-INPUT and PROVIDER-OUTPUT are normalized provider measurements.
+The local estimate is retained even when the provider later reports exact
+usage, so the two facts never overwrite or masquerade as each other."
+  (when session
+    (unless (and (listp state) provider (symbolp provider)
+                 (stringp model) (not (string-empty-p model)))
+      (error "A context snapshot needs state, provider, and concrete model"))
+    (let* ((previous (chat-context-budget-current-snapshot session))
+           (window (plist-get state :window))
+           (usable (plist-get state :usable))
+           (estimated (plist-get state :used))
+           (reported (and (numberp provider-input)
+                          (max 0 (truncate provider-input))))
+           (output (and (numberp provider-output)
+                        (max 0 (truncate provider-output))))
+           (used (or reported estimated))
+           (snapshot
+            (chat-context-budget-snapshot-create
+             :schema-version chat-context-budget-snapshot-schema-version
+             :revision (1+ (if previous
+                               (chat-context-budget-snapshot-revision previous)
+                             0))
+             :captured-at-ms (chat-context-budget--timestamp-ms)
+             :provider provider :model model
+             :window window :reserved-output (- window usable) :usable usable
+             :estimated-used estimated :provider-input reported
+             :provider-output output :used used
+             :remaining (max 0 (- usable used))
+             :percent (round (* 100 (/ (float used) usable)))
+             :measurement (if reported 'provider-reported 'estimated)
+             :protected (plist-get state :protected)
+             :protected-cap (plist-get state :protected-cap)
+             :compactable (plist-get state :compactable)
+             :compaction-threshold-percent
+             (round (* 100 chat-context-compact-at-ratio))
+             :compaction-state
+             (if (>= (/ (float used) usable) chat-context-compact-at-ratio)
+                 'required
+               'within-limit)
+             :allocations (chat-context-allocation-table window))))
+      (chat-context-budget--store-snapshot session snapshot))))
+
+(defun chat-context-budget-record-provider-usage
+    (session provider model usage)
+  "Merge normalized provider USAGE into SESSION's current snapshot."
+  (when-let ((snapshot (and session
+                            (chat-context-budget-current-snapshot session))))
+    (when (and (eq provider (chat-context-budget-snapshot-provider snapshot))
+               (equal model (chat-context-budget-snapshot-model snapshot))
+               (listp usage)
+               (or (numberp (plist-get usage :input-tokens))
+                   (numberp (plist-get usage :output-tokens))))
+      (let ((state
+             (list :window (chat-context-budget-snapshot-window snapshot)
+                   :usable (chat-context-budget-snapshot-usable snapshot)
+                   :used (chat-context-budget-snapshot-estimated-used snapshot)
+                   :protected (chat-context-budget-snapshot-protected snapshot)
+                   :protected-cap
+                   (chat-context-budget-snapshot-protected-cap snapshot)
+                   :compactable
+                   (chat-context-budget-snapshot-compactable snapshot)
+                   :should-compact
+                   (eq (chat-context-budget-snapshot-compaction-state snapshot)
+                       'required))))
+        (chat-context-budget-record-snapshot
+         session state provider model
+         :provider-input (plist-get usage :input-tokens)
+         :provider-output (plist-get usage :output-tokens))))))
 
 ;; ------------------------------------------------------------------
 ;; What the model is told

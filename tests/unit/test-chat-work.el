@@ -397,7 +397,7 @@
                   session "The governed target is wrong"
                   :message-id "requirement-tool-input" :task-id task-id))
           (intake (chat-requirement-admit
-                   session input :active-run t :send-mode 'insert
+                   session input :active-run t :send-mode 'append
                    :model-dispatch-p t :task-id task-id))
           (chat-tool-caller-current-session session)
           (chat-tool-caller-current-execution-context
@@ -495,9 +495,12 @@ succeeded immediately, which is the symptom this removes the cause of."
             (id (cdr (assoc 'id summary)))
             (task (gethash id chat-work--tasks))
             (deadline (+ (float-time) 15)))
-       (while (and (process-live-p (chat-work-task-process task))
+       ;; Process exit and sentinel delivery are separate events.  Waiting only
+       ;; while the native process is live can observe a dead process before its
+       ;; callback has committed the terminal task state.
+       (while (and (eq (chat-work-task-status task) 'running)
                    (< (float-time) deadline))
-         (accept-process-output (chat-work-task-process task) 0.1))
+         (accept-process-output nil 0.1))
        (should-not (process-live-p (chat-work-task-process task)))
        (should (eq (chat-work-task-status task) 'succeeded))
        (let ((output (chat-work-task-output id)))

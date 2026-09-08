@@ -248,7 +248,7 @@ not an independently editable source of conversation truth.
 - locale, input language when known and model-request language when applicable;
 - attachment IDs, MIME types, byte sizes and content digests, never embedded
   binary bodies or transient source paths;
-- dispatch outcome: recorded, staged, queued, inserted, interrupted, executed,
+- dispatch outcome: recorded, staged, queued, appended, interrupted, executed,
   refused, failed, cancelled or superseded;
 - related prior input IDs for edit, resend, correction and replacement;
 - policy, checkpoint, request and error event IDs;
@@ -462,7 +462,7 @@ stores exact source text separately from normalized dispatch text, persists
 typed attachment references and the frozen model target, classifies local,
 queued, appended and interrupted sends, and restores queued sends exactly once
 after restart. Requirement events and the input work shelf read the same durable
-intake state. An inserted follow-up now inherits the active task and applicable
+intake state. An appended follow-up now inherits the active task and applicable
 plan, appends after the unchanged future DAG tail and schedules the exact plan
 capability refresh; queued work remains independent. A completed or cancelled
 task preflights and settles every intake it owns, while partial, blocked and

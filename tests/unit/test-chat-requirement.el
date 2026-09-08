@@ -23,8 +23,8 @@
   "Queue, append, interrupt, status and local commands stay distinct."
   (let ((queued (chat-requirement-classify
                  :active-run t :send-mode 'queue :model-dispatch-p t))
-        (inserted (chat-requirement-classify
-                   :active-run t :send-mode 'insert :model-dispatch-p t))
+        (appended (chat-requirement-classify
+                   :active-run t :send-mode 'append :model-dispatch-p t))
         (interrupted (chat-requirement-classify
                       :active-run t :send-mode 'interrupt
                       :model-dispatch-p t))
@@ -34,7 +34,7 @@
     (should (eq 'queue-after-current (plist-get queued :disposition)))
     (should (eq 'scheduled (plist-get queued :status)))
     (should (eq 'normal-follow-up (plist-get queued :preemption-class)))
-    (should (eq 'merge-current (plist-get inserted :disposition)))
+    (should (eq 'merge-current (plist-get appended :disposition)))
     (should (eq 'preempt (plist-get interrupted :disposition)))
     (should (eq 'immediate (plist-get interrupted :urgency)))
     (should (eq 'explicit-preempt
@@ -255,7 +255,7 @@
   "Task closeout reconciles initial and later admitted requirements together."
   (chat-requirement-test--with-session
    (let (ids)
-     (dolist (spec '(("initial" insert) ("later" queue)))
+     (dolist (spec '(("initial" append) ("later" queue)))
        (let* ((input (chat-user-input-record
                       session (car spec)
                       :message-id (format "msg-%s" (car spec))
@@ -290,7 +290,7 @@
                       session name :message-id (format "msg-%s" name)
                       :task-id "task-b"))
               (intake (chat-requirement-admit
-                       session input :active-run t :send-mode 'insert
+                       session input :active-run t :send-mode 'append
                        :model-dispatch-p t :task-id "task-b")))
          (if first (setq second intake) (setq first intake))))
      (chat-requirement-transition
@@ -350,7 +350,7 @@
                   session "continue" :message-id "msg-critical"
                   :task-id "task-critical"))
           (intake (chat-requirement-admit
-                   session input :active-run t :send-mode 'insert
+                   session input :active-run t :send-mode 'append
                    :model-dispatch-p t :task-id "task-critical"))
           (foreign (chat-session-create "foreign")))
      (chat-session-wire-record
@@ -382,7 +382,7 @@
                   session "continue" :message-id "msg-critical-ok"
                   :task-id "task-critical"))
           (intake (chat-requirement-admit
-                   session input :active-run t :send-mode 'insert
+                   session input :active-run t :send-mode 'append
                    :model-dispatch-p t :task-id "task-critical")))
      (chat-session-wire-record
       (chat-session-id session) 'workspace-merge-conflicted nil
@@ -417,7 +417,7 @@
                   session "the design is wrong" :message-id "msg-correction"
                   :task-id "task-c" :plan-id "plan-c"))
           (intake (chat-requirement-admit
-                   session input :active-run t :send-mode 'insert
+                   session input :active-run t :send-mode 'append
                    :model-dispatch-p t :task-id "task-c" :plan-id "plan-c")))
      (should-error
       (chat-requirement-confirm-preemption

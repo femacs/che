@@ -27,6 +27,98 @@
   (order nil)
   stop-reason)
 
+(defun chat-agent-failure--stored-value (data key)
+  "Return KEY from durable alist DATA."
+  (or (cdr (assq key data))
+      (cdr (assoc (symbol-name key) data))))
+
+(defun chat-agent-failure-state-to-alist (state)
+  "Return a JSON-safe durable projection of failure STATE."
+  (let (records)
+    (dolist (key (chat-agent-failure-state-order state))
+      (when-let* ((record (gethash key
+                                  (chat-agent-failure-state-records state))))
+        (let ((classification (plist-get record :classification)))
+          (push
+           `((key . ,key)
+             (fingerprint . ,(plist-get record :fingerprint))
+             (classificationDomain .
+                                   ,(and classification
+                                         (symbol-name (car classification))))
+             (classificationCode .
+                                 ,(and classification
+                                       (symbol-name (cdr classification))))
+             (evidenceId . ,(plist-get record :evidence-id))
+             (semanticRevision .
+                               ,(plist-get record :semantic-revision))
+             (snapshotId . ,(plist-get record :snapshot-id))
+             (repeatCount . ,(or (plist-get record :repeat-count) 0)))
+           records))))
+    `((semanticRevision .
+                       ,(chat-agent-failure-state-semantic-revision state))
+      (records . ,(vconcat (nreverse records)))
+      (stopReason . ,(chat-agent-failure-state-stop-reason state)))))
+
+(defun chat-agent-failure-state-from-alist (data)
+  "Rebuild and validate an Agent failure state from durable DATA."
+  (let* ((semantic-revision
+          (chat-agent-failure--stored-value data 'semanticRevision))
+         (stored-records
+          (chat-agent-failure--stored-value data 'records))
+         (stop-reason
+          (chat-agent-failure--stored-value data 'stopReason))
+         (state (chat-agent-failure-state-create))
+         order)
+    (unless (and (integerp semantic-revision) (>= semantic-revision 0)
+                 (or (vectorp stored-records) (listp stored-records))
+                 (or (null stop-reason) (stringp stop-reason)))
+      (error "Invalid durable Agent failure state"))
+    (dolist (stored (append stored-records nil))
+      (let* ((key (chat-agent-failure--stored-value stored 'key))
+             (fingerprint
+              (chat-agent-failure--stored-value stored 'fingerprint))
+             (domain
+              (chat-agent-failure--stored-value stored
+                                                 'classificationDomain))
+             (code
+              (chat-agent-failure--stored-value stored
+                                                 'classificationCode))
+             (evidence
+              (chat-agent-failure--stored-value stored 'evidenceId))
+             (revision
+              (chat-agent-failure--stored-value stored 'semanticRevision))
+             (snapshot
+              (chat-agent-failure--stored-value stored 'snapshotId))
+             (repeat
+              (chat-agent-failure--stored-value stored 'repeatCount)))
+        (unless (and (stringp key) (stringp fingerprint)
+                     (or (null domain) (stringp domain))
+                     (or (null code) (stringp code))
+                     (or (null evidence) (stringp evidence))
+                     (integerp revision) (>= revision 0)
+                     (or (null snapshot) (stringp snapshot))
+                     (integerp repeat) (>= repeat 0)
+                     (not (member key order)))
+          (error "Invalid durable Agent failure record"))
+        (puthash
+         key
+         (list :fingerprint fingerprint
+               :classification
+               (and domain code (cons (intern domain) (intern code)))
+               :evidence-id evidence
+               :semantic-revision revision
+               :snapshot-id snapshot
+               :repeat-count repeat)
+         (chat-agent-failure-state-records state))
+        (setq order (append order (list key)))))
+    (when (> (length order) chat-agent-failure-max-records)
+      (error "Durable Agent failure state exceeds retention"))
+    (setf (chat-agent-failure-state-semantic-revision state)
+          semantic-revision
+          (chat-agent-failure-state-order state) order
+          (chat-agent-failure-state-stop-reason state) stop-reason)
+    state))
+
 (defun chat-agent-failure--key-name (value)
   "Return a stable sortable name for VALUE."
   (cond ((symbolp value) (symbol-name value))

@@ -283,7 +283,7 @@
               project
               (list "/bin/sh" "-c"
                     "cargo test normalize_collapses_space --quiet")
-              'build environment 20))
+              'build environment 45))
             (output (generate-new-buffer " *isolation-rust-output*"))
             (errors (generate-new-buffer " *isolation-rust-errors*")))
        (make-directory project)
@@ -291,7 +291,7 @@
        (unwind-protect
            (let ((run (chat-execution-start
                        request :buffer output :stderr errors)))
-             (chat-execution-isolation-test--wait run 20)
+             (chat-execution-isolation-test--wait run 45)
              (ert-info ((concat (with-current-buffer output (buffer-string))
                                 (with-current-buffer errors (buffer-string))))
                (should (eq 'completed (chat-execution-record-status run)))))

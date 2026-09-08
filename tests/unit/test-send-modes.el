@@ -22,8 +22,8 @@
                  (chat-ui--split-send-mode "queue 修一下这个")))
   (should (equal '(interrupt . "算了改这个")
                  (chat-ui--split-send-mode "interrupt 算了改这个")))
-  (should (equal '(insert . "补一句")
-                 (chat-ui--split-send-mode "insert 补一句"))))
+  (should (equal '(append . "补一句")
+                 (chat-ui--split-send-mode "append 补一句"))))
 
 (ert-deftest chat-send-a-mode-name-alone-names-no-message ()
   "A mode with nothing after it is a mode, not a message.
@@ -56,7 +56,7 @@ queue it, silently eating the word the user typed."
       ;; Asked for explicitly, it is a mode.
       (setq sent nil)
       (let ((chat-ui--input-was-typed nil))
-        (chat-ui--command-send "insert the build for tomorrow"))
+        (chat-ui--command-send "append the build for tomorrow"))
       (should (equal "the build for tomorrow" sent)))))
 
 ;; ------------------------------------------------------------------
@@ -64,7 +64,7 @@ queue it, silently eating the word the user typed."
 ;; ------------------------------------------------------------------
 
 (ert-deftest chat-send-modes-agree-when-nothing-is-running ()
-  "There is nothing to insert into, wait for, or interrupt."
+  "There is nothing to append to, wait for, or interrupt."
   (dolist (mode chat-ui-send-modes)
     (let ((sent nil))
       (cl-letf (((symbol-function 'chat-ui--send-user-message)
@@ -94,7 +94,7 @@ queue it, silently eating the word the user typed."
 
 (ert-deftest chat-send-queue-keeps-arrival-order-and-does-not-merge ()
   "Two queued messages become two runs, in the order they arrived.
-Merging them would be `insert', and choosing `queue' is choosing not to."
+Merging them would be `append', and choosing `queue' is choosing not to."
   (let ((sent nil))
     (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_) t))
               ((symbol-function 'chat-ui--send-user-message)
@@ -252,6 +252,55 @@ Merging them would be `insert', and choosing `queue' is choosing not to."
        (should (eq (chat-user-input-entry-outcome entry) 'refused))
        (should (eq (chat-requirement-intake-status intake) 'rejected))))))
 
+(ert-deftest chat-send-append-records-the-current-outcome-name ()
+  "Active append persists the sole current outcome name."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "append-outcome" 'kimi))
+          (run (chat-agent--run-create :provider 'kimi :model "k3-256k")))
+     (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+               ((symbol-function 'chat-agent-steer) #'ignore))
+       (with-temp-buffer
+         (setq-local chat--current-session session)
+         (setq-local chat-ui--active-agent-run run)
+         (chat-ui--send-in-mode "continue here" 'append)))
+     (let ((entry (car (chat-user-input--latest-projection session))))
+       (should (eq 'appended (chat-user-input-entry-outcome entry)))
+       (should-not (memq 'inserted chat-user-input-outcomes))))))
+
+(ert-deftest chat-programmatic-send-preserves-append-and-queue-semantics ()
+  "The public Emacs API reaches the same active-run state machine as Return."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "programmatic-modes" 'kimi))
+          (run (chat-agent--run-create :provider 'kimi :model "k3-256k"))
+          appended
+          queued)
+     (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore))
+       (with-temp-buffer
+         (setq-local chat--current-session session)
+         (chat-ui-setup-buffer session)
+         (setq-local chat-ui--active-agent-run run)
+         (setq appended
+               (chat-ui-submit-message "continue here" 'append))
+         (setq queued
+               (chat-ui-submit-message "run after this" 'queue))
+         (should (eq 'steering
+                     (chat-user-input-entry-action appended)))
+         (should (eq 'appended
+                     (chat-user-input-entry-outcome appended)))
+         (should (eq 'send (chat-user-input-entry-action queued)))
+         (should (eq 'queued (chat-user-input-entry-outcome queued)))
+         (should (equal '("run after this")
+                        (mapcar #'chat-ui--draft-text
+                                chat-ui--queued-sends)))
+         (should (equal '("continue here")
+                        (mapcar #'chat-message-content
+                                (seq-filter
+                                 (lambda (message)
+                                   (eq :user (chat-message-role message)))
+                                 (chat-session-messages session))))))))))
+
 (ert-deftest chat-send-attachments-wait-as-one-typed-draft ()
   "An attachment submitted during a run starts the next turn intact."
   (let* ((digest (make-string 64 ?a))
@@ -266,7 +315,7 @@ Merging them would be `insert', and choosing `queue' is choosing not to."
                  (setq sent-text text sent-parts parts))))
       (with-temp-buffer
         (setq-local chat-ui--queued-sends nil)
-        (chat-ui--send-in-mode "look" 'insert (list part))
+        (chat-ui--send-in-mode "look" 'append (list part))
         (should (= 1 (length chat-ui--queued-sends)))
         (should (equal (list part)
                        (chat-ui--draft-parts (car chat-ui--queued-sends))))
@@ -362,10 +411,11 @@ nothing to point at."
       (chat-ui--command-send "interrupt"))
     (should (eq 'interrupt (chat-ui-send-mode)))))
 
-(ert-deftest chat-send-default-mode-is-what-it-has-always-done ()
-  "The default is `insert', because changing it would change behaviour
-for every existing user without their asking."
-  (should (eq 'insert chat-send-default-mode)))
+(ert-deftest chat-send-default-mode-is-append ()
+  "Append is the only default continuation mode."
+  (should (equal '(append queue interrupt) chat-ui-send-modes))
+  (should (eq 'append chat-send-default-mode))
+  (should-not (chat-ui--split-send-mode "insert old wording")))
 
 (provide 'test-send-modes)
 ;;; test-send-modes.el ends here

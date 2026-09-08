@@ -113,6 +113,18 @@ panel says so explicitly, naming the window that would fit.
 
 ## Inspecting a session
 
+The input work shelf exposes the latest request-boundary snapshot without rescanning
+the transcript. Its collapsed row reads `Context N% (estimated)` until normalized
+provider usage is available, then `Context N% (reported)`. Expanded details keep the
+local input estimate and provider input/output counts separate and show model,
+window, reply reserve, usable/remaining capacity, compaction state, protected cap
+and bounded category allocations. The snapshot survives session reload; raw provider
+usage is never stored in it.
+
+Shelf refresh is event-driven through `context-budget-updated`. Rendering reads only
+the versioned session metadata snapshot and performs no project, filesystem, Git or
+transcript scan.
+
 `M-x chat-context-budget-panel` shows the table for the current session's
 model with measured values beside the allowances, and prints the overflow
 warnings underneath:
@@ -145,7 +157,7 @@ area.
 | Variable | Default | Meaning |
 |---|---|---|
 | `chat-context-allocation` | see above | Per-category share, region and overflow policy |
-| `chat-context-default-window` | 131072 | Window assumed when a provider declares none |
+| `chat-context-default-window` | 262144 | Window assumed when a provider declares none |
 | `chat-context-reply-reserve-ratio` | 0.15 | Share held back for the reply |
 | `chat-context-protected-max-ratio` | 0.35 | Ceiling on the whole fixed region |
 | `chat-context-compact-at-ratio` | 0.75 | Usage that triggers compaction and the reminder |

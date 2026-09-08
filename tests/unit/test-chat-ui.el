@@ -1528,6 +1528,74 @@ request for the command list with a tool error."
                      (push content sent))))
           ,@body)))))
 
+(ert-deftest chat-ui-programmatic-send-uses-canonical-admission ()
+  "API sends are durable without consuming the visible editing state."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Programmatic send" 'kimi))
+          (pending-part
+           (chat-content-part-create
+            :type 'file :attachment-id "attachment-pending"
+            :name "pending.txt" :mime-type "text/plain"
+            :size 7 :sha256 (make-string 64 ?a)))
+          entry)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "visible draft")
+       (setq-local chat-ui--pending-content-parts (list pending-part))
+       (cl-letf (((symbol-function 'chat-ui--get-response) #'ignore))
+         (setq entry
+               (chat-ui-submit-message "  API message  " 'append)))
+       (should (chat-user-input-entry-p entry))
+       (should (equal "emacs-api"
+                      (chat-user-input-entry-source-surface entry)))
+       (should (eq 'send (chat-user-input-entry-action entry)))
+       (should (eq 'executed (chat-user-input-entry-outcome entry)))
+       (should (equal "  API message  "
+                      (chat-user-input-entry-text entry)))
+       (should (equal "API message"
+                      (chat-user-input-entry-dispatch-text entry)))
+       (should (chat-user-input-entry-checkpoint-id entry))
+       (should (equal (list pending-part) chat-ui--pending-content-parts))
+       (should (string-suffix-p
+                "visible draft"
+                (buffer-substring-no-properties
+                 (marker-position chat-ui--input-overlay) (point-max))))
+       (should (equal '("API message")
+                      (mapcar #'chat-message-content
+                              (chat-session-messages session))))))))
+
+(ert-deftest chat-ui-programmatic-command-uses-the-command-registry ()
+  "API commands record one durable local operation and reject unknown names."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Programmatic command" 'kimi))
+          entry
+          mode-entry)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq entry (chat-ui-submit-command "pwd"))
+       (should (chat-user-input-entry-p entry))
+       (should (equal "emacs-api"
+                      (chat-user-input-entry-source-surface entry)))
+       (should (eq 'command (chat-user-input-entry-action entry)))
+       (should (eq 'executed (chat-user-input-entry-outcome entry)))
+       (should (equal "pwd" (chat-user-input-entry-command-name entry)))
+       (setq mode-entry (chat-ui-submit-command "/send queue"))
+       (should (eq 'command (chat-user-input-entry-action mode-entry)))
+       (should (eq 'executed (chat-user-input-entry-outcome mode-entry)))
+       (should (equal "send"
+                      (chat-user-input-entry-command-name mode-entry)))
+       (should (eq 'queue (chat-ui-send-mode)))
+       (should-error (chat-ui-submit-command "/does-not-exist")
+                     :type 'user-error)
+       (should (= 2 (length (plist-get
+                             (chat-user-input-query session :limit 10)
+                             :entries))))))))
+
 (ert-deftest chat-ui-run-controls-share-command-and-button-paths ()
   "Slash commands and the shelf button invoke the same Agent controls."
   (chat-ui-auto-test--with-session
@@ -1551,6 +1619,37 @@ request for the command list with a tool error."
         (chat-ui--command-cancel "")
         (chat-ui-stop-run-from-shelf nil)
         (should (equal '(stop stop stop resume hold pause) calls))))))
+
+(ert-deftest chat-ui-resume-lazily-attaches-a-durable-run ()
+  "A reopened buffer can resume its paused run without a stale live pointer."
+  (let ((session (make-chat-session :id "session-attach"))
+        (record
+         (chat-run-intervention-create-record
+          :run-id "run-attach" :session-id "session-attach" :state 'paused
+          :execution-context
+          '((provider . "kimi") (model . "k3-256k")
+            (transport . "sync"))))
+        (fake-run 'attached-run)
+        attached-config)
+    (with-temp-buffer
+      (setq-local chat--current-session session)
+      (setq-local chat-ui--active-agent-run nil)
+      (cl-letf (((symbol-function 'chat-agent-active-p)
+                 (lambda (run) (eq run fake-run)))
+                ((symbol-function 'chat-run-intervention-active)
+                 (lambda (_session) record))
+                ((symbol-function 'chat-agent-attach)
+                 (lambda (config)
+                   (setq attached-config config)
+                   fake-run))
+                ((symbol-function 'chat-ui--begin-request)
+                 (lambda (&rest _args) "request-attach"))
+                ((symbol-function 'chat-ui--make-agent-event-handler)
+                 (lambda (&rest _args) #'ignore)))
+        (should (eq fake-run (chat-ui--active-run-or-error 'resume)))
+        (should (eq session (plist-get attached-config :session)))
+        (should (equal "run-attach" (plist-get attached-config :run-id)))
+        (should (eq fake-run chat-ui--active-agent-run))))))
 
 (ert-deftest chat-ui-run-control-persists-a-system-detail-record ()
   "An accepted control remains visible and auditable after buffer reload."
@@ -1589,22 +1688,54 @@ request for the command list with a tool error."
           (session (chat-session-create "Run refresh" 'kimi))
           (event (chat-event-create :type 'run-intervention-boundary-reached)))
      (chat-run-intervention-open session "run-refresh" :phase 'model-request)
+     (chat-run-intervention-register-runtime session "run-refresh" 'live-run)
+     (unwind-protect
+         (with-temp-buffer
+           (setq-local chat--current-session session)
+           (chat-ui-setup-buffer session)
+           (setq-local chat-ui--work-shelf-open t)
+           (chat-ui--render-work-shelf)
+           (goto-char (point-max))
+           (insert "draft remains here")
+           (let ((original-point (point)))
+             (dotimes (_ 1000)
+               (chat-ui--refresh-work-shelf-sections event))
+             (should (= original-point (point)))
+             (should (equal "draft remains here" (chat-ui--input-text))))
+           (let ((rendered (buffer-substring-no-properties
+                            chat-ui--work-shelf-start chat-ui--work-shelf-end)))
+             (should (= 1 (how-many "Run \\[" (point-min) (point-max))))
+             (should (string-match-p "■ Stop" rendered))))
+       (chat-run-intervention-unregister-runtime
+        session "run-refresh" 'live-run)))))
+
+(ert-deftest chat-ui-context-shelf-refresh-is-point-and-window-stable ()
+  "A thousand Context refreshes preserve draft, cursor, and reading position."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (session (chat-session-create "Context refresh" 'kimi))
+          (event (chat-event-create :type 'context-budget-updated)))
+     (chat-context-budget-record-snapshot
+      session '(:window 1000 :usable 850 :used 340 :protected 40
+                :protected-cap 297 :compactable 300 :should-compact nil)
+      'kimi "k3-256k")
      (with-temp-buffer
        (setq-local chat--current-session session)
        (chat-ui-setup-buffer session)
        (setq-local chat-ui--work-shelf-open t)
        (chat-ui--render-work-shelf)
        (goto-char (point-max))
-       (insert "draft remains here")
-       (let ((original-point (point)))
+       (insert "context draft remains here")
+       (let ((original-point (point))
+             (original-window-start (window-start (selected-window))))
          (dotimes (_ 1000)
            (chat-ui--refresh-work-shelf-sections event))
          (should (= original-point (point)))
-         (should (equal "draft remains here" (chat-ui--input-text))))
-       (let ((rendered (buffer-substring-no-properties
-                        chat-ui--work-shelf-start chat-ui--work-shelf-end)))
-         (should (= 1 (how-many "Run \\[" (point-min) (point-max))))
-         (should (string-match-p "■ Stop" rendered)))))))
+         (should (= original-window-start (window-start (selected-window))))
+         (should (equal "context draft remains here" (chat-ui--input-text))))
+       (should (= 1 (how-many "Context 40%" (point-min) (point-max))))))))
 
 (ert-deftest chat-ui-ret-sends-once-while-a-passive-hint-exists ()
   "A display overlay cannot turn RET into candidate acceptance."
@@ -2303,6 +2434,70 @@ prompt and no way back short of reopening the session."
     (should (chat-ui--input-prompt-bounds))
     (should (equal "still typing" (chat-ui--input-text)))))
 
+(ert-deftest chat-ui-prompt-reconstruction-is-a-single-durable-event ()
+  "One missing projection produces one bounded diagnostic, not one per redraw."
+  (chat-ui-auto-test--with-session
+    (let ((end (marker-position chat-ui--input-overlay))
+          (inhibit-read-only t))
+      (delete-region (line-beginning-position) end))
+    (chat-ui--render-input-prompt)
+    ;; A healthy redraw is silent.  Otherwise a post-command repair hook
+    ;; would turn one incident into an unbounded stream of duplicate events.
+    (chat-ui--render-input-prompt)
+    (let* ((records
+            (chat-session-wire-read
+             (chat-session-id session)
+             '(presentation-invariant-repaired)))
+           (record (car records))
+           (payload (alist-get 'payload record)))
+      (should (= 1 (length records)))
+      (should (equal "chat-ui" (alist-get 'source record)))
+      (should (equal "input-prompt" (alist-get 'projection payload)))
+      (should (equal "missing" (alist-get 'condition payload)))
+      (should (equal "reconstructed" (alist-get 'repair payload)))
+      (should-not (alist-get 'draft payload)))))
+
+(ert-deftest chat-ui-presentation-repair-preserves-draft-point-and-window-start ()
+  "The redraw repair boundary does not disturb writer or reader state."
+  (save-window-excursion
+    (chat-ui-auto-test--with-session
+      (chat-session-add-message
+       session
+       (make-chat-message
+        :id "long-history" :role :assistant
+        :content (mapconcat
+                  (lambda (number) (format "history line %d" number))
+                  (number-sequence 1 80) "\n")
+        :timestamp (current-time)))
+      (chat-ui--redraw-conversation)
+      (switch-to-buffer (current-buffer))
+      (goto-char (point-max))
+      (insert "draft remains exact")
+      (let ((end (marker-position chat-ui--input-overlay))
+            (inhibit-read-only t))
+        (delete-region (line-beginning-position) end))
+      (let* ((history-start
+              (save-excursion
+                (goto-char (marker-position chat-ui--conversation-start))
+                (forward-line 12)
+                (point)))
+             (reader-point
+              (save-excursion
+                (goto-char history-start)
+                (forward-line 3)
+                (point))))
+        (goto-char reader-point)
+        (set-window-start (selected-window) history-start t)
+        (let ((window-start-before (window-start)))
+          ;; `chat-ui--render-live-region' invokes this exact boundary after
+          ;; each fixture redraw.  The follow state machine has separate
+          ;; tests with deterministic window geometry; batch Emacs reports
+          ;; its sole window as ending at `point-max' regardless of height.
+          (chat-ui--repair-presentation-invariants)
+          (should (equal "draft remains exact" (chat-ui--input-text)))
+          (should (= reader-point (point)))
+          (should (= window-start-before (window-start))))))))
+
 (ert-deftest chat-ui-sending-leaves-the-prompt-alone-when-it-is-intact ()
   "The common case must not churn the buffer on every RET."
   (chat-ui-auto-test--with-session
@@ -2740,7 +2935,8 @@ as the send having waited for it."
          (should-not (string-match-p "abcabcdef" (buffer-string)))
          ;; Shrinking content falls back to a full replace.
          (chat-ui--render-response-state (current-buffer) content-start "ab" nil)
-         (should (string-match-p "Assistant:\nab\n\n" (buffer-string))))))))
+         (should (string-match-p "Assistant (live):\nab\n\n"
+                                 (buffer-string))))))))
 
 (ert-deftest chat-ui-insertion-goes-through-the-one-renderer ()
   "Styling arrives with the text rather than from a pass over it after.
@@ -2819,6 +3015,64 @@ recorded Markdown."
       (setq chat-ui--active-agent-run 'run-b))
     (should (eq chat-ui--active-agent-run 'run-a))
     (should (eq chat-ui--active-request-handle 'handle-a))))
+
+(ert-deftest chat-ui-interleaved-session-buffers-keep-presentation-state-local ()
+  "One thousand alternating live redraws cannot cross session boundaries."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session-a (chat-session-create "Presentation A" 'kimi))
+          (session-b (chat-session-create "Presentation B" 'deepseek))
+          (buffer-a (generate-new-buffer " *chat presentation a*"))
+          (buffer-b (generate-new-buffer " *chat presentation b*")))
+     (unwind-protect
+         (progn
+           (with-current-buffer buffer-a
+             (setq-local chat--current-session session-a)
+             (chat-ui-setup-buffer session-a)
+             (setq chat-ui--opened-fold-groups '("fold-a"))
+             (goto-char (point-max))
+             (insert "draft-a"))
+           (with-current-buffer buffer-b
+             (setq-local chat--current-session session-b)
+             (chat-ui-setup-buffer session-b)
+             (setq chat-ui--opened-fold-groups '("fold-b"))
+             (goto-char (point-max))
+             (insert "draft-b"))
+           (dotimes (index 1000)
+             (let ((buffer (if (zerop (% index 2)) buffer-a buffer-b))
+                   (owner (if (zerop (% index 2)) "A" "B")))
+               (with-current-buffer buffer
+                 (setq chat-ui--live-response-content
+                       (format "## Session %s\n\nupdate %d" owner index))
+                 ;; Model a display pass dropping a visible role colour.
+                 (when (zerop (% index 100))
+                   (remove-text-properties
+                    (marker-position chat-ui--live-start)
+                    (marker-position chat-ui--messages-end)
+                    '(face nil)))
+                 (chat-ui--render-live-region))))
+           (dolist (entry `((,buffer-a ,session-a "A" "draft-a" "fold-a")
+                            (,buffer-b ,session-b "B" "draft-b" "fold-b")))
+             (with-current-buffer (nth 0 entry)
+               (should (eq chat--current-session (nth 1 entry)))
+               (should (equal (chat-ui--input-text) (nth 3 entry)))
+               (should (equal chat-ui--opened-fold-groups
+                              (list (nth 4 entry))))
+               (goto-char (marker-position chat-ui--live-start))
+               (search-forward (format "Session %s" (nth 2 entry))
+                               chat-ui--messages-end)
+               (let ((face (get-text-property (1- (point)) 'face)))
+                 (should
+                  (memq 'chat-markdown-heading-1
+                        (if (listp face) face (list face)))))
+               (goto-char (marker-position chat-ui--live-start))
+               (search-forward (chat-ui--role-label 'assistant-live)
+                               chat-ui--messages-end)
+               (should (eq (get-text-property (1- (point)) 'face)
+                           (alist-get 'assistant-live
+                                      chat-ui--role-faces))))))
+       (when (buffer-live-p buffer-a) (kill-buffer buffer-a))
+       (when (buffer-live-p buffer-b) (kill-buffer buffer-b))))))
 
 (ert-deftest chat-ui-follow-live-output-skips-scrolled-up-window ()
   "Test a scrolled-up window is never yanked to the response edge."

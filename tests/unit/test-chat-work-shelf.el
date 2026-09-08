@@ -58,6 +58,47 @@
                       (mapcar #'chat-work-shelf-section-id
                               (chat-work-shelf-project session))))))))
 
+(ert-deftest chat-work-shelf-context-provider-reads-only-the-durable-snapshot ()
+  "Context rendering performs no transcript, file, or process discovery."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (session (chat-session-create "Context shelf" 'kimi "k3-256k")))
+     (chat-context-budget-record-snapshot
+      session '(:window 1000 :usable 850 :used 340 :protected 40
+                :protected-cap 297 :compactable 300 :should-compact nil)
+      'kimi "k3-256k")
+     (cl-letf (((symbol-function 'chat-session-messages)
+                (lambda (&rest _) (ert-fail "transcript scan")))
+               ((symbol-function 'directory-files)
+                (lambda (&rest _) (ert-fail "directory scan")))
+               ((symbol-function 'process-file)
+                (lambda (&rest _) (ert-fail "process discovery"))))
+       (let* ((sections (chat-work-shelf-project session))
+              (context
+               (seq-find
+                (lambda (section)
+                  (eq 'context (chat-work-shelf-section-id section)))
+                sections))
+              (details (string-join
+                        (chat-work-shelf-section-detail-lines context) "\n")))
+         (should context)
+         (should (equal 'context
+                        (chat-work-shelf-section-id (car sections))))
+         (should (string-match-p "Context 40% (estimated)"
+                                 (chat-work-shelf-section-summary context)))
+         (should (string-match-p "kimi/k3-256k" details))
+         (should (string-match-p "Provider input: not reported" details))
+         (should (<= (length (chat-work-shelf-section-detail-lines context))
+                     chat-work-shelf-detail-limit)))))))
+
+(ert-deftest chat-work-shelf-context-event-invalidates-only-context ()
+  "A budget update redraws no unrelated work-shelf section."
+  (let ((event (chat-event-create :type 'context-budget-updated)))
+    (should (equal '(context)
+                   (chat-work-shelf-provider-ids-for-event event)))))
+
 (ert-deftest chat-work-shelf-projects-bounded-durable-requirements ()
   "Pending requirements appear from the durable index with bounded detail."
   (chat-test-with-temp-dir
@@ -227,14 +268,18 @@
            (chat-run-intervention-request
             session "run-shelf" (chat-run-intervention-revision record)
             'hold "hold-shelf"))
-     (let* ((sections (chat-work-shelf-project session))
-            (section (car sections)))
-       (should (eq 'run (chat-work-shelf-section-id section)))
-       (should (string-match-p "hold-pending"
-                               (chat-work-shelf-section-summary section)))
-       (should (seq-some
-                (lambda (line) (string-match-p "/stop" line))
-                (chat-work-shelf-section-detail-lines section)))))))
+     (chat-run-intervention-register-runtime session "run-shelf" 'live-run)
+     (unwind-protect
+         (let* ((sections (chat-work-shelf-project session))
+                (section (car sections)))
+           (should (eq 'run (chat-work-shelf-section-id section)))
+           (should (string-match-p "hold-pending"
+                                   (chat-work-shelf-section-summary section)))
+           (should (seq-some
+                    (lambda (line) (string-match-p "/stop" line))
+                    (chat-work-shelf-section-detail-lines section))))
+       (chat-run-intervention-unregister-runtime
+        session "run-shelf" 'live-run)))))
 
 (ert-deftest chat-work-shelf-does-not-advertise-controls-without-a-runtime ()
   "A restored record must describe its controls as unavailable."

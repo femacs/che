@@ -239,6 +239,71 @@ as a distinct state so it can never be overwritten silently."
         :run-id (chat-file-observation-run-id observation)
         :version (chat-file-observation-version observation)))
 
+(defun chat-files-read-set-to-alist (read-set)
+  "Return a deterministic JSON-safe projection of READ-SET."
+  (let (entries)
+    (when (hash-table-p read-set)
+      (maphash
+       (lambda (path observation)
+         (unless (and (stringp path)
+                      (chat-file-observation-p observation)
+                      (equal path (chat-file-observation-path observation)))
+           (error "Invalid Agent file observation"))
+         (push
+          `((path . ,path)
+            (kind . ,(symbol-name (chat-file-observation-kind observation)))
+            (digest . ,(chat-file-observation-digest observation))
+            (size . ,(chat-file-observation-size observation))
+            (observedAt . ,(chat-file-observation-observed-at observation))
+            (sessionId . ,(chat-file-observation-session-id observation))
+            (turnId . ,(chat-file-observation-turn-id observation))
+            (runId . ,(chat-file-observation-run-id observation))
+            (version . ,(chat-file-observation-version observation)))
+          entries))
+       read-set))
+    (vconcat
+     (sort entries
+           (lambda (left right)
+             (string< (alist-get 'path left) (alist-get 'path right)))))))
+
+(defun chat-files-read-set-from-alist (data)
+  "Rebuild a run-local read set from durable DATA."
+  (unless (or (null data) (vectorp data) (listp data))
+    (error "Invalid durable Agent read set"))
+  (let ((read-set (make-hash-table :test 'equal)))
+    (dolist (stored (append data nil))
+      (let* ((get (lambda (key) (or (cdr (assq key stored))
+                                    (cdr (assoc (symbol-name key) stored)))))
+             (path (funcall get 'path))
+             (kind-value (funcall get 'kind))
+             (kind (and (stringp kind-value) (intern kind-value)))
+             (digest (funcall get 'digest))
+             (size (funcall get 'size))
+             (observed-at (funcall get 'observedAt))
+             (session-id (funcall get 'sessionId))
+             (turn-id (funcall get 'turnId))
+             (run-id (funcall get 'runId))
+             (version (funcall get 'version)))
+        (unless (and (stringp path) (file-name-absolute-p path)
+                     (memq kind '(file directory absent modified-buffer))
+                     (or (null digest) (stringp digest))
+                     (or (null size) (and (integerp size) (>= size 0)))
+                     (integerp observed-at) (>= observed-at 0)
+                     (or (null session-id) (stringp session-id))
+                     (or (null turn-id) (integerp turn-id) (stringp turn-id))
+                     (or (null run-id) (stringp run-id))
+                     (or (null version) (stringp version))
+                     (not (gethash path read-set)))
+          (error "Invalid durable Agent file observation"))
+        (puthash
+         path
+         (chat-file-observation-create
+          :path path :kind kind :digest digest :size size
+          :observed-at observed-at :session-id session-id
+          :turn-id turn-id :run-id run-id :version version)
+         read-set)))
+    read-set))
+
 (defun chat-files--record-observation (path &optional version)
   "Record and return PATH's disk VERSION in the current read set."
   (let* ((canonical (chat-files--resolved-path path))

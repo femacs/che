@@ -215,7 +215,7 @@ command prefix.
 | `/cd [dir]` | Change the working directory; with no argument, prompt for one |
 | `/pwd` | Show the working directory |
 | `/send <message>` | Send and record it, as plain input does |
-| `/send insert\|queue\|interrupt <message>` | Send it, saying what to do about a reply already running |
+| `/send append\|queue\|interrupt <message>` | Send it, saying what to do about a reply already running |
 | `/quick <q>`, `?<q>` | Ask the model without recording the exchange |
 | `/stage <draft>` | Keep an editable draft inert; use `/stage` to inspect or revise it |
 | `/send` | Send all staged drafts as one canonical user turn |
@@ -818,13 +818,13 @@ first, and worst when you have changed your mind -- the model carries on
 with a task you withdrew. So it is three things, and you pick:
 
 ```
-/send insert <message>     ; join the run in progress (the default)
+/send append <message>     ; join the run in progress (the default)
 /send queue <message>      ; wait for it to finish, then send this on its own
 /send interrupt <message>  ; stop it, keep what it wrote, send this instead
 /send queue                ; make that the default from now on
 ```
 
-- **insert** adds your message to the run, for its next step to see. Each
+- **append** adds your message to the run, for its next step to see. Each
   message injected this way is introduced to the model by a line saying
   when it arrived and where it sat in the batch -- otherwise three
   messages sent in a row reach the model as three adjacent turns with
@@ -835,7 +835,7 @@ with a task you withdrew. So it is three things, and you pick:
   cancelled, because waiting means waiting for an outcome and all three
   are one. It then goes out as a run of its own, carrying the finished
   conversation as context. Several queued messages stay separate and go
-  out in order; merging them would be `insert`.
+  out in order; merging them would be `append`.
 - **interrupt** stops the run, writes the half-finished reply into the
   session marked as interrupted, and sends your message. The partial
   answer is therefore in the context of what follows, the same as a reply
@@ -847,7 +847,7 @@ nothing to join, wait for, or interrupt.
 A mode word is only read from an explicit `/send`. Typing `queue the
 build for tomorrow` sends those five words; otherwise the first one would
 be eaten. To send a message that starts with a mode name, name a mode:
-`/send insert queue the build for tomorrow`.
+`/send append queue the build for tomorrow`.
 
 The prompt shows the mode when it is not the default, and shows how many
 messages are waiting when any are.

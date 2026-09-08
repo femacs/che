@@ -23,8 +23,8 @@
             (append (alist-get section metrics) nil)))
 
 (ert-deftest chat-real-session-replay-loads-strict-sanitized-fixtures ()
-  "Both frozen cases validate without carrying source material."
-  (dolist (name '("rs-001" "rs-002"))
+  "All frozen cases validate without carrying source material."
+  (dolist (name '("rs-001" "rs-002" "rs-003"))
     (let* ((file (chat-real-session-replay-test--fixture name))
            (fixture (chat-real-session-replay-load file))
            (text (with-temp-buffer
@@ -34,7 +34,28 @@
       (dolist (forbidden '("/Users/" "http://" "https://" "@"
                            "\"content\"" "\"prompt\""
                            "\"credential\"" "\"account\""))
-        (should-not (string-match-p (regexp-quote forbidden) text))))))
+      (should-not (string-match-p (regexp-quote forbidden) text))))))
+
+(ert-deftest chat-real-session-replay-exposes-rs-003-composition-failures ()
+  "RS-003 keeps the four observed composition boundaries explicit."
+  (let* ((fixture (chat-real-session-replay-load
+                   (chat-real-session-replay-test--fixture "rs-003")))
+         (result (chat-real-session-replay-evaluate fixture))
+         (metrics (alist-get 'metrics result)))
+    (should (equal "failed" (alist-get 'status result)))
+    (dolist (fingerprint '("transcript.active-as-committed"
+                           "diagnostic.repeat-unbounded"
+                           "transport.no-chunk-nonterminal"
+                           "markdown.role-divergence"))
+      (should (= 1 (chat-real-session-replay--failure-count
+                    metrics fingerprint))))
+    (dolist (postcondition '("live-tail-distinct"
+                             "diagnostic-convergence"
+                             "no-chunk-terminal"
+                             "role-independent-markdown"))
+      (should (equal "unsatisfied"
+                     (chat-real-session-replay--postcondition
+                      metrics postcondition))))))
 
 (ert-deftest chat-real-session-replay-rejects-fields-outside-the-allowlist ()
   "A fixture cannot hide transcript text in a plausible event."

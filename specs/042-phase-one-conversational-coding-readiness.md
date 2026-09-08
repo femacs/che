@@ -1,6 +1,6 @@
 # Phase One Conversational Coding Readiness
 
-Status: active; M22 closure gate external, M23 restart attachment remains
+Status: active; M22 closure gate external, M23 and RS-003 deterministic bridge complete, M24 active
 Date: 2026-09-07
 Priority: P1
 Roadmap: M22-M26
@@ -29,10 +29,10 @@ has become:
 | M0-M19 | complete | runtime foundation, coding baseline, Goal, work plan/TODO, Plan Mode, isolation, review and product acceptance infrastructure have revision-bound evidence |
 | M20 | active | seven-language qualification is not yet closed; it may continue without displacing the P1 foreground |
 | M21 | complete | the accepted cross-provider adaptive-reliability stage is closed |
-| input work shelf, context-budget core and Agent profiles | implemented baseline | typed owners and focused tests exist; remaining P1 composition named below is incomplete |
-| M22 | active external closure | exact DeepSeek passed; exact Kimi remains readiness-blocked, and sanitized RS-003 replay must precede another live campaign |
-| M23 | active foreground | M23.1-M23.4 persistent state, runtime gates, durable tool reconciliation, commands, truthful force stop and Run shelf are implemented; executable continuation attachment after Emacs restart remains incomplete |
-| M24-M26 | planned or partial | one M24 creation slice exists; remaining session control, exact connectivity and accessible artifact/UI closure are not implemented as complete stages |
+| input work shelf and context-budget | implemented baseline through Context provider | strict request-boundary snapshot, provider usage revision and point-stable bounded projection have deterministic evidence; remaining M24 composition is incomplete |
+| M22 | active external closure | exact DeepSeek passed; exact Kimi remains readiness-blocked; the sanitized RS-003 deterministic bridge is complete |
+| M23 | complete | persistent state, runtime gates, durable tool reconciliation, controls, executable restart attachment, lazy UI attachment and the clean `append` continuation contract have deterministic evidence |
+| M24-M26 | active or partial | M24 creation and Context slices plus RS-003 transcript/session repair exist; remaining topology, APIs, settings, exact connectivity and accessible artifact/UI closure are not complete stages |
 | M27 Roadmap | accepted design, runtime planned | shared runtime implementation begins only after P1 acceptance |
 | Specs 044-049 | planned or exploratory | discussion, composite sessions, settings, independent computer control and multi-session transfer are not current product claims |
 
@@ -176,7 +176,9 @@ wire/context persistence.
 Complete M23 and the critical Spec 010 races: pause, hold, resume and stop at
 persisted boundaries; a direct force-stop control remains visible and usable;
 append, queue and staged input remain distinct; queued editing is a scheduling
-fence. `append` is the only current name for active-run continuation.
+fence. Restart must reattach the original task/run, resume only an explicit safe
+action and never replay a completed or unknown tool effect. `append` is the only
+current name for active-run continuation.
 
 ### P1.3: Session Topology And Self-Awareness
 
@@ -186,6 +188,11 @@ rename, public send/command APIs, prompt invariants and bounded session-runtime 
 Add the input-shelf Context summary/detail projection and the native user
 personalization/general-rule settings surface without creating new context or
 profile owners.
+
+The Context projection is complete: it reads one durable request-boundary snapshot,
+labels estimates and provider reports separately, updates on one typed event and
+does no synchronous discovery while rendering. This does not complete M24; session
+topology, public APIs, prompt hardening and Spec 047 settings remain.
 
 ### P1.4: Exact Provider And Artifact Path
 

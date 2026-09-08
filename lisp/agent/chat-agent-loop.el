@@ -23,6 +23,7 @@
 (require 'chat-agent-failure)
 (require 'chat-run-capability)
 (require 'chat-run-intervention)
+(require 'chat-session-runtime)
 (require 'chat-log)
 (require 'chat-session)
 (require 'chat-transcript)
@@ -34,9 +35,14 @@
 (require 'chat-plan-mode)
 (require 'chat-event)
 (require 'chat-checkpoint)
+(require 'chat-files)
 (require 'chat-tool-caller)
 (require 'chat-llm)
 (require 'chat-model-runtime)
+
+(declare-function chat-agent-profile-id "chat-agent-profile" (profile))
+(declare-function chat-session--normalize-tool-call "chat-session" (call))
+(declare-function chat-session--serialize-tool-call "chat-session" (call))
 
 (defvar chat-plugin-before-tool-call-functions nil)
 (defvar chat-plugin-after-tool-call-functions nil)
@@ -65,6 +71,130 @@
          (chat-session-updated-at session)
          (chat-run-intervention-current
           session (chat-agent-run-state-run-id run)))))
+
+(defconst chat-agent--durable-request-option-keys
+  '(:temperature :max-tokens :timeout)
+  "Transport options safe and meaningful to retain across restart.")
+
+(defun chat-agent--durable-request-options (options)
+  "Return the non-secret restart-safe subset of transport OPTIONS."
+  (let (result)
+    (dolist (key chat-agent--durable-request-option-keys (nreverse result))
+      (when (plist-member options key)
+        (push (substring (symbol-name key) 1) result)
+        (push (plist-get options key) result)))))
+
+(defun chat-agent--restore-request-options (stored)
+  "Return a plist from restart-safe STORED request options."
+  (setq stored (append stored nil))
+  (unless (zerop (% (length stored) 2))
+    (error "Invalid durable request options"))
+  (let (result)
+    (while stored
+      (let ((key (pop stored))
+            (value (pop stored)))
+        (unless (member key '("temperature" "max-tokens" "timeout"))
+          (error "Unsupported durable request option: %s" key))
+        (setq result (plist-put result (intern (concat ":" key)) value))))
+    result))
+
+(defun chat-agent--durable-message (message)
+  "Return MESSAGE without transient raw transport payloads."
+  (let ((copy (copy-chat-message message)))
+    (setf (chat-message-raw-request copy) nil
+          (chat-message-raw-response copy) nil)
+    (chat-message--serialize copy)))
+
+(defun chat-agent--restore-message (stored)
+  "Rebuild one Agent message from durable STORED data."
+  (chat-message--deserialize
+   (mapcar (lambda (entry)
+             (cons (if (stringp (car entry))
+                       (intern (car entry))
+                     (car entry))
+                   (cdr entry)))
+           stored)))
+
+(defun chat-agent--durable-model-switch (switch)
+  "Return restart-safe facts for pending model SWITCH."
+  (when switch
+    `((provider . ,(symbol-name (plist-get switch :provider)))
+      (model . ,(plist-get switch :model))
+      (operationId . ,(plist-get switch :operation-id))
+      (source . ,(and (plist-get switch :source)
+                      (symbol-name (plist-get switch :source))))
+      (requestOptions . ,(chat-agent--durable-request-options
+                           (plist-get switch :request-options))))))
+
+(defun chat-agent--execution-context (run)
+  "Return RUN's sealed, non-secret executable restart context."
+  (chat-run-intervention-seal-execution-context
+   `((sessionId . ,(chat-session-id (chat-agent-run-state-session run)))
+     (runId . ,(chat-agent-run-state-run-id run))
+     (taskId . ,(chat-agent-run-state-task-id run))
+     (provider . ,(symbol-name (chat-agent-run-state-provider run)))
+     (model . ,(chat-agent-run-state-model run))
+     (profileId . ,(when-let* ((profile (chat-agent-run-state-profile run)))
+                     (symbol-name (chat-agent-profile-id profile))))
+     (transport . ,(symbol-name (chat-agent-run-state-transport run)))
+     (sendMode . ,(and (chat-agent-run-state-send-mode run)
+                       (symbol-name (chat-agent-run-state-send-mode run))))
+     (step . ,(chat-agent-run-state-step run))
+     (stepBudget . ,(chat-agent-run-state-step-budget run))
+     (maxSteps . ,(chat-agent-run-state-max-steps run))
+     (turn . ,(chat-agent-run-state-turn run))
+     (phase . ,(and (chat-agent-run-state-phase run)
+                    (symbol-name (chat-agent-run-state-phase run))))
+     (turnOpen . ,(and (chat-agent-run-state-turn-open run) t))
+     (projectRoot . ,(chat-agent-run-state-project-root run))
+     (contextTargetPath . ,(chat-agent-run-state-context-target-path run))
+     (nativeTools . ,(and (chat-agent-run-state-native-tools run) t))
+     (requestOptions . ,(chat-agent--durable-request-options
+                          (chat-agent-run-state-request-options run)))
+     (followupRequestOptions . ,(chat-agent--durable-request-options
+                                  (chat-agent-run-state-followup-request-options
+                                   run)))
+     (messages . ,(vconcat
+                    (mapcar #'chat-agent--durable-message
+                            (chat-agent-run-state-messages run))))
+     (steeringQueue . ,(vconcat
+                        (mapcar #'chat-agent--durable-message
+                                (chat-agent-run-state-steering-queue run))))
+     (content . ,(or (chat-agent-run-state-content run) ""))
+     (toolCalls . ,(vconcat
+                    (mapcar #'chat-session--serialize-tool-call
+                            (or (chat-agent-run-state-tool-calls run) nil))))
+     (toolResults . ,(vconcat (or (chat-agent-run-state-tool-results run) nil)))
+     (pendingResponseRef . ,(chat-agent-run-state-pending-response-ref run))
+     (goalProjectionRevision . ,(chat-agent-run-state-goal-projection-revision
+                                  run))
+     (workPlanProjectionRevision .
+                                 ,(chat-agent-run-state-work-plan-projection-revision
+                                   run))
+     (workPlanFinalizationAttempts .
+                                   ,(chat-agent-run-state-work-plan-finalization-attempts
+                                     run))
+     (streamResumeAttempts . ,(chat-agent-run-state-stream-resume-attempts run))
+     (pendingModelSwitch . ,(chat-agent--durable-model-switch
+                              (chat-agent-run-state-pending-model-switch run)))
+     (capabilitySnapshot . ,(chat-run-capability-to-alist
+                              (chat-agent-run-state-capability-snapshot run)))
+     (readSet . ,(chat-files-read-set-to-alist
+                  (chat-agent-run-state-read-set run)))
+     (progressState . ,(chat-agent-progress-state-to-alist
+                        (chat-agent-run-state-progress-state run)))
+     (failureState . ,(chat-agent-failure-state-to-alist
+                       (chat-agent--failure-state run))))))
+
+(defun chat-agent--persist-execution-context (run)
+  "Refresh RUN's durable executable context and return its record."
+  (when (chat-agent--durable-intervention-p run)
+    (let* ((session (chat-agent-run-state-session run))
+           (run-id (chat-agent-run-state-run-id run))
+           (record (chat-run-intervention-current session run-id)))
+      (chat-run-intervention-set-execution-context
+       session run-id (chat-run-intervention-revision record)
+       (chat-agent--execution-context run)))))
 
 (defun chat-agent--intervention-boundary-id (run boundary)
   "Return a stable execution boundary id for RUN and BOUNDARY."
@@ -95,7 +225,8 @@
                :response-ref response-ref
                :effect-plan-ref effect-plan-ref
                :tool-batch-id tool-batch-id
-               :next-action next-action)))
+               :next-action next-action
+               :execution-context (chat-agent--execution-context run))))
       ;; Boundary observers may request pause synchronously.  Materialize that
       ;; request at this same safe point before any continuation can run.
       (setq record (chat-run-intervention-current session run-id))
@@ -112,7 +243,8 @@
                :response-ref response-ref
                :effect-plan-ref effect-plan-ref
                :tool-batch-id tool-batch-id
-               :next-action next-action)))
+               :next-action next-action
+               :execution-context (chat-agent--execution-context run))))
       (pcase (chat-run-intervention-state record)
         ('running
          (setf (chat-agent-run-state-intervention-continuation run) nil
@@ -230,6 +362,7 @@ watching a run must not be able to change what the run does.")
            (chat-agent--transform-context run)
            (chat-log-timing-mark "transform")
            (setf (chat-agent-run-state-turn-open run) t)
+           (chat-agent--persist-execution-context run)
            (chat-agent--emit run 'turn-start)
            (chat-agent--dispatch run))))))))
 
@@ -541,6 +674,9 @@ on screen, where the marker would be noise.  It belongs on the wire only."
           (chat-agent-run-state-status run) status
           (chat-agent-run-state-reason run) reason)
     (chat-agent--set-phase run 'finished)
+    (when-let* ((session (chat-agent-run-state-session run)))
+      (chat-run-intervention-unregister-runtime
+       session (chat-agent-run-state-run-id run) run))
     (chat-agent--emit
      run 'agent-end
      :status status
@@ -718,6 +854,10 @@ direction can overwrite a Plan or Goal that the tool just committed."
                (chat-work-plan-context-fragment
                 plan-session task-id
                 (chat-agent-run-state-work-plan-projection-revision run))))
+         (runtime-fragment
+          (and session
+               (chat-agent-run-state-capability-snapshot run)
+               (chat-session-runtime-context-fragment run)))
          (window (chat-context-window-for-model
                   (chat-agent-run-state-provider run)))
          (max-chars
@@ -726,6 +866,7 @@ direction can overwrite a Plan or Goal that the tool just committed."
          (bundle
           (chat-context-bundle-build
            (append (chat-agent-run-state-context-fragments run)
+                   (and runtime-fragment (list runtime-fragment))
                    (and goal-fragment (list goal-fragment))
                    (and plan-mode-fragment (list plan-mode-fragment)) notes
                    (and plan-fragment (list plan-fragment)))
@@ -826,16 +967,24 @@ state and are rebuilt after compaction instead of entering the transcript."
     (when (and (= (chat-agent-run-state-step run) 1)
                (chat-context-budget-protected-overflow-p context))
       (message "%s" (chat-context-budget-overflow-warning context)))
-    (if reminders
-        (append messages
-                (mapcar (lambda (reminder)
-                          (make-chat-message
-                           :id (chat-session-new-message-id "budget")
-                           :role :system
-                           :content reminder
-                           :timestamp (current-time)))
-                        reminders))
-      messages)))
+    (let* ((request-messages
+            (if reminders
+                (append messages
+                        (mapcar (lambda (reminder)
+                                  (make-chat-message
+                                   :id (chat-session-new-message-id "budget")
+                                   :role :system
+                                   :content reminder
+                                   :timestamp (current-time)))
+                                reminders))
+              messages))
+           (request-state
+            (chat-context-budget-state
+             request-messages (chat-agent-run-state-provider run))))
+      (chat-context-budget-record-snapshot
+       (chat-agent-run-state-session run) request-state
+       (chat-agent-run-state-provider run) (chat-agent-run-state-model run))
+      request-messages)))
 
 (defun chat-agent--dispatch (run)
   "Send the current RUN messages through the configured transport."
@@ -1031,6 +1180,12 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                (chat-agent--emit run 'model-usage :usage payload))
               ('completed
                (let ((result (plist-get payload :result)))
+                 (chat-context-budget-record-provider-usage
+                  (chat-agent-run-state-session run)
+                  (chat-agent-run-state-provider run)
+                  (chat-agent-run-state-model run)
+                  (or (plist-get payload :usage)
+                      (plist-get result :usage)))
                  (chat-agent--set-phase run 'result-ready)
                  (when stream
                    ;; Flush any tail that did not reach the adaptive publish
@@ -1255,24 +1410,32 @@ from roles, which cannot tell an intermediate step from a final answer."
                right))
    left))
 
-(defun chat-agent--execute-calls-async (run calls observer callback)
+(defun chat-agent--execute-calls-async
+    (run calls observer callback &optional continuation)
   "Schedule CALLS for RUN and invoke CALLBACK with ordered results.
 Only asynchronous, non-conflicting calls overlap. Writes and calls that
 need approval carry exclusive accesses and therefore remain serialized."
   (chat-agent--set-phase run 'tool-batch)
   (let* ((count (length calls))
-         (batch-id
-          (format "%s:%d" (chat-agent-run-state-run-id run)
-                  (chat-agent-run-state-step run)))
+         (batch-id (or (plist-get continuation :batch-id)
+                       (format "%s:%d" (chat-agent-run-state-run-id run)
+                               (chat-agent-run-state-step run))))
          (durable-batch (chat-agent--durable-intervention-p run))
-         (results (make-vector count nil))
-         (failures (make-vector count nil))
+         (results (vconcat (or (plist-get continuation :tool-results)
+                               (make-list count nil))))
+         (failures (vconcat (or (plist-get continuation :tool-failures)
+                                (make-list count nil))))
          (progresses (make-vector count 'untracked))
+         (pending-calls (plist-get continuation :pending-calls))
+         (pending-ids (mapcar #'chat-agent-tool-call-id pending-calls))
          (pending (cl-loop for call in calls
                            for index from 0
+                           when (or (null continuation)
+                                    (member (chat-agent-tool-call-id call)
+                                            pending-ids))
                            collect (cons index call)))
          (running (make-hash-table :test 'eql))
-         (finished 0)
+         (finished (- count (length pending)))
          (cancelled nil)
          (pumping nil)
          (boundary-required nil)
@@ -1284,7 +1447,7 @@ need approval carry exclusive accesses and therefore remain serialized."
          (complete-fn nil)
          (launch-fn nil)
          (pump-fn nil))
-    (when durable-batch
+    (when (and durable-batch (null continuation))
       (chat-run-intervention-plan-tool-batch
        (chat-agent-run-state-session run)
        (chat-agent-run-state-run-id run)
@@ -1833,7 +1996,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
     (chat-agent--turn run))))
 
 (defun chat-agent--execute-result-plan
-    (run result content calls blocker truncated)
+    (run result content calls blocker truncated &optional continuation)
   "Execute the already parsed response plan for RUN."
   (cond
      (blocker
@@ -1879,7 +2042,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
                       :tool-progresses (plist-get execution :progresses)
                       :tool-events (nreverse tool-events)
                       :parse-error nil)
-                nil))))))))
+                nil)))))
+         continuation)))
      (t
       (chat-agent--complete-result
        run result
@@ -1910,6 +2074,121 @@ TRUNCATED is non-nil when tool calls were refused for length."
        (chat-agent--execute-result-plan
         run result content calls blocker truncated))
      :response-ref (chat-agent-run-state-pending-response-ref run))))
+
+(defun chat-agent--resume-response-effects (run result &optional continuation)
+  "Resume already parsed RESULT effects for RUN from durable CONTINUATION."
+  (let* ((content (or (plist-get result :content) ""))
+         (calls (chat-agent--collect-tool-calls result content))
+         (blocker (chat-agent--requirement-blocker run))
+         (truncated (and (equal (plist-get result :finish-reason) "length")
+                         calls)))
+    (chat-agent--execute-result-plan
+     run result content calls blocker truncated continuation)))
+
+(defun chat-agent--restore-pending-model-switch (stored)
+  "Rebuild a pending model switch from durable STORED data."
+  (when stored
+    (let ((provider (chat-run-intervention-execution-context-get
+                     stored 'provider))
+          (model (chat-run-intervention-execution-context-get stored 'model))
+          (source (chat-run-intervention-execution-context-get stored 'source)))
+      (unless (and (stringp provider) (stringp model))
+        (error "Invalid durable pending model switch"))
+      (list :provider (intern provider)
+            :model model
+            :operation-id
+            (chat-run-intervention-execution-context-get stored 'operationId)
+            :source (and source (intern source))
+            :request-options
+            (chat-agent--restore-request-options
+             (chat-run-intervention-execution-context-get
+              stored 'requestOptions))))))
+
+(defun chat-agent--restore-execution-context (run context)
+  "Restore RUN's executable fields from validated durable CONTEXT."
+  (let ((get (lambda (key)
+               (chat-run-intervention-execution-context-get context key))))
+    (setf
+     (chat-agent-run-state-messages run)
+     (mapcar #'chat-agent--restore-message
+             (append (funcall get 'messages) nil))
+     (chat-agent-run-state-steering-queue run)
+     (mapcar #'chat-agent--restore-message
+             (append (funcall get 'steeringQueue) nil))
+     (chat-agent-run-state-step run) (funcall get 'step)
+     (chat-agent-run-state-step-budget run) (funcall get 'stepBudget)
+     (chat-agent-run-state-send-mode run)
+     (when-let* ((mode (funcall get 'sendMode))) (intern mode))
+     (chat-agent-run-state-max-steps run) (funcall get 'maxSteps)
+     (chat-agent-run-state-turn run) (funcall get 'turn)
+     (chat-agent-run-state-turn-open run) (and (funcall get 'turnOpen) t)
+     (chat-agent-run-state-phase run)
+     (when-let* ((phase (funcall get 'phase))) (intern phase))
+     (chat-agent-run-state-project-root run) (funcall get 'projectRoot)
+     (chat-agent-run-state-context-target-path run)
+     (funcall get 'contextTargetPath)
+     (chat-agent-run-state-native-tools run)
+     (and (funcall get 'nativeTools) t)
+     (chat-agent-run-state-request-options run)
+     (plist-put (chat-agent--restore-request-options
+                 (funcall get 'requestOptions))
+                :model (chat-agent-run-state-model run))
+     (chat-agent-run-state-followup-request-options run)
+     (chat-agent--restore-request-options (funcall get 'followupRequestOptions))
+     (chat-agent-run-state-content run) (funcall get 'content)
+     (chat-agent-run-state-tool-calls run)
+     (mapcar #'chat-session--normalize-tool-call
+             (append (funcall get 'toolCalls) nil))
+     (chat-agent-run-state-tool-results run)
+     (append (funcall get 'toolResults) nil)
+     (chat-agent-run-state-pending-response-ref run)
+     (funcall get 'pendingResponseRef)
+     (chat-agent-run-state-goal-projection-revision run)
+     (funcall get 'goalProjectionRevision)
+     (chat-agent-run-state-work-plan-projection-revision run)
+     (funcall get 'workPlanProjectionRevision)
+     (chat-agent-run-state-work-plan-finalization-attempts run)
+     (funcall get 'workPlanFinalizationAttempts)
+     (chat-agent-run-state-stream-resume-attempts run)
+     (funcall get 'streamResumeAttempts)
+     (chat-agent-run-state-pending-model-switch run)
+     (chat-agent--restore-pending-model-switch (funcall get 'pendingModelSwitch))
+     (chat-agent-run-state-capability-snapshot run)
+     (chat-run-capability-from-alist (funcall get 'capabilitySnapshot))
+     (chat-agent-run-state-read-set run)
+     (chat-files-read-set-from-alist (funcall get 'readSet))
+     (chat-agent-run-state-progress-state run)
+     (chat-agent-progress-state-from-alist (funcall get 'progressState))
+     (chat-agent-run-state-failure-state run)
+     (chat-agent-failure-state-from-alist (funcall get 'failureState)))
+    run))
+
+(defun chat-agent--install-restart-continuation (run plan)
+  "Install exactly one executable continuation for RUN from durable PLAN."
+  (unless (plist-get plan :ready)
+    (error "Agent run has unresolved effects and cannot resume"))
+  (let ((action (plist-get plan :action))
+        (response (plist-get plan :response)))
+    (setf
+     (chat-agent-run-state-intervention-continuation run)
+     (pcase action
+       ('dispatch-model
+        (if (chat-agent-run-state-turn-open run)
+            (lambda () (chat-agent--dispatch run))
+          (lambda () (chat-agent--turn run))))
+       ('prepare-next-request (lambda () (chat-agent--turn run)))
+       ('parse-response
+        (unless response (error "Restart response is missing"))
+        (lambda () (chat-agent--handle-result run response)))
+       ('execute-effects
+        (unless response (error "Restart response is missing"))
+        (lambda () (chat-agent--resume-response-effects run response)))
+       ('continue-tool-batch
+        (unless response (error "Restart response is missing"))
+        (lambda ()
+          (chat-agent--resume-response-effects run response plan)))
+       (_ (error "Agent restart action requires reconciliation: %s" action))))
+    run))
 
 (defun chat-agent--queue-followup (run processed)
   "Queue parse-error or caller follow-up text after PROCESSED.
