@@ -62,8 +62,8 @@
         (chat-request-panel-toggle (current-buffer) "req-panel" nil)
         (should-not (get-buffer (chat-request-panel--buffer-name (current-buffer))))))))
 
-(ert-deftest chat-request-panel-renders-approval-context-and-whitelist-updates ()
-  "Test the request panel renders approval decisions and whitelist mutations."
+(ert-deftest chat-request-panel-renders-approval-context-and-authorization ()
+  "Test the panel renders approval decisions and exact authorization creation."
   (let ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
         panel-buffer)
     (puthash "req-panel"
@@ -88,32 +88,31 @@
           :command "rg -n StickerManager ."
           :actions ("C-c C-a once"
                     "C-c C-s session"
-                    "C-c C-t tool"
-                    "C-c C-c command"
+                    "C-c C-r remember exact operation"
                     "C-c C-d deny")
           :options (("allow once" . allow-once)
-                    ("allow for session" . allow-session)
-                    ("always allow this tool" . allow-tool)
-                    ("always allow this command" . allow-command)
+                    ("allow this exact operation for session" . allow-session)
+                    ("remember this exact operation" . allow-operation)
                     ("deny" . deny)))
          (:type approval
           :index 1
           :tool "shell_execute"
           :command "rg -n StickerManager ."
-          :decision allow-command)
-         (:type whitelist-update
+          :decision allow-operation)
+         (:type authorization-created
           :index 1
-          :tool "shell_execute"
-          :scope command
-          :pattern "rg -n StickerManager .")))
+          :authorization-id "authorization-1"
+          :operation "shell_execute"
+          :storage persistent
+          :remaining-uses 32)))
       (with-current-buffer panel-buffer
         (goto-char (point-min))
         (should (search-forward "Approval Pending 1: shell_execute" nil t))
         (should (search-forward "Command: rg -n StickerManager ." nil t))
-        (should (search-forward "Choices: allow once, allow for session, always allow this tool, always allow this command, deny" nil t))
-        (should (search-forward "Actions: C-c C-a once, C-c C-s session, C-c C-t tool, C-c C-c command, C-c C-d deny" nil t))
-        (should (search-forward "Approval 1: allow-command" nil t))
-        (should (search-forward "Whitelist 1: command rg -n StickerManager ." nil t))))))
+        (should (search-forward "Choices: allow once, allow this exact operation for session, remember this exact operation, deny" nil t))
+        (should (search-forward "Actions: C-c C-a once, C-c C-s session, C-c C-r remember exact operation, C-c C-d deny" nil t))
+        (should (search-forward "Approval 1: allow-operation" nil t))
+        (should (search-forward "Authorization 1: shell_execute (persistent, 32 uses)" nil t))))))
 
 (ert-deftest chat-request-panel-renders-directory-approval-context ()
   "Test the request panel renders directory-scoped approval context."
@@ -142,30 +141,29 @@
           :directory ,directory
           :actions ("C-c C-a once"
                     "C-c C-s session"
-                    "C-c C-t tool"
-                    "C-c C-f directory"
+                    "C-c C-r remember exact operation"
                     "C-c C-d deny")
           :options (("allow once" . allow-once)
-                    ("allow for session" . allow-session)
-                    ("always allow this tool" . allow-tool)
-                    ("always allow this directory (/tmp/project/docs/)" . allow-directory)
+                    ("allow this exact operation for session" . allow-session)
+                    ("remember this exact operation" . allow-operation)
                     ("deny" . deny)))
          (:type approval
           :index 1
           :tool "files_write"
           :directory ,directory
-          :decision allow-directory)
-         (:type whitelist-update
+          :decision allow-session)
+         (:type authorization-created
           :index 1
-          :tool "files_write"
-          :scope directory
-          :pattern ,directory)))
+          :authorization-id "authorization-2"
+          :operation "files_write"
+          :storage session
+          :remaining-uses 32)))
       (with-current-buffer panel-buffer
         (goto-char (point-min))
         (should (search-forward "Directory: /tmp/project/docs/" nil t))
-        (should (search-forward "always allow this directory (/tmp/project/docs/)" nil t))
-        (should (search-forward "Approval 1: allow-directory" nil t))
-        (should (search-forward "Whitelist 1: directory /tmp/project/docs/" nil t))))))
+        (should (search-forward "remember this exact operation" nil t))
+        (should (search-forward "Approval 1: allow-session" nil t))
+        (should (search-forward "Authorization 1: files_write (session, 32 uses)" nil t))))))
 
 (ert-deftest chat-request-panel-renders-live-stream-summary ()
   "Test the request panel shows live stream freshness and recent activity."

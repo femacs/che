@@ -15,12 +15,8 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'chat-authorization)
 (require 'chat-event)
-
-(declare-function chat-approval-authorize-async "chat-approval"
-                  (tool call session observer callback))
-(declare-function make-chat-forged-tool "chat-tool-forge" (&rest arguments))
-(declare-function chat-session-id "chat-session" (session))
 
 (defgroup chat-execution nil
   "Execution backend requests and attempts."
@@ -113,7 +109,8 @@
 (defvar chat-execution--network-authorizations (make-hash-table :test 'equal)
   "One-use network authorization records keyed by opaque ID.")
 
-(defconst chat-execution-policy-ids '(local inspect build networked-build)
+(defconst chat-execution-policy-ids
+  '(local inspect network-inspect build networked-build)
   "Closed set of execution policies understood by the runtime.")
 
 (defcustom chat-execution-restricted-environment-keys
@@ -210,16 +207,37 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
 (defun chat-execution--consume-network-authorization (request)
   "Consume and validate REQUEST's one-use network approval."
   (let* ((id (chat-execution-request-network-authorization-id request))
-         (record (and id (gethash id chat-execution--network-authorizations))))
+         (record (and id (gethash id chat-execution--network-authorizations)))
+         (metadata (chat-execution-request-metadata request)))
+    (setf (chat-execution-request-network-authorization-id request) nil)
+    (when id
+      (remhash id chat-execution--network-authorizations))
     (unless (and record
                  (equal (plist-get record :request-id)
                         (chat-execution-request-id request))
                  (equal (plist-get record :session-id)
-                        (chat-execution-request-session-id request)))
+                        (chat-execution-request-session-id request))
+                 (equal (plist-get record :task-id)
+                        (chat-execution-request-task-id request))
+                 (equal (plist-get record :operation)
+                        (alist-get 'operation metadata))
+                 (equal (plist-get record :permission-evidence-id)
+                        (alist-get 'permissionEvidenceId metadata))
+                 (equal (plist-get record :resource-set-digest)
+                        (alist-get 'approvalResourceSetDigest metadata))
+                 (equal (plist-get record :command-plan-digest)
+                        (alist-get 'approvalCommandPlanDigest metadata)))
       (signal 'chat-execution-network-authorization-required
               (list (chat-execution-request-id request))))
-    (remhash id chat-execution--network-authorizations)
     t))
+
+(defun chat-execution--discard-network-authorization (request)
+  "Revoke REQUEST's unconsumed transient network authorization, if any."
+  (when (chat-execution-request-p request)
+    (let ((id (chat-execution-request-network-authorization-id request)))
+      (setf (chat-execution-request-network-authorization-id request) nil)
+      (when id
+        (remhash id chat-execution--network-authorizations)))))
 
 (defun chat-execution-prepare-request (request)
   "Normalize policy fields and prove that REQUEST's backend can enforce them."
@@ -239,10 +257,11 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
          (network (and (chat-execution-request-network request) t)))
     (unless (memq policy chat-execution-policy-ids)
       (signal 'chat-execution-invalid-request (list "policy" policy)))
-    (when (and (eq policy 'inspect) write-roots)
+    (when (and (memq policy '(inspect network-inspect)) write-roots)
       (signal 'chat-execution-invalid-request
-              (list "inspect policy cannot write" write-roots)))
-    (unless (eq network (eq policy 'networked-build))
+              (list "inspection policy cannot write" policy write-roots)))
+    (unless (eq network
+                (and (memq policy '(network-inspect networked-build)) t))
       (signal 'chat-execution-invalid-request
               (list "network does not match policy" policy network)))
     (when (not (eq policy 'local))
@@ -354,58 +373,73 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
             (string< (alist-get 'backend left)
                      (alist-get 'backend right))))))
 
-(defun chat-execution-authorize-network (request session callback)
-  "Authorize networked REQUEST through the shared approval and Guard path.
-CALLBACK receives CONSENT and REASON.  A consent mints one request-bound token
-that `chat-execution-start' consumes; retries require a new approval."
-  (unless (and (eq (chat-execution-request-policy request) 'networked-build)
+(defun chat-execution-claim-network-authorization (request receipt)
+  "Claim exact approval RECEIPT for one networked REQUEST.
+
+The outer tool approval is the only policy decision.  This function consumes
+its transient receipt, binds the durable request to the same session, task and
+typed operation, and mints one opaque request token.  `chat-execution-start'
+consumes that token before any process starts; retries need a new outer call."
+  (chat-authorization-consume-receipt receipt)
+  (unless (and (memq (chat-execution-request-policy request)
+                     '(network-inspect networked-build))
                (chat-execution-request-network request))
     (signal 'chat-execution-invalid-request
-            (list "request is not networked-build")))
-  (unless (and (fboundp 'chat-approval-authorize-async)
-               (fboundp 'make-chat-forged-tool))
-    (signal 'chat-execution-capability-unavailable
-            (list "approval runtime unavailable")))
-  (when session
-    (let ((session-id (chat-session-id session))
-          (request-session-id (chat-execution-request-session-id request)))
-      (when (and request-session-id
-                 (not (equal request-session-id session-id)))
-        (signal 'chat-execution-invalid-request
-                (list "network approval session mismatch"
-                      request-session-id session-id)))
-      (setf (chat-execution-request-session-id request) session-id)))
+            (list "request is not a network policy")))
   (unless (chat-execution-request-id request)
     (setf (chat-execution-request-id request) (chat-execution-new-id)))
-  (let* ((tool
-          (make-chat-forged-tool
-           :id 'execution_networked_build
-           :name "Networked Build Execution"
-           :description "Run a scoped build with outbound network access."
-           :owner 'execution :sensitivity 'project
-           :effects '(write outbound) :is-active t))
-         (call
-          (list :id (concat (chat-execution-request-id request) ":approval")
-                :name "execution_networked_build"
-                :arguments
-                `(("program" . ,(car (chat-execution-request-command request)))
-                  ("directory" . ,(chat-execution-request-directory request))
-                  ("backend" . ,(symbol-name
-                                  (chat-execution-request-backend request)))))))
-    (chat-approval-authorize-async
-     tool call session nil
-     (lambda (consent reason)
-       (when consent
-         (let ((id (format "network-authorization-%s-%d"
-                           (chat-execution-request-id request)
-                           (chat-execution--timestamp-ms))))
-           (puthash id
-                    (list :request-id (chat-execution-request-id request)
-                          :session-id
-                          (chat-execution-request-session-id request))
-                    chat-execution--network-authorizations)
-           (setf (chat-execution-request-network-authorization-id request) id)))
-       (funcall callback consent reason)))))
+  (let* ((metadata (chat-execution-request-metadata request))
+         (operation (alist-get 'operation metadata))
+         (session-id (chat-execution-request-session-id request))
+         (task-id (chat-execution-request-task-id request)))
+    (unless (and (equal session-id
+                        (chat-authorization-receipt-session-id receipt))
+                 (equal task-id
+                        (chat-authorization-receipt-task-id receipt))
+                 (equal operation
+                        (chat-authorization-receipt-operation receipt)))
+      (signal 'chat-execution-invalid-request
+              (list "network approval identity mismatch"
+                    session-id task-id operation)))
+    (setq metadata
+          (append
+           (list
+            (cons 'permissionEvidenceId
+                  (chat-authorization-receipt-decision-evidence-id receipt))
+            (cons 'approvalReceiptId
+                  (chat-authorization-receipt-id receipt))
+            (cons 'approvalRepositoryId
+                  (chat-authorization-receipt-repository-id receipt))
+            (cons 'approvalResourceSetDigest
+                  (chat-authorization-receipt-resource-set-digest receipt))
+            (cons 'approvalCommandPlanDigest
+                  (chat-authorization-receipt-command-plan-digest receipt)))
+           (cl-remove-if
+            (lambda (entry)
+              (memq (car entry)
+                    '(permissionEvidenceId approvalReceiptId
+                      approvalRepositoryId approvalResourceSetDigest
+                      approvalCommandPlanDigest)))
+            metadata)))
+    (setf (chat-execution-request-metadata request) metadata)
+    (let ((id (format "network-authorization-%s-%d"
+                      (chat-execution-request-id request)
+                      (chat-execution--timestamp-ms))))
+      (puthash
+       id
+       (list :request-id (chat-execution-request-id request)
+             :session-id session-id
+             :task-id task-id
+             :operation operation
+             :permission-evidence-id
+             (chat-authorization-receipt-decision-evidence-id receipt)
+             :resource-set-digest
+             (chat-authorization-receipt-resource-set-digest receipt)
+             :command-plan-digest
+             (chat-authorization-receipt-command-plan-digest receipt))
+       chat-execution--network-authorizations)
+      (setf (chat-execution-request-network-authorization-id request) id)))
+  request)
 
 (defun chat-execution-get-backend (id)
   "Return registered backend ID or signal explicitly."
@@ -602,6 +636,11 @@ that `chat-execution-start' consumes; retries require a new approval."
                  (cons 'idempotency
                        (symbol-name
                         (chat-execution-request-idempotency request)))
+                 (when-let* ((evidence-id
+                              (alist-get
+                               'permissionEvidenceId
+                               (chat-execution-request-metadata request))))
+                   (cons 'permission_evidence_id evidence-id))
                  (and reason
                       (cons 'reason
                             (truncate-string-to-width
@@ -739,8 +778,13 @@ that `chat-execution-start' consumes; retries require a new approval."
 Supported OPTIONS mirror the local process needs: :name, :buffer, :stderr,
 :filter, :sentinel, :connection-type, :coding and :noquery.  They are not
 persisted.  Return a backend-neutral `chat-execution-record'."
-  (chat-execution--validate-request request)
-  (chat-execution-prepare-request request)
+  (condition-case err
+      (progn
+        (chat-execution--validate-request request)
+        (chat-execution-prepare-request request))
+    (error
+     (chat-execution--discard-network-authorization request)
+     (signal (car err) (cdr err))))
   (let* ((id (chat-execution-request-id request))
          (existing (gethash id chat-execution--records)))
     (when existing

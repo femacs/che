@@ -23,25 +23,25 @@
   "Durable runtime tasks."
   :group 'chat)
 
-(defconst chat-task-schema-version 1
+(defconst chat-task-schema-version 2
   "Current durable task schema version.")
 
 (defconst chat-task-statuses
   '(queued running waiting waiting-approval needs-attention
-    completed failed canceled interrupted)
+    completed partial blocked failed cancelled)
   "Canonical task states.")
 
 (defconst chat-task-terminal-statuses
-  '(completed failed canceled interrupted)
+  '(completed partial blocked failed cancelled)
   "States that a task cannot leave.")
 
 (defconst chat-task--transition-table
-  '((queued . (running needs-attention canceled interrupted))
+  '((queued . (running needs-attention partial blocked cancelled))
     (running . (waiting waiting-approval needs-attention completed failed
-                canceled interrupted))
-    (waiting . (running needs-attention failed canceled interrupted))
-    (waiting-approval . (queued running canceled interrupted))
-    (needs-attention . (queued running failed canceled interrupted)))
+                partial blocked cancelled))
+    (waiting . (running needs-attention partial blocked failed cancelled))
+    (waiting-approval . (queued running partial blocked cancelled))
+    (needs-attention . (queued running partial blocked failed cancelled)))
   "Allowed non-idempotent task state transitions.")
 
 (defcustom chat-task-directory (expand-file-name "~/.chat/tasks/")
@@ -121,19 +121,9 @@
         chat-task-terminal-statuses))
 
 (defun chat-task-normalize-status (status)
-  "Return canonical task STATUS, accepting compatibility names."
-  (let ((status (if (stringp status) (intern status) status)))
-    (or (cdr (assq status
-                   '((pending . queued)
-                     (active . running)
-                     (succeeded . completed)
-                     (success . completed)
-                     (cancelled . canceled)
-                     (awaiting-approval . waiting-approval)
-                     (paused . needs-attention)
-                     (stopped . completed)
-                     (error . failed))))
-        status)))
+  "Return task STATUS as its canonical symbol.
+Task state has no legacy aliases before the first stable release."
+  (if (stringp status) (intern status) status))
 
 (defun chat-task--validate-resource (resource)
   "Validate and return RESOURCE."
@@ -321,7 +311,7 @@ with every descendant, while unrelated siblings remain parallel."
       :parent-id (alist-get 'parentId data)
       :kind (chat-task--json-symbol (alist-get 'kind data) 'unknown)
       :title (alist-get 'title data)
-      :status (if (eq status 'running) 'interrupted status)
+      :status (if (eq status 'running) 'partial status)
       :session-id (alist-get 'sessionId data)
       :source (chat-task--json-symbol (alist-get 'source data) nil)
       :created-at (alist-get 'createdAt data)
@@ -340,14 +330,16 @@ with every descendant, while unrelated siblings remain parallel."
               (alist-get 'resources data))
       :payload (alist-get 'payload data)
       :result (alist-get 'result data)
-      :error (alist-get 'error data)
+      :error (or (alist-get 'error data)
+                 (and (eq status 'running)
+                      "Runtime owner was lost before a terminal outcome."))
       :checkpoint (alist-get 'checkpoint data)
       :metadata (alist-get 'metadata data)
       :child-policy (chat-task--json-symbol
                      (alist-get 'childPolicy data) 'cancel)
       :cancellation-token
       (chat-cancellation-token-create :id (alist-get 'id data))
-      :terminal-event-p (memq (if (eq status 'running) 'interrupted status)
+      :terminal-event-p (memq (if (eq status 'running) 'partial status)
                               chat-task-terminal-statuses)))))
 
 (defun chat-task-save ()
@@ -368,7 +360,7 @@ with every descendant, while unrelated siblings remain parallel."
             (insert
              (json-encode
               `((schemaVersion . ,chat-task-schema-version)
-                (tasks . ,(mapcar #'chat-task--to-json tasks))))))
+                (tasks . ,(vconcat (mapcar #'chat-task--to-json tasks)))))))
           (rename-file temp target t))
       (when (file-exists-p temp)
         (delete-file temp))))
@@ -393,10 +385,13 @@ with every descendant, while unrelated siblings remain parallel."
    chat-task--registry))
 
 (defun chat-task-load ()
-  "Load durable tasks, marking stale running tasks interrupted."
+  "Load durable tasks, marking stale running tasks partial.
+Pre-release registries older than the current schema are discarded rather
+than migrated.  Future schemas still fail closed without rewriting data."
   (clrhash chat-task--registry)
   (let ((file (chat-task--state-file))
-        interrupted)
+        reconciled
+        reset)
     (when (file-exists-p file)
       (with-temp-buffer
         (insert-file-contents file)
@@ -406,18 +401,18 @@ with every descendant, while unrelated siblings remain parallel."
                (version (or (alist-get 'schemaVersion data) 0)))
           (when (> version chat-task-schema-version)
             (signal 'chat-task-unsupported-schema (list version file)))
-          (unless (= version chat-task-schema-version)
-            (error "Task registry schema must be %d" chat-task-schema-version))
-          (dolist (entry (alist-get 'tasks data))
-            (when (eq (chat-task-normalize-status
-                       (alist-get 'status entry))
-                      'running)
-              (setq interrupted t))
-            (let ((task (chat-task--from-json entry)))
-              (puthash (chat-task-id task) task chat-task--registry))))))
+          (if (< version chat-task-schema-version)
+              (setq reset t)
+            (dolist (entry (alist-get 'tasks data))
+              (when (eq (chat-task-normalize-status
+                         (alist-get 'status entry))
+                        'running)
+                (setq reconciled t))
+              (let ((task (chat-task--from-json entry)))
+                (puthash (chat-task-id task) task chat-task--registry)))))))
     (chat-task--rebuild-children)
     (setq chat-task--loaded-p t)
-    (when (and interrupted chat-task-auto-save)
+    (when (and (or reconciled reset) chat-task-auto-save)
       (chat-task-save))
     (hash-table-count chat-task--registry)))
 
@@ -683,7 +678,7 @@ When SESSION-ID is non-nil, return only tasks for that session."
         (pcase (chat-task-child-policy task)
           ('cancel
            (dolist (child children)
-             (chat-task-cancel (chat-task-id child) "parent canceled")))
+             (chat-task-cancel (chat-task-id child) "parent cancelled")))
           ('wait
            (when children
              (error "Task %s still has active children" id)))
@@ -699,7 +694,7 @@ When SESSION-ID is non-nil, return only tasks for that session."
                 (funcall cancel-function task reason)
               (error
                (setq cancel-error (error-message-string err)))))
-          (chat-task-transition task 'canceled
+          (chat-task-transition task 'cancelled
                                 :error (or cancel-error reason)))))))
 
 (defun chat-task-summary (task)

@@ -1,6 +1,8 @@
 # Session Collaboration, Recall And Requirement Admission
 
-Status: accepted design; implementation deferred
+Status: active; Phase A user ledger, deterministic admission, durable queue
+recovery and work-shelf projection implemented; plan-tail reconciliation and
+Phases B-E deferred
 Date: 2026-08-29
 Scope: application-wide session collaboration and per-session durable recall
 
@@ -16,8 +18,9 @@ The same foundation later supports guarded session discovery, local Agent
 communication, parent/child collaboration, parallel topics, compaction recall
 and a network adapter for the app-bridge JM message system.
 
-This Spec records the complete design. It does not authorize implementation in
-the current coding-reliability objective.
+This Spec records the complete design. The M22 reliability objective authorizes
+only the Phase A admission slice needed by ordinary single-session coding work;
+later collaboration, catalog, relation, topic and network phases remain deferred.
 
 ## Existing Contracts Remain Authoritative
 
@@ -421,6 +424,18 @@ event. Every list operation is paginated and stable under concurrent append.
    active item.
 6. Add bounded Agent projections and query operations.
 
+Current implementation assigns one identity at the UI submission boundary,
+stores exact source text separately from normalized dispatch text, persists
+typed attachment references and the frozen model target, classifies local,
+queued, appended and interrupted sends, and restores queued sends exactly once
+after restart. Requirement events and the input work shelf read the same durable
+intake state. An inserted follow-up now inherits the active task and applicable
+plan, appends after the unchanged future DAG tail and schedules the exact plan
+capability refresh; queued work remains independent. A completed or cancelled
+task preflights and settles every intake it owns, while partial, blocked and
+failed work keeps them pending. Critical-runtime and design-conflict policy,
+model-facing query tools and Goal-wide closeout reconciliation remain open.
+
 ### Phase B: Failure Evidence And Snapshots
 
 1. Extend Spec 009 event vocabulary and correlation coverage.
@@ -473,9 +488,9 @@ event. Every list operation is paginated and stable under concurrent append.
 - canonical tests and dedicated long-horizon, privacy and fault-injection suites
   pass with zero unexpected results.
 
-## Non-Goals For The Current Objective
+## Deferred Scope
 
-- implementing any phase of this Spec;
+- implementing Phases B-E during the current M22.4 admission slice;
 - network deployment or remote identity management;
 - making global session history resident model context;
 - using the global catalog as an automatic task scanner;

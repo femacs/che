@@ -1,7 +1,7 @@
 # Unified Runtime Tasks
 
-Status: implemented baseline; M22-M23 redesign planned
-Date: 2026-08-28
+Status: implemented; schema v2 outcome contract complete
+Date: 2026-09-08
 Roadmap: M4
 Decision: 0022
 
@@ -16,10 +16,10 @@ objects so restart recovery never pretends a stale process is still running.
 
 The task contract owns schedulable lifecycle and parent/child work identity. It
 does not own the ordered TODO steps inside a task; those are the versioned
-`chat-work-plan` projection defined by Spec 022. A task can exist without a plan
-for compatibility, while governed coding actions may require one.
+`chat-work-plan` projection defined by Spec 022. A task can exist without a plan,
+while governed coding actions may require one.
 
-`chat-task` schema version 1 owns:
+`chat-task` schema version 2 owns:
 
 - stable task and parent ids;
 - canonical state and terminal timestamps;
@@ -32,27 +32,32 @@ for compatibility, while governed coding actions may require one.
 The state graph is:
 
 ```text
-queued -> running -> waiting-approval -> running
-                  -> needs-attention  -> running
-                  -> completed | failed | canceled | interrupted
+queued -> running -> waiting -> running
+                  -> waiting-approval -> running
+                  -> needs-attention -> running
+queued | running | waiting | waiting-approval | needs-attention
+       -> partial | blocked | failed | cancelled
+running -> completed
 ```
 
 Terminal states cannot change. Repeating the same terminal outcome is safe and
-emits no second terminal event. `cancelled`, `succeeded`, `paused`, `stopped`
-and earlier adapter names are accepted only at compatibility boundaries.
+emits no second terminal event. Terminal task outcomes are exactly `completed`,
+`partial`, `blocked`, `failed` and `cancelled`. Domain adapters map their own
+status vocabulary explicitly before entering this contract. No historical task
+status alias is accepted.
 
 ## Persistence And Recovery
 
 The unified registry is atomically replaced at `~/.chat/tasks/tasks.json`.
 Live runners, callbacks, process handles, buffers and cancellation tokens are
-excluded from JSON. A persisted running task loads as the terminal state
-`interrupted`; later recovery creates new adapter-owned work instead of
-resurrecting the stale execution object.
+excluded from JSON. A persisted running task loads as `partial` with an explicit
+lost-runtime-owner reason; later recovery creates new adapter-owned work instead
+of resurrecting the stale execution object.
 
-Future schemas fail before mutation. Existing background records are read from
-their versioned source and copied into the unified registry after validation;
-the source file is not rewritten. Session workflow records remain the detailed
-workflow source while the task registry stores their common projection.
+Future schemas fail before mutation. An older pre-release unified registry is
+discarded and atomically rebuilt in the current format; no migration reader or
+status alias remains. Current background and workflow stores remain independent
+domain authorities whose adapters publish an explicit unified-task projection.
 
 ## Scheduling
 
@@ -69,7 +74,7 @@ wait. A terminal transition schedules the next eligible queued task.
 - The real chat UI tracks one foreground agent task per send.
 - Background commands retain their established summaries and logs while their
   process lifecycle is owned by the unified scheduler.
-- Workflows mirror running, approval, paused, completed and canceled states,
+- Workflows explicitly map running, approval, paused, completed and cancelled states,
   including a bounded checkpoint.
 - In-process and external subagents use their subagent id as task id and attach
   to the active parent task.
@@ -87,7 +92,7 @@ load the owning session so restart-time actions update both durable projections.
 - terminal outcomes are exclusive and emitted once;
 - cancellation follows explicit parent and adapter policy;
 - non-conflicting tasks run in parallel while writes serialize;
-- future and legacy schemas have deterministic migration behavior;
+- older pre-release registries rebuild cleanly and future schemas fail closed;
 - foreground, workflow, process and subagent work appear in one tree;
 - no live execution object is serialized.
 

@@ -82,11 +82,12 @@ keeping the chat as one big buffer that you split yourself."
         (list (format "  Directory: %s" directory)))
       (when-let ((command (plist-get event :command)))
         (list (format "  Command: %s" command)))))
-    ('whitelist-update
-     (list (format "- Whitelist %s: %s %s"
+    ('authorization-created
+     (list (format "- Authorization %s: %s (%s, %s uses)"
                    (or (plist-get event :index) "?")
-                   (or (plist-get event :scope) "")
-                   (or (plist-get event :pattern) ""))))
+                   (or (plist-get event :operation) "")
+                   (or (plist-get event :storage) "")
+                   (or (plist-get event :remaining-uses) 0))))
     ('tool-result
      (let ((tool (plist-get event :tool)))
        (list (format "- %s %s: %s"

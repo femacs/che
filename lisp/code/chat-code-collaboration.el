@@ -392,7 +392,7 @@ Conflicts are returned as typed results before source bytes are changed."
          (workspace (chat-code-child-workspace child))
          (workspace-available
           (and workspace
-               (eq (chat-workspace-status workspace) 'active)
+               (memq (chat-workspace-status workspace) '(owned-active dirty))
                (file-directory-p (chat-workspace-path workspace))))
          (changed (and workspace-available
                        (chat-code-collaboration-changed-files child))))

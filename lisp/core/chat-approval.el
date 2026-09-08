@@ -7,7 +7,7 @@
 ;;
 ;; The answer has a name now.  `chat-approval-mode' is one of three:
 ;;
-;;   manual     ask, unless a grant already covers the call
+;;   manual     ask, unless an exact authorization covers the call
 ;;   guarded    a guard model rules on the call and the user is not asked
 ;;   dangerous  run everything, skip the gate as well as the prompt
 ;;
@@ -30,13 +30,13 @@
 ;; approved anything.  `auto' is still accepted on the way in, because
 ;; sessions on disk carry it.
 ;;
-;; See specs/012-approval-modes-and-grants.md and
+;; See specs/012-approval-modes-and-authorizations.md and
 ;; specs/013-guard-model-approval.md.
 ;;; Code:
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
-(require 'chat-approval-grants)
+(require 'chat-authorization)
 (require 'chat-event)
 
 ;; Forward declarations
@@ -44,6 +44,7 @@
 (declare-function chat-forged-tool-p "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-sensitivity "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-effects "chat-tool-forge" (tool))
+(declare-function chat-forged-tool-resource-function "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-approval-predicate "chat-tool-forge" (tool))
 (declare-function chat-session-auto-approve-p "chat-session" (session))
 (declare-function chat-session-auto-approve "chat-session" (session))
@@ -52,6 +53,9 @@
 (declare-function chat-session-set-approval-mode "chat-session" (session mode))
 (declare-function chat-session-name "chat-session" (session))
 (declare-function chat-session-id "chat-session" (session))
+(declare-function chat-session-metadata-get "chat-session" (session key))
+(declare-function chat-session-root-directory "chat-session" (session))
+(declare-function chat-session-working-directory "chat-session" (session))
 (declare-function chat-files--resolved-path "chat-files" (path))
 (declare-function chat-files--tool-target-paths "chat-files" (tool-id arguments))
 (declare-function chat-tool-caller--execution-directory
@@ -126,7 +130,7 @@ command argument do not each have to intern first."
 (defcustom chat-approval-mode 'manual
   "Who decides whether a tool call may run.
 
-`manual'     a grant lets it through, otherwise the user is asked
+`manual'     an exact authorization lets it through, otherwise ask
 `guarded'    a guard model rules on the call and the user is not asked
 `dangerous'  everything runs; the command gate is skipped too
 
@@ -138,7 +142,7 @@ broken tool.
 
 `dangerous' has to be set on purpose.  No interactive choice reaches it:
 approving one command must never be a way to turn asking off altogether."
-  :type '(choice (const :tag "Ask when not already granted" manual)
+  :type '(choice (const :tag "Ask when not exactly authorized" manual)
                  (const :tag "Let a guard model decide, never ask" guarded)
                  (const :tag "Allow everything (dangerous)" dangerous))
   :group 'chat-approval)
@@ -191,28 +195,8 @@ approval, but it never skipped the command gate, so it cannot express
   :group 'chat-approval)
 
 (defcustom chat-approval-auto-approve-global nil
-  "Whether to auto-approve tools without prompting.
-When non-nil, tools in `chat-approval-auto-approve-tools' will be
-executed without user confirmation."
+  "Whether sessions without an explicit approval mode use `guarded'."
   :type 'boolean
-  :group 'chat-approval)
-
-(defcustom chat-approval-auto-approve-tools
-  '(files_read files_grep apply_patch)
-  "Tools that can be auto-approved when `chat-approval-auto-approve-global' is t.
-Note: shell_execute is excluded by default for security."
-  :type '(repeat symbol)
-  :group 'chat-approval)
-
-(defcustom chat-approval-always-approve-tools nil
-  "Tools that are always approved without prompting."
-  :type '(repeat symbol)
-  :group 'chat-approval)
-
-(defcustom chat-approval-always-approve-directories nil
-  "Directories whose file-write tool calls are always approved.
-Only file writing tools with a clear directory scope can use this whitelist."
-  :type '(repeat directory)
   :group 'chat-approval)
 
 (defcustom chat-approval-decision-function nil
@@ -262,12 +246,20 @@ actually runs."
 (defvar chat-approval-consent nil
   "How the call now executing came to be permitted, or nil.
 
-One of `dangerous', `grant', `rule', `human' or `guard'.  Bound around
+One of `dangerous', `authorization', `rule', `human' or `guard'.  Bound around
 execution by the tool caller so a tool can tell whether anything looked at
 this command.  `chat-tool-shell' and `chat-work' consult it: their own gate
 stays in place for callers that never went through approval, and it must
 not refuse what a person -- or a guard holding the gate's own objection --
 just approved.")
+
+(defvar chat-approval-current-receipt nil
+  "Transient exact-call receipt bound around the approved tool start.
+
+The live tool caller receives this value directly from
+`chat-approval-authorize-async'.  It is never accepted from model arguments or
+persisted, and execution adapters may consume it once when they need a
+request-bound capability such as outbound network access.")
 
 (defvar chat-approval--pending-request nil
   "Current pending approval request.")
@@ -369,16 +361,15 @@ runs anything cannot be entered without saying yes to it."
       (chat-command-gate-explain refusal)
     (format "%s" refusal)))
 
-(defun chat-approval-rule-granted (tool call session)
-  "Allow when a grant already covers this CALL of TOOL in SESSION.
+(defun chat-approval-rule-authorized (tool call session)
+  "Allow when an exact authorization covers this CALL of TOOL in SESSION.
 
 Not in `chat-approval-rules' by default, because on the authorize path it
-can never fire: grants are matched before the mode is branched on, so a
+can never fire: authorizations are matched before the mode is branched on, so a
 call that reaches the rules has already failed this test.  Kept for a user
 who assembles their own rule list and wants the check explicit."
-  (and (chat-approval-grant-match (chat-forged-tool-id tool)
-                                  (plist-get call :arguments)
-                                  session)
+  (and (chat-authorization-match
+        (chat-approval--authorization-proposal tool call session) session)
        'allow))
 
 (defun chat-approval-rule-command-gate (tool call _session)
@@ -419,7 +410,7 @@ read is a credential."
       (cons 'deny
             (format "the fallback rules will not run a tool with %s effects; %s"
                     (mapconcat #'symbol-name matched ", ")
-                    "approve it once in manual mode or grant it")))))
+                    "approve it once or authorize that exact operation")))))
 
 (defun chat-approval-evaluate-rules (tool call &optional session)
   "Return the first opinion `chat-approval-rules' has on CALL of TOOL."
@@ -610,15 +601,12 @@ decide leaves them deciding without it."
   (and noninteractive
        (eq chat-approval-noninteractive-policy 'deny)))
 
-(defun chat-approval--auto-approve-p (tool-id &optional session)
+(defun chat-approval--auto-approve-p (_tool-id &optional session)
   "Return non-nil when TOOL-ID would run without asking in SESSION.
 
-A query, not a step in the decision.  `chat-approval-authorize' does not
-call it: every one of these settings is read as a grant now, and a session
-flag is read as a mode, so answering the same question twice by two routes
-would let them disagree and would make the mode decoration."
-  (and (or (chat-approval-grant-match tool-id nil session)
-           (memq (chat-approval-effective-mode session) '(guarded dangerous)))
+A query, not a step in the decision.  Exact authorizations require a prepared
+call identity and therefore cannot be answered from TOOL-ID alone."
+  (and (memq (chat-approval-effective-mode session) '(guarded dangerous))
        t))
 
 (defun chat-approval--notify (observer event)
@@ -630,30 +618,164 @@ would let them disagree and would make the mode decoration."
   "Return shell command string from ARGUMENTS when present."
   (cdr (assoc "command" arguments)))
 
-(defun chat-approval--decision-options (tool-id &optional directory)
-  "Return available decisions for TOOL-ID and DIRECTORY."
-  (append
-   '(("allow once" . allow-once)
-     ("allow for session" . allow-session)
-     ("always allow this tool" . allow-tool))
-   (when directory
-     (list (cons (format "always allow this directory (%s)" directory)
-                 'allow-directory)))
-   (when (eq tool-id 'shell_execute)
-     '(("always allow this command" . allow-command)))
-   '(("deny" . deny))))
+(defun chat-approval--decision-options (_tool-id &optional _directory)
+  "Return exact authorization decisions available to a person."
+  '(("allow once" . allow-once)
+    ("allow this exact operation for session" . allow-session)
+    ("remember this exact operation" . allow-operation)
+    ("deny" . deny)))
 
-(defun chat-approval--action-hints (tool-id &optional directory)
-  "Return display strings for TOOL-ID approval shortcuts and DIRECTORY."
-  (append
-   '("C-c C-a once"
-     "C-c C-s session"
-     "C-c C-t tool")
-   (when directory
-     '("C-c C-f directory"))
-   (when (eq tool-id 'shell_execute)
-     '("C-c C-c command"))
-   '("C-c C-d deny")))
+(defun chat-approval--action-hints (_tool-id &optional _directory)
+  "Return display strings for exact authorization shortcuts."
+  '("C-c C-a once"
+    "C-c C-s session"
+    "C-c C-r remember exact operation"
+    "C-c C-d deny"))
+
+(defun chat-approval--canonical (value)
+  "Return VALUE in a deterministic shape for authorization digests."
+  (cond
+   ((hash-table-p value)
+    (let (entries)
+      (maphash (lambda (key item)
+                 (push (cons key (chat-approval--canonical item)) entries))
+               value)
+      (sort entries (lambda (left right)
+                      (string< (format "%s" (car left))
+                               (format "%s" (car right)))))))
+   ((vectorp value)
+    (vconcat (mapcar #'chat-approval--canonical (append value nil))))
+   ((and (listp value) value
+         (seq-every-p (lambda (entry)
+                        (and (consp entry) (atom (car entry))))
+                      value))
+    (sort (mapcar (lambda (entry)
+                    (cons (car entry)
+                          (chat-approval--canonical (cdr entry))))
+                  value)
+          (lambda (left right)
+            (string< (format "%s" (car left))
+                     (format "%s" (car right))))))
+   ((consp value) (mapcar #'chat-approval--canonical value))
+   (t value)))
+
+(defun chat-approval--digest (value)
+  "Return a stable SHA-256 digest of VALUE."
+  (secure-hash
+   'sha256
+   (encode-coding-string
+    (prin1-to-string (chat-approval--canonical value)) 'utf-8)))
+
+(defun chat-approval--canonical-directory (directory)
+  "Return a stable absolute DIRECTORY without requiring it to exist."
+  (when (and (stringp directory) (not (string-blank-p directory)))
+    (file-name-as-directory
+     (if (file-exists-p directory)
+         (file-truename directory)
+       (expand-file-name directory)))))
+
+(defun chat-approval--canonical-path (path)
+  "Return a stable absolute PATH without changing its resource kind."
+  (when (and (stringp path) (not (string-blank-p path)))
+    (if (file-exists-p path)
+        (file-truename path)
+      (expand-file-name path))))
+
+(defun chat-approval--proposal-task-id (session)
+  "Return the active task identity to which SESSION authority is bound."
+  (or (and session (chat-session-metadata-get session 'activeTaskId))
+      (and session (chat-session-metadata-get session 'parentTaskId))
+      (and session (concat "session:" (chat-session-id session)))
+      "session:unbound"))
+
+(defun chat-approval--proposal-repository-id (session)
+  "Return the repository identity to which SESSION authority is bound."
+  (let ((root (and session
+                   (chat-approval--canonical-directory
+                    (or (chat-session-root-directory session)
+                        (chat-session-working-directory session))))))
+    (if root
+        (chat-approval--digest root)
+      (chat-approval--digest
+       (list 'unbound (and session (chat-session-id session)))))))
+
+(defun chat-approval--proposal-operation (tool-id arguments)
+  "Return the typed operation name for TOOL-ID and ARGUMENTS."
+  (let* ((plan (or (cdr (assoc "__normalized_plan" arguments))
+                   (cdr (assq '__normalized_plan arguments))))
+         (operation (and (listp plan) (alist-get 'operation plan))))
+    (format "%s" (or operation tool-id))))
+
+(defun chat-approval--proposal-resources (tool call)
+  "Return deterministic resource accesses declared by TOOL for CALL."
+  (let ((resource-function (chat-forged-tool-resource-function tool)))
+    (or (and resource-function
+             (condition-case nil
+                 (funcall resource-function call)
+               (error nil)))
+        (when (fboundp 'chat-files--tool-target-paths)
+          (mapcar (lambda (path)
+                    (list :resource
+                          (concat "path:"
+                                  (chat-approval--canonical-path path))
+                          :mode 'write))
+                  (or (chat-files--tool-target-paths
+                       (chat-forged-tool-id tool)
+                       (plist-get call :arguments))
+                      nil)))
+        (list (list :resource
+                    (format "tool:%s" (chat-forged-tool-id tool))
+                    :mode 'write)))))
+
+(defun chat-approval--authorization-proposal (tool call session)
+  "Return the exact prepared operation proposal for TOOL and CALL."
+  (let* ((tool-id (chat-forged-tool-id tool))
+         (arguments (plist-get call :arguments))
+         (proposal
+          (list :session-id
+                (if session (chat-session-id session) "session:unbound")
+                :task-id (chat-approval--proposal-task-id session)
+                :repository-id (chat-approval--proposal-repository-id session)
+                :operation (chat-approval--proposal-operation tool-id arguments)
+                :resource-set-digest
+                (chat-approval--digest
+                 (chat-approval--proposal-resources tool call))
+                :command-plan-digest
+                (chat-approval--digest
+                 (list (cons 'tool tool-id)
+                       (cons 'arguments arguments))))))
+    (append
+     proposal
+     (list :decision-evidence-id
+           (format "permission-%s"
+                   (chat-approval--digest
+                    (list (cons 'session (plist-get proposal :session-id))
+                          (cons 'call (plist-get call :id))
+                          (cons 'task (plist-get proposal :task-id))
+                          (cons 'operation (plist-get proposal :operation))
+                          (cons 'resources
+                                (plist-get proposal :resource-set-digest))
+                          (cons 'plan
+                                (plist-get proposal
+                                           :command-plan-digest)))))))))
+
+(defun chat-approval--authorization-record
+    (proposal source evidence-id ttl-seconds)
+  "Build a complete exact authorization from PROPOSAL."
+  (let ((now (chat-authorization--now-ms)))
+    (chat-authorization-record-create
+     :id (chat-authorization-new-id)
+     :source source
+     :session-id (plist-get proposal :session-id)
+     :task-id (plist-get proposal :task-id)
+     :repository-id (plist-get proposal :repository-id)
+     :operation (plist-get proposal :operation)
+     :resource-set-digest (plist-get proposal :resource-set-digest)
+     :command-plan-digest (plist-get proposal :command-plan-digest)
+     :created-at now
+     :expires-at (+ now (* 1000 ttl-seconds))
+     :remaining-uses chat-authorization-default-use-limit
+     :decision-evidence-id evidence-id)))
 
 (defun chat-approval--event-context (tool-id arguments &optional session)
   "Return shared event context for TOOL-ID and ARGUMENTS in SESSION."
@@ -668,7 +790,7 @@ would let them disagree and would make the mode decoration."
        (list :command command)))))
 
 (defun chat-approval--lifecycle-payload
-    (tool-id arguments mode &optional consent reason decision-event session)
+    (tool-id arguments mode &optional consent reason decision-event session proposal)
   "Return bounded approval facts for lifecycle persistence."
   (let ((command (chat-approval--command-from-arguments arguments)))
     (delq
@@ -677,6 +799,18 @@ would let them disagree and would make the mode decoration."
       (cons 'tool (symbol-name tool-id))
       (cons 'mode (format "%s" mode))
       (cons 'argument_count (if (listp arguments) (length arguments) 0))
+      (when-let* ((operation (plist-get proposal :operation)))
+        (cons 'operation operation))
+      (when-let* ((digest (plist-get proposal :resource-set-digest)))
+        (cons 'resource_set_digest digest))
+      (when-let* ((digest (plist-get proposal :command-plan-digest)))
+        (cons 'command_plan_digest digest))
+      (when-let* ((repository-id (plist-get proposal :repository-id)))
+        (cons 'repository_id repository-id))
+      (when-let* ((task-id (plist-get proposal :task-id)))
+        (cons 'authorization_task_id task-id))
+      (when-let* ((evidence-id (plist-get proposal :decision-evidence-id)))
+        (cons 'permission_evidence_id evidence-id))
       (when command
         (cons 'command (chat-approval--summarize-value command)))
       (when-let* ((directory
@@ -691,6 +825,9 @@ would let them disagree and would make the mode decoration."
               (if (plist-get decision-event :approved) t :json-false)))
       (when (plist-get decision-event :matched-rule)
         (cons 'matched_rule (plist-get decision-event :matched-rule)))
+      (when (plist-get decision-event :authorization-id)
+        (cons 'authorization_id
+              (plist-get decision-event :authorization-id)))
       (when (plist-get decision-event :model)
         (cons 'model (plist-get decision-event :model)))
       (when (plist-get decision-event :degraded)
@@ -708,7 +845,7 @@ would let them disagree and would make the mode decoration."
     (chat-approval--notify observer event)))
 
 (defun chat-approval--emit-lifecycle-request
-    (tool-id arguments mode session call)
+    (tool-id arguments mode session call proposal)
   "Record one permission request for TOOL-ID and CALL."
   (chat-event-emit
    'permission-requested
@@ -717,20 +854,45 @@ would let them disagree and would make the mode decoration."
    :source 'approval
    :subject call
    :payload (chat-approval--lifecycle-payload
-             tool-id arguments mode nil nil nil session)))
+             tool-id arguments mode nil nil nil session proposal)))
 
 (defun chat-approval--emit-lifecycle-resolution
-    (tool-id arguments mode session call consent reason decision-event)
+    (tool-id arguments mode session call consent reason decision-event proposal)
   "Record the effective permission result for TOOL-ID and CALL."
-  (chat-event-emit
-   'permission-resolved
-   :session-id (and session (chat-session-id session))
-   :task-id (plist-get call :id)
-   :source 'approval
-   :subject call
-   :payload
-   (chat-approval--lifecycle-payload
-    tool-id arguments mode consent reason decision-event session)))
+  (ignore tool-id arguments mode)
+  (let ((evidence-id (plist-get proposal :decision-evidence-id)))
+    (chat-event-emit
+     'permission-resolved
+     :session-id (and session (chat-session-id session))
+     :task-id (plist-get call :id)
+     :source 'approval
+     :subject call
+     :payload
+     (delq
+      nil
+      (list
+       (when evidence-id
+         (cons 'permission_evidence_id evidence-id))
+       (when consent (cons 'consent (format "%s" consent)))
+       (when decision-event
+         (cons 'decision
+               (format "%s" (plist-get decision-event :decision))))
+       (when decision-event
+         (cons 'approved
+               (if (plist-get decision-event :approved) t :json-false)))
+       (when (plist-get decision-event :matched-rule)
+         (cons 'matched_rule (plist-get decision-event :matched-rule)))
+       (when (plist-get decision-event :authorization-id)
+         (cons 'authorization_id
+               (plist-get decision-event :authorization-id)))
+       (when (plist-get decision-event :model)
+         (cons 'model (plist-get decision-event :model)))
+       (when (plist-get decision-event :degraded)
+         (cons 'degraded t))
+       (when-let* ((final-reason
+                    (or reason (plist-get decision-event :reason))))
+         (cons 'reason
+               (chat-approval--summarize-value final-reason))))))))
 
 (defun chat-approval--set-pending-decision (decision)
   "Set pending approval DECISION and exit the minibuffer when active."
@@ -750,20 +912,10 @@ would let them disagree and would make the mode decoration."
   (interactive)
   (chat-approval--set-pending-decision 'allow-session))
 
-(defun chat-approval-allow-tool ()
-  "Always approve the current pending tool."
+(defun chat-approval-allow-operation ()
+  "Remember the current exact operation for bounded future reuse."
   (interactive)
-  (chat-approval--set-pending-decision 'allow-tool))
-
-(defun chat-approval-allow-command ()
-  "Always approve the current pending shell command."
-  (interactive)
-  (chat-approval--set-pending-decision 'allow-command))
-
-(defun chat-approval-allow-directory ()
-  "Always approve the current pending directory for file-write tools."
-  (interactive)
-  (chat-approval--set-pending-decision 'allow-directory))
+  (chat-approval--set-pending-decision 'allow-operation))
 
 (defun chat-approval-deny ()
   "Deny the current pending approval request."
@@ -775,9 +927,7 @@ would let them disagree and would make the mode decoration."
   (use-local-map (copy-keymap (current-local-map)))
   (local-set-key (kbd "C-c C-a") #'chat-approval-allow-once)
   (local-set-key (kbd "C-c C-s") #'chat-approval-allow-session)
-  (local-set-key (kbd "C-c C-t") #'chat-approval-allow-tool)
-  (local-set-key (kbd "C-c C-f") #'chat-approval-allow-directory)
-  (local-set-key (kbd "C-c C-c") #'chat-approval-allow-command)
+  (local-set-key (kbd "C-c C-r") #'chat-approval-allow-operation)
   (local-set-key (kbd "C-c C-d") #'chat-approval-deny))
 
 (defun chat-approval--prompt-for-decision (tool-id arguments &optional session)
@@ -820,75 +970,45 @@ would let them disagree and would make the mode decoration."
    (t
     (chat-approval--prompt-for-decision tool-id arguments session))))
 
-(defun chat-approval--decision-grant (tool-id arguments decision &optional session)
-  "Return the grant DECISION asks for on TOOL-ID with ARGUMENTS in SESSION.
-
-The five allowing decisions differ in two dimensions only: what they
-cover, and how long they last.  `allow-session' covers exactly what
-`allow-tool' or `allow-command' would; it is stored on the session instead
-of on disk.  It used to switch the whole session to automatic approval, so
-approving one command stopped every later tool from asking -- the option
-said \"this\" and did \"everything\"."
-  (let ((command (cdr (assoc "command" arguments)))
-        (directory (chat-approval--directory-scope tool-id arguments session)))
+(defun chat-approval--decision-authorization (tool call decision session)
+  "Return the exact authorization requested by DECISION for TOOL and CALL."
+  (unless session
+    (user-error "Remembered authorization requires an active session"))
+  (let ((proposal (chat-approval--authorization-proposal tool call session)))
     (pcase decision
-      ('allow-tool
-       (make-chat-approval-grant :tool tool-id :scope 'tool :source 'runtime))
-      ('allow-command
-       (when command
-         (make-chat-approval-grant :tool tool-id :scope 'command
-                                   :pattern command :source 'runtime)))
-      ('allow-directory
-       (when directory
-         (make-chat-approval-grant :tool tool-id :scope 'directory
-                                   :pattern directory :source 'runtime)))
       ('allow-session
-       (if command
-           (make-chat-approval-grant :tool tool-id :scope 'command
-                                     :pattern command :source 'session)
-         (make-chat-approval-grant :tool tool-id :scope 'tool
-                                   :source 'session)))
+       (chat-approval--authorization-record
+        proposal 'human (plist-get proposal :decision-evidence-id)
+        chat-authorization-session-ttl-seconds))
+      ('allow-operation
+       (chat-approval--authorization-record
+        proposal 'human (plist-get proposal :decision-evidence-id)
+        chat-authorization-persistent-ttl-seconds))
       (_ nil))))
 
-(defun chat-approval--apply-decision (tool-id arguments decision &optional session)
-  "Apply DECISION for TOOL-ID with ARGUMENTS and SESSION."
+(defun chat-approval--apply-decision (tool call decision &optional session)
+  "Apply DECISION for prepared TOOL and CALL, returning its record or t."
   (pcase decision
     ('allow-once t)
     ('deny nil)
-    ((or 'allow-session 'allow-tool 'allow-command 'allow-directory)
-     (if-let ((grant (chat-approval--decision-grant
-                      tool-id arguments decision session)))
-         (progn (chat-approval-add-grant grant session) t)
-       ;; Nothing to remember, because the call had no command or no
-       ;; directory to name.  The person still said yes, so this call runs.
-       t))
+    ((or 'allow-session 'allow-operation)
+     (let ((record
+            (chat-approval--decision-authorization tool call decision session)))
+       (chat-authorization-add
+        record (if (eq decision 'allow-session) 'session 'persistent) session)))
     (_ nil)))
 
-(defun chat-approval--grant-scope (decision)
-  "Return the whitelist event scope DECISION produces, or nil."
-  (pcase decision
-    ('allow-tool 'tool)
-    ('allow-command 'command)
-    ('allow-directory 'directory)
-    ('allow-session 'session)
-    (_ nil)))
-
-(defun chat-approval--notify-whitelist-update
-    (observer tool-id decision arguments &optional session)
-  "Tell OBSERVER what DECISION recorded for TOOL-ID with ARGUMENTS."
-  (when-let* ((scope (chat-approval--grant-scope decision))
-              (pattern (pcase decision
-                         ('allow-directory
-                          (chat-approval--directory-scope
-                           tool-id arguments session))
-                         (_ (or (chat-approval--command-from-arguments arguments)
-                                (symbol-name tool-id))))))
+(defun chat-approval--notify-authorization-created (observer record storage)
+  "Tell OBSERVER that exact RECORD was created in STORAGE."
+  (when (chat-authorization-record-p record)
     (chat-approval--notify
      observer
-     (list :type 'whitelist-update
-           :tool (symbol-name tool-id)
-           :scope scope
-           :pattern pattern
+     (list :type 'authorization-created
+           :authorization-id (chat-authorization-record-id record)
+           :operation (chat-authorization-record-operation record)
+           :storage storage
+           :expires-at (chat-authorization-record-expires-at record)
+           :remaining-uses (chat-authorization-record-remaining-uses record)
            :approved t))))
 
 (defun chat-approval--authorize-by-rules (tool tool-id arguments session observer)
@@ -952,7 +1072,7 @@ values or the mode branch runs after a refusal.")
 The steps here are the ones that do not depend on which mode is in force,
 and keeping them ahead of the mode branch is load-bearing in two ways.
 
-It is what makes `guarded' affordable: a grant or a tool that needs no
+It is what makes `guarded' affordable: an authorization or a tool that needs no
 approval is settled without a model request, so the guard only ever sees
 the calls that are actually in question.
 
@@ -964,7 +1084,8 @@ being true -- the samples would then come from a different distribution
 than the one they are used to tune."
   (let ((tool-id (chat-forged-tool-id tool))
         (arguments (plist-get call :arguments))
-        (mode (chat-approval-effective-mode session)))
+        (mode (chat-approval-effective-mode session))
+        (proposal (chat-approval--authorization-proposal tool call session)))
     (cond
      ((eq mode 'dangerous)
       (chat-approval--notify
@@ -977,25 +1098,31 @@ than the one they are used to tune."
       'dangerous)
      ((not chat-approval-enabled) 'rule)
      ((not (chat-approval-tool-required-p tool call)) 'rule)
-     ((when-let ((grant (chat-approval-grant-match tool-id arguments session)))
+     ((when-let ((record (chat-authorization-match proposal session)))
+        (chat-authorization-consume record session)
         (chat-approval--notify
          observer
          (append (list :type 'approval
                        :tool (symbol-name tool-id)
-                       :decision 'granted
+                       :decision 'authorized
                        :approved t
-                       :source (chat-approval-grant-source grant)
-                       :scope (chat-approval-grant-scope grant))
-                 (when (eq (chat-approval-grant-scope grant) 'directory)
-                   (list :directory (chat-approval-grant-pattern grant)))
+                       :source (chat-authorization-record-source record)
+                       :authorization-id
+                       (chat-authorization-record-id record)
+                       :operation
+                       (chat-authorization-record-operation record)
+                       :remaining-uses
+                       (chat-authorization-record-remaining-uses record))
                  (chat-approval--event-context tool-id arguments session)))
-        'grant))
+        'authorization))
      (t chat-approval--fell-through))))
 
-(defun chat-approval--ask-a-person (tool-id arguments session observer)
-  "Ask about TOOL-ID with ARGUMENTS in SESSION and return the consent, or nil."
-  (let ((directory (chat-approval--directory-scope
-                    tool-id arguments session)))
+(defun chat-approval--ask-a-person (tool call session observer)
+  "Ask about prepared TOOL and CALL in SESSION, returning consent or nil."
+  (let* ((tool-id (chat-forged-tool-id tool))
+         (arguments (plist-get call :arguments))
+         (directory (chat-approval--directory-scope
+                     tool-id arguments session)))
     (cond
      ((chat-approval--allow-noninteractive-p) 'rule)
      ((chat-approval--deny-noninteractive-p) nil)
@@ -1010,10 +1137,13 @@ than the one they are used to tune."
                 :options (chat-approval--decision-options tool-id directory))
           (chat-approval--event-context tool-id arguments session)))
         (let* ((decision (chat-approval--decide tool-id arguments session))
-               (approved (chat-approval--apply-decision
-                          tool-id arguments decision session)))
-          (chat-approval--notify-whitelist-update
-           observer tool-id decision arguments session)
+               (result (chat-approval--apply-decision
+                        tool call decision session))
+               (approved (and result t))
+               (storage (and (chat-authorization-record-p result)
+                             (if (eq decision 'allow-session)
+                                 'session 'persistent))))
+          (chat-approval--notify-authorization-created observer result storage)
           (chat-approval--notify
            observer
            (append
@@ -1021,6 +1151,11 @@ than the one they are used to tune."
                   :tool (symbol-name tool-id)
                   :decision decision
                   :approved approved)
+            (when (chat-authorization-record-p result)
+              (list :authorization-id
+                    (chat-authorization-record-id result)
+                    :operation
+                    (chat-authorization-record-operation result)))
             (chat-approval--event-context tool-id arguments session)))
           (and approved 'human)))))))
 
@@ -1129,7 +1264,7 @@ certain answer less certain."
      (let ((allowed (chat-approval-guard-verdict-allows-p verdict)))
        ;; Remembered so the same call does not buy the same answer twice,
        ;; and only the refusal is: an allow that outlived its request would
-       ;; be a grant, and grants are something a person makes.
+       ;; mint reusable authority; remembered authorizations are human decisions.
        (unless allowed
          (when (fboundp 'chat-approval-guard-remember-refusal)
            (chat-approval-guard-remember-refusal
@@ -1178,13 +1313,15 @@ The one question the shadow sampler has to get right: would this call
 reach the guard under `guarded'?  Sampling anything else gives the tuning
 set a distribution the guard never faces, and a prompt tuned on it does
 not transfer.  So everything settled above or beside the verdict is
-excluded here -- a tool that needs no approval, a grant, a command the
+excluded here -- a tool that needs no approval, an authorization, a command the
 gate itself allows, and a call the floor refuses."
   (let ((tool-id (chat-forged-tool-id tool))
         (arguments (plist-get call :arguments)))
     (and chat-approval-enabled
          (chat-approval-tool-required-p tool call)
-         (not (chat-approval-grant-match tool-id arguments session))
+         (not (chat-authorization-match
+               (chat-approval--authorization-proposal tool call session)
+               session))
          (not (chat-approval--gate-allows-p tool call session))
          (not (chat-approval--floor-refusal tool-id arguments session)))))
 
@@ -1280,7 +1417,7 @@ forget and no mode has its own idea of what gets sampled."
 (defun chat-approval-authorize (tool call &optional session observer)
   "Decide whether CALL of TOOL may run, and say how it was permitted.
 
-Returns nil when it may not, and otherwise one of `dangerous', `grant',
+Returns nil when it may not, and otherwise one of `dangerous', `authorization',
 `rule' or `human' -- the caller binds that to `chat-approval-consent'
 around execution so tools can tell whether a person saw this command.
 
@@ -1292,11 +1429,12 @@ to the rules the guard exists to replace.  Callers on the live path use
   (let* ((tool-id (chat-forged-tool-id tool))
          (arguments (plist-get call :arguments))
          (mode (chat-approval-effective-mode session))
+         (proposal (chat-approval--authorization-proposal tool call session))
          (decision-state (list nil))
          (observer (chat-approval--lifecycle-observer
                     observer decision-state)))
     (chat-approval--emit-lifecycle-request
-     tool-id arguments mode session call)
+     tool-id arguments mode session call proposal)
     (let* ((fast (chat-approval--fast-path tool call session observer))
            (consent
             (cond
@@ -1319,9 +1457,10 @@ to the rules the guard exists to replace.  Callers on the live path use
               (chat-approval--authorize-by-rules
                tool tool-id arguments session observer))
              (t (chat-approval--ask-a-person
-                 tool-id arguments session observer)))))
+                 tool call session observer)))))
       (chat-approval--emit-lifecycle-resolution
-       tool-id arguments mode session call consent nil (car decision-state))
+       tool-id arguments mode session call consent nil (car decision-state)
+       proposal)
       consent)))
 
 (defun chat-approval--guard-available-p (session)
@@ -1332,17 +1471,19 @@ to the rules the guard exists to replace.  Callers on the live path use
 (defun chat-approval-authorize-async (tool call session observer callback)
   "Decide whether CALL of TOOL may run and pass the answer to CALLBACK.
 
-CALLBACK receives (CONSENT REASON): CONSENT is nil or one of `dangerous',
-`grant', `rule', `human' or `guard', and REASON is text explaining a
-refusal.  The reason is part of the contract because a denial goes back to
-the assistant as a tool result, and \"denied\" with nothing after it is
-what sent it round the same loop for eight minutes.
+CALLBACK receives (CONSENT REASON RECEIPT): CONSENT is nil or one of
+`dangerous', `authorization', `rule', `human' or `guard', REASON explains a
+refusal, and RECEIPT is transient proof of an approved outbound call.  Denied
+and non-outbound calls have no receipt.  The reason is part of the contract
+because a denial goes back to the assistant as a tool result, and \"denied\"
+with nothing after it is what sent it round the same loop for eight minutes.
 
 Asynchronous because a guard verdict is, and every live tool execution
 comes through here so that the guard covers all of it."
   (let* ((tool-id (chat-forged-tool-id tool))
          (arguments (plist-get call :arguments))
          (mode (chat-approval-effective-mode session))
+         (proposal (chat-approval--authorization-proposal tool call session))
          (decision-state (list nil))
          (observer (chat-approval--lifecycle-observer
                     observer decision-state))
@@ -1353,11 +1494,17 @@ comes through here so that the guard covers all of it."
               (setq finished t)
               (chat-approval--emit-lifecycle-resolution
                tool-id arguments mode session call consent reason
-               (car decision-state))
-              (funcall callback consent reason))))
+               (car decision-state) proposal)
+              (funcall
+               callback consent reason
+               (and consent
+                    (memq 'outbound (chat-forged-tool-effects tool))
+                    (chat-authorization-issue-receipt
+                     proposal consent
+                     (plist-get (car decision-state) :authorization-id)))))))
          (fast nil))
     (chat-approval--emit-lifecycle-request
-     tool-id arguments mode session call)
+     tool-id arguments mode session call proposal)
     (setq fast (chat-approval--fast-path tool call session observer))
     (cond
      ;; `dangerous' is a decision about the mode rather than a step the
@@ -1408,7 +1555,7 @@ comes through here so that the guard covers all of it."
       ;; same set a guard would see under `guarded'.
       (let ((settle (chat-approval--shadow-start tool call session observer))
             (consent (chat-approval--ask-a-person
-                      tool-id arguments session observer)))
+                      tool call session observer)))
         (funcall settle consent 'human)
         (funcall finish consent
                  (unless consent

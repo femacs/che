@@ -227,6 +227,16 @@ a run that worked into a run that failed while being watched."
              (cons 'delay_seconds (plist-get event :delay-seconds))
              (cons 'message (chat-agent-wire--short
                              (plist-get event :message)))))
+      ('execution-retry-refused
+       (list (cons 'tool (chat-agent-wire--name (plist-get event :tool)))
+             (cons 'fingerprint (chat-agent-wire--short
+                                 (plist-get event :fingerprint)))
+             (cons 'prior_evidence_id
+                   (chat-agent-wire--short
+                    (plist-get event :prior-evidence-id)))
+             (cons 'repeat_count (plist-get event :repeat-count))
+             (cons 'stop_reason (chat-agent-wire--short
+                                 (plist-get event :stop-reason)))))
       ('tool-batch-start
        (list (cons 'count (plist-get event :count))))
       ('tool-event

@@ -1,0 +1,282 @@
+# 012: Approval Modes And Exact Authorizations
+
+Status: active; exact authorization runtime complete, live qualification pending
+Owner: chat.el contributors
+Roadmap: M22.3
+
+## Goal
+
+Make every tool decision explainable and bind reusable authority to the exact
+operation the person reviewed. A remembered decision must never become
+authority for a whole tool, command prefix, directory or future task merely
+because those calls look similar.
+
+This is a clean pre-1.0 contract. Earlier broad grant records and their storage
+format are rejected rather than migrated, interpreted or retained beside the
+new format.
+
+## Scope
+
+This specification owns:
+
+- the three approval modes;
+- exact operation authorization identity, persistence and consumption;
+- the relationship between human decisions, the model guard and the local
+  never-allow floor;
+- approval lifecycle evidence and request-panel projection;
+- separation between Agent authority and the human shell command whitelist.
+
+It does not own file path containment, execution-backend isolation, tool
+availability or workspace lifecycle. Those are independent capability
+boundaries and cannot be widened by an authorization.
+
+## Modes
+
+| Mode | Decision owner | Unknown mutating call | Isolation |
+|---|---|---|---|
+| `manual` | person | ask | retained |
+| `guarded` | guard model, then deterministic fallback if unavailable | allow or deny with evidence | retained |
+| `dangerous` | explicit operator mode | run without approval | unrestricted execution backend |
+
+`manual` is the default. A session may explicitly override the global mode;
+subsessions inherit the mode but never inherit exact authorizations.
+
+No approval choice may enter `dangerous`. Entering it is a separate explicit
+mode change with confirmation and visible state.
+
+File containment and disabled-tool checks still apply in `dangerous`, because
+they define available capability rather than whether to ask.
+
+## Exact Authorization Record
+
+Version 1 contains exactly these authority-bearing fields:
+
+```text
+id
+source
+session_id
+task_id
+repository_id
+operation
+resource_set_digest
+command_plan_digest
+created_at
+expires_at
+remaining_uses
+decision_evidence_id
+```
+
+The implementation also carries `schema_version` so incompatible records are
+rejected before use.
+
+### Identity
+
+- `session_id` binds the record to one concrete session.
+- `task_id` is the active task id, then parent task id, then the session task
+  identity. It is never a wildcard.
+- `repository_id` is a SHA-256 identity derived from the canonical frozen
+  project root. When no project root exists, the identity remains specific to
+  that session and is never a wildcard. A missing session cannot create
+  remembered authority.
+- `operation` is the normalized typed operation when one exists, otherwise the
+  exact tool id.
+- `resource_set_digest` hashes the deterministic declared resource accesses.
+  File paths remain file paths; directory normalization must not change their
+  resource kind.
+- `command_plan_digest` hashes the exact canonical tool id and prepared
+  arguments, including normalized process plans.
+- `decision_evidence_id` points to the permission event that created authority.
+
+Every identity field must match. There is no prefix, subtree, glob, tool-wide,
+directory-wide or similarity matching.
+
+### Lifetime
+
+- Session records live only in the session object and are never serialized.
+- Persistent records live in `~/.chat/authorizations.eld`.
+- Session records default to an eight-hour TTL.
+- Persistent records default to a twenty-four-hour TTL.
+- Both default to 32 future uses.
+- Matching requires `expires_at` to be in the future and `remaining_uses` to be
+  positive.
+- A successful match consumes one use before the side effect starts. The
+  updated persistent record is saved atomically; a zero-use record is removed.
+- Reauthorizing the same proposal replaces the record in one store. The same
+  proposal cannot be stacked across session and persistent stores; an
+  ambiguous duplicate state fails closed.
+- Expired records are pruned and can never mint authority.
+
+The limits are explicit configuration, not hints. Raising them changes the
+amount of authority and therefore must remain visible in review.
+
+### Transient Outbound Receipt
+
+An approved call whose prepared effects include `outbound` receives one
+runtime-only receipt from the canonical asynchronous approval entry. The
+receipt copies the exact session, task, repository, operation, resource-set,
+command-plan and decision-evidence identities from the approved proposal. Its
+three digests are canonical lowercase SHA-256 values, its lifetime is 60
+seconds, and its registry is never serialized.
+
+Names that resolve through mutable local state are insufficient authority on
+their own. An outbound VCS proposal includes a secret-safe digest of the
+configured remote target set and revalidates it immediately before claiming the
+receipt. A changed target fails closed even when the remote name is unchanged.
+
+The receipt is transport for the decision already made, not a second approval
+or remembered grant. The execution adapter consumes it before minting one
+opaque request-bound network token. The token repeats the exact identity and is
+removed before validation, so a mismatch spends it. Request validation and
+backend preparation consume the token before process creation; cancellation,
+tool-start failure and request-preparation failure explicitly discard any
+unconsumed receipt or token. Expired receipts are pruned on issuance.
+
+Durable execution metadata may retain the approval receipt id, exact digests
+and permission evidence id for correlation. It never retains the receipt object
+or network token. Retrying any outbound execution therefore requires a new
+outer tool call and decision, but never an inner approval prompt.
+
+### Storage
+
+The persistent file is a versioned ELD value with an atomic temporary-file
+rename. Loading rejects an absent version, unknown version, malformed field or
+old broad record shape. There is no fallback parser and no dual read/write.
+
+Tests always bind a private authorization file and disable persistence unless
+the test explicitly verifies disk behavior. Running the suite must not alter a
+developer's live authority.
+
+## Decision Flow
+
+One prepared call follows this order:
+
+1. Resolve the effective mode and exact operation proposal.
+2. Apply the local never-allow floor. It can refuse credential exfiltration,
+   destructive roots, force-pushes, path escape and modification of the
+   approval mechanism itself before any model request.
+3. In `dangerous`, record and allow without an approval prompt.
+4. Allow tools that do not require approval.
+5. Match and consume an exact authorization.
+6. In `guarded`, request a bounded structured verdict or use the documented
+   deterministic fallback when the guard is unavailable.
+7. In `manual`, ask the person.
+
+The fast path before the mode-specific branch is shared by `manual` and
+`guarded`. This keeps shadow samples representative of the calls a guard would
+actually receive.
+
+## Human Decisions
+
+The manual prompt exposes only:
+
+| Choice | Effect |
+|---|---|
+| `allow-once` | allow this call and create no record |
+| `allow-session` | create an exact session record |
+| `allow-operation` | create an exact persistent record |
+| `deny` | refuse and create no authority |
+
+There are no "allow tool", "allow command prefix" or "allow directory" choices.
+Remembered choices require a concrete active session. A missing session is an
+explicit error, never a shared `session:unbound` authority.
+
+An explicit one-time human decision may override the ordinary command gate for
+that call. A remembered exact authorization does not: it suppresses the
+question but remains subject to the current deterministic command rules. Only
+`dangerous` changes the execution boundary.
+
+## Human Shell Separation
+
+The Emacs human shell entry keeps its own command whitelist:
+
+- built-in exact or explicitly prefix-marked patterns;
+- user-configured patterns;
+- process-local patterns added by the human shell command interface.
+
+That whitelist is not Agent authority, is not written to the authorization
+store and is never consulted as an exact operation authorization. Adding a
+human shell pattern cannot permit a model tool call.
+
+## Evidence And Visibility
+
+Every approval request and resolution is persisted through the normal session
+event stream. The request carries the complete exact identity below. The
+resolution correlates to it by `permission_evidence_id` and carries the result,
+so the wire does not duplicate the full proposal. Across the lifecycle pair,
+the bounded payload includes:
+
+- tool, mode and argument count;
+- exact operation;
+- repository and task identities;
+- resource-set and command-plan digests;
+- decision, consent, reason and matched guard rule where applicable;
+- authorization id when a record matched.
+
+Creating remembered authority emits `authorization-created` with id,
+operation, storage, expiry and remaining uses. The request panel renders that
+event. It never renders a broad scope or pattern because neither exists.
+
+The immutable run capability snapshot includes sorted authorization ids and
+bounded `(id, expiresAt, remainingUses)` facts. Expiry or use consumption is
+therefore observable capability drift at a continuation boundary.
+
+## Interfaces
+
+### `chat-authorization.el`
+
+| Interface | Contract |
+|---|---|
+| `chat-authorization-match` | exact live proposal match only |
+| `chat-authorization-add` | add to explicit `session` or `persistent` storage |
+| `chat-authorization-consume` | decrement exactly one stored record |
+| `chat-authorization-revoke` | remove one owned record |
+| `chat-authorization-issue-receipt` | mint one short-lived exact outbound decision receipt |
+| `chat-authorization-consume-receipt` | spend one registered receipt before network-token minting |
+| `chat-authorization-discard-receipt` | revoke an abandoned registered receipt without executing |
+| `chat-authorization-clear-persistent` | clear only persistent exact records |
+| `chat-authorization-list` | display live records and bounded lifetime facts |
+
+### `chat-approval.el`
+
+| Interface | Contract |
+|---|---|
+| `chat-approval-authorize-async` | canonical asynchronous decision entry; returns consent, reason and optional outbound receipt |
+| `chat-approval-authorize` | synchronous entry only where asynchronous guard work is impossible |
+| `chat-approval-effective-mode` | resolve explicit session/global mode |
+| `chat-approval-rule-authorized` | optional explicit exact-match rule |
+| `chat-approval-command-consent-p` | true only for one-time human, guard or dangerous consent |
+
+## Acceptance
+
+1. Two identical prepared calls in the same session/task/repository match one
+   exact record; changing any identity field does not.
+2. A different argument, normalized process plan, resource, task, repository
+   or session requires a new decision.
+3. Expired and zero-use records never match.
+4. A match decrements one use; the final use removes the record.
+5. Persistent consumption is atomically reflected on disk.
+6. Session records are absent after session reload.
+7. Old broad grant files are rejected with `chat-authorization-invalid`.
+8. Remembered decisions without a session fail explicitly.
+9. No interactive action can create tool-wide, prefix or directory authority.
+10. Human shell whitelist updates do not change Agent authorizations.
+11. The never-allow floor wins over a person, guard or existing authorization
+    and costs no model request.
+12. Synchronous and asynchronous tool execution use the same authorization
+    proposal and lifecycle events.
+13. Request-panel events show exact authorization creation and consumption.
+14. Capability snapshots change when authorization ids, expiry or remaining
+    uses change, and expose no command, path or credential text.
+15. The focused approval, guard, request-panel and capability suites pass with
+    no write to live `~/.chat` state.
+16. Only an approved outbound call receives a receipt; cancellation, startup
+    error, expiry and one successful claim all leave no reusable receipt.
+17. One outer approval enables exactly one matching network execution without a
+    second policy decision; request or metadata drift fails closed and spends
+    the attempted capability.
+18. Durable request and event records retain correlation evidence but contain
+    neither the receipt object nor the opaque execution token.
+
+Live model qualification is required only for the guard's structured verdict
+contract. Exact identity, storage, expiry, use count and safety-floor behavior
+are deterministic and must not spend model tokens.

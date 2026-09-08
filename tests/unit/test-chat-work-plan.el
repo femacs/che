@@ -250,6 +250,68 @@
        '(((id . "stale") (title . "Stale"))))
       :type 'chat-work-plan-stale-revision))))
 
+(ert-deftest chat-work-plan-appends-requirement-after-unchanged-future-tail ()
+  "A normal follow-up extends the DAG without rewriting existing work."
+  (chat-test-with-temp-dir
+   (let* ((session (chat-work-plan-test--session))
+          (plan (chat-work-plan-create session "Adapt"
+                                       (chat-work-plan-test--items t))))
+     (setq plan (chat-work-plan-transition-item
+                 session (chat-work-plan-id plan) 1 "inspect" 'in-progress))
+     (let* ((before
+             (mapcar #'chat-work-plan--item-to-alist
+                     (chat-work-plan-items plan)))
+            (input (chat-user-input-record
+                    session "Also update the guide" :message-id "msg-tail"
+                    :task-id "task-1" :plan-id (chat-work-plan-id plan)))
+            (intake (chat-requirement-admit
+                     session input :active-run t :send-mode 'insert
+                     :model-dispatch-p t :task-id "task-1"
+                     :plan-id (chat-work-plan-id plan)
+                     :acceptance-description "The guide is updated")))
+       (setq plan
+             (chat-work-plan-append-requirement
+              session (chat-work-plan-id plan) 2 intake))
+       (should (= 3 (chat-work-plan-revision plan)))
+       (should (equal before
+                      (mapcar #'chat-work-plan--item-to-alist
+                              (seq-take (chat-work-plan-items plan) 3))))
+       (let ((appended (car (last (chat-work-plan-items plan)))))
+         (should (eq 'pending (chat-work-plan-item-status appended)))
+         (should (equal '("verify")
+                        (chat-work-plan-item-dependencies appended)))
+         (should (equal "The guide is updated"
+                        (chat-work-plan-item-acceptance appended)))
+         (should
+          (equal (chat-requirement-intake-id intake)
+                 (alist-get 'requirementIntakeId
+                            (chat-work-plan-item-metadata appended)))))
+       (let ((retried
+              (chat-work-plan-append-requirement
+               session (chat-work-plan-id plan) 2 intake)))
+         (should (= 3 (chat-work-plan-revision retried)))
+         (should (= 4 (length (chat-work-plan-items retried)))))))))
+
+(ert-deftest chat-work-plan-refuses-requirement-from-another-task ()
+  "A plan tail cannot absorb an intake owned by another task."
+  (chat-test-with-temp-dir
+   (let* ((session (chat-work-plan-test--session))
+          (plan (chat-work-plan-create session "Scoped"
+                                       (chat-work-plan-test--items)))
+          (input (chat-user-input-record
+                  session "foreign" :message-id "msg-foreign"
+                  :task-id "task-2" :plan-id (chat-work-plan-id plan)))
+          (intake (chat-requirement-admit
+                   session input :active-run t :send-mode 'insert
+                   :model-dispatch-p t :task-id "task-2"
+                   :plan-id (chat-work-plan-id plan))))
+     (should-error
+      (chat-work-plan-append-requirement
+       session (chat-work-plan-id plan) 1 intake)
+      :type 'chat-work-plan-invalid)
+     (should (= 1 (chat-work-plan-revision
+                   (chat-work-plan-current session nil)))))))
+
 (ert-deftest chat-work-plan-list-is-newest-first-and-detached ()
   "History listing cannot mutate the authoritative session projection."
   (chat-test-with-temp-dir

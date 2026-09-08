@@ -1,7 +1,7 @@
 # Checkpoint, Workspace And Execution Runtime
 
-Status: complete baseline; M22-M23 convergence planned
-Date: 2026-08-28
+Status: M22.3 workspace convergence complete; execution convergence active
+Date: 2026-09-08
 Roadmap: M6
 Decision: 0024
 
@@ -13,12 +13,12 @@ contract without confusing durable records with live operating-system state.
 
 ## Checkpoint Contract
 
-`chat-checkpoint` schema version 1 contains:
+`chat-checkpoint` schema version 2 contains:
 
 - checkpoint, session and Turn IDs;
 - reason, status and timestamps;
 - conversation head message ID;
-- workspace kind, root and optional Git observation;
+- frozen workspace id, kind, root and optional Git observation;
 - owned file entries with original state and last runtime-written digest;
 - lifecycle boundaries and coverage limitations.
 
@@ -53,21 +53,48 @@ tools are reported as partial coverage.
 
 ## Workspace Contract
 
-`chat-workspace` schema version 1 supports `checkout` and `worktree` kinds.
+`chat-workspace` schema version 2 makes `chat-workspace` the sole owner of
+Agent-visible worktree operations. There is no migration, fallback or dual
+write for experimental version-one records. One inspection samples the durable
+registry, filesystem and one `git worktree list --porcelain` result and returns
+a stable observation revision with exactly one state:
+
+```text
+absent | owned-active | foreign-active | missing-path |
+stale-registration | dirty | releasing | released | needs-attention
+```
+
+The closed operation set is `inspect`, `create`, `attach-owned`, `release` and
+`reconcile`. Every mutation presents the exact prior observation revision;
+attach and release also present the exact workspace id. Stale observations and
+foreign ownership fail before effects. There is no generic adopt-and-delete
+operation.
+
 Worktree creation records:
 
 - owner session ID;
 - source repository and owned path;
 - detached base revision;
 - created, reconciled and released timestamps;
-- active, needs-attention or released status.
+- the complete observed lifecycle state and last verified postconditions.
 
 The source checkout is never cleaned or rewritten. A worktree begins from an
 explicit commit, so source working-tree changes remain protected in place.
 Session working directory and code project root move together to the owned
 worktree. Normal release requires a clean owned worktree; forced release must be
 requested explicitly. Ownership is verified against both the durable record
-and Git's registered worktree list before removal.
+and Git's registered worktree list before removal. Release is idempotent for
+`absent` and `released`; success is recorded only when both the path and Git
+registration are absent. A persisted `releasing` record may finish a partial
+release without repeating completed effects, while ambiguous stale state is
+reported and left untouched.
+
+The normal programming capability pack exposes this contract through one
+`vcs_workspace` tool. Preparation derives an exact `workspace.<operation>`
+authorization proposal, resource set and dynamic effect class before approval.
+Checkpoint creation freezes the managed workspace id and root; later capture or
+rollback refuses a replaced or released identity. Checkout checkpoints use a
+deterministic identity derived from their canonical root.
 
 ## Execution Contract
 
@@ -120,7 +147,16 @@ operation succeeds.
 - new, changed, deleted, binary and executable files restore correctly;
 - equal-path external drift blocks rollback unless force is explicit;
 - conversation rollback creates a branch and does not truncate history;
-- checkpoint and workspace records survive restart;
+- schema-two checkpoint and workspace records survive restart without loading
+  experimental schema-one state;
+- repeated inspection of unchanged state returns the same observation revision;
+- create preparation freezes the canonical repository and exact base commit;
+- projected execution binds ownership to the durable state session;
+- failed ownership persistence rolls back the newly created worktree;
+- stale observation and foreign workspace mutations fail before effects;
+- external path and registration loss are reported as distinct states, and an
+  unregistered lookalike directory at the old path has no checkpoint authority;
+- partial release is retryable and final success proves both postconditions;
 - dirty worktree cleanup refuses by default and forced cleanup is audited;
 - startup interrupts stale attempts without creating a process;
 - non-idempotent retry fails without renewed permission;
@@ -130,7 +166,12 @@ operation succeeds.
 
 ## Verification
 
-The canonical offline suite passes 1484/1484 with zero unexpected results.
+The original M6 canonical offline suite passed 1484/1484 with zero unexpected
+results. M22.3 workspace convergence adds a focused state matrix for stable
+observations, stale-revision refusal, foreign ownership, missing paths, stale
+registration, dirty refusal, partial-release retry, idempotent release and
+checkpoint identity binding. Current canonical results are recorded in
+`docs/PROJECT_STATUS.md` and supersede this historical baseline.
 Focused coverage proves owned rollback with pre-existing dirty work, drift
 refusal and explicit force, new/deleted/binary/executable restoration,
 conversation branching, restart reconciliation, dirty worktree cleanup,

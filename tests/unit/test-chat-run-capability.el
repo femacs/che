@@ -58,6 +58,39 @@
                                 'credential
                                 (chat-run-capability-snapshot-facts left))))))))
 
+(ert-deftest chat-run-capability-tracks-authorization-use-consumption ()
+  "Using exact authority changes facts even while its id remains live."
+  (chat-test-with-authorizations
+   (chat-test-with-temp-dir
+    (let* ((chat-llm-providers
+            (cons '(snapshot-provider
+                    :model "snapshot-model" :protocol openai)
+                  chat-llm-providers))
+           (session
+            (make-chat-session
+             :id "snapshot-session"
+             :metadata `((root-directory . ,temp-dir)
+                         (working-directory . ,temp-dir))))
+           (now (chat-authorization--now-ms))
+           (record
+            (chat-authorization-record-create
+             :id "authorization-use" :source 'human
+             :session-id "snapshot-session" :task-id "task-1"
+             :repository-id (make-string 64 ?a) :operation "files_write"
+             :resource-set-digest (make-string 64 ?b)
+             :command-plan-digest (make-string 64 ?c)
+             :created-at now :expires-at (+ now 60000) :remaining-uses 2
+             :decision-evidence-id "permission:test")))
+      (chat-session-set-authorizations session (list record))
+      (let ((before (chat-test-run-capability--capture
+                     session 'snapshot-provider "snapshot-model" "run-1" 1)))
+        (chat-authorization-consume record session)
+        (let* ((after (chat-test-run-capability--capture
+                       session 'snapshot-provider "snapshot-model" "run-1" 1))
+               (changed (chat-run-capability-diff before after)))
+          (should (memq 'authorizations changed))
+          (should-not (memq 'authorizationIds changed))))))))
+
 (ert-deftest chat-run-capability-identifies-each-stale-owner ()
   "Directory, schema, backend, credential, workspace and plan drift are named."
   (chat-test-with-temp-dir
@@ -102,12 +135,20 @@
              :start-function #'ignore))
            (setcdr (assq 'snapshot-provider chat-llm-providers)
                    '(:model "snapshot-model" :protocol openai))
-           (chat-session-set-approval-grants
-            session
-            (list
-             (make-chat-approval-grant
-              :tool 'snapshot-tool :scope 'tool :source 'session
-              :session-id (chat-session-id session))))
+           (let ((now (chat-authorization--now-ms)))
+             (chat-session-set-authorizations
+              session
+              (list
+               (chat-authorization-record-create
+                :id "authorization-1" :source 'human
+                :session-id (chat-session-id session) :task-id "task-1"
+                :repository-id (make-string 64 ?a)
+                :operation "snapshot-tool"
+                :resource-set-digest (make-string 64 ?b)
+                :command-plan-digest (make-string 64 ?c)
+                :created-at now :expires-at (+ now 60000)
+                :remaining-uses 1
+                :decision-evidence-id "permission:test"))))
            (puthash
             (chat-session-id session)
             (chat-workspace-create-record
@@ -135,6 +176,7 @@
                     session 'snapshot-provider "snapshot-model" "run-1" 1))))
              (dolist (field '(workingDirectory toolMenuVersion toolSchemas
                               executionBackends credential authorizationIds
+                              authorizations
                               workspace plan))
                (should (memq field changed)))))
        (remhash 'snapshot-test-backend chat-execution--backends)

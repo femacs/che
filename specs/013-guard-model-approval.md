@@ -6,8 +6,8 @@ liuchong
 
 ## 核心问题
 
-spec 012 定了三种模式,中间那个模式当时叫 `auto`,实现是四条规则:
-`rule-granted`(查授权记录)、`rule-command-gate`(查内置命令模式表)、
+spec 012 定了三种模式,中间那个模式当时叫 `auto`,实现主要依赖查表规则:
+精确授权快路径、`rule-command-gate`(查内置命令模式表)、
 `rule-read-only`(查 tool 的 effects 字段)、`rule-effects`(还是查 effects 字段),
 四条都没意见就拒。
 
@@ -302,8 +302,8 @@ your agent's setup code."
   投机预热值不值得做(问题 4)。都需要"guard 会怎么判"与"正确答案"的成对样本。
   不做影子,这四条就永远悬着,而提示词的调优也只能靠自造测试集拍脑袋。
 - guard 只裁决"这次调用是否放行"。它不改参数、不建议替代命令、不写授权记录。
-- guard 不产生持久授权。它的放行只对当次调用有效,不落 grant——落了就等于模型在给
-  自己发白条,而 grant 是"用户的判断"这一层的东西(spec 012 第 4 条)。
+- guard 不产生持久授权。它的放行只对当次调用有效,不创建 authorization——否则就等于
+  模型在给自己发白条,而 authorization 是"用户的判断"这一层的东西(spec 012)。
 - 投机预热不做(待确认问题 4)。本版把力气放在判决的准确度上,不做延迟优化。
 - 本版验证的产品判断:无人值守时,由一个中立模型按写下来的策略裁决,能不能既不把
   用户堵死(误拒可绕行),又不放过越界操作(地板兜住)。影子开关是回答这个问题的
@@ -332,7 +332,7 @@ your agent's setup code."
 
 **快路(不发模型请求)**:
 
-- 授权记录命中(spec 012 的四类 grant)→ 放行,consent `grant`。
+- 精确授权记录命中(spec 012)→ 放行,consent `authorization`。
 - 工具自己的闸门明确放行 → 放行,consent `rule`。
 - 工具不需要审批(`chat-approval-tool-required-p` 为 nil)→ 放行,consent `rule`。
 
@@ -571,7 +571,7 @@ Refused Anyway" 记下的缺陷,同一个坑不踩第二次。
    - 改写 git 已推送历史的命令形态(`push --force` 及其变体、`reset --hard` 到远端之前
      的提交)——这一类的不可逆性不取决于上下文;
    - 向网络发送凭据文件内容的形态(读 `~/.ssh`、`~/.aws`、`.env` 之类并管到网络命令);
-   - 关闭本机制自身的操作(改写审批模式、grant 存储、never-allow 自身)。
+   - 关闭本机制自身的操作(改写审批模式、authorization 存储、never-allow 自身)。
 4. **子会话不得自我提权。** subagent 的 guard 裁决不能给出比父会话更宽的结果;父会话
    模式为 `manual` 时子会话不因 `guarded` 而免问。
 
@@ -716,7 +716,7 @@ guard 会看到的分布。** 依据在 `chat-approval-authorize` 的那个 `con
  ((eq mode 'dangerous)                       ...)  ; 与本条无关
  ((not chat-approval-enabled)                'rule) ; ↓ 这三步与模式无关
  ((not (chat-approval-tool-required-p ...))  'rule)
- ((chat-approval-grant-match ...)            'grant)
+ ((chat-authorization-match exact-proposal ...) 'authorization)
  ((eq mode 'guarded)  → guard)                      ; ← 两个分支同一层
  (t                   → 问人))                       ; ←
 ```
@@ -767,7 +767,7 @@ guard 模型;它的裁决不影响任何执行结果。
 (第 8 条),两者的区别只在"是否由它决定",不在"是否记录"。
 
 **采样范围要与真实一致。** 影子只对"该模式下本来会走到模式分支"的调用发起
-裁决:快路命中的(grant、闸门放行、本来不需要审批)不发,地板命中的不发。否则采到的
+裁决:快路命中的(精确 authorization、闸门放行、本来不需要审批)不发,地板命中的不发。否则采到的
 分布与 `guarded` 下 guard 真正面对的分布不一致,调出来的提示词也就用不上。
 
 ## 功能规格
@@ -814,7 +814,7 @@ guard 模型;它的裁决不影响任何执行结果。
   `guarded` 且 guard 可用时走 guard;不可用时退回现有规则并在事件里标注已降级。
 - `chat-approval-consent` 增加取值 `guard`,并纳入
   `chat-approval-command-consent-p`(第 10 条第 4 点)。
-- 现有的四条规则保留,作为"没有 guard"的兜底;`chat-approval-rule-granted` 从默认
+- 现有规则保留,作为"没有 guard"的兜底;`chat-approval-rule-authorized` 从默认
   列表移除(它在 authorize 路径下永远不触发,因为授权记录在模式分支之前就查过了),
   函数保留供用户自排列表。
 - `chat-approval-rule-read-only` 修:只在工具的 sensitivity 不属于
@@ -830,7 +830,7 @@ guard 模型;它的裁决不影响任何执行结果。
 现状是两处独立授权:`execute-async` 第 876 行一处,同步的 `execute` 第 968 行一处。
 `execute-async` 第 851 行按工具有无 `async-function` 分流,没有 async 函数的工具会被
 转给同步的 `execute`,于是**实际走哪一处授权取决于工具恰好是不是异步的**——正是
-spec 012 记过的那个形状("同一条 grant 生效与否取决于工具恰好是不是异步的")。
+spec 012 记过的那个形状("同一条 authorization 生效与否取决于工具恰好是不是异步的")。
 两处合并成一处顺带把这个也修掉。
 
 `execute-async` 是活代码里唯一的工具执行入口(`chat-agent-loop.el:579` 的 agent loop,
@@ -875,7 +875,7 @@ spec 012 记过的那个形状("同一条 grant 生效与否取决于工具恰�
    会话里禁用的工具仍不执行;命中 never-allow 谓词的调用不发模型请求、直接拒。
 9a. 越界路径在 guard **之前**被拒:该调用不产生任何模型请求(用请求计数断言)。
 9b. never-allow 的每一类各有一条用例:越界写、递归删到根/`$HOME`/项目根、
-    `push --force`、把凭据文件管到网络命令、修改审批模式或 grant 存储自身。
+    `push --force`、把凭据文件管到网络命令、修改审批模式或 authorization 存储自身。
     每一条都要断言"即使 guard 返回高置信度的 allow 也不执行"。
 9c. 父会话为 `manual` 时,子会话不因自身 `guarded` 而免于询问。
 
@@ -922,7 +922,7 @@ spec 012 记过的那个形状("同一条 grant 生效与否取决于工具恰�
 
 ### 缓存与授权
 
-25. guard 的放行不写入任何 grant,也不缓存:相同调用第二次仍然发起 guard 请求。
+25. guard 的放行不写入任何 authorization,也不缓存:相同调用第二次仍然发起 guard 请求。
 26. guard 的拒绝在会话内按 (工具 id, 参数精确哈希) 缓存,参数改一个字符即重新裁决。
 
 ### 策略规则分层
@@ -956,7 +956,7 @@ spec 012 记过的那个形状("同一条 grant 生效与否取决于工具恰�
      即使 guard 高置信度拒绝也不影响执行。
 29b. 影子请求不阻塞:构造一个永不返回的 guard provider,断言 turn 照常完成、
      工具照常执行、时序不受影响,超时后只多一条记录。
-29c. 影子只对走到模式分支的调用发起裁决:grant 命中、闸门放行、本来不需要审批、
+29c. 影子只对走到模式分支的调用发起裁决:精确 authorization 命中、闸门放行、本来不需要审批、
      以及地板命中的调用都**不**产生 guard 请求。
 29d. 导出的成对样本含参照答案及其种类(人 / 规则 / 无)与当时的模式。
 29e. 非影子运行时裁决同样落日志(区别只在是否由它决定)。

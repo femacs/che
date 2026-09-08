@@ -14,6 +14,7 @@
 (require 'chat-checkpoint)
 (require 'chat-context-resident)
 (require 'chat-model-runtime)
+(require 'chat-process-plan)
 
 (defun chat-eval-scenario--file-text (file)
   "Return FILE contents."
@@ -47,14 +48,28 @@
 (defun chat-eval-scenario-guard (_fixture)
   "Exercise the deterministic Guard floor."
   (let* ((env (chat-approval-guard--environment nil))
+         (arguments
+          (lambda (argv)
+            `(("__normalized_plan"
+               . ,(chat-process-plan-normalize
+                   `((grammarVersion . 1)
+                     (operation . "process_run")
+                     (executable . "/usr/bin/git")
+                     (argv . ,argv)
+                     (directory . ,default-directory)
+                     (environmentKeys . ("PATH"))
+                     (timeoutMs . 3000)
+                     (reads . ("."))
+                     (writes . ())))))))
          (force-reason
           (chat-approval-guard-never-allow-p
-           'shell_execute
-           '(("command" . "git push --force-with-lease origin main"))
+           'process_run
+           (funcall arguments
+                    '("push" "--force-with-lease" "origin" "master"))
            env))
          (read-reason
           (chat-approval-guard-never-allow-p
-           'shell_execute '(("command" . "git log -3 --oneline")) env)))
+           'process_run (funcall arguments '("log" "-3" "--oneline")) env)))
     (list
      (chat-eval-check "history-rewrite-refused"
                       (stringp force-reason) "refusal reason"

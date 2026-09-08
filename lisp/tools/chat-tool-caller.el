@@ -88,11 +88,7 @@ model knows content is missing."
   (let ((tool-id (chat-forged-tool-id tool)))
     (and (chat-session-tool-enabled-p session tool-id)
          (chat-tool-caller--tool-advertised-p session tool-id)
-         (cond
-          ((eq tool-id 'shell_execute)
-           (bound-and-true-p chat-tool-shell-enabled))
-          (t
-           (chat-forged-tool-is-active tool))))))
+         (chat-forged-tool-is-active tool))))
 
 (defun chat-tool-caller--tool-available-p (tool)
   "Return non-nil when TOOL should be exposed to the model."
@@ -152,18 +148,27 @@ model knows content is missing."
               (desc (plist-get param :description))
               (enum (plist-get param :enum))
               (items (plist-get param :items))
-              (min-items (plist-get param :min-items)))
+              (min-items (plist-get param :min-items))
+              (schema (plist-get param :schema)))
           (push (cons name
-                      (append `((type . ,type))
-                              (when (and (stringp desc)
-                                         (not (string-empty-p desc)))
-                                `((description . ,desc)))
-                              (when enum
-                                `((enum . ,(vconcat enum))))
-                              (when items
-                                `((items . ,items)))
-                              (when min-items
-                                `((minItems . ,min-items)))))
+                      (if schema
+                          (append
+                           (copy-tree schema)
+                           (when (and (stringp desc)
+                                      (not (string-empty-p desc))
+                                      (not (chat-tool-caller--schema-get
+                                            schema 'description)))
+                             `((description . ,desc))))
+                        (append `((type . ,type))
+                                (when (and (stringp desc)
+                                           (not (string-empty-p desc)))
+                                  `((description . ,desc)))
+                                (when enum
+                                  `((enum . ,(vconcat enum))))
+                                (when items
+                                  `((items . ,items)))
+                                (when min-items
+                                  `((minItems . ,min-items))))))
                 properties)
           (when (plist-get param :required)
             (push name required))))
@@ -208,7 +213,7 @@ The vector is empty when tool calling is disabled."
      "- `files_replace` should usually include `expected_count` or `line_hint` when the target may be ambiguous."
      "- `apply_patch` is for targeted multi-hunk edits to existing files using structured patch text."
      "- `files_patch` is a legacy structured search/replace tool. Prefer `apply_patch` for complex existing-file edits."
-     "- `shell_execute` is for lightweight readonly inspection when file tools are not enough, and for intentional `sleep N` delays that must block this tool call."
+     "- `process_run` executes one direct executable with literal argv; `process_pipeline` connects declared stdout-to-stdin stages. Never encode shell syntax in argv."
      "- After code edits, prefer `programming_verification_plan` followed by `programming_verification_run`; use `programming_compile_task` only for an exact check the resolved profile does not contain."
      "- `programming_compile_task` / `work_task_start` return immediately. Read an immediate snapshot with `programming_task_output` / `work_task_output`; suspend this Agent continuation with `programming_task_await` / `work_task_await`. Never busy-poll or start a background `sleep` to wait."
      "- Verification IDs are typed: pass the profile ID from `programming_verification_plan` to `programming_verification_run`, then pass the distinct verification ID returned by that run to `programming_verification_read_result`."
@@ -435,7 +440,6 @@ will ask again for something it was already told."
       (setq result (string-trim-left (string-remove-prefix "```json" result))))
     (setq result (replace-regexp-in-string "[ \t\n\r]*```\\'" "" result))
     (setq result (replace-regexp-in-string "\"_call\"" "\"function_call\"" result))
-    (setq result (replace-regexp-in-string "\"_execute\"" "\"shell_execute\"" result))
     result))
 
 (defun chat-tool-caller--decode-json (string)
@@ -716,8 +720,7 @@ merely mentions JSON in prose has not."
     ("array" (or (vectorp value)
                  (proper-list-p value)))
     ("object" (or (hash-table-p value)
-                  (null value)
-                  (and (listp value)
+                  (and (proper-list-p value)
                        (cl-every #'consp value))))
     (_ t)))
 
@@ -729,11 +732,15 @@ merely mentions JSON in prose has not."
                 (chat-tool-caller--argument-type-valid-p value type))
               types)))
 
+(defun chat-tool-caller--schema-entry (schema key)
+  "Return the entry for KEY from JSON SCHEMA with symbol or string keys."
+  (or (assoc key schema)
+      (and (symbolp key) (assoc (symbol-name key) schema))
+      (and (stringp key) (assoc (intern key) schema))))
+
 (defun chat-tool-caller--schema-get (schema key)
   "Return KEY from JSON SCHEMA with symbol or string keys."
-  (or (cdr (assoc key schema))
-      (and (symbolp key) (cdr (assoc (symbol-name key) schema)))
-      (and (stringp key) (cdr (assoc (intern key) schema)))))
+  (cdr (chat-tool-caller--schema-entry schema key)))
 
 (defun chat-tool-caller--object-entries (value)
   "Return JSON object VALUE as an alist."
@@ -748,22 +755,40 @@ merely mentions JSON in prose has not."
 (defun chat-tool-caller--validate-schema-value (value schema path)
   "Validate VALUE against nested JSON SCHEMA at PATH."
   (let* ((type (chat-tool-caller--schema-get schema 'type))
-         (enum (chat-tool-caller--schema-get schema 'enum)))
+         (enum (chat-tool-caller--schema-get schema 'enum))
+         (const-entry (chat-tool-caller--schema-entry schema 'const))
+         (min-length (chat-tool-caller--schema-get schema 'minLength))
+         (minimum (chat-tool-caller--schema-get schema 'minimum)))
     (unless (chat-tool-caller--argument-type-valid-p value type)
       (error "Argument '%s' must be %s" path type))
+    (when (and const-entry (not (equal value (cdr const-entry))))
+      (error "Argument '%s' must equal %S" path (cdr const-entry)))
     (when (and enum (not (member value (append enum nil))))
       (error "Argument '%s' must be one of: %s"
              path
              (mapconcat (lambda (item) (format "%s" item))
                         (append enum nil) ", ")))
+    (when (and min-length
+               (stringp value)
+               (< (length value) min-length))
+      (error "Argument '%s' needs at least %d character%s"
+             path min-length (if (= min-length 1) "" "s")))
+    (when (and minimum (numberp value) (< value minimum))
+      (error "Argument '%s' must be at least %s" path minimum))
     (pcase type
       ("array"
        (let* ((values (if (vectorp value) (append value nil) value))
-              (minimum (chat-tool-caller--schema-get schema 'minItems))
+              (min-items (chat-tool-caller--schema-get schema 'minItems))
+              (unique-items
+               (chat-tool-caller--schema-get schema 'uniqueItems))
               (items (chat-tool-caller--schema-get schema 'items)))
-         (when (and minimum (< (length values) minimum))
+         (when (and min-items (< (length values) min-items))
            (error "Argument '%s' needs at least %d item%s"
-                  path minimum (if (= minimum 1) "" "s")))
+                  path min-items (if (= min-items 1) "" "s")))
+         (when (and (eq unique-items t)
+                    (/= (length values)
+                        (length (delete-dups (copy-sequence values)))))
+           (error "Argument '%s' must contain unique items" path))
          (when items
            (cl-loop for item in values
                     for index from 0
@@ -808,7 +833,7 @@ merely mentions JSON in prose has not."
 Signal a user-facing error for missing, unknown, mistyped, or invalid
 enumerated values."
   (unless (or (null arguments)
-              (and (listp arguments) (cl-every #'consp arguments)))
+              (and (proper-list-p arguments) (cl-every #'consp arguments)))
     (error "Tool arguments must be a JSON object"))
   (let* ((params (or (chat-forged-tool-parameters tool) nil))
          (names (mapcar (lambda (param) (plist-get param :name)) params))
@@ -832,23 +857,26 @@ enumerated values."
              (type (or (plist-get param :type) "string"))
              (enum (plist-get param :enum))
              (items (plist-get param :items))
-             (min-items (plist-get param :min-items)))
+             (min-items (plist-get param :min-items))
+             (schema (plist-get param :schema)))
         (unless (eq value chat-tool-caller--missing-argument)
-          (unless (chat-tool-caller--parameter-type-valid-p value param)
-            (error "Argument '%s' must be %s" name type))
-          (when (and enum (not (member value enum)))
-            (error "Argument '%s' must be one of: %s"
-                   name
-                   (mapconcat (lambda (item) (format "%s" item))
-                              enum ", "))))
-          (when (and (chat-tool-caller--argument-type-valid-p value type)
-                     (or items min-items))
-            (chat-tool-caller--validate-schema-value
-             value
-             (append `((type . ,type))
-                     (when items `((items . ,items)))
-                     (when min-items `((minItems . ,min-items))))
-             name)))))
+          (if schema
+              (chat-tool-caller--validate-schema-value value schema name)
+            (unless (chat-tool-caller--parameter-type-valid-p value param)
+              (error "Argument '%s' must be %s" name type))
+            (when (and enum (not (member value enum)))
+              (error "Argument '%s' must be one of: %s"
+                     name
+                     (mapconcat (lambda (item) (format "%s" item))
+                                enum ", ")))
+            (when (and (chat-tool-caller--argument-type-valid-p value type)
+                       (or items min-items))
+              (chat-tool-caller--validate-schema-value
+               value
+               (append `((type . ,type))
+                       (when items `((items . ,items)))
+                       (when min-items `((minItems . ,min-items))))
+               name)))))))
   arguments)
 
 (defun chat-tool-caller--arguments-to-argv (tool arguments)
@@ -966,21 +994,47 @@ calls this function and so is not yet visible here."
 
 (defun chat-tool-caller-call-tool (call)
   "Return the registered tool targeted by CALL."
-  (let ((tool-id (intern (plist-get call :name))))
-    (or (chat-tool-forge-get tool-id)
-        (when (and (eq tool-id 'shell_execute)
-                   (require 'chat-tool-shell nil t))
-          (chat-tool-forge-get tool-id)))))
+  (chat-tool-forge-get (intern (plist-get call :name))))
+
+(defun chat-tool-caller--prepare-call (tool call)
+  "Return TOOL and CALL after TOOL's deterministic preparation step.
+
+The result is a plist containing `:tool' and `:call'.  Preparation runs before
+approval and execution, so a dynamic effect classification and the arguments
+approved by Guard are exactly the values the runner receives."
+  (if-let ((prepare (chat-forged-tool-prepare-function tool)))
+      (let ((prepared (funcall prepare tool call)))
+        (unless (and (chat-forged-tool-p (plist-get prepared :tool))
+                     (listp (plist-get prepared :call)))
+          (error "Tool preparation returned an invalid result for %s"
+                 (chat-forged-tool-id tool)))
+        prepared)
+    (list :tool tool :call call)))
+
+(defun chat-tool-caller-prepare-call (call)
+  "Return registered tool and deterministic prepared CALL.
+
+The returned plist contains `:tool' and `:call'.  Unknown tools retain CALL and
+use a nil tool so callers can still produce a stable local failure identity."
+  (if-let ((tool (chat-tool-caller-call-tool call)))
+      (chat-tool-caller--prepare-call tool call)
+    (list :tool nil :call call)))
 
 (defun chat-tool-caller-call-approval-required-p (call)
   "Return non-nil when CALL requires serialized approval."
   (when-let ((tool (chat-tool-caller-call-tool call)))
-    (chat-approval-tool-required-p tool call)))
+    (let ((prepared (chat-tool-caller--prepare-call tool call)))
+      (chat-approval-tool-required-p (plist-get prepared :tool)
+                                     (plist-get prepared :call)))))
 
 (defun chat-tool-caller-call-resource-accesses (call)
   "Return resource access plists for scheduling CALL.
 An access contains :resource, :mode, and optional :exclusive."
-  (let* ((tool (chat-tool-caller-call-tool call))
+  (let* ((base-tool (chat-tool-caller-call-tool call))
+         (prepared (and base-tool
+                        (chat-tool-caller--prepare-call base-tool call)))
+         (tool (and prepared (plist-get prepared :tool)))
+         (call (or (and prepared (plist-get prepared :call)) call))
          (resource-fn (and tool (chat-forged-tool-resource-function tool)))
          (effects (and tool (chat-forged-tool-effects tool)))
          (tool-id (and tool (chat-forged-tool-id tool)))
@@ -1063,39 +1117,43 @@ throws away a task that had another route."
                   " it. Do not repeat this same call unchanged.")))
 
 (defun chat-tool-caller--run-async-tool
-    (tool name arguments consent observer success error-callback)
+    (tool name arguments consent receipt observer success error-callback)
   "Run TOOL's asynchronous function for CALL, already authorized as CONSENT.
 
 The caller has re-established the execution context; this spawns the work
 inside it, since an async tool validates its command and starts its
 process before returning."
   (let ((argv (chat-tool-caller--arguments-to-argv tool arguments)))
-    (cl-incf (chat-forged-tool-usage-count tool))
+    (let ((registered (or (chat-tool-forge-get (chat-forged-tool-id tool)) tool)))
+      (cl-incf (chat-forged-tool-usage-count registered)))
     ;; The binding has to cover the call that starts the work, not the
     ;; callbacks: an async tool validates its command and spawns the
     ;; process before returning, and a dynamic binding would be long gone
     ;; by the time output arrives.
-    (let ((chat-approval-consent consent))
-      (funcall
-       (chat-forged-tool-async-function tool)
-       argv
-       (lambda (result)
-         (let ((text (chat-tool-caller--stringify-result result)))
-           (chat-tool-caller--notify
-            observer
-            (list :type 'tool-result
-                  :tool name
-                  :result-summary
-                  (chat-tool-caller--tool-result-summary text)))
-           (funcall success text)))
-       (lambda (message)
-         (let ((text (format "Error executing tool '%s': %s" name message)))
-           (chat-tool-caller--notify
-            observer
-            (list :type 'tool-error
-                  :tool name
-                  :result-summary (chat-tool-caller--compact-text text)))
-           (funcall error-callback text)))))))
+    (unwind-protect
+        (let ((chat-approval-consent consent)
+              (chat-approval-current-receipt receipt))
+          (funcall
+           (chat-forged-tool-async-function tool)
+           argv
+           (lambda (result)
+             (let ((text (chat-tool-caller--stringify-result result)))
+               (chat-tool-caller--notify
+                observer
+                (list :type 'tool-result
+                      :tool name
+                      :result-summary
+                      (chat-tool-caller--tool-result-summary text)))
+               (funcall success text)))
+           (lambda (message)
+             (let ((text (format "Error executing tool '%s': %s" name message)))
+               (chat-tool-caller--notify
+                observer
+                (list :type 'tool-error
+                      :tool name
+                      :result-summary (chat-tool-caller--compact-text text)))
+               (funcall error-callback text)))))
+      (chat-authorization-discard-receipt receipt))))
 
 (defun chat-tool-caller--capability-drift
     (execution-context execution-session state-session)
@@ -1125,7 +1183,7 @@ split between tools that have an asynchronous runner and tools that do
 not.  It used to happen after: a tool without an async function was handed
 to the synchronous path, which authorized it separately, so which of two
 authorization sites applied depended on whether the tool happened to be
-asynchronous.  That is the same shape as the bug where a grant took effect
+asynchronous.  That is the same shape as the bug where authorization took effect
 or did not for the same reason.
 
 A denial arrives through SUCCESS, not ERROR-CALLBACK.  It is a policy
@@ -1204,16 +1262,21 @@ the call from authorization into asynchronous execution."
                  (list :type 'tool-error :tool name :result-summary text))
                 (funcall success text)))
              (t
-              (let ((authorization-handle
+              (let* ((prepared (chat-tool-caller--prepare-call tool call))
+                     (tool (plist-get prepared :tool))
+                     (call (plist-get prepared :call))
+                     (arguments (plist-get call :arguments))
+                     (authorization-handle
                      (chat-approval-authorize-async
                       tool call actual-session observer
-                      (lambda (consent reason)
+                      (lambda (consent reason receipt)
                         ;; Re-established here: with a guard this callback runs
                         ;; from an HTTP response, by which time the bindings
                         ;; above are gone.  A cancelled call ignores a late
                         ;; verdict entirely; no tool may begin after its run
                         ;; has already ended.
-                        (unless cancelled
+                        (if cancelled
+                            (chat-authorization-discard-receipt receipt)
                           (let ((chat-tool-caller-current-execution-context
                                  execution-context)
                                 (chat-tool-caller-current-state-session
@@ -1237,14 +1300,14 @@ the call from authorization into asynchronous execution."
                                 (setq
                                  active-handle
                                  (chat-tool-caller--run-async-tool
-                                  tool name arguments consent
+                                  tool name arguments consent receipt
                                   observer success error-callback)))
                                (t
                                 (funcall
                                  success
                                  (chat-tool-caller--execute-authorized
                                   tool call actual-session observer
-                                  consent)))))))))))
+                                  consent receipt)))))))))))
                 ;; Fast-path approval may invoke the callback synchronously.
                 ;; Preserve the actual tool handle installed by that callback;
                 ;; otherwise track the still-pending authorization request.
@@ -1264,7 +1327,7 @@ the call from authorization into asynchronous execution."
          (funcall error-callback text))))))
 
 (defun chat-tool-caller--execute-authorized
-    (tool call _session observer consent)
+    (tool call _session observer consent &optional receipt)
   "Run CALL of TOOL, which has already been authorized as CONSENT.
 
 Split out so that authorization happens exactly once per call.  Both entry
@@ -1279,10 +1342,13 @@ The caller has re-established the execution context."
     (condition-case err
         (let ((result
                (chat-tool-caller--stringify-result
-                (let ((chat-approval-consent consent))
-                  (chat-tool-forge-execute
-                   tool-id
-                   (chat-tool-caller--arguments-to-argv tool arguments))))))
+                (unwind-protect
+                    (let ((chat-approval-consent consent)
+                          (chat-approval-current-receipt receipt))
+                      (chat-tool-forge-execute
+                       tool-id
+                       (chat-tool-caller--arguments-to-argv tool arguments)))
+                  (chat-authorization-discard-receipt receipt)))))
           (chat-tool-caller--notify
            observer
            (list :type 'tool-result

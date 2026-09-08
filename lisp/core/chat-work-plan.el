@@ -16,6 +16,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'chat-event)
+(require 'chat-requirement)
 (require 'chat-session)
 (require 'chat-work-context)
 
@@ -664,6 +665,95 @@ optimistic concurrency contract as every explicit item transition."
     (chat-work-plan--emit 'plan-cancelled plan)
     (chat-work-plan--notify-goal session plan 'cancelled)
     plan))
+
+(defun chat-work-plan--tail-leaf-ids (plan)
+  "Return IDs of PLAN items with no existing dependent item."
+  (let ((dependencies
+         (delete-dups
+          (apply #'append
+                 (mapcar
+                  (lambda (item)
+                    (copy-sequence
+                     (or (chat-work-plan-item-dependencies item) nil)))
+                  (chat-work-plan-items plan))))))
+    (mapcar
+     #'chat-work-plan-item-id
+     (seq-remove
+      (lambda (item)
+        (member (chat-work-plan-item-id item) dependencies))
+      (chat-work-plan-items plan)))))
+
+(defun chat-work-plan--requirement-item (plan intake)
+  "Return PLAN item already linked to INTAKE, if any."
+  (seq-find
+   (lambda (item)
+     (equal
+      (chat-work-plan--get
+       (chat-work-plan-item-metadata item) 'requirementIntakeId)
+      (chat-requirement-intake-id intake)))
+   (chat-work-plan-items plan)))
+
+(defun chat-work-plan-append-requirement
+    (session plan-id expected-revision intake)
+  "Append INTAKE after PLAN-ID's existing future tail.
+
+The operation preserves every existing item identity, status, dependency and
+evidence byte-for-byte.  An exact retry for the same intake is idempotent even
+when EXPECTED-REVISION names the revision before the successful append."
+  (unless (chat-requirement-intake-p intake)
+    (signal 'chat-work-plan-invalid '("invalid requirement intake")))
+  (let* ((original (or (chat-work-plan-find session plan-id)
+                       (signal 'chat-work-plan-invalid '("unknown plan"))))
+         (existing (chat-work-plan--requirement-item original intake)))
+    (if existing
+        (chat-work-plan--clone original)
+      (let ((plan (chat-work-plan--clone original)))
+        (chat-work-plan--check-revision plan expected-revision)
+        (unless (memq (chat-work-plan-status plan) '(active blocked))
+          (signal 'chat-work-plan-invalid '("terminal plan cannot change")))
+        (unless (and
+                 (equal (chat-session-id session)
+                        (chat-requirement-intake-session-id intake))
+                 (equal plan-id (chat-requirement-intake-plan-id intake))
+                 (stringp (chat-work-plan-task-id plan))
+                 (equal (chat-work-plan-task-id plan)
+                        (chat-requirement-intake-task-id intake)))
+          (signal 'chat-work-plan-invalid
+                  '("requirement is outside plan task scope")))
+        (let* ((now (chat-work-plan--now))
+               (item
+                (chat-work-plan-item-create
+                 :id (chat-session-new-message-id "plan-item")
+                 :title (chat-requirement-intake-title intake)
+                 :order (length (chat-work-plan-items plan))
+                 :status 'pending
+                 :dependencies (chat-work-plan--tail-leaf-ids plan)
+                 :acceptance
+                 (or (chat-requirement-intake-acceptance-description intake)
+                     (format "Complete admitted requirement %s."
+                             (chat-requirement-intake-id intake)))
+                 :evidence nil
+                 :metadata
+                 `((requirementIntakeId
+                    . ,(chat-requirement-intake-id intake))
+                   (sourceInputId
+                    . ,(chat-requirement-intake-source-input-id intake))
+                   (admissionSequence
+                    . ,(chat-requirement-intake-sequence intake))))))
+          (setf (chat-work-plan-items plan)
+                (append (chat-work-plan-items plan) (list item))
+                (chat-work-plan-revision plan) (1+ expected-revision)
+                (chat-work-plan-updated-at plan) now)
+          (chat-work-plan-validate plan)
+          (chat-work-plan--replace session plan)
+          (chat-work-plan--emit
+           'plan-requirement-appended plan item
+           `((requirementIntakeId
+              . ,(chat-requirement-intake-id intake))
+             (sourceInputId
+              . ,(chat-requirement-intake-source-input-id intake))))
+          (chat-work-plan--notify-goal session plan 'requirement-appended)
+          plan)))))
 
 (cl-defun chat-work-plan-update-future
     (session plan-id expected-revision items &key objective)

@@ -20,6 +20,7 @@
 (require 'subr-x)
 (require 'chat-agent-types)
 (require 'chat-agent-progress)
+(require 'chat-agent-failure)
 (require 'chat-run-capability)
 (require 'chat-log)
 (require 'chat-session)
@@ -39,6 +40,12 @@
 (defvar chat-plugin-after-tool-call-functions nil)
 (defvar chat-plugin-pre-step-functions nil)
 (defvar chat-plugin-post-turn-functions nil)
+
+(defun chat-agent--failure-state (run)
+  "Return RUN's failure breaker state, creating it for minimal test runs."
+  (or (chat-agent-run-state-failure-state run)
+      (setf (chat-agent-run-state-failure-state run)
+            (chat-agent-failure-state-create))))
 
 (defcustom chat-agent-work-plan-finalization-max-attempts 2
   "Maximum prompted attempts to close an active work plan before stopping."
@@ -140,6 +147,11 @@ watching a run must not be able to change what the run does.")
                   :allowed-fields
                   (delete-dups (append (copy-sequence existing)
                                        (copy-sequence allowed-fields))))))))
+
+(defun chat-agent-schedule-plan-refresh (run reason)
+  "Allow RUN to adopt one deliberate work-plan revision for REASON."
+  (when (chat-agent-active-p run)
+    (chat-agent--request-capability-refresh run reason '(plan))))
 
 (defun chat-agent--request-tool-capability-refresh (run call)
   "Request the exact capability transition declared by tool CALL."
@@ -464,6 +476,16 @@ direction can overwrite a Plan or Goal that the tool just committed."
                  (when-let* ((task-id (chat-agent-run-state-task-id run)))
                    (cons 'agent_task_id task-id)))))))
     (cons event (chat-event-publish event))))
+
+(defun chat-agent--publish-retry-refusal (run call refusal)
+  "Publish bounded durable facts for unchanged CALL REFUSAL."
+  (chat-agent--emit
+   run 'execution-retry-refused
+   :tool (plist-get call :name)
+   :fingerprint (plist-get refusal :fingerprint)
+   :prior-evidence-id (plist-get refusal :prior-evidence-id)
+   :repeat-count (plist-get refusal :repeat-count)
+   :stop-reason (plist-get refusal :stop-reason)))
 
 (defun chat-agent--result-with-evidence-id (result evidence-id)
   "Prefix successful tool RESULT with its scoped EVIDENCE-ID."
@@ -1071,7 +1093,7 @@ need approval carry exclusive accesses and therefore remain serialized."
           running)
          conflict))
      complete-fn
-     (lambda (index call result &optional failed)
+     (lambda (index call result &optional failed retry-refused)
        (unless (or failed
                    (null (chat-agent-run-state-session run)))
          (condition-case err
@@ -1114,7 +1136,8 @@ need approval carry exclusive accesses and therefore remain serialized."
                         (chat-code-session-project-root
                          (chat-agent-run-state-session run))))
              (chat-repo-map-update-tool-call root call)))
-         (let* ((lifecycle
+         (let* ((raw-result result)
+                (lifecycle
                  (chat-agent--publish-tool-event run 'post-tool call result))
                 (evidence-id
                  (and (not failed)
@@ -1123,7 +1146,16 @@ need approval carry exclusive accesses and therefore remain serialized."
                       (chat-event-id (car lifecycle)))))
            (when evidence-id
              (aset results index
-                   (chat-agent--result-with-evidence-id result evidence-id))))
+                   (chat-agent--result-with-evidence-id result evidence-id)))
+           (when (and failed (not retry-refused))
+             (let ((tool (chat-tool-caller-call-tool call))
+                   (accesses (chat-tool-caller-call-resource-accesses call))
+                   (snapshot (chat-agent-run-state-capability-snapshot run)))
+               (chat-agent-failure-record
+                (chat-agent--failure-state run)
+                call tool accesses raw-result
+                (chat-event-id (car lifecycle))
+                (and snapshot (chat-run-capability-snapshot-id snapshot))))))
          (chat-agent--hook-all
           'chat-plugin-after-tool-call-functions run call result))
        (cond
@@ -1137,17 +1169,24 @@ need approval carry exclusive accesses and therefore remain serialized."
      launch-fn
      (lambda (entry)
        (let* ((index (car entry))
-              (call (cdr entry))
+              (initial-prepared (chat-tool-caller-prepare-call (cdr entry)))
+              (initial-call (plist-get initial-prepared :call))
               (display-index (1+ index))
               (lifecycle (chat-agent--publish-tool-event
-                          run 'pre-tool call))
+                          run 'pre-tool initial-call))
               (lifecycle-event (car lifecycle))
               (lifecycle-outcome (cdr lifecycle))
-              (call (chat-event-subject lifecycle-event))
+              (effective-prepared
+               (chat-tool-caller-prepare-call
+                (chat-event-subject lifecycle-event)))
+              (prepared-tool (plist-get effective-prepared :tool))
+              (call (plist-get effective-prepared :call))
               (accesses (chat-tool-caller-call-resource-accesses call))
               (blocked (chat-agent--hook-until
                         'chat-plugin-before-tool-call-functions
                         run call))
+              (snapshot (chat-agent-run-state-capability-snapshot run))
+              retry-refusal
               plan-mode-refusal)
          (puthash index (list :call call :accesses accesses :handle nil)
                   running)
@@ -1162,6 +1201,19 @@ need approval carry exclusive accesses and therefore remain serialized."
                     (or (plist-get blocked :reason)
                         "Tool execution was blocked")
                     t))
+          ((setq retry-refusal
+                 (chat-agent-failure-check-retry
+                  (chat-agent--failure-state run)
+                  call prepared-tool accesses
+                  (and snapshot
+                       (chat-run-capability-snapshot-id snapshot))))
+           (chat-agent--publish-retry-refusal run call retry-refusal)
+           (when-let ((hint (plist-get retry-refusal :recovery-hint)))
+             (setf (chat-agent-progress-state-reminder
+                    (chat-agent-run-state-progress-state run))
+                   (concat "[unchanged retry recovery required]\n" hint)))
+           (funcall complete-fn index call
+                    (plist-get retry-refusal :text) t t))
           ((setq plan-mode-refusal
                  (chat-plan-mode-check-call
                   (chat-agent-run-state-session run) call))
@@ -1321,6 +1373,8 @@ need approval carry exclusive accesses and therefore remain serialized."
            :inspection-count (plist-get event :inspection-count)
            :repeat-count (plist-get event :repeat-count)
            :warning-count (plist-get event :warning-count)))
+        (chat-agent-failure-observe
+         (chat-agent--failure-state run) kind)
         (setq calls (cdr calls)
               results (cdr results)
               failures (cdr failures)
@@ -1405,12 +1459,16 @@ TRUNCATED is non-nil when tool calls were refused for length."
   (cond
    ((chat-agent-run-state-done run)
     nil)
-   ((chat-agent-progress-state-stop-reason
-     (chat-agent-run-state-progress-state run))
+   ((or (chat-agent-failure-state-stop-reason
+         (chat-agent--failure-state run))
+        (chat-agent-progress-state-stop-reason
+         (chat-agent-run-state-progress-state run)))
     (chat-agent--finish
      run 'error
-     (chat-agent-progress-state-stop-reason
-      (chat-agent-run-state-progress-state run))))
+     (or (chat-agent-failure-state-stop-reason
+          (chat-agent--failure-state run))
+         (chat-agent-progress-state-stop-reason
+          (chat-agent-run-state-progress-state run)))))
    ((chat-agent--forced-stop-p run processed)
     (chat-agent--finish run 'completed nil))
    ((chat-agent-run-state-steering-queue run)

@@ -61,7 +61,7 @@
   recovery-state        ; Computed interrupted-run recovery metadata
   auto-approve          ; Superseded by approval-mode; still read from old files
   approval-mode         ; manual, guarded, dangerous, 'inherit, or nil
-  approval-grants       ; Session-scoped approval grants; never persisted
+  authorizations        ; Session-scoped exact authorizations; never persisted
   metadata)             ; Additional metadata alist keyed by symbols
 
 (cl-defstruct chat-message
@@ -1241,13 +1241,13 @@ MODE is `manual', `auto', `dangerous', `inherit' or nil."
     (chat-session-save session))
   mode)
 
-(defun chat-session-set-approval-grants (session grants)
-  "Set SESSION's session-scoped approval GRANTS.
+(defun chat-session-set-authorizations (session records)
+  "Set SESSION's session-scoped exact authorization RECORDS.
 
 These are deliberately not saved.  \"Allow for this session\" is a
 judgement about the session in front of the person who made it; carrying
 it into a reloaded session would outlive what they agreed to."
-  (setf (chat-session-approval-grants session) grants))
+  (setf (chat-session-authorizations session) records))
 
 (provide 'chat-session)
 ;;; chat-session.el ends here

@@ -10,7 +10,7 @@
     (chat-capability-apply-profile session 'daily)
     (should (chat-session-tool-enabled-p session 'daily_calendar_today))
     (should (chat-session-tool-enabled-p session 'web_eww_read))
-    (should-not (chat-session-tool-enabled-p session 'programming_git_status))
+    (should-not (chat-session-tool-enabled-p session 'vcs_query))
     (should (eq (plist-get (chat-session-tool-config session) :profile)
                 'daily))))
 

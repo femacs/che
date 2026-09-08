@@ -128,10 +128,11 @@
 (defun chat-subagent--task-status (status)
   "Return canonical task status for sub-agent STATUS."
   (pcase status
-    ((or 'completed 'stopped) 'completed)
+    ('completed 'completed)
+    ('stopped 'partial)
     ((or 'failed 'error) 'failed)
-    ('cancelled 'canceled)
-    ('interrupted 'interrupted)
+    ('cancelled 'cancelled)
+    ('interrupted 'partial)
     (_ 'running)))
 
 (defun chat-subagent--register-runtime-task (subagent)
@@ -217,7 +218,7 @@
   "Create isolated child session NAME with MESSAGES.
 
 The child inherits the parent's approval mode and nothing else about
-permission.  Session-scoped grants stay behind: those are one person's
+permission.  Session-scoped authorizations stay behind: those are one person's
 decisions about the commands they were shown, not a licence handed to a
 sub-agent that will run commands nobody sees."
   (make-chat-session

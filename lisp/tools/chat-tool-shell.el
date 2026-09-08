@@ -6,7 +6,6 @@
 
 ;;; Code:
 
-(require 'chat-approval-grants)
 (require 'chat-command-gate)
 (require 'chat-execution)
 (require 'chat-files)
@@ -108,13 +107,21 @@ the runner about where the words are: a second implementation that
 tokenised `awk \\='a b\\=' differently would approve one command and run
 another.")
 
-(defalias 'chat-tool-shell--pattern-match-p
-  #'chat-approval-grant-pattern-match-p
-  "Return non-nil when a command matches a whitelist pattern.
+(defvar chat-tool-shell--runtime-whitelist nil
+  "Process-local command-gate patterns added interactively.")
 
-The rule moved to `chat-approval-grants' when grants for other tools began
-needing it.  One implementation, because the list a user reads and the
-list a call is matched against have to be the same list.")
+(defun chat-tool-shell--pattern-match-p (value pattern)
+  "Return non-nil when VALUE matches command-gate PATTERN."
+  (and (stringp value)
+       (stringp pattern)
+       (> (length pattern) 0)
+       (if (= (aref pattern (1- (length pattern))) ?\s)
+           (let ((stem (substring pattern 0 (1- (length pattern)))))
+             (and (>= (length value) (length stem))
+                  (string-equal (substring value 0 (length stem)) stem)
+                  (or (= (length value) (length stem))
+                      (= (aref value (length stem)) ?\s))))
+         (string-equal value pattern))))
 
 (defun chat-tool-shell--parse-cd-prefix (command)
   "Parse COMMAND as an optional safe `cd` prefix form.
@@ -321,9 +328,7 @@ truncated and spills into a temporary file."
   "Return the part of COMMAND that runs after a safe `cd DIR &&' prefix.
 
 Returns nil when COMMAND has no such prefix or the directory is out of
-bounds.  Registered with `chat-approval-grants' so a whitelisted `cd DIR
-&& git log' still matches the grant for `git log ' without the grant store
-having to know any shell syntax."
+bounds."
   (when-let ((cd-prefix (chat-tool-shell--parse-cd-prefix command)))
     (condition-case nil
         (progn
@@ -331,55 +336,41 @@ having to know any shell syntax."
           (or (plist-get cd-prefix :rest) ""))
       (error nil))))
 
-(setq chat-approval-grant-command-tail-function #'chat-tool-shell-runnable-tail)
-
 (defun chat-tool-shell-whitelist-match-p (command)
   "Return non-nil if COMMAND may run without approval.
 
-Asks `chat-approval-grants', so runtime and session grants count here too
-and not only the two configured lists.  A bare `cd DIR' is allowed on its
-own: it reports a directory and changes nothing."
+This is a deterministic command-gate list for human-authored shell input,
+not an Agent authorization.  A bare `cd DIR' is allowed on its own: it
+reports a directory and changes nothing."
   (let ((tail (chat-tool-shell-runnable-tail command)))
     (or (and tail (string-empty-p tail))
-        (and (chat-approval-grant-match 'shell_execute
-                                        (list (cons "command" command)))
-             t))))
+        (seq-some
+         (lambda (pattern)
+           (or (chat-tool-shell--pattern-match-p command pattern)
+               (and tail
+                    (chat-tool-shell--pattern-match-p tail pattern))))
+         (append chat-tool-shell-default-whitelist
+                 chat-tool-shell-whitelist
+                 chat-tool-shell--runtime-whitelist)))))
 
 (defun chat-tool-shell-whitelist-add (pattern)
-  "Record PATTERN as a runtime grant for `shell_execute'.
-
-Goes to the runtime store rather than `chat-tool-shell-whitelist', which
-belongs to the user.  Appending to their defcustom put entries they never
-wrote into `M-x customize', risked a `custom-file' save writing them back,
-and left no way to drop what the program had granted without dropping what
-they had configured."
+  "Add PATTERN to the process-local human command gate."
   (interactive "sCommand pattern to whitelist (e.g., 'ls ' or 'git status'): ")
-  (chat-approval-add-grant
-   (make-chat-approval-grant :tool 'shell_execute
-                             :scope 'command
-                             :pattern pattern
-                             :source 'runtime))
+  (cl-pushnew pattern chat-tool-shell--runtime-whitelist :test #'equal)
   (when (called-interactively-p 'interactive)
     (message "Command pattern '%s' will run without approval" pattern)))
 
 (defun chat-tool-shell-whitelist-remove (pattern)
-  "Drop the runtime grant for PATTERN."
+  "Drop process-local command-gate PATTERN."
   (interactive
    (list (completing-read
           "Remove pattern: "
-          (mapcar #'chat-approval-grant-pattern
-                  (seq-filter (lambda (grant)
-                                (eq (chat-approval-grant-scope grant) 'command))
-                              (chat-approval-runtime-grants)))
+          chat-tool-shell--runtime-whitelist
           nil t)))
-  (if-let ((grant (seq-find
-                   (lambda (grant)
-                     (equal (chat-approval-grant-pattern grant) pattern))
-                   (chat-approval-runtime-grants))))
-      (progn (chat-approval-revoke-grant grant)
-             (when (called-interactively-p 'interactive)
-               (message "Removed '%s'" pattern)))
-    (setq chat-tool-shell-whitelist (delete pattern chat-tool-shell-whitelist))))
+  (setq chat-tool-shell--runtime-whitelist
+        (delete pattern chat-tool-shell--runtime-whitelist))
+  (when (called-interactively-p 'interactive)
+    (message "Removed '%s'" pattern)))
 
 (defun chat-tool-shell-refusal (command)
   "Return why COMMAND may not run here, or nil when it may.
@@ -437,8 +428,9 @@ Checking the list afterwards would not make either case safer, it would
 only overrule the decision -- which is what happened when a user approved
 `make test' at the prompt and watched the gate refuse it anyway.
 
-The list still applies to grants.  A grant skips the question, not the
-rules; only a person looking at this particular command can do that."
+The list still applies to an exact authorization.  Authorization skips the
+question, not the rules; only a person looking at this particular command can
+override them for that execution."
   (if (not chat-tool-shell-enabled)
       "Error: Shell tool is disabled"
     (if (and (fboundp 'chat-approval-command-consent-p)
@@ -459,32 +451,6 @@ rules; only a person looking at this particular command can do that."
                 (chat-tool-shell--execute-argv command timeout)))
           (error (format "Error executing command: %s"
                          (error-message-string err))))))))
-
-;; Register the tool
-(chat-tool-forge-register
- (make-chat-forged-tool
-  :id 'shell_execute
-  :name "Shell Execute"
-  ;; Generated from the variable, because the description is what the
-  ;; model reads.  It used to be a literal string naming the same
-  ;; programs, so adding one to the list left the description still
-  ;; saying it was unavailable, and the model's picture of the tool drifts
-  ;; away from the tool.
-  :description
-  (concat "Execute one shell command and return the output. "
-          "Pipes, redirection and chaining are not available; send each "
-          "command as its own call, except that a single "
-          "`cd DIR && COMMAND' prefix is accepted. "
-          "Use `sleep N' here when you need this tool call itself to wait; "
-          "background work tasks that start sleep return immediately. "
-          (chat-command-gate-describe chat-tool-shell-allowed-commands))
-  :language 'elisp
-  :parameters '((:name "command" :type "string" :required t)
-                (:name "timeout" :type "number" :required nil))
-  :compiled-function #'chat-tool-shell-execute
-  :is-active t
-  :usage-count 0
-  :version "1.0.0"))
 
 (provide 'chat-tool-shell)
 ;;; chat-tool-shell.el ends here

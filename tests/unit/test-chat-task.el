@@ -123,11 +123,11 @@
      (chat-task-register
       (chat-task-test--task "child" :parent-id "parent"))
      (chat-task-cancel "parent" "stop tree")
-     (should (eq (chat-task-status parent) 'canceled))
-     (should (eq (chat-task-status (chat-task-get "child")) 'canceled))
-     (should (eq (chat-task-status (chat-task-cancel "parent")) 'canceled)))))
+     (should (eq (chat-task-status parent) 'cancelled))
+     (should (eq (chat-task-status (chat-task-get "child")) 'cancelled))
+     (should (eq (chat-task-status (chat-task-cancel "parent")) 'cancelled)))))
 
-(ert-deftest chat-task-round-trip-interrupts-stale-running-work ()
+(ert-deftest chat-task-round-trip-marks-stale-running-work-partial ()
   "Durable loading keeps intent but never resurrects a live runner."
   (chat-task-test--isolated
    (let ((task (chat-task-register (chat-task-test--task "durable"))))
@@ -136,14 +136,30 @@
            chat-task--loaded-p nil)
      (chat-task-load)
      (let ((loaded (chat-task-get "durable")))
-       (should (eq (chat-task-status loaded) 'interrupted))
+       (should (eq (chat-task-status loaded) 'partial))
+       (should (string-match-p "Runtime owner was lost"
+                               (chat-task-error loaded)))
        (should-not (chat-task-runner loaded))
        (let ((file (expand-file-name "tasks.json" temp-dir)))
          (should (file-exists-p file))
          (with-temp-buffer
            (insert-file-contents file)
-           (should (string-match-p "\"status\":\"interrupted\""
+           (should (string-match-p "\"status\":\"partial\""
                                    (buffer-string)))))))))
+
+(ert-deftest chat-task-discards-older-pre-release-registry ()
+  "An older pre-release registry is replaced, never migrated or loaded."
+  (chat-task-test--isolated
+   (let ((file (expand-file-name "tasks.json" temp-dir)))
+     (with-temp-file file
+       (insert "{\"schemaVersion\":1,\"tasks\":[{\"id\":\"old\"}]}"))
+     (setq chat-task--loaded-p nil)
+     (should (= 0 (chat-task-load)))
+     (should-not (chat-task-get "old"))
+     (with-temp-buffer
+       (insert-file-contents file)
+       (should (string-match-p "\"schemaVersion\":2" (buffer-string)))
+       (should (string-match-p "\"tasks\":\\[\\]" (buffer-string)))))))
 
 (ert-deftest chat-task-refuses-future-registry-without-rewriting-it ()
   "Future task schemas fail closed and leave their source untouched."

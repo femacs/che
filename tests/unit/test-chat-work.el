@@ -257,7 +257,7 @@
                    'waiting-approval))
        (let ((cancelled (chat-work-workflow-cancel id)))
          (should (string= (cdr (assoc 'status cancelled)) "cancelled"))
-         (should (eq (chat-task-status (chat-task-get id)) 'canceled)))
+         (should (eq (chat-task-status (chat-task-get id)) 'cancelled)))
        (should (equal (cdr (assoc 'kind (car (cdr (assoc 'steps workflow)))))
                       "approval"))))))
 

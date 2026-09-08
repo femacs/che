@@ -30,6 +30,8 @@
 (declare-function chat-wiki-dispatch "chat-wiki" (arg))
 (declare-function ansi-color-apply "ansi-color" (string))
 (require 'chat-session)
+(require 'chat-user-input)
+(require 'chat-requirement)
 (require 'chat-model-selection)
 (require 'chat-content)
 (require 'chat-message-stage)
@@ -147,6 +149,27 @@ the binding is lexical and does nothing at all.")
 
 (defvar chat-ui--submitted-model-target nil
   "Model target captured by the input currently crossing a send boundary.")
+
+(defvar chat-ui--submitted-input-entry nil
+  "Durable user-input entry crossing the current dispatch boundary.")
+
+(defvar chat-ui--submitted-requirement nil
+  "Durable requirement intake crossing the current dispatch boundary.")
+
+(defvar chat-ui--submitted-raw-text nil
+  "Exact input-area text crossing the current dispatch boundary.")
+
+(defvar chat-ui--submitted-command-name nil
+  "Canonical command name crossing the current dispatch boundary.")
+
+(defvar chat-ui--submitted-model-dispatch-p nil
+  "Non-nil when the current accepted input dispatches model work.")
+
+(defvar chat-ui--submitted-action nil
+  "User-input ledger action for the current dispatch boundary.")
+
+(defvar chat-ui--admission-boundary-active nil
+  "Non-nil while one accepted input owns transient admission identities.")
 
 (defconst chat-ui-send-modes '(insert queue interrupt)
   "How input is handled when a run is already in progress.
@@ -517,9 +540,13 @@ session, renders as a transcript row, and is never sent to the model
             ('completed
              (chat-i18n 'run-completed
                         "✓ Completed · %s · %d steps" (or total "?") steps))
-            ('stopped
+            ('partial
              (chat-i18n 'run-stopped
-                        "◆ Stopped: %s · %s · %d steps"
+                        "◆ Partial: %s · %s · %d steps"
+                        (or reason "?") (or total "?") steps))
+            ('blocked
+             (chat-i18n 'run-stopped
+                        "◆ Blocked: %s · %s · %d steps"
                         (or reason "?") (or total "?") steps))
             ('cancelled
              (chat-i18n 'run-cancelled "■ Cancelled · %s" (or total "?")))
@@ -570,7 +597,8 @@ with the region on the next redraw and the record draws it from then on."
                          (chat-message-content marker) "\n")
                  'face (pcase status
                          ('completed 'success)
-                         ('error 'error)
+                         ((or 'failed 'blocked) 'error)
+                         ('partial 'warning)
                          (_ 'chat-transcript-system))))
         (set-marker chat-ui--messages-end (point))))))
 
@@ -1295,6 +1323,7 @@ doubles as the answer to why a reply mentioned a file nobody named."
   (setq chat-ui--work-shelf-open nil)
   (setq chat-ui--work-shelf-expanded-sections (make-hash-table :test 'eq))
   (setq chat-ui--work-shelf-section-ids nil)
+  (chat-ui--restore-queued-sends session)
   (chat-request-panel-close (current-buffer))
   (let ((inhibit-read-only t))
     (erase-buffer)
@@ -2356,12 +2385,22 @@ long transcript never scans the whole conversation."
     (chat-ui--clock "prompt")
     (let* ((input-start (marker-position chat-ui--input-overlay))
            (input-end (point-max))
-           (content (string-trim (buffer-substring-no-properties input-start input-end)))
+           (raw-content
+            (buffer-substring-no-properties input-start input-end))
+           (content (string-trim raw-content))
            (command (chat-command-parse content))
            (control (chat-ui--control-command command))
            (chat-ui--send-content-parts
             (copy-sequence chat-ui--pending-content-parts))
-           (chat-ui--send-content-parts-consumed nil))
+           (chat-ui--send-content-parts-consumed nil)
+           (chat-ui--submitted-input-entry nil)
+           (chat-ui--submitted-requirement nil)
+           (chat-ui--submitted-raw-text raw-content)
+           (chat-ui--submitted-command-name nil)
+           (chat-ui--submitted-model-target nil)
+           (chat-ui--submitted-model-dispatch-p nil)
+           (chat-ui--submitted-action nil)
+           (chat-ui--admission-boundary-active t))
       ;; Anything actually sent becomes recallable, commands included --
       ;; that is what a shell does, and a mistyped command is exactly what
       ;; one wants back.  Sending also ends any walk in progress, so the
@@ -2370,41 +2409,61 @@ long transcript never scans the whole conversation."
         (chat-input-history-add content)
         (chat-input-history-reset-position))
       (chat-ui--clock "history")
-      (cond
-       ((and (eq (plist-get command :kind) 'empty)
-             chat-ui--send-content-parts)
-        (chat-ui--clear-input input-start input-end)
-        (chat-ui--send-in-mode "" (chat-ui-send-mode)
-                               chat-ui--send-content-parts))
-       ((eq (plist-get command :kind) 'empty)
-        (message "%s" (chat-i18n 'empty-message "Cannot send empty message")))
-       (control
-        (chat-ui--clear-input input-start input-end)
-        (funcall control (plist-get command :arg))
-        ;; While-busy commands bypass `chat-ui--dispatch-command', so the
-        ;; default-command effect has to be applied here as well: an
-        ;; explicit `/send' hands plain input back to the model, and a
-        ;; `/stage' claims it, even while a run holds the surface.
-        (chat-ui--record-command-usage
-         (chat-ui--command-canonical-name (plist-get command :name)))
-        (chat-ui--note-command-default command))
-       ;; Through the send path rather than straight to steering: an
-       ;; explicit `/send queue ...' during a run has to be read as a
-       ;; command, and this branch used to swallow it as prose.
-       ((chat-agent-active-p chat-ui--active-agent-run)
-        (chat-ui--clear-input input-start input-end)
-        (if (eq (plist-get command :kind) 'slash)
-            (chat-ui--dispatch-command command)
-          (let ((chat-ui--input-was-typed t))
-            (chat-ui--send-in-mode (chat-ui--command-message-text command)
-                                   (chat-ui-send-mode)
-                                   chat-ui--send-content-parts))))
-       ((chat-ui--response-active-p)
-        (message "%s" (chat-i18n 'request-in-progress
-                          "A response is already in progress. Cancel it before sending another message.")))
-       (t
-        (chat-ui--clear-input input-start input-end)
-        (chat-ui--dispatch-command command)))
+      (condition-case err
+          (progn
+            (cond
+             ((and (eq (plist-get command :kind) 'empty)
+                   chat-ui--send-content-parts)
+              (chat-ui--admit-command command chat-ui--send-content-parts)
+              (chat-ui--clear-input input-start input-end)
+              (chat-ui--send-in-mode "" (chat-ui-send-mode)
+                                     chat-ui--send-content-parts))
+             ((eq (plist-get command :kind) 'empty)
+              (message "%s" (chat-i18n 'empty-message
+                                       "Cannot send empty message")))
+             (control
+              (chat-ui--admit-command command chat-ui--send-content-parts)
+              (chat-ui--clear-input input-start input-end)
+              (funcall control (plist-get command :arg))
+              ;; While-busy commands bypass `chat-ui--dispatch-command', so
+              ;; their ordinary command effects are applied here as well.
+              (chat-ui--record-command-usage
+               (chat-ui--command-canonical-name (plist-get command :name)))
+              (chat-ui--note-command-default command))
+             ;; Explicit slash commands retain their parser semantics while
+             ;; plain text goes directly through the selected send mode.
+             ((chat-agent-active-p chat-ui--active-agent-run)
+              (chat-ui--admit-command command chat-ui--send-content-parts)
+              (chat-ui--clear-input input-start input-end)
+              (if (eq (plist-get command :kind) 'slash)
+                  (chat-ui--dispatch-command command)
+                (let ((chat-ui--input-was-typed t))
+                  (chat-ui--send-in-mode
+                   (chat-ui--command-message-text command)
+                   (chat-ui-send-mode)
+                   chat-ui--send-content-parts))))
+             ((chat-ui--response-active-p)
+              (message "%s" (chat-i18n
+                              'request-in-progress
+                              "A response is already in progress. Cancel it before sending another message.")))
+             (t
+              (chat-ui--admit-command command chat-ui--send-content-parts)
+              (chat-ui--clear-input input-start input-end)
+              (chat-ui--dispatch-command command)))
+            (when chat-ui--submitted-input-entry
+              (cond
+               ((not chat-ui--submitted-model-dispatch-p)
+                (chat-ui--transition-admission
+                 (if (eq chat-ui--submitted-action 'stage) 'staged 'executed)
+                 'completed "local command completed"))
+               ((eq chat-ui--submitted-action 'quick)
+                (chat-ui--transition-admission
+                 'executed nil "direct model request started")))))
+        (error
+         (when chat-ui--submitted-input-entry
+           (chat-ui--transition-admission
+            'failed 'rejected (error-message-string err)))
+         (signal (car err) (cdr err))))
       (when chat-ui--send-content-parts-consumed
         (setq chat-ui--pending-content-parts nil)
         (chat-ui--refresh-attachment-prompt)))))
@@ -2454,6 +2513,75 @@ long transcript never scans the whole conversation."
   (if (memq (plist-get command :kind) '(literal note))
       (plist-get command :arg)
     (plist-get command :text)))
+
+(defun chat-ui--command-admission-facts (command)
+  "Return deterministic admission facts for parsed COMMAND."
+  (let* ((kind (plist-get command :kind))
+         (canonical
+          (and (eq kind 'slash)
+               (chat-ui--command-canonical-name
+                (plist-get command :name))))
+         (default (and (eq kind 'note) (chat-ui-default-command)))
+         (name (or canonical default
+                   (pcase kind
+                     ('shell "cmd") ('shell-repeat "cmd")
+                     ('query "quick"))))
+         (send-arg (and (eq kind 'slash) (equal name "send")
+                        (plist-get command :arg)))
+         (split (and send-arg
+                     (not chat-ui--input-was-typed)
+                     (chat-ui--split-send-mode send-arg)))
+         (model-dispatch-p
+          (pcase kind
+            ((or 'shell 'shell-repeat) nil)
+            ('query t)
+            ('literal t)
+            ('note (member default '("send" "quick")))
+            ('slash
+             (cond
+              ((null canonical) t)
+              ((equal canonical "quick")
+               (not (string-empty-p (plist-get command :arg))))
+              ((equal canonical "send")
+               (or (chat-ui--stage-items)
+                   (and (not (string-empty-p (or send-arg "")))
+                        (not (and split (string-empty-p (cdr split)))))))
+              (t nil)))
+            (_ t)))
+         (send-mode
+          (cond ((and (equal name "send") (chat-ui--stage-items)) 'queue)
+                ((and split (not (string-empty-p (cdr split)))) (car split))
+                (model-dispatch-p (chat-ui-send-mode))))
+         (action (cond ((equal name "quick") 'quick)
+                       ((equal name "stage") 'stage)
+                       ((or (eq kind 'slash)
+                            (memq kind '(shell shell-repeat))) 'command)
+                       ((and (chat-agent-active-p chat-ui--active-agent-run)
+                             (eq send-mode 'insert)) 'steering)
+                       (t 'send))))
+    (list :command-name name :model-dispatch-p (and model-dispatch-p t)
+          :send-mode send-mode :action action
+          :control (and (equal name "cancel") 'cancel))))
+
+(defun chat-ui--admit-command (command parts)
+  "Prepare durable admission for accepted COMMAND and typed PARTS."
+  (let* ((facts (chat-ui--command-admission-facts command))
+         (model-dispatch-p (plist-get facts :model-dispatch-p)))
+    (setq chat-ui--submitted-command-name (plist-get facts :command-name)
+          chat-ui--submitted-model-dispatch-p model-dispatch-p
+          chat-ui--submitted-action (plist-get facts :action))
+    ;; Ordinary model messages are admitted at `chat-ui--send-in-mode',
+    ;; after `/send' and staged content have resolved to their exact mode
+    ;; and typed parts.  Quick queries do not cross that boundary.
+    (when (or (not model-dispatch-p)
+              (eq chat-ui--submitted-action 'quick))
+      (chat-ui--ensure-admission
+       (chat-ui--command-message-text command) parts nil
+       :action chat-ui--submitted-action
+       :model-dispatch-p model-dispatch-p
+       :send-mode (plist-get facts :send-mode)
+       :control (plist-get facts :control)))
+    facts))
 
 ;; ------------------------------------------------------------------
 ;; The default command
@@ -2821,28 +2949,195 @@ two settings nobody can talk about."
           (when mode (cons 'mode (format "%s" mode)))))
    :subject message))
 
+(defun chat-ui--durable-dispatch-metadata (metadata)
+  "Return the restart-relevant, non-sensitive subset of METADATA."
+  (delq nil
+        (list
+         (when-let ((ids (plist-get metadata :staged-message-ids)))
+           (cons 'stagedMessageIds (copy-sequence ids)))
+         (when-let ((count (plist-get metadata :staged-message-count)))
+           (cons 'stagedMessageCount count)))))
+
+(defun chat-ui--restore-dispatch-metadata (data)
+  "Return message metadata plist reconstructed from durable DATA."
+  (let (metadata)
+    (when-let ((ids (alist-get 'stagedMessageIds data)))
+      (setq metadata (plist-put metadata :staged-message-ids ids)))
+    (when-let ((count (alist-get 'stagedMessageCount data)))
+      (setq metadata (plist-put metadata :staged-message-count count)))
+    metadata))
+
+(defun chat-ui--active-admission-scope (session send-mode)
+  "Return TASK-ID and PLAN-ID for an active inserted follow-up.
+Queued work deliberately receives no current-run ownership."
+  (when (and (eq send-mode 'insert)
+             (chat-agent-active-p chat-ui--active-agent-run))
+    (when-let ((task-id
+                (chat-agent-run-state-task-id chat-ui--active-agent-run)))
+      (let ((plan (chat-work-plan-current session nil)))
+        (list
+         task-id
+         (and plan
+              (memq (chat-work-plan-status plan) '(active blocked))
+              (equal task-id (chat-work-plan-task-id plan))
+              (chat-work-plan-id plan)))))))
+
+(defun chat-ui--reconcile-submitted-plan-tail ()
+  "Append the submitted requirement to its owning active plan once."
+  (when-let* ((intake chat-ui--submitted-requirement)
+              (plan-id (chat-requirement-intake-plan-id intake))
+              (plan (chat-work-plan-find chat--current-session plan-id)))
+    (chat-work-plan-append-requirement
+     chat--current-session plan-id (chat-work-plan-revision plan) intake)
+    (chat-agent-schedule-plan-refresh
+     chat-ui--active-agent-run 'requirement-tail-appended)))
+
+(cl-defun chat-ui--ensure-admission
+    (content parts metadata &key action model-dispatch-p send-mode control
+             model-target)
+  "Create one durable input and requirement identity before dispatch.
+CONTENT is the normalized operation text; `chat-ui--submitted-raw-text'
+retains the exact input-area spelling.  Repeated calls in one dispatch
+return the same identities."
+  (when (and chat--current-session
+             (not chat-ui--submitted-input-entry))
+    (let* ((session chat--current-session)
+           (scope (chat-ui--active-admission-scope session send-mode))
+           (task-id (car scope))
+           (plan-id (cadr scope))
+           (target (and model-dispatch-p
+                        (or model-target chat-ui--submitted-model-target
+                            (chat-model-selection-prepared session))))
+           (message-id (and model-dispatch-p
+                            (chat-session-new-message-id)))
+           (entry
+            (chat-user-input-record
+             session (or chat-ui--submitted-raw-text content "")
+             :parts parts :message-id message-id
+             :task-id task-id :plan-id plan-id
+             :action (or action 'send) :outcome 'recorded
+             :command-name chat-ui--submitted-command-name
+             :source-surface "chat"
+             :model-provider (and target (chat-model-target-provider target))
+             :model-name (and target (chat-model-target-model target))
+             :dispatch-text content
+             :dispatch-metadata
+             (chat-ui--durable-dispatch-metadata metadata)))
+           (intake
+            (chat-requirement-admit
+             session entry
+             :active-run (chat-agent-active-p chat-ui--active-agent-run)
+             :send-mode send-mode
+             :command-name chat-ui--submitted-command-name
+             :control control
+             :model-dispatch-p model-dispatch-p
+             :task-id task-id :plan-id plan-id
+             :status (and (not model-dispatch-p) 'captured))))
+      (setq chat-ui--submitted-model-target target
+            chat-ui--submitted-input-entry
+            (chat-user-input-get session (chat-user-input-entry-id entry))
+            chat-ui--submitted-requirement intake
+            chat-ui--submitted-model-dispatch-p model-dispatch-p
+            chat-ui--submitted-action (or action 'send))))
+  (cons chat-ui--submitted-input-entry chat-ui--submitted-requirement))
+
+(cl-defun chat-ui--transition-admission
+    (outcome &optional requirement-status rationale
+             &key checkpoint-id request-id error-event-id)
+  "Move the current admission to OUTCOME and REQUIREMENT-STATUS."
+  (when (and chat--current-session chat-ui--submitted-input-entry)
+    (let* ((id (chat-user-input-entry-id chat-ui--submitted-input-entry))
+           (current (chat-user-input-get chat--current-session id)))
+      (when (or (not (eq outcome (chat-user-input-entry-outcome current)))
+                (and checkpoint-id
+                     (not (equal checkpoint-id
+                                 (chat-user-input-entry-checkpoint-id current))))
+                (and request-id
+                     (not (equal request-id
+                                 (chat-user-input-entry-request-id current))))
+                (and error-event-id
+                     (not (equal error-event-id
+                                 (chat-user-input-entry-error-event-id current)))))
+        (setq current
+              (chat-user-input-transition
+               chat--current-session id
+               (chat-user-input-entry-revision current) outcome
+               :checkpoint-id checkpoint-id :request-id request-id
+               :error-event-id error-event-id)))
+      (setq chat-ui--submitted-input-entry current)))
+  (when (and requirement-status chat--current-session
+             chat-ui--submitted-requirement)
+    (let* ((id (chat-requirement-intake-id chat-ui--submitted-requirement))
+           (current (chat-requirement-get chat--current-session id)))
+      (unless (eq requirement-status
+                  (chat-requirement-intake-status current))
+        (setq current
+              (chat-requirement-transition
+               chat--current-session id
+               (chat-requirement-intake-revision current)
+               requirement-status :rationale rationale)))
+      (setq chat-ui--submitted-requirement current))))
+
+(defun chat-ui--admission-message-metadata (metadata)
+  "Return METADATA linked to the current admission identities."
+  (let ((metadata (copy-tree metadata)))
+    (when chat-ui--submitted-input-entry
+      (setq metadata
+            (plist-put metadata :source-input-id
+                       (chat-user-input-entry-id
+                        chat-ui--submitted-input-entry))))
+    (when chat-ui--submitted-requirement
+      (setq metadata
+            (plist-put metadata :requirement-intake-id
+                       (chat-requirement-intake-id
+                        chat-ui--submitted-requirement))))
+    metadata))
+
 (defun chat-ui--send-user-message (content &optional content-parts metadata model-target)
   "Record CONTENT and CONTENT-PARTS as a user message, then respond.
 METADATA records provenance supplied by the input surface.  MODEL-TARGET
 is the immutable target captured when the input was submitted."
-  (let* ((model-target (or model-target chat-ui--submitted-model-target
+  (if (not chat-ui--admission-boundary-active)
+      (let ((chat-ui--admission-boundary-active t)
+            (chat-ui--submitted-input-entry nil)
+            (chat-ui--submitted-requirement nil)
+            (chat-ui--submitted-raw-text content)
+            (chat-ui--submitted-command-name nil)
+            (chat-ui--submitted-model-target nil)
+            (chat-ui--submitted-model-dispatch-p t)
+            (chat-ui--submitted-action 'send))
+        (chat-ui--send-user-message
+         content content-parts metadata model-target))
+    (let* ((model-target (or model-target chat-ui--submitted-model-target
                            (chat-model-selection-prepared
                             chat--current-session)))
-         (metadata (copy-tree metadata))
+         (attachments (or content-parts chat-ui--send-content-parts))
+         (_admission
+          (chat-ui--ensure-admission
+           content attachments metadata
+           :action (or chat-ui--submitted-action 'send)
+           :model-dispatch-p t :send-mode 'insert
+           :model-target model-target))
+         (metadata (chat-ui--admission-message-metadata metadata))
          (metadata (plist-put metadata :model-provider
                               (chat-model-target-provider model-target)))
          (metadata (plist-put metadata :model-name
                               (chat-model-target-model model-target)))
-         (attachments (or content-parts chat-ui--send-content-parts))
          (parts (chat-content-parts-with-text attachments content)))
     (if (and (string-empty-p content) (null parts))
         (message "%s" (chat-i18n 'empty-message "Cannot send empty message"))
       (if (and (null attachments)
                (chat-tool-forge-ai--tool-request-p content))
-          (chat-ui--handle-tool-creation content)
+          (progn
+            (chat-ui--transition-admission
+             'executed nil "tool creation workflow started")
+            (chat-ui--handle-tool-creation content))
         (let* ((user-msg (chat-ui--stamp-user-message
                           (make-chat-message
-                           :id (chat-session-new-message-id)
+                           :id (or (and chat-ui--submitted-input-entry
+                                        (chat-user-input-entry-message-id
+                                         chat-ui--submitted-input-entry))
+                                   (chat-session-new-message-id))
                            :role :user
                            :content content
                            :content-parts parts
@@ -2854,10 +3149,15 @@ is the immutable target captured when the input was submitted."
                (user-msg (chat-event-subject event)))
           (if (not (and (chat-event-allowed-p outcome)
                         (chat-message-p user-msg)))
-              (message
-               (chat-i18n 'message-blocked "Message blocked: %s")
-               (or (plist-get outcome :reason)
-                   "runtime policy returned an invalid message"))
+              (progn
+                (chat-ui--transition-admission
+                 'refused 'rejected
+                 (or (plist-get outcome :reason)
+                     "runtime policy returned an invalid message"))
+                (message
+                 (chat-i18n 'message-blocked "Message blocked: %s")
+                 (or (plist-get outcome :reason)
+                     "runtime policy returned an invalid message")))
             (let (checkpoint-error)
               (condition-case err
                   (chat-ui--checkpoint-user-message user-msg)
@@ -2870,11 +3170,25 @@ is the immutable target captured when the input was submitted."
                   :source 'checkpoint
                   :payload
                   (list (cons 'reason (error-message-string err))))
+                 (chat-ui--transition-admission
+                  'failed 'rejected (error-message-string err))
                  (message "Message not sent: checkpoint failed: %s"
                           (error-message-string err))))
               (unless checkpoint-error
+                (setf (chat-message-metadata user-msg)
+                      (chat-ui--admission-message-metadata
+                       (chat-message-metadata user-msg)))
                 (chat-ui--activate-model-target model-target)
                 (chat-session-add-message chat--current-session user-msg)
+                (chat-ui--transition-admission
+                 'executed
+                 (and (eq (chat-requirement-intake-status
+                           chat-ui--submitted-requirement)
+                          'scheduled)
+                      'active)
+                 "canonical user turn recorded"
+                 :checkpoint-id
+                 (plist-get (chat-message-metadata user-msg) :checkpoint-id))
                 ;; A staged batch remains recoverable until its canonical
                 ;; user message has passed the checkpoint and been recorded.
                 (when (plist-get metadata :staged-message-ids)
@@ -2886,7 +3200,7 @@ is the immutable target captured when the input was submitted."
                 ;; the live boundary lands after this message, not before it.
                 (chat-ui--redraw-conversation)
                 (chat-ui--clock "redraw")
-                (chat-ui--get-response)))))))))
+                (chat-ui--get-response))))))))))
 
 (defun chat-ui--checkpoint-user-message (message)
   "Create the pre-Turn checkpoint for user MESSAGE and link its ID."
@@ -2912,19 +3226,28 @@ is what lets the display group them instead of guessing from position."
                         (chat-session-messages chat--current-session)))
    :category 'user))
 
-(defun chat-ui--steer-active-agent (content &optional model-target)
+(defun chat-ui--steer-active-agent (content &optional model-target metadata)
   "Queue CONTENT and MODEL-TARGET for the response already running."
   (let* ((model-target (or model-target chat-ui--submitted-model-target))
+         (_admission
+          (chat-ui--ensure-admission
+           content nil metadata :action 'steering :model-dispatch-p t
+           :send-mode 'insert :model-target model-target))
+         (message-metadata
+          (chat-ui--admission-message-metadata
+           (and model-target
+                (list :model-provider
+                      (chat-model-target-provider model-target)
+                      :model-name
+                      (chat-model-target-model model-target)))))
          (user-msg (make-chat-message
-                    :id (chat-session-new-message-id)
+                    :id (or (and chat-ui--submitted-input-entry
+                                 (chat-user-input-entry-message-id
+                                  chat-ui--submitted-input-entry))
+                            (chat-session-new-message-id))
                     :role :user
                     :content content
-                    :metadata
-                    (and model-target
-                         (list :model-provider
-                               (chat-model-target-provider model-target)
-                               :model-name
-                               (chat-model-target-model model-target)))
+                    :metadata message-metadata
                     :timestamp (current-time)))
          (event (chat-ui--prompt-event
                  'user-prompt-submitted user-msg nil 'steering))
@@ -2932,11 +3255,22 @@ is what lets the display group them instead of guessing from position."
          (user-msg (chat-event-subject event)))
     (if (not (and (chat-event-allowed-p outcome)
                   (chat-message-p user-msg)))
-        (message
-         (chat-i18n 'message-blocked "Message blocked: %s")
-         (or (plist-get outcome :reason)
-             "runtime policy returned an invalid message"))
+        (progn
+          (chat-ui--transition-admission
+           'refused 'rejected
+           (or (plist-get outcome :reason)
+               "runtime policy returned an invalid message"))
+          (message
+           (chat-i18n 'message-blocked "Message blocked: %s")
+           (or (plist-get outcome :reason)
+               "runtime policy returned an invalid message")))
+      (setf (chat-message-metadata user-msg)
+            (chat-ui--admission-message-metadata
+             (chat-message-metadata user-msg)))
       (chat-session-add-message chat--current-session user-msg)
+      (chat-ui--transition-admission
+       'inserted nil "appended to the active run continuation")
+      (chat-ui--reconcile-submitted-plan-tail)
       (chat-ui--redraw-conversation)
       (when (and model-target
                  (not
@@ -3407,17 +3741,40 @@ of one, which changes the mode for later ones."
 
 With nothing running the three modes are the same thing, because there is
 nothing to insert into, wait for, or interrupt."
-  (let ((parts (or content-parts chat-ui--send-content-parts))
+  (if (not chat-ui--admission-boundary-active)
+      (let ((chat-ui--admission-boundary-active t)
+            (chat-ui--submitted-input-entry nil)
+            (chat-ui--submitted-requirement nil)
+            (chat-ui--submitted-raw-text content)
+            (chat-ui--submitted-command-name nil)
+            (chat-ui--submitted-model-target nil)
+            (chat-ui--submitted-model-dispatch-p t)
+            (chat-ui--submitted-action 'send))
+        (chat-ui--send-in-mode content mode content-parts metadata))
+    (let* ((parts (or content-parts chat-ui--send-content-parts))
+         (active (chat-agent-active-p chat-ui--active-agent-run))
+         (effective-mode (if (and active parts (eq mode 'insert))
+                             'queue
+                           mode))
         (chat-ui--submitted-model-target
          (and chat--current-session
               (chat-model-selection-prepared chat--current-session))))
+    (chat-ui--ensure-admission
+     content parts metadata
+     :action (cond (chat-ui--submitted-command-name 'command)
+                   ((and active (eq effective-mode 'insert)) 'steering)
+                   (t 'send))
+     :model-dispatch-p t :send-mode effective-mode
+     :model-target chat-ui--submitted-model-target)
     (cond
-     ((not (chat-agent-active-p chat-ui--active-agent-run))
+     ((not active)
       (chat-ui--send-user-message content parts metadata))
-     ((eq mode 'queue) (chat-ui--queue-send content parts metadata))
-     ((eq mode 'interrupt) (chat-ui--interrupt-with content parts))
+     ((eq effective-mode 'queue)
+      (chat-ui--queue-send content parts metadata))
+     ((eq effective-mode 'interrupt)
+      (chat-ui--interrupt-with content parts nil metadata))
      (parts (chat-ui--queue-send content parts metadata))
-     (t (chat-ui--steer-active-agent content)))))
+     (t (chat-ui--steer-active-agent content))))))
 
 (defun chat-ui--draft (content parts &optional metadata model-target)
   "Return a queued draft for CONTENT, PARTS, METADATA and MODEL-TARGET."
@@ -3439,19 +3796,94 @@ nothing to insert into, wait for, or interrupt."
   "Return the immutable model target captured by DRAFT."
   (plist-get draft :model-target))
 
+(defun chat-ui--session-has-source-input-p (session input-id)
+  "Return non-nil when SESSION already contains INPUT-ID as a user turn."
+  (seq-some
+   (lambda (message)
+     (and (eq (chat-message-role message) :user)
+          (equal input-id
+                 (plist-get (chat-message-metadata message)
+                            :source-input-id))))
+   (chat-session-messages session)))
+
+(defun chat-ui--queued-draft-from-intake (session intake)
+  "Reconstruct one queued draft in SESSION from durable INTAKE."
+  (let* ((entry (chat-user-input-get
+                 session (chat-requirement-intake-source-input-id intake))))
+    (unless entry
+      (signal 'chat-user-input-not-found
+              (list (chat-requirement-intake-source-input-id intake))))
+    (let* ((provider (chat-user-input-entry-model-provider entry))
+           (model (chat-user-input-entry-model-name entry))
+           (target (and provider model
+                        (make-chat-model-target
+                         :provider provider :model model)))
+           (metadata
+            (chat-ui--restore-dispatch-metadata
+             (chat-user-input-entry-dispatch-metadata entry)))
+           (metadata
+            (plist-put metadata :source-input-id
+                       (chat-user-input-entry-id entry)))
+           (metadata
+            (plist-put metadata :requirement-intake-id
+                       (chat-requirement-intake-id intake))))
+      (chat-ui--draft
+       (chat-user-input-entry-dispatch-text entry)
+       (chat-user-input-content-parts entry)
+       metadata target))))
+
+(defun chat-ui--restore-queued-sends (session)
+  "Restore SESSION's durable scheduled sends without duplicating turns."
+  (setq chat-ui--queued-sends nil)
+  (dolist (intake (chat-requirement-scheduled-queue session))
+    (let ((input-id (chat-requirement-intake-source-input-id intake)))
+      (if (chat-ui--session-has-source-input-p session input-id)
+          (progn
+            (chat-requirement-transition
+             session (chat-requirement-intake-id intake)
+             (chat-requirement-intake-revision intake) 'active
+             :rationale "canonical user turn recovered after restart")
+            (when-let ((entry (chat-user-input-get session input-id)))
+              (unless (eq (chat-user-input-entry-outcome entry) 'executed)
+                (chat-user-input-transition
+                 session input-id (chat-user-input-entry-revision entry)
+                 'executed))))
+        (setq chat-ui--queued-sends
+              (append chat-ui--queued-sends
+                      (list (chat-ui--queued-draft-from-intake
+                             session intake))))))))
+
 (defun chat-ui--queue-send (content &optional content-parts metadata model-target)
   "Hold CONTENT, CONTENT-PARTS, METADATA and MODEL-TARGET until later."
-  (let ((draft (chat-ui--draft
-                content content-parts metadata
-                (or model-target chat-ui--submitted-model-target))))
-    (setq chat-ui--queued-sends (append chat-ui--queued-sends (list draft)))
-    (setq chat-ui--send-content-parts-consumed (and content-parts t))
-    (chat-event-publish
-     (chat-ui--prompt-event
-      'user-prompt-queued draft (length chat-ui--queued-sends) 'run))
-    (message (chat-i18n 'send-queued-count
-                        "Queued until this response finishes (%d waiting).")
-             (length chat-ui--queued-sends))))
+  (let* ((target (or model-target chat-ui--submitted-model-target))
+         (_admission
+          (chat-ui--ensure-admission
+           content content-parts metadata :action 'send :model-dispatch-p t
+           :send-mode 'queue :model-target target))
+         (metadata (chat-ui--admission-message-metadata metadata))
+         (draft (chat-ui--draft content content-parts metadata target))
+         (event (chat-ui--prompt-event
+                 'user-prompt-queued draft
+                 (1+ (length chat-ui--queued-sends)) 'run))
+         (outcome (chat-event-publish event)))
+    (if (not (chat-event-allowed-p outcome))
+        (progn
+          (chat-ui--transition-admission
+           'refused 'rejected
+           (or (plist-get outcome :reason)
+               "runtime policy rejected queued input"))
+          (message
+           (chat-i18n 'message-blocked "Message blocked: %s")
+           (or (plist-get outcome :reason)
+               "runtime policy rejected queued input")))
+      (setq chat-ui--queued-sends
+            (append chat-ui--queued-sends (list draft)))
+      (setq chat-ui--send-content-parts-consumed (and content-parts t))
+      (chat-ui--transition-admission
+       'queued nil "persisted behind the active run")
+      (message (chat-i18n 'send-queued-count
+                          "Queued until this response finishes (%d waiting).")
+               (length chat-ui--queued-sends)))))
 
 (defun chat-ui--drain-queued-sends ()
   "Send the first message waiting for a run that has just finished.
@@ -3472,17 +3904,31 @@ Swallowing the input would be worse than carrying a failure forward."
        (lambda ()
          (when (buffer-live-p buffer)
            (with-current-buffer buffer
-             (let ((chat-ui--submitted-model-target
-                    (chat-ui--draft-model-target next)))
+             (let* ((metadata (chat-ui--draft-metadata next))
+                    (input-id (plist-get metadata :source-input-id))
+                    (intake-id (plist-get metadata :requirement-intake-id))
+                    (chat-ui--submitted-model-target
+                     (chat-ui--draft-model-target next))
+                    (chat-ui--submitted-input-entry
+                     (and input-id
+                          (chat-user-input-get chat--current-session input-id)))
+                    (chat-ui--submitted-requirement
+                     (and intake-id
+                          (chat-requirement-get
+                           chat--current-session intake-id)))
+                    (chat-ui--admission-boundary-active t)
+                    (chat-ui--submitted-model-dispatch-p t)
+                    (chat-ui--submitted-action 'send))
                (chat-ui--send-user-message
                 (chat-ui--draft-text next)
                 (chat-ui--draft-parts next)
-                (chat-ui--draft-metadata next))))))))))
+                metadata)))))))))
 
 (defconst chat-ui--interrupted-marker "[interrupted after %s characters]"
   "How a reply cut short introduces itself to later turns.")
 
-(defun chat-ui--interrupt-with (content &optional content-parts model-target)
+(defun chat-ui--interrupt-with
+    (content &optional content-parts model-target metadata)
   "Stop the current run, keep what it produced, and send CONTENT instead.
 
 Keeping it is the part that did not exist.  A cancelled run's in-flight
@@ -3491,6 +3937,9 @@ cancelled, and the UI's `cancelled' branch only cleans up -- so \"the
 partial result is used as context\" had nothing to refer to.  Steps that
 had already completed were always kept; this is about the one in flight."
   (let ((partial (string-trim (or chat-ui--live-response-content ""))))
+    (chat-ui--ensure-admission
+     content content-parts metadata :action 'send :model-dispatch-p t
+     :send-mode 'interrupt :model-target model-target)
     (unless (string-empty-p partial)
       (chat-session-add-message
        chat--current-session
@@ -3506,8 +3955,8 @@ had already completed were always kept; this is about the one in flight."
     (let ((chat-ui--submitted-model-target
            (or model-target chat-ui--submitted-model-target)))
       (if content-parts
-          (chat-ui--send-user-message content content-parts)
-        (chat-ui--send-user-message content)))))
+          (chat-ui--send-user-message content content-parts metadata)
+        (chat-ui--send-user-message content nil metadata)))))
 
 (defun chat-ui--command-quick (arg)
   "Ask the model ARG once, without recording it in the session."
@@ -3678,16 +4127,20 @@ With a prefix argument FORCE, overwrite externally drifted owned paths."
           (progn
             (princ "Kind: checkout\n")
             (princ (format "Path: %s\n" default-directory)))
-        (setq workspace (chat-workspace-reconcile workspace session))
-        (princ (format "Kind: %s\n" (chat-workspace-kind workspace)))
-        (princ (format "Status: %s\n" (chat-workspace-status workspace)))
-        (princ (format "Path: %s\n" (chat-workspace-path workspace)))
-        (princ (format "Source: %s\n"
-                       (chat-workspace-source-root workspace)))
-        (princ (format "Base: %s\n"
-                       (chat-workspace-base-revision workspace)))
-        (princ (format "Dirty: %s\n"
-                       (if (chat-workspace-dirty workspace) "yes" "no")))))))
+        (let ((observation (chat-workspace-reconcile workspace session)))
+          (princ (format "Kind: %s\n" (chat-workspace-kind workspace)))
+          (princ (format "Status: %s\n"
+                         (chat-workspace-observation-state observation)))
+          (princ (format "Path: %s\n" (chat-workspace-path workspace)))
+          (princ (format "Source: %s\n"
+                         (chat-workspace-source-root workspace)))
+          (princ (format "Base: %s\n"
+                         (chat-workspace-base-revision workspace)))
+          (princ (format "Dirty: %s\n"
+                         (if (chat-workspace-observation-dirty observation)
+                             "yes" "no")))
+          (princ (format "Observation: %s\n"
+                         (chat-workspace-observation-revision observation))))))))
 
 ;;;###autoload
 (defun chat-ui-workspace-enable (&optional revision)
@@ -3712,13 +4165,21 @@ With a prefix argument FORCE, discard changes in that owned worktree."
   (interactive "P")
   (chat-ui--require-recovery-idle)
   (let* ((session (chat-ui--require-current-session))
-         (workspace (chat-workspace-release session force)))
+         (workspace (chat-workspace-get session))
+         (workspace-id (and workspace (chat-workspace-id workspace)))
+         (observation (chat-workspace-inspect session workspace-id))
+         (result (chat-workspace-release
+                  session force workspace-id
+                  (chat-workspace-observation-revision observation))))
     (setq-local default-directory
-                (chat-workspace-source-root workspace))
+                (or (chat-workspace-observation-source-root result)
+                    default-directory))
     (chat-ui--insert-system-message
-     (format "Owned worktree released%s; source checkout restored: %s"
-             (if force " with force" "") default-directory))
-    workspace))
+     (if (eq (chat-workspace-observation-state result) 'absent)
+         "No session-owned worktree exists; nothing was removed."
+       (format "Owned worktree released%s; source checkout restored: %s"
+               (if force " with force" "") default-directory)))
+    result))
 
 (defun chat-ui--command-save (_arg)
   "Write this session to disk now."
@@ -4504,6 +4965,30 @@ seven event types reach the clause that reports them."
      "Stopped because the durable work plan is blocked")
     (_ (format "Stopped (%s)" (or reason "unknown reason")))))
 
+(defun chat-ui--agent-task-outcome (event)
+  "Return the durable task outcome carried by agent-end EVENT."
+  (or (plist-get event :task-outcome)
+      ;; A tracked task without an outcome means persistence failed.  Never
+      ;; promote the runtime's optimistic status to visible completion.
+      (and (plist-get event :task-id) 'partial)
+      (pcase (plist-get event :status)
+        ('completed 'completed)
+        ('stopped 'partial)
+        ('cancelled 'cancelled)
+        (_ 'failed))))
+
+(defun chat-ui--agent-outcome-summary (outcome reason error)
+  "Return a precise summary for OUTCOME, REASON and persistence ERROR."
+  (pcase outcome
+    ('completed "Request completed")
+    ('partial
+     (format "Partial result: %s"
+             (or error (chat-ui--agent-stop-summary reason))))
+    ('blocked
+     (format "Blocked: %s" (chat-ui--agent-stop-summary reason)))
+    ('cancelled "Cancelled by user")
+    (_ (format "Failed: %s" (or error reason "Unknown error")))))
+
 (defun chat-ui--make-agent-event-handler (session msg-id ui-buffer content-start request-id)
   "Return an agent event handler rendering into UI-BUFFER.
 SESSION, MSG-ID, CONTENT-START, and REQUEST-ID identify the pending
@@ -4574,6 +5059,16 @@ assistant response being filled in."
           ;; Runtime projection keeps the visible phase active while the
           ;; bounded wire record explains why this model request restarted.
           nil)
+         ((eq type 'execution-retry-refused)
+          ;; The transcript receives the full tool result.  This bounded fact
+          ;; explains why the live request launched no second side effect.
+          (when request-id
+            (chat-request-diagnostics-record
+             request-id 'execution-retry-refused
+             :summary
+             (format "Refused unchanged %s retry (%d)"
+                     (or (plist-get event :tool) "tool")
+                     (or (plist-get event :repeat-count) 1)))))
          ((eq type 'tool-event)
           (setq tool-events (append tool-events
                                     (list (plist-get event :event))))
@@ -4653,67 +5148,62 @@ assistant response being filled in."
           (setq chat-ui--active-agent-run nil)
           (setq chat-ui--active-request-handle nil)
           (setq chat-ui--active-stream-process nil)
-          (pcase (plist-get event :status)
-            ((or 'completed 'stopped)
-             (let* ((stopped (eq (plist-get event :status) 'stopped))
-                    (reason (plist-get event :reason))
-                    (summary (if stopped
-                                 (chat-ui--agent-stop-summary reason)
-                               "Request completed")))
+          (let* ((task-outcome (chat-ui--agent-task-outcome event))
+                 (task-error (plist-get event :task-outcome-error))
+                 (summary
+                  (chat-ui--agent-outcome-summary
+                   task-outcome (plist-get event :reason) task-error)))
+            (pcase (plist-get event :status)
+              ((or 'completed 'stopped)
+               (let ((reason (plist-get event :reason)))
+                 (when (buffer-live-p ui-buffer)
+                   (with-current-buffer ui-buffer
+                     (chat-ui--record-terminal-marker
+                      (chat-ui--terminal-run-marker
+                       session task-outcome summary))
+                     (chat-ui--cleanup-request-state task-outcome summary)))
+                 (message "%s" summary)
+                 (chat-ui--finalize-response
+                  session msg-id ui-buffer content-start
+                  (list :content (plist-get event :content)
+                        :tool-events (plist-get event :tool-events)
+                        :stop-reason reason
+                        :tool-loop-limit-reached (eq reason 'max-steps)))
+                 ;; The marker is on the record; redraw once so it renders
+                 ;; from there, alongside the trailers the final draw left
+                 ;; in the live tail.
+                 (when (buffer-live-p ui-buffer)
+                   (with-current-buffer ui-buffer
+                     (let ((window-state
+                            (chat-ui--capture-live-window-state ui-buffer)))
+                       (chat-ui--redraw-conversation)
+                       (chat-ui--follow-live-output ui-buffer
+                                                    window-state))))))
+              ('cancelled
                (when (buffer-live-p ui-buffer)
                  (with-current-buffer ui-buffer
                    (chat-ui--record-terminal-marker
                     (chat-ui--terminal-run-marker
-                     session (if stopped 'stopped 'completed)
-                     (and stopped summary)))
+                     session task-outcome summary))
                    (chat-ui--cleanup-request-state
-                    (if stopped 'stopped 'completed) summary)))
-               (message "%s" summary)
-               (chat-ui--finalize-response
-                session
-                msg-id
-                ui-buffer
-                content-start
-                (list :content (plist-get event :content)
-                      :tool-events (plist-get event :tool-events)
-                      :stop-reason reason
-                      :tool-loop-limit-reached (eq reason 'max-steps)))
-               ;; The marker is on the record; redraw once so it renders
-               ;; from there, alongside the trailers the final draw left
-               ;; in the live tail.
-               (when (buffer-live-p ui-buffer)
-                 (with-current-buffer ui-buffer
-                   (let ((window-state
-                          (chat-ui--capture-live-window-state ui-buffer)))
-                     (chat-ui--redraw-conversation)
-                     (chat-ui--follow-live-output ui-buffer
-                                                  window-state))))))
-            ('cancelled
-             (when (buffer-live-p ui-buffer)
-               (with-current-buffer ui-buffer
-                 (chat-ui--record-terminal-marker
-                  (chat-ui--terminal-run-marker session 'cancelled nil))
-                 (chat-ui--cleanup-request-state
-                  'cancelled "Cancelled by user")
-                 (chat-ui--draw-terminal-marker-row
-                  (car (last (chat-session-messages session))))))
-             (message "Response cancelled"))
-            ('error
-             (let ((marker
-                    (and (buffer-live-p ui-buffer)
-                         (with-current-buffer ui-buffer
-                           (chat-ui--terminal-run-marker
-                            session 'error
-                            (or (plist-get event :reason)
-                                "Unknown error"))))))
-               (chat-ui--render-error
-                ui-buffer
-                (or (plist-get event :reason) "Unknown error"))
-               (when (and marker (buffer-live-p ui-buffer))
-                 (with-current-buffer ui-buffer
-                   (chat-ui--record-terminal-marker marker)
-                   (chat-ui--draw-terminal-marker-row marker))))
-             (message "Error: %s" (plist-get event :reason))))
+                    task-outcome summary)
+                   (chat-ui--draw-terminal-marker-row
+                    (car (last (chat-session-messages session))))))
+               (message "Response cancelled"))
+              ('error
+               (let ((marker
+                      (and (buffer-live-p ui-buffer)
+                           (with-current-buffer ui-buffer
+                             (chat-ui--terminal-run-marker
+                              session task-outcome summary)))))
+                 (chat-ui--render-error
+                  ui-buffer
+                  (or (plist-get event :reason) "Unknown error"))
+                 (when (and marker (buffer-live-p ui-buffer))
+                   (with-current-buffer ui-buffer
+                     (chat-ui--record-terminal-marker marker)
+                     (chat-ui--draw-terminal-marker-row marker))))
+               (message "Error: %s" (plist-get event :reason)))))
           (when (and (eq (plist-get event :status) 'stopped)
                      (chat-goal-current session)
                      (eq (chat-goal-status (chat-goal-current session))
@@ -4740,6 +5230,22 @@ assistant response being filled in."
                     type
                     (plist-get event :step)
                     (chat-ui--event-payload-keys event))))))))
+
+(defun chat-ui--task-admission-metadata (messages)
+  "Return durable admission identities from the latest user in MESSAGES."
+  (when-let* ((message
+               (seq-find
+                (lambda (candidate)
+                  (eq (chat-message-role candidate) :user))
+                (reverse messages)))
+              (metadata (chat-message-metadata message)))
+    (delq nil
+          (list
+           (when-let ((input-id (plist-get metadata :source-input-id)))
+             (cons 'sourceInputId input-id))
+           (when-let ((intake-id
+                       (plist-get metadata :requirement-intake-id)))
+             (cons 'requirementIntakeId intake-id))))))
 
 (defun chat-ui--start-agent-run (transport)
   "Start an agent run for the current session through TRANSPORT."
@@ -4819,6 +5325,8 @@ assistant response being filled in."
                    :session session
                    :track-task t
                    :task-title (chat-session-name session)
+                   :task-metadata
+                   (chat-ui--task-admission-metadata messages)
                    :profile (plist-get (chat-session-tool-config session)
                                        :profile)
                    :project-root (chat-ui--path-completion-root)

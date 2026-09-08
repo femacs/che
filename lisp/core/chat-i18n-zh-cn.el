@@ -165,13 +165,13 @@ Auto（默认命令）：
 
 审批（谁来决定工具调用能不能跑）：
   /approve            - 说明当前是哪种模式，以及是全局设的还是本会话设的
-  /approve manual     - 白名单直接放行，其余逐次问你（默认）
+  /approve manual     - 确定性规则直接放行，其余逐次问你（默认）
   /approve guarded    - 由一个 guard 模型裁决，不问你；被拒时会把理由告诉
                         助手，助手可以换个路子。旧名 auto 仍然接受。
   /approve dangerous  - 一切都跑且不进沙箱，命令闸门也一并关掉；切换时需要确认
-  人工审批时可以选一次允许、本会话允许、以后都允许；后两种会记成授权，
-  用 M-x chat-approval-list-grants 查看，M-x chat-approval-clear-runtime-grants
-  清掉程序自己记下的那份。
+  人工审批时可以选一次允许、本会话精确授权、限量记住该精确操作或拒绝。
+  用 M-x chat-authorization-list 查看可用记录，用
+  M-x chat-authorization-clear-persistent 撤销持久记录。
 
 语言：
   用 `chat-language' 设置界面语言，保持 `auto' 则跟随 Emacs 的语言环境。

@@ -131,6 +131,20 @@ something is missing, so the gap says how to close itself."
   "Return a fresh work task id."
   (chat-session-new-message-id "task"))
 
+(defun chat-work--runtime-task-status (status)
+  "Map background or workflow STATUS to canonical `chat-task' state."
+  (pcase (if (stringp status) (intern status) status)
+    ('pending 'queued)
+    ('running 'running)
+    ('awaiting-approval 'waiting-approval)
+    ('paused 'needs-attention)
+    ('succeeded 'completed)
+    ('completed 'completed)
+    ('failed 'failed)
+    ('cancelled 'cancelled)
+    ('interrupted 'partial)
+    (_ 'failed)))
+
 (defun chat-work--timestamp ()
   "Return the current timestamp string."
   (format-time-string "%Y-%m-%dT%H:%M:%S" (current-time)))
@@ -241,7 +255,7 @@ something is missing, so the gap says how to close itself."
                  :id (chat-work-task-id task)
                  :kind 'process
                  :title (chat-work-task-command task)
-                 :status (chat-task-normalize-status
+                 :status (chat-work--runtime-task-status
                           (chat-work-task-status task))
                  :session-id (chat-work-task-session-id task)
                  :source 'work
@@ -410,8 +424,8 @@ anything."
     (error
      (concat
       "Delay-only commands cannot run as background tasks: the start call "
-      "returns immediately and the Agent never waits. Use shell_execute "
-      "with sleep to block this tool call, or start the real command and "
+      "returns immediately and the Agent never waits. Use process_run "
+      "with the sleep executable to block this tool call, or start the real command and "
       "call work_task_await / programming_task_await.")))
   (let ((session (chat-work--current-session)))
     (unless (or (and (fboundp 'chat-approval-command-consent-p)
@@ -809,7 +823,7 @@ Return a cancellation handle for the durable waiter."
 
 (defun chat-work--workflow-task-status (workflow)
   "Return canonical task status for WORKFLOW."
-  (chat-task-normalize-status
+  (chat-work--runtime-task-status
    (or (chat-work--json-get workflow 'status) "paused")))
 
 (defun chat-work--workflow-task-checkpoint (workflow)
@@ -1198,7 +1212,7 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
            "the chain is checked. Redirection, background jobs and command "
            "substitution are not accepted. Delay-only commands such as "
            "`sleep 30` are refused: they return immediately and do not wait. "
-           "Use shell_execute for an intentional delay, or work_task_await "
+           "Use process_run for an intentional delay, or work_task_await "
            "for a real background command. "
            (chat-command-gate-describe chat-work-task-allowed-commands))
    '((:name "command" :type "string" :required t)

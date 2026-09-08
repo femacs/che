@@ -5,10 +5,8 @@
 (require 'test-helper)
 (require 'chat-code)
 (require 'chat-tool-caller)
-;; Several tests bind `chat-tool-shell-enabled'.  Loading the module here
-;; makes the variable special before that happens; otherwise the first such
-;; binding is lexical and loading the module later fails outright.
 (require 'chat-tool-shell)
+(require 'chat-tool-process)
 
 (ert-deftest chat-tool-caller-parses-raw-json ()
   "Test parsing a bare JSON tool call."
@@ -309,23 +307,14 @@ turn one repeated call into two executions."
                                                 (plist-get event :result-summary))))
                          events))))))
 
-(ert-deftest chat-tool-caller-hides-disabled-shell-tool ()
-  "Test that disabled shell tool is not advertised."
+(ert-deftest chat-tool-caller-never-advertises-the-human-shell-backend ()
+  "The human `!' backend is not part of the Agent tool registry."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
-         (chat-tool-forge--registry (make-hash-table :test 'eq))
-         (chat-tool-shell-enabled nil))
-     (chat-tool-forge-register
-      (make-chat-forged-tool
-       :id 'shell_execute
-       :name "Shell Execute"
-       :description "Run shell"
-       :language 'elisp
-       :parameters '((:name "command" :type "string" :required t))
-       :compiled-function (lambda (_command) "ok")
-       :is-active t
-       :usage-count 0))
+         (chat-tool-forge--registry (make-hash-table :test 'eq)))
+     (chat-tool-process-register-built-in-tools)
      (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
+       (should (string-match-p "process_run" prompt))
        (should-not (string-match-p "shell_execute" prompt))))))
 
 (ert-deftest chat-tool-caller-builds-prompt-with-built-in-file-tools ()
@@ -423,39 +412,52 @@ eight minutes."
          (should-not (string-match-p "STOP" result))
          (should-not (file-exists-p target-file)))))))
 
-(ert-deftest chat-tool-caller-directory-whitelist-auto-approves-file-write ()
-  "Test directory whitelists let file writes execute without a fresh prompt."
-  (chat-test-with-temp-dir
-   (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
-          (target-dir (chat-approval--normalize-directory
-                       (file-name-directory target-file)))
-          (chat-files-allowed-directories (list temp-dir))
-          (chat-approval-always-approve-directories (list target-dir))
-          (chat-tool-forge--registry (make-hash-table :test 'eq))
-          (chat-approval-decision-function
-           (lambda (&rest _args)
-             (ert-fail "directory whitelist should bypass approval prompt")))
-          events)
-     (chat-files-register-built-in-tools)
-     (let ((result (chat-tool-caller-execute
-                    `(:name "files_write"
-                      :arguments (("path" . ,target-file)
-                                  ("content" . "hello docs")))
-                    nil
-                    (lambda (event)
-                      (push event events)))))
-       (should (string-match-p "hello docs" (with-temp-buffer
-                                              (insert-file-contents target-file)
-                                              (buffer-string))))
-       (should (equal (file-truename target-file)
-                      (file-truename
-                       (cdr (assoc "path" (chat-mdp-parse result))))))
-       (let ((approval (seq-find (lambda (event)
-                                   (eq (plist-get event :type) 'approval))
-                                 events)))
-         (should (eq (plist-get approval :decision) 'granted))
-         (should (eq (plist-get approval :scope) 'directory))
-         (should (equal (plist-get approval :directory) target-dir)))))))
+(ert-deftest chat-tool-caller-exact-authorization-approves-file-write ()
+  "Exact bounded authority lets the matching file write skip a new prompt."
+  (chat-test-with-authorizations
+   (chat-test-with-temp-dir
+    (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
+           (chat-files-allowed-directories (list temp-dir))
+           (chat-tool-forge--registry (make-hash-table :test 'eq))
+           (session (make-chat-session :id "exact-file-write" :name "Exact"))
+           (call `(:id "write-1"
+                   :name "files_write"
+                   :arguments (("path" . ,target-file)
+                               ("content" . "hello docs"))))
+           (chat-approval-decision-function
+            (lambda (&rest _args)
+              (ert-fail "exact authorization should bypass a new prompt")))
+           events)
+      (chat-files-register-built-in-tools)
+      (let* ((tool (chat-tool-forge-get 'files_write))
+             (proposal
+              (chat-approval--authorization-proposal tool call session))
+             (record
+              (chat-approval--authorization-record
+               proposal 'human (plist-get proposal :decision-evidence-id) 3600))
+             (initial-uses
+              (chat-authorization-record-remaining-uses record)))
+        (chat-authorization-add record 'session session)
+        (let ((result (chat-tool-caller-execute
+                       call session
+                       (lambda (event)
+                         (push event events)))))
+          (should (string-match-p "hello docs" (with-temp-buffer
+                                                 (insert-file-contents target-file)
+                                                 (buffer-string))))
+          (should (equal (file-truename target-file)
+                         (file-truename
+                          (cdr (assoc "path" (chat-mdp-parse result))))))
+          (let ((approval (seq-find (lambda (event)
+                                      (eq (plist-get event :type) 'approval))
+                                    events)))
+            (should (eq (plist-get approval :decision) 'authorized))
+            (should (equal (plist-get approval :authorization-id)
+                           (chat-authorization-record-id record)))
+            (should (equal (plist-get approval :operation)
+                           (chat-authorization-record-operation record)))
+            (should (= (plist-get approval :remaining-uses)
+                       (1- initial-uses))))))))))
 
 (ert-deftest chat-tool-caller-stringifies-built-in-file-results ()
   "Test that file tool results are converted to strings for follow up prompts."
@@ -542,20 +544,19 @@ eight minutes."
                  :arguments (("path" . ,outside-file))))))
          (should (string-match-p "Access denied\\|outside allowed directories\\|Error executing tool" result)))))))
 
-(ert-deftest chat-tool-caller-uses-project-root-as-shell-working-directory ()
-  "Test shell tools execute from the active code session project root."
+(ert-deftest chat-tool-caller-uses-project-root-as-default-execution-directory ()
+  "A code session defaults execution to its project root."
   (chat-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
-          (chat-files-allowed-directories (list "/tmp/"))
-          (chat-tool-shell-enabled t))
+          (chat-files-allowed-directories (list "/tmp/")))
      (make-directory project-root t)
      (with-temp-buffer
        (setq-local chat--current-session
                    (chat-code-session-create "Code Project" project-root nil))
-       (let ((result (chat-tool-caller-execute
-                      '(:name "shell_execute"
-                        :arguments (("command" . "pwd"))))))
-         (should (string= (string-trim result) (file-truename project-root))))))))
+       (should (equal (file-truename
+                       (chat-tool-caller--execution-directory
+                        chat--current-session))
+                      (file-truename project-root)))))))
 
 (ert-deftest chat-tool-caller-plain-session-grants-no-project-root ()
   "A session without code capability widens nothing.
@@ -588,30 +589,27 @@ in the same variable and the check has to be the capability itself."
        (should (member project-root
                        (chat-tool-caller--allowed-directories)))))))
 
-(ert-deftest chat-tool-caller-uses-session-working-directory-for-shell ()
-  "Test shell tools follow the working directory chosen for the session."
+(ert-deftest chat-tool-caller-uses-session-working-directory-for-execution ()
+  "Execution follows the working directory chosen for the session."
   (chat-test-with-temp-dir
    (let* ((session-dir (expand-file-name "chosen" temp-dir))
           (chat-files-allowed-directories (list "/tmp/"))
           (chat-session-auto-save nil)
-          (chat-tool-shell-enabled t)
           (session (chat-session-create "Cwd Session" 'kimi)))
      (make-directory session-dir t)
      (chat-session-set-working-directory session session-dir)
-     (let ((result (chat-tool-caller-execute
-                    '(:name "shell_execute"
-                      :arguments (("command" . "pwd")))
-                    session)))
-       (should (string= (string-trim result) (file-truename session-dir)))))))
+     (should (equal (file-truename
+                     (directory-file-name
+                      (chat-tool-caller--execution-directory session)))
+                    (file-truename session-dir))))))
 
 (ert-deftest chat-tool-caller-session-directory-outranks-project-root ()
-  "Test an explicit session directory wins over the detected project root."
+  "An explicit session directory wins over the detected project root."
   (chat-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
           (session-dir (expand-file-name "chosen" temp-dir))
           (chat-files-allowed-directories (list "/tmp/"))
           (chat-session-auto-save nil)
-          (chat-tool-shell-enabled t)
           (session (chat-session-create "Cwd Session" 'kimi)))
      (make-directory project-root t)
      (make-directory session-dir t)
@@ -619,11 +617,10 @@ in the same variable and the check has to be the capability itself."
      (with-temp-buffer
        (setq-local chat--current-session
                    (chat-code-session-create "Code Project" project-root nil))
-       (let ((result (chat-tool-caller-execute
-                      '(:name "shell_execute"
-                        :arguments (("command" . "pwd")))
-                      session)))
-         (should (string= (string-trim result) (file-truename session-dir))))))))
+       (should (equal (file-truename
+                       (directory-file-name
+                        (chat-tool-caller--execution-directory session)))
+                      (file-truename session-dir)))))))
 
 (ert-deftest chat-tool-caller-processes-response-without-tools ()
   "Test processing a plain response."
@@ -679,30 +676,11 @@ matched back by that id on the next request."
       (should-not (string-empty-p (plist-get call :id))))
     (should-not (plist-get result :parse-error))))
 
-(ert-deftest chat-tool-caller-whitelisted-shell-event-keeps-command-context ()
-  "Test whitelisted shell execution reports command context."
-  (chat-test-with-grants
-   (let ((chat-tool-shell-enabled t)
-         (chat-tool-shell-whitelist '("pwd"))
-         (events nil))
-     (with-temp-buffer
-       (let ((result
-              (chat-tool-caller-execute
-               '(:name "shell_execute"
-                 :arguments (("command" . "pwd")))
-               nil
-               (lambda (event)
-                 (push event events)))))
-         (should (stringp result))
-         (let ((approval (seq-find (lambda (event)
-                                     (eq (plist-get event :type) 'approval))
-                                   events)))
-           ;; One decision covers every tool now, so the event says
-           ;; `granted' and names the source rather than carrying a
-           ;; shell-specific label from the path that only shell took.
-           (should (eq (plist-get approval :decision) 'granted))
-           (should (eq (plist-get approval :source) 'user))
-           (should (equal (plist-get approval :command) "pwd"))))))))
+(ert-deftest chat-tool-caller-typed-process-has-no-shell-command-context ()
+  "Typed process calls carry structured arguments, not an opaque command line."
+  (let ((arguments '(("executable" . "/usr/bin/pwd")
+                     ("argv" . ()))))
+    (should-not (chat-tool-caller--event-command-context arguments))))
 
 (ert-deftest chat-tool-caller-file-access-denied-names-a-way-forward ()
   "A refusal has to say what to do about it, by naming a command that
@@ -816,8 +794,10 @@ being a thing the reader could do when the two surfaces merged."
   (chat-test-with-temp-dir
    (let* ((path (expand-file-name "target.txt" temp-dir))
           (chat-files-allowed-directories (list temp-dir))
-          (chat-approval-always-approve-directories
-           (list (chat-approval--normalize-directory temp-dir)))
+          (chat-approval-mode 'manual)
+          (chat-approval-noninteractive-policy 'ask)
+          (chat-approval-decision-function
+           (lambda (&rest _args) 'allow-once))
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (arguments
            (let ((json-object-type 'alist)
@@ -874,6 +854,7 @@ being a thing the reader could do when the two surfaces merged."
        :source-code "(lambda (input) input)"
        :parameters '((:name "input" :type "string"
                       :enum ("one" "two") :accepted-types ("integer")
+                      :schema ((type . "string") (minLength . 1))
                       :required t))
        :owner 'persisted-owner
        :sensitivity 'personal
@@ -887,11 +868,106 @@ being a thing the reader could do when the two surfaces merged."
         (equal (chat-forged-tool-parameters tool)
                '((:name "input" :type "string"
                   :enum ("one" "two") :accepted-types ("integer")
+                  :schema (("type" . "string") ("minLength" . 1))
                   :required t))))
        (should (eq (chat-forged-tool-owner tool) 'persisted-owner))
        (should (eq (chat-forged-tool-sensitivity tool) 'personal))
        (should (equal (chat-forged-tool-effects tool)
                       '(read outbound)))))))
+
+(ert-deftest chat-tool-caller-projects-complete-parameter-schema ()
+  "A complete parameter schema reaches the provider without losing constraints."
+  (let* ((schema
+          '((type . "object")
+            (properties
+             . (("kind" . ((type . "string") (const . "run")))
+                ("executable" . ((type . "string") (minLength . 1)))))
+            (required . ["kind" "executable"])
+            (additionalProperties . :json-false)))
+         (tool
+          (make-chat-forged-tool
+           :id 'complete-schema :name "Complete Schema" :language 'elisp
+           :parameters
+           `((:name "operation" :type "object" :required t :schema ,schema))
+           :compiled-function #'identity :is-active t))
+         (provider-schema (chat-tool-caller--json-schema tool))
+         (property
+          (cdr (assoc "operation"
+                      (cdr (assoc 'properties provider-schema))))))
+    (should (equal property schema))))
+
+(ert-deftest chat-tool-caller-enforces-complete-parameter-schema-locally ()
+  "Local validation enforces closed objects and scalar or array constraints."
+  (let* ((schema
+          '((type . "object")
+            (properties
+             . (("kind" . ((type . "string") (const . "run")))
+                ("executable" . ((type . "string") (minLength . 1)))
+                ("timeout" . ((type . "integer") (minimum . 1)))
+                ("resources"
+                 . ((type . "array")
+                    (minItems . 1)
+                    (uniqueItems . t)
+                    (items . ((type . "string")))))))
+            (required . ["kind" "executable" "timeout" "resources"])
+            (additionalProperties . :json-false)))
+         (tool
+          (make-chat-forged-tool
+           :id 'complete-schema :name "Complete Schema" :language 'elisp
+           :parameters
+           `((:name "operation" :type "object" :required t :schema ,schema))
+           :compiled-function #'identity :is-active t))
+         (valid
+          '(("operation"
+             . (("kind" . "run")
+                ("executable" . "git")
+                ("timeout" . 10)
+                ("resources" . ["repo"]))))))
+    (should (equal (chat-tool-caller--validate-arguments tool valid) valid))
+    (should-error
+     (chat-tool-caller--validate-arguments
+      tool '(("operation" . (("kind" . "pipeline")
+                              ("executable" . "git")
+                              ("timeout" . 10)
+                              ("resources" . ["repo"]))))))
+    (should-error
+     (chat-tool-caller--validate-arguments
+      tool '(("operation" . (("kind" . "run")
+                              ("executable" . "")
+                              ("timeout" . 10)
+                              ("resources" . ["repo"]))))))
+    (should-error
+     (chat-tool-caller--validate-arguments
+      tool '(("operation" . (("kind" . "run")
+                              ("executable" . "git")
+                              ("timeout" . 0)
+                              ("resources" . ["repo"]))))))
+    (should-error
+     (chat-tool-caller--validate-arguments
+      tool '(("operation" . (("kind" . "run")
+                              ("executable" . "git")
+                              ("timeout" . 10)
+                              ("resources" . ["repo" "repo"]))))))
+    (let* ((relaxed-schema (copy-tree schema))
+           (resources-schema
+            (cdr (assoc "resources"
+                        (cdr (assoc 'properties relaxed-schema))))))
+      (setcdr (assoc 'uniqueItems resources-schema) :json-false)
+      (should
+       (chat-tool-caller--validate-schema-value
+        '((kind . "run")
+          (executable . "git")
+          (timeout . 10)
+          (resources . ["repo" "repo"]))
+        relaxed-schema
+        "operation")))
+    (should-error
+     (chat-tool-caller--validate-arguments
+      tool '(("operation" . (("kind" . "run")
+                              ("executable" . "git")
+                              ("timeout" . 10)
+                              ("resources" . ["repo"])
+                              ("extra" . t))))))))
 
 (ert-deftest chat-tool-caller-validates-nested-array-object-schema ()
   "Nested provider schemas fail locally with the exact invalid item path."
@@ -1028,7 +1104,7 @@ being a thing the reader could do when the two surfaces merged."
         #'ert-fail
         context))
      (should decision)
-     (funcall decision t 'guard)
+     (funcall decision t 'guard nil)
      (should (equal observed context))
      (should (eq observed-read-set read-set))
      (should observed-enforcement)
@@ -1038,10 +1114,12 @@ being a thing the reader could do when the two surfaces merged."
 (ert-deftest chat-tool-caller-cancellation-ignores-a-late-approval ()
   "A verdict arriving after cancellation must not start the tool."
   (let* ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-authorization--receipts (make-hash-table :test 'equal))
          decision
          approval-cancelled
          (executions 0)
-         result)
+         result
+         receipt)
     (chat-tool-forge-register
      (make-chat-forged-tool
       :id 'late-tool :name "Late Tool" :language 'elisp
@@ -1049,7 +1127,19 @@ being a thing the reader could do when the two surfaces merged."
       (lambda ()
         (cl-incf executions)
         "ran")
+      :effects '(read outbound)
       :is-active t))
+    (let ((digest (secure-hash 'sha256 "late-approval")))
+      (setq receipt
+            (chat-authorization-issue-receipt
+             (list :session-id "session:unbound"
+                   :task-id "session:unbound"
+                   :repository-id digest
+                   :operation "late-tool"
+                   :resource-set-digest digest
+                   :command-plan-digest digest
+                   :decision-evidence-id "permission-late")
+             'guard)))
     (cl-letf (((symbol-function 'chat-approval-authorize-async)
                (lambda (_tool _call _session _observer callback)
                  (setq decision callback)
@@ -1060,9 +1150,10 @@ being a thing the reader could do when the two surfaces merged."
               nil #'ignore (lambda (value) (setq result value)) #'ert-fail)))
         (chat-tool-caller-cancel-handle handle)
         (should approval-cancelled)
-        (funcall decision 'guard nil)))
+        (funcall decision 'guard nil receipt)))
     (should (zerop executions))
-    (should-not result)))
+    (should-not result)
+    (should (zerop (hash-table-count chat-authorization--receipts)))))
 
 (ert-deftest chat-tool-caller-cancellation-follows-the-active-stage ()
   "One stable handle cancels the tool that replaces its approval request."
@@ -1085,7 +1176,7 @@ being a thing the reader could do when the two surfaces merged."
              (chat-tool-caller-execute-async
               '(:name "staged-tool" :arguments nil)
               nil #'ignore #'ignore #'ert-fail)))
-        (funcall decision 'guard nil)
+        (funcall decision 'guard nil nil)
         (chat-tool-caller-cancel-handle handle)))
     (should tool-cancelled)
     (should-not approval-cancelled)))
@@ -1104,7 +1195,7 @@ being a thing the reader could do when the two surfaces merged."
       :is-active t))
     (cl-letf (((symbol-function 'chat-approval-authorize-async)
                (lambda (_tool _call _session _observer callback)
-                 (funcall callback 'rule nil)
+                 (funcall callback 'rule nil nil)
                  (list :cancel (lambda () (setq approval-cancelled t))))))
       (let ((handle
              (chat-tool-caller-execute-async

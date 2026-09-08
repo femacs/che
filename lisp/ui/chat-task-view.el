@@ -30,8 +30,9 @@
   (pcase status
     ('running 'success)
     ((or 'waiting-approval 'needs-attention) 'warning)
-    ((or 'failed 'interrupted) 'error)
-    ((or 'canceled 'queued) 'shadow)
+    ((or 'failed 'blocked) 'error)
+    ('partial 'warning)
+    ((or 'cancelled 'queued) 'shadow)
     (_ 'default)))
 
 (defun chat-task-view--tree-items (&optional session-id)

@@ -172,6 +172,15 @@ Unsupported future schemas fail before mutation. A task without a historical
 plan remains readable and only encounters the plan gate when it next attempts
 a governed action.
 
+An admitted normal follow-up owned by the active task appends one new pending
+item after every leaf of the existing plan DAG. The append preserves all prior
+item IDs, statuses, dependencies, evidence and the current item. Its metadata
+links the requirement intake and source input IDs. Replaying the same intake is
+idempotent; another task or session cannot append to the plan. Because this is
+an authorized future-tail change rather than external drift, the active run
+records a one-field capability refresh for `plan` before its next request. The
+current in-flight request and atomic item are not preempted.
+
 ## Native Chat UI
 
 The chat buffer shows a compact, unframed one-line progress projection directly
@@ -198,6 +207,7 @@ cannot become separate sources of plan truth.
 ## Events And Trace
 
 The session wire records bounded `plan-created`, `plan-updated`,
+`plan-requirement-appended`,
 `plan-item-started`, `plan-item-completed`, `plan-item-blocked`,
 `plan-item-skipped`, `plan-resumed`, `plan-cancelled`, `plan-completed` and
 `plan-revision-conflict` events. (The gate-era `plan-skipped`,
@@ -216,6 +226,11 @@ maintaining a second plan store.
   evidence-free completion are refused without durable mutation;
 - cancel, restart, compaction, repair and child tasks preserve plan identity,
   current item and evidence;
+- an inserted normal follow-up appends after the existing DAG leaves without
+  changing any prior item, while a queued follow-up acquires no active task or
+  plan ownership;
+- an exact append retry creates no second item or revision, and cross-task
+  append fails without mutation;
 - UI and public API always show the same revision and status;
 - textual tool guidance and native provider schemas expose the same current menu
   after every Plan transition;

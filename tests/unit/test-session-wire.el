@@ -353,12 +353,19 @@ answer it."
          (should (equal chat-event-schema-version
                         (alist-get 'event_schema_version record)))
          (should (equal "agent" (alist-get 'source record)))))
-     ;; And nothing in it is anywhere near the size of a conversation.
-     (let ((size (file-attribute-size
-                  (file-attributes (chat-session-wire-file
-                                    (chat-session-id session))))))
-       ;; Two request-identity records are now part of the evidence contract.
-       (should (< size 9216))))))
+     ;; The whole run stays compact, and no individual event can hide an
+     ;; unbounded transcript or tool result inside that aggregate.
+     (let* ((records (chat-session-wire-read (chat-session-id session)))
+            (record-sizes
+             (mapcar (lambda (record)
+                       (string-bytes (concat (json-encode record) "\n")))
+                     records))
+            (size (file-attribute-size
+                   (file-attributes (chat-session-wire-file
+                                     (chat-session-id session))))))
+       (should (cl-every (lambda (record-size) (< record-size 2048))
+                         record-sizes))
+       (should (< size 10240))))))
 
 (ert-deftest chat-wire-records-say-which-turn-they-belong-to ()
   "Events carry the turn, so a run's rounds can be told apart."

@@ -1,17 +1,16 @@
-;;; test-chat-approval-modes.el --- Tests for approval modes and grants -*- lexical-binding: t -*-
+;;; test-chat-approval-modes.el --- Tests for approval and authorization -*- lexical-binding: t -*-
 ;; Copyright (C) 2026 chat.el contributors
 ;; Author: chat.el contributors
 ;; Keywords: tests
 ;;; Commentary:
-;; Covers specs/012-approval-modes-and-grants.md: the three modes, the four
-;; grant sources, and the one question the command gate left open -- whether
-;; a person who approved a command gets to have approved it.
+;; Covers specs/012-approval-modes-and-authorizations.md: the three modes, exact
+;; operation authorization, and the command gate's human-consent boundary.
 ;;; Code:
 (require 'ert)
 (require 'cl-lib)
 (require 'test-helper)
 (require 'chat-session)
-(require 'chat-approval-grants)
+(require 'chat-authorization)
 (require 'chat-approval)
 (require 'chat-approval-guard)
 (require 'chat-files)
@@ -21,6 +20,8 @@
 (require 'chat-subagent)
 (require 'chat-ui)
 
+(defvar test-chat-authorization-reader-evaluated nil)
+
 (defun test-chat-approval-tool (id &optional effects)
   "Return a forged tool named ID with EFFECTS for approval tests."
   (make-chat-forged-tool
@@ -29,6 +30,23 @@
    :language 'elisp
    :is-active t
    :effects (or effects '(write))))
+
+(defun test-chat-authorization-record (tool call session &optional source uses ttl)
+  "Return a complete exact authorization for TOOL, CALL and SESSION."
+  (let* ((proposal (chat-approval--authorization-proposal tool call session))
+         (now (chat-authorization--now-ms)))
+    (chat-authorization-record-create
+     :id (chat-authorization-new-id)
+     :source (or source 'human)
+     :session-id (plist-get proposal :session-id)
+     :task-id (plist-get proposal :task-id)
+     :repository-id (plist-get proposal :repository-id)
+     :operation (plist-get proposal :operation)
+     :resource-set-digest (plist-get proposal :resource-set-digest)
+     :command-plan-digest (plist-get proposal :command-plan-digest)
+     :created-at now :expires-at (+ now (* 1000 (or ttl 3600)))
+     :remaining-uses (or uses 3)
+     :decision-evidence-id "permission:test")))
 
 (defmacro test-chat-approval-without-a-guard (&rest body)
   "Run BODY with no model a guard verdict could be asked of.
@@ -50,6 +68,73 @@ reachable."
   "The default has to be the mode where a refusal can be appealed."
   (should (eq chat-approval-mode 'manual))
   (should (eq (chat-approval-effective-mode nil) 'manual)))
+
+(ert-deftest chat-approval-outbound-receipt-is-exact-transient-and-one-use ()
+  "Only an allowed outbound call receives one exact runtime receipt."
+  (let* ((chat-approval-mode 'dangerous)
+         (chat-approval-guard-shadow nil)
+         (chat-authorization--receipts (make-hash-table :test 'equal))
+         (session (make-chat-session :id "receipt-session" :name "Receipt"))
+         (call '(:id "receipt-call" :name "remote_refs"
+                 :arguments (("remote" . "origin"))))
+         receipt)
+    (chat-approval-authorize-async
+     (test-chat-approval-tool 'remote_refs '(read outbound))
+     call session nil
+     (lambda (consent reason value)
+       (should (eq consent 'dangerous))
+       (should-not reason)
+       (setq receipt value)))
+    (should (chat-authorization-receipt-valid-p receipt))
+    (should (equal "receipt-session"
+                   (chat-authorization-receipt-session-id receipt)))
+    (should (equal "remote_refs"
+                   (chat-authorization-receipt-operation receipt)))
+    (should (chat-authorization-consume-receipt receipt))
+    (should-error (chat-authorization-consume-receipt receipt)
+                  :type 'chat-authorization-invalid)))
+
+(ert-deftest chat-approval-non-outbound-call-does-not-mint-a-receipt ()
+  "Ordinary tool approval cannot leave an unused execution capability."
+  (let ((chat-approval-mode 'dangerous)
+        (chat-approval-guard-shadow nil)
+        receipt)
+    (chat-approval-authorize-async
+     (test-chat-approval-tool 'local_read '(read))
+     '(:id "local-call" :name "local_read" :arguments nil) nil nil
+     (lambda (_consent _reason value) (setq receipt value)))
+    (should-not receipt)))
+
+(ert-deftest chat-authorization-receipts-prune-expired-and-discard-unused ()
+  "The transient receipt registry retains no expired or abandoned authority."
+  (let* ((chat-authorization--receipts (make-hash-table :test 'equal))
+         (tool (test-chat-approval-tool 'remote_refs '(read outbound)))
+         (session (make-chat-session :id "receipt-cleanup" :name "Cleanup"))
+         (call '(:id "receipt-cleanup-call" :name "remote_refs"
+                 :arguments (("remote" . "origin"))))
+         (proposal (chat-approval--authorization-proposal tool call session))
+         (expired (chat-authorization-issue-receipt proposal 'guard))
+         live)
+    (setf (chat-authorization-receipt-expires-at expired) 0)
+    (setq live (chat-authorization-issue-receipt proposal 'guard))
+    (should-not (gethash (chat-authorization-receipt-id expired)
+                         chat-authorization--receipts))
+    (should (= 1 (hash-table-count chat-authorization--receipts)))
+    (should (chat-authorization-discard-receipt live))
+    (should-not (chat-authorization-discard-receipt live))
+    (should (zerop (hash-table-count chat-authorization--receipts)))))
+
+(ert-deftest chat-authorization-receipts-require-canonical-digests ()
+  "Forged or noncanonical receipt digests fail schema validation."
+  (let* ((tool (test-chat-approval-tool 'remote_refs '(read outbound)))
+         (session (make-chat-session :id "receipt-digest" :name "Digest"))
+         (proposal
+          (chat-approval--authorization-proposal
+           tool '(:id "digest-call" :name "remote_refs" :arguments nil)
+           session))
+         (receipt (chat-authorization-issue-receipt proposal 'guard)))
+    (setf (chat-authorization-receipt-command-plan-digest receipt) "not-a-digest")
+    (should-not (chat-authorization-receipt-valid-p receipt))))
 
 (ert-deftest chat-approval-a-session-may-override-the-global-mode ()
   "A session says which mode it is in; `inherit' means it does not."
@@ -108,7 +193,7 @@ Reading `autoApprove' as `guarded' is not enough on its own: while the flag
 also had its own branch in the decision, such a session approved
 everything without consulting a rule, and the mode it reported was not the
 mode it behaved as."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'manual)
            (chat-approval-required-tools '(shell_execute))
@@ -133,7 +218,7 @@ mode it behaved as."
 
 (ert-deftest chat-approval-dangerous-mode-runs-what-the-gate-would-refuse ()
   "Allow everything has to mean the gate too, or it means nothing."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (let ((chat-approval-mode 'dangerous)
          (chat-tool-shell-enabled t)
          events)
@@ -237,7 +322,7 @@ mode it behaved as."
        (chat-approval-authorize-async
         (test-chat-approval-tool 'publish_thing '(outbound))
         call session nil
-        (lambda (answer _reason) (setq consent answer)))
+        (lambda (answer _reason _receipt) (setq consent answer)))
        (should (eq 'guard consent)))
      (let* ((records (chat-session-wire-read "guard-permission-wire"))
             (kinds '("permission-requested"
@@ -260,7 +345,7 @@ mode it behaved as."
 This is the degraded path, not the mode's intent: `guarded' means a guard
 model rules on the call.  Nothing is configured here, so the fallback runs
 and its verdict is the gate's."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'guarded)
            (chat-approval-decision-function
@@ -296,7 +381,7 @@ and its verdict is the gate's."
 
 (ert-deftest chat-approval-guarded-fallback-allows-a-read-only-tool ()
   "Reading needs nobody's permission."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'guarded)
            (chat-approval-required-tools '(inspect_thing))
@@ -321,7 +406,7 @@ and its verdict is the gate's."
 
 (ert-deftest chat-approval-guarded-fallback-denies-an-unexamined-write ()
   "With nobody watching, a write no rule allowed does not happen."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'guarded)
            (chat-approval-required-tools '(publish_thing))
@@ -338,7 +423,7 @@ An MCP tool declares its sensitivity as `network' here while its effects
 come from the remote end, so a remote describing itself as read-only used
 to be waved through on its own word.  Reading is not harmless when the
 thing read is a credential."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'guarded)
            (chat-approval-required-tools '(peek_thing))
@@ -363,7 +448,7 @@ So under `guarded' with a guard reachable it refuses, and says which
 entry point could not consult one.  The alternative -- running the
 fallback rules instead -- is the failure this mode was renamed to make
 visible: the mode would report `guarded' and behave as a whitelist."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (let ((chat-approval-mode 'guarded)
          (chat-approval-guard-provider 'kimi)
          (chat-approval-required-tools '(publish_thing))
@@ -385,7 +470,7 @@ visible: the mode would report `guarded' and behave as a whitelist."
 
 (ert-deftest chat-approval-manual-mode-asks-and-says-why-the-rules-object ()
   "The gate's reason belongs in the question, not instead of it."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (let* ((chat-approval-mode 'manual)
           (chat-approval-required-tools '(shell_execute))
           (chat-approval-noninteractive-policy 'ask)
@@ -427,11 +512,11 @@ told the program was not on a list."
      (let ((chat-approval-consent nil))
        (should-error (chat-work-task-start "env true"))))))
 
-(ert-deftest chat-approval-a-grant-skips-the-question-not-the-rules ()
-  "A grant means do not ask.  It does not mean the gate stops applying:
+(ert-deftest chat-approval-an-authorization-skips-the-question-not-the-rules ()
+  "Authorization means do not ask.  It does not stop the command gate:
 only a person looking at this particular command can decide that."
-  (chat-test-with-grants
-   (let ((chat-approval-consent 'grant)
+  (chat-test-with-authorizations
+   (let ((chat-approval-consent 'authorization)
          (chat-tool-shell-enabled t))
      (should-not (chat-approval-command-consent-p))
      (should (string-match-p
@@ -441,13 +526,13 @@ only a person looking at this particular command can decide that."
 (ert-deftest chat-approval-no-interactive-choice-reaches-dangerous-mode ()
   "None of the approval decisions may switch the mode."
   (chat-test-with-temp-dir
-   (chat-test-with-grants
+   (chat-test-with-authorizations
     (let* ((chat-session-directory temp-dir)
            (session (chat-session-create "Modes"))
            (chat-approval-mode 'manual)
            (chat-approval-required-tools '(shell_execute))
            (chat-approval-noninteractive-policy 'ask))
-      (dolist (decision '(allow-once allow-session allow-tool allow-command))
+      (dolist (decision '(allow-once allow-session allow-operation))
         (let ((chat-approval-decision-function
                (lambda (&rest _args) decision)))
           (chat-approval-authorize
@@ -460,14 +545,16 @@ only a person looking at this particular command can decide that."
   "A child session must not be able to promote itself."
   (let ((parent (make-chat-session :id "p" :name "P")))
     (setf (chat-session-approval-mode parent) 'manual)
-    (setf (chat-session-approval-grants parent)
-          (list (make-chat-approval-grant :tool 'shell_execute :scope 'tool
-                                          :source 'session)))
+    (let* ((tool (test-chat-approval-tool 'shell_execute))
+           (call '(:id "call-1" :name "shell_execute"
+                   :arguments (("command" . "pwd")))))
+      (setf (chat-session-authorizations parent)
+            (list (test-chat-authorization-record tool call parent))))
     (let ((child (chat-subagent--child-session "kid" nil parent 1)))
       (should (eq (chat-session-approval-mode child) 'manual))
       (should (eq (chat-approval-effective-mode child) 'manual))
-      ;; The parent's session grants stay with the parent.
-      (should-not (chat-session-approval-grants child)))))
+      ;; The parent's exact authority stays with the parent.
+      (should-not (chat-session-authorizations child)))))
 
 (ert-deftest chat-approval-set-mode-refuses-an-unknown-mode ()
   "A typo must not silently become a permissive setting."
@@ -475,166 +562,220 @@ only a person looking at this particular command can decide that."
     (should-error (chat-approval-set-mode 'yolo))
     (should (eq chat-approval-mode 'manual))))
 
-;;; Grants: four sources
+;;; Exact operation authorizations
 
-(ert-deftest chat-approval-grants-report-where-they-came-from ()
-  "Each of the four sources matches, and says which it is."
-  (chat-test-with-grants
+(ert-deftest chat-approval-authorization-matches-only-the-exact-proposal ()
+  "Changing arguments, task, repository, or operation invalidates authority."
+  (chat-test-with-authorizations
    (let* ((session (make-chat-session :id "s" :name "S"))
-          (chat-tool-shell-whitelist '("rg "))
-          (chat-approval-user-grants
-           '((:tool files_read :scope tool))))
-     (setf (chat-session-approval-grants session)
-           (list (make-chat-approval-grant :tool 'work_task_start
-                                           :scope 'command
-                                           :pattern "make test"
-                                           :source 'session)))
-     (chat-approval-add-grant
-      (make-chat-approval-grant :tool 'files_write :scope 'tool
-                                :source 'runtime))
-     ;; builtin
-     (should (eq (chat-approval-grant-source
-                 (chat-approval-grant-match
-                  'shell_execute '(("command" . "pwd")) session))
-                'builtin))
-     ;; user, both the new list and the older shell one
-     (should (eq (chat-approval-grant-source
-                 (chat-approval-grant-match
-                  'shell_execute '(("command" . "rg -n x .")) session))
-                'user))
-     (should (eq (chat-approval-grant-source
-                 (chat-approval-grant-match 'files_read nil session))
-                'user))
-     ;; runtime
-     (should (eq (chat-approval-grant-source
-                 (chat-approval-grant-match 'files_write nil session))
-                'runtime))
-     ;; session
-     (should (eq (chat-approval-grant-source
-                 (chat-approval-grant-match
-                  'work_task_start '(("command" . "make test")) session))
-                'session))
-     ;; and nothing matches what nobody granted
-     (should-not (chat-approval-grant-match
-                  'shell_execute '(("command" . "curl example.com")) session)))))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one"))))
+          (record (test-chat-authorization-record tool call session)))
+     (chat-authorization-add record 'session session)
+     (should (chat-authorization-match
+              (chat-approval--authorization-proposal tool call session) session))
+     (should-not
+      (chat-authorization-match
+       (chat-approval--authorization-proposal
+        tool '(:id "call-2" :name "files_write"
+               :arguments (("path" . "/tmp/a") ("content" . "two")))
+        session)
+       session))
+     (chat-session-metadata-set session 'activeTaskId "other-task")
+     (should-not (chat-authorization-match
+                  (chat-approval--authorization-proposal tool call session)
+                  session)))))
 
-(ert-deftest chat-approval-command-patterns-keep-their-old-meaning ()
-  "The matching rule is the one users already configured against."
-  (should (chat-approval-grant-pattern-match-p "git log" "git log "))
-  (should (chat-approval-grant-pattern-match-p "git log --oneline" "git log "))
-  (should-not (chat-approval-grant-pattern-match-p "git logx" "git log "))
-  (should (chat-approval-grant-pattern-match-p "pwd" "pwd"))
-  (should-not (chat-approval-grant-pattern-match-p "pwd -P" "pwd"))
-  (should-not (chat-approval-grant-pattern-match-p "lsof" "ls ")))
-
-(ert-deftest chat-approval-directory-grants-compare-whole-path-segments ()
-  "A directory grant covers what is under it and nothing beside it."
-  (chat-test-with-grants
-   (let ((chat-approval-grant-target-paths-function
-          (lambda (_tool-id arguments)
-            (list (cdr (assoc "path" arguments))))))
-     (chat-approval-add-grant
-      (make-chat-approval-grant :tool 'files_write :scope 'directory
-                                :pattern "/a/b/" :source 'runtime))
-     (should (chat-approval-grant-match
-              'files_write '(("path" . "/a/b/c/f.txt"))))
-     (should-not (chat-approval-grant-match
-                  'files_write '(("path" . "/a/bb/f.txt")))))))
-
-(ert-deftest chat-approval-runtime-grants-survive-a-restart ()
-  "\"Always allow\" used to expire when Emacs did."
+(ert-deftest chat-approval-persistent-authorization-survives-a-restart ()
+  "A still-live exact record survives a persistence round trip."
   (chat-test-with-temp-dir
-   (let ((chat-approval-grants-file (expand-file-name "approvals.eld" temp-dir))
-         (chat-approval-grants-persist t)
-         (chat-approval--runtime-grants nil)
-         (chat-approval--runtime-grants-loaded t))
-     (chat-approval-add-grant
-      (make-chat-approval-grant :tool 'shell_execute :scope 'command
-                                :pattern "cargo build" :source 'runtime))
-     (should (file-exists-p chat-approval-grants-file))
-     ;; Forget everything in memory, as a fresh Emacs would.
-     (setq chat-approval--runtime-grants nil
-           chat-approval--runtime-grants-loaded nil)
-     (let ((grant (chat-approval-grant-match
-                   'shell_execute '(("command" . "cargo build")))))
-       (should grant)
-       (should (eq (chat-approval-grant-source grant) 'runtime))
-       (should (chat-approval-grant-created-at grant))))))
+   (let* ((chat-authorization-file
+           (expand-file-name "authorizations.eld" temp-dir))
+          (chat-authorization-persist t)
+          (chat-authorization--persistent-records nil)
+          (chat-authorization--persistent-loaded t)
+          (session (make-chat-session :id "s" :name "S"))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one"))))
+          (proposal (chat-approval--authorization-proposal tool call session)))
+     (chat-authorization-add
+      (test-chat-authorization-record tool call session) 'persistent session)
+     (should (file-exists-p chat-authorization-file))
+     (should (= #o600 (logand #o777 (file-modes chat-authorization-file))))
+     (setq chat-authorization--persistent-records nil
+           chat-authorization--persistent-loaded nil)
+     (should (chat-authorization-match proposal session)))))
 
-(ert-deftest chat-approval-session-grants-are-not-written-to-disk ()
-  "A judgement about this session does not outlive it."
+(ert-deftest chat-approval-session-authorization-is-not-written-to-disk ()
+  "Session authority remains memory-only."
   (chat-test-with-temp-dir
-   (let ((chat-approval-grants-file (expand-file-name "approvals.eld" temp-dir))
-         (chat-approval-grants-persist t)
-         (chat-approval--runtime-grants nil)
-         (chat-approval--runtime-grants-loaded t)
-         (session (make-chat-session :id "s" :name "S")))
-     (chat-approval-add-grant
-      (make-chat-approval-grant :tool 'shell_execute :scope 'command
-                                :pattern "make test" :source 'session)
-      session)
-     (should (chat-session-approval-grants session))
-     (should-not chat-approval--runtime-grants)
-     (should-not (file-exists-p chat-approval-grants-file)))))
+   (let* ((chat-authorization-file
+           (expand-file-name "authorizations.eld" temp-dir))
+          (chat-authorization-persist t)
+          (chat-authorization--persistent-records nil)
+          (chat-authorization--persistent-loaded t)
+          (session (make-chat-session :id "s" :name "S"))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one")))))
+     (chat-authorization-add
+      (test-chat-authorization-record tool call session) 'session session)
+     (should (chat-session-authorizations session))
+     (should-not chat-authorization--persistent-records)
+     (should-not (file-exists-p chat-authorization-file)))))
 
-(ert-deftest chat-approval-a-runtime-grant-records-who-added-it-and-when ()
-  "A list grown over months is unreadable without this."
-  (chat-test-with-grants
-   (let ((session (make-chat-session :id "session-42" :name "S")))
-     (let ((grant (chat-approval-add-grant
-                   (make-chat-approval-grant :tool 'shell_execute
-                                             :scope 'command
-                                             :pattern "cargo test"
-                                             :source 'runtime)
-                   session)))
-       (should (chat-approval-grant-created-at grant))
-       (should (equal (chat-approval-grant-session-id grant) "session-42"))))))
+(ert-deftest chat-approval-authorization-expiry-and-use-count-are-enforced ()
+  "Expired and exhausted records cannot authorize another call."
+  (chat-test-with-authorizations
+   (let* ((session (make-chat-session :id "s" :name "S"))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one"))))
+          (proposal (chat-approval--authorization-proposal tool call session))
+          (record (test-chat-authorization-record tool call session 'human 1)))
+     (chat-authorization-add record 'session session)
+     (should (chat-authorization-match proposal session))
+     (chat-authorization-consume record session)
+     (should-not (chat-authorization-match proposal session))
+     (let ((expired (test-chat-authorization-record tool call session)))
+       (setf (chat-authorization-record-expires-at expired)
+             (chat-authorization-record-created-at expired))
+       (should-not (chat-authorization-usable-p expired))))))
 
-(ert-deftest chat-approval-clearing-runtime-grants-leaves-the-others ()
-  "Clearing what we granted must not clear what the user configured."
-  (chat-test-with-grants
-   (let ((chat-tool-shell-whitelist '("rg ")))
-     (chat-approval-add-grant
-      (make-chat-approval-grant :tool 'files_write :scope 'tool
-                                :source 'runtime))
-     (should (chat-approval-grant-match 'files_write nil))
-     (chat-approval-clear-runtime-grants)
-     (should-not (chat-approval-grant-match 'files_write nil))
-     (should (chat-approval-grant-match
-              'shell_execute '(("command" . "rg -n x ."))))
-     (should (equal chat-tool-shell-whitelist '("rg "))))))
+(ert-deftest chat-approval-reauthorizing-replaces-exact-duplicate ()
+  "Renewing one exact operation must not multiply its available authority."
+  (chat-test-with-authorizations
+   (let* ((session (make-chat-session :id "s" :name "S"))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one"))))
+          (old (test-chat-authorization-record tool call session 'human 2))
+          (renewed (test-chat-authorization-record tool call session 'human 5)))
+     (chat-authorization-add old 'session session)
+     (chat-authorization-add renewed 'session session)
+     (should (= 1 (length (chat-session-authorizations session))))
+     (should (eq renewed (car (chat-session-authorizations session))))
+     (should (= 5 (chat-authorization-record-remaining-uses renewed))))))
 
-(ert-deftest chat-approval-builtin-and-user-grants-cannot-be-revoked ()
-  "Those two are not ours: one is code, the other is their configuration."
-  (chat-test-with-grants
-   (should-error
-    (chat-approval-revoke-grant
-     (make-chat-approval-grant :scope 'tool :source 'builtin)))
-   (should-error
-    (chat-approval-revoke-grant
-     (make-chat-approval-grant :scope 'tool :source 'user)))))
+(ert-deftest chat-approval-authorization-cannot-stack-across-stores ()
+  "The same exact authority cannot multiply its uses across storage classes."
+  (chat-test-with-authorizations
+   (let* ((session (make-chat-session :id "s" :name "S"))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one"))))
+          (session-record
+           (test-chat-authorization-record tool call session 'human 2))
+          (persistent-record
+           (test-chat-authorization-record tool call session 'human 5)))
+     (chat-authorization-add session-record 'session session)
+     (should-error
+      (chat-authorization-add persistent-record 'persistent session)
+      :type 'chat-authorization-invalid)
+     (should-not chat-authorization--persistent-records)
+     (should (= 2
+                (chat-authorization-record-remaining-uses session-record))))))
 
-(ert-deftest chat-approval-revoking-a-runtime-grant-removes-it ()
-  "What we added, we can drop."
-  (chat-test-with-grants
-   (let ((grant (chat-approval-add-grant
-                 (make-chat-approval-grant :tool 'files_write :scope 'tool
-                                           :source 'runtime))))
-     (should (chat-approval-grant-match 'files_write nil))
-     (should (chat-approval-revoke-grant grant))
-     (should-not (chat-approval-grant-match 'files_write nil)))))
+(ert-deftest chat-approval-authorization-ambiguous-match-fails-closed ()
+  "Unexpected duplicate exact authority must never be selected arbitrarily."
+  (chat-test-with-authorizations
+   (let* ((session (make-chat-session :id "s" :name "S"))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one"))))
+          (proposal (chat-approval--authorization-proposal tool call session))
+          (first (test-chat-authorization-record tool call session 'human 2))
+          (second (test-chat-authorization-record tool call session 'human 5)))
+     (chat-session-set-authorizations session (list first second))
+     (should-error (chat-authorization-match proposal session)
+                   :type 'chat-authorization-invalid))))
+
+(ert-deftest chat-approval-old-broad-grant-file-is-rejected ()
+  "A broad pre-schema record cannot be interpreted as authority."
+  (chat-test-with-temp-dir
+   (let ((chat-authorization-file
+          (expand-file-name "authorizations.eld" temp-dir))
+         (chat-authorization-persist t)
+         (chat-authorization--persistent-loaded nil))
+     (with-temp-file chat-authorization-file
+       (prin1 '((:tool files_write :scope directory :pattern "/tmp"))
+              (current-buffer)))
+     (should-error (chat-authorization-load)
+                   :type 'chat-authorization-invalid))))
+
+(ert-deftest chat-approval-authorization-store-disables-reader-evaluation ()
+  "Loading authority data cannot execute an embedded Lisp reader form."
+  (chat-test-with-temp-dir
+   (let ((chat-authorization-file
+          (expand-file-name "authorizations.eld" temp-dir))
+         (chat-authorization-persist t)
+         (chat-authorization--persistent-loaded nil))
+     (setq test-chat-authorization-reader-evaluated nil)
+     (with-temp-file chat-authorization-file
+       (insert "#.(progn (setq test-chat-authorization-reader-evaluated t) "
+               "'(:schema-version 1 :records nil))\n"))
+     (should-error (chat-authorization-load)
+                   :type 'chat-authorization-invalid)
+     (should-not test-chat-authorization-reader-evaluated))))
+
+(ert-deftest chat-approval-persistent-consumption-rolls-back-on-write-failure ()
+  "A failed durable update cannot consume only the in-memory authority."
+  (chat-test-with-authorizations
+   (let* ((session (make-chat-session :id "s" :name "S"))
+          (tool (test-chat-approval-tool 'files_write))
+          (call '(:id "call-1" :name "files_write"
+                  :arguments (("path" . "/tmp/a") ("content" . "one"))))
+          (record
+           (test-chat-authorization-record tool call session 'human 2)))
+     (setq chat-authorization--persistent-records (list record))
+     (cl-letf (((symbol-function 'chat-authorization-save)
+                (lambda () (error "disk unavailable"))))
+       (should-error (chat-authorization-consume record session)))
+     (should (= 2 (chat-authorization-record-remaining-uses record)))
+     (should (memq record chat-authorization--persistent-records)))))
+
+(ert-deftest chat-approval-remembered-authority-requires-a-session ()
+  "Remembering a call cannot create shared unbound authority."
+  (chat-test-with-authorizations
+   (let ((chat-approval-mode 'manual)
+         (chat-approval-required-tools '(files_write))
+         (chat-approval-noninteractive-policy 'ask)
+         (chat-approval-decision-function
+          (lambda (&rest _args) 'allow-operation)))
+     (should-error
+      (chat-approval-authorize
+       (test-chat-approval-tool 'files_write)
+       '(:name "files_write"
+         :arguments (("path" . "/tmp/a") ("content" . "one"))))
+      :type 'user-error)
+     (should-not chat-authorization--persistent-records))))
+
+(ert-deftest chat-approval-file-resource-keeps-file-identity ()
+  "A file resource digest input must not acquire a directory suffix."
+  (let* ((tool (test-chat-approval-tool 'files_write))
+         (call '(:name "files_write"
+                 :arguments (("path" . "/tmp/exact-file")
+                             ("content" . "one"))))
+         (resource (car (chat-approval--proposal-resources tool call))))
+    (should (string-suffix-p "/exact-file"
+                             (plist-get resource :resource)))
+    (should-not (string-suffix-p "/exact-file/"
+                                 (plist-get resource :resource)))))
 
 (ert-deftest chat-approval-whitelist-add-does-not-touch-the-user-list ()
-  "The shell helper writes to the runtime store now."
-  (chat-test-with-grants
-   (let ((chat-tool-shell-whitelist nil))
+  "The human shell helper keeps process-local patterns separate."
+  (chat-test-with-authorizations
+   (let ((chat-tool-shell-whitelist nil)
+         (chat-tool-shell--runtime-whitelist nil))
      (chat-tool-shell-whitelist-add "cargo build ")
      (should-not chat-tool-shell-whitelist)
      (should (chat-tool-shell-whitelist-match-p "cargo build --release")))))
 
-(ert-deftest chat-approval-a-cd-prefix-still-matches-the-grant-behind-it ()
-  "`cd DIR && git log' has to match the grant for `git log '."
-  (chat-test-with-grants
+(ert-deftest chat-approval-a-cd-prefix-still-matches-the-command-gate ()
+  "`cd DIR && git log' may use the deterministic human command gate."
+  (chat-test-with-authorizations
    (let ((chat-files-allowed-directories '("/tmp/")))
      (should (chat-tool-shell-whitelist-match-p "cd /tmp && git log -3"))
      (should (chat-tool-shell-whitelist-match-p "cd /tmp"))

@@ -25,7 +25,7 @@
   "Session workspace ownership and worktree lifecycle."
   :group 'chat)
 
-(defconst chat-workspace-schema-version 1
+(defconst chat-workspace-schema-version 2
   "Current workspace ownership schema version.")
 
 (defcustom chat-workspace-directory
@@ -49,17 +49,29 @@
 (define-error 'chat-workspace-dirty "Owned worktree contains changes")
 (define-error 'chat-workspace-ownership-mismatch
   "Worktree ownership could not be verified")
+(define-error 'chat-workspace-stale-observation
+  "Workspace state changed after it was inspected")
 
 (cl-defstruct
     (chat-workspace
      (:constructor chat-workspace-create-record
                    (&key (schema-version chat-workspace-schema-version)
                          id session-id (kind 'worktree) source-root path
-                         base-revision (status 'active) created-at
+                         base-revision (status 'owned-active) created-at
                          reconciled-at released-at dirty metadata)))
   "One durable session workspace ownership record."
   schema-version id session-id kind source-root path base-revision status
   created-at reconciled-at released-at dirty metadata)
+
+(cl-defstruct
+    (chat-workspace-observation
+     (:constructor chat-workspace-observation-create
+                   (&key revision workspace-id session-id state kind
+                         source-root path base-revision path-exists registered
+                         dirty reason sampled-at)))
+  "One immutable sample of registry, filesystem and Git workspace state."
+  revision workspace-id session-id state kind source-root path base-revision
+  path-exists registered dirty reason sampled-at)
 
 (defvar chat-workspace--registry (make-hash-table :test 'equal)
   "Workspace records keyed by owner session ID.")
@@ -83,6 +95,23 @@
         ((and (stringp value) (not (string-empty-p value))) (intern value))
         (t fallback)))
 
+(defun chat-workspace--canonical-directory (path)
+  "Return a stable absolute directory name for PATH."
+  (when (and (stringp path) (not (string-empty-p path)))
+    (let* ((expanded (directory-file-name (expand-file-name path)))
+           (ancestor expanded))
+      (while (and (not (file-exists-p ancestor))
+                  (not (equal ancestor "/")))
+        (setq ancestor
+              (directory-file-name (file-name-directory ancestor))))
+      (file-name-as-directory
+       (expand-file-name (file-relative-name expanded ancestor)
+                         (file-truename ancestor))))))
+
+(defun chat-workspace--digest (value)
+  "Return a deterministic digest for VALUE."
+  (secure-hash 'sha256 (encode-coding-string (prin1-to-string value) 'utf-8)))
+
 (defun chat-workspace--git (root &rest args)
   "Run Git ARGS at ROOT and return output, signaling on failure."
   (with-temp-buffer
@@ -99,6 +128,13 @@
   (let ((root (chat-workspace--git
                (expand-file-name path) "rev-parse" "--show-toplevel")))
     (file-name-as-directory (file-truename root))))
+
+(defun chat-workspace-resolve-source (source-root &optional revision)
+  "Resolve SOURCE-ROOT and REVISION to one exact workspace source plan."
+  (let* ((root (chat-workspace--git-root source-root))
+         (base (chat-workspace--git
+                root "rev-parse" "--verify" (or revision "HEAD"))))
+    (list :source-root root :base-revision base)))
 
 (defun chat-workspace--default-path (source-root session-id)
   "Return owned worktree path for SOURCE-ROOT and SESSION-ID."
@@ -170,6 +206,7 @@
              (json-encode
               `((schemaVersion . ,chat-workspace-schema-version)
                 (records . ,(mapcar #'chat-workspace--to-json records))))))
+          (set-file-modes temp #o600)
           (rename-file temp target t))
       (when (file-exists-p temp)
         (delete-file temp))))
@@ -215,8 +252,31 @@
             (< (or (chat-workspace-created-at left) 0)
                (or (chat-workspace-created-at right) 0))))))
 
-(defun chat-workspace--event (workspace type &optional reason)
-  "Publish TYPE for WORKSPACE and optional REASON."
+(defun chat-workspace-find-by-id (workspace-id)
+  "Return the durable record bearing WORKSPACE-ID, or nil."
+  (seq-find (lambda (workspace)
+              (equal (chat-workspace-id workspace) workspace-id))
+            (chat-workspace-list)))
+
+(defun chat-workspace-observation-to-alist (observation)
+  "Return a JSON-friendly representation of OBSERVATION."
+  `((revision . ,(chat-workspace-observation-revision observation))
+    (workspaceId . ,(chat-workspace-observation-workspace-id observation))
+    (sessionId . ,(chat-workspace-observation-session-id observation))
+    (state . ,(symbol-name (chat-workspace-observation-state observation)))
+    (kind . ,(and (chat-workspace-observation-kind observation)
+                  (symbol-name (chat-workspace-observation-kind observation))))
+    (sourceRoot . ,(chat-workspace-observation-source-root observation))
+    (path . ,(chat-workspace-observation-path observation))
+    (baseRevision . ,(chat-workspace-observation-base-revision observation))
+    (pathExists . ,(and (chat-workspace-observation-path-exists observation) t))
+    (registered . ,(and (chat-workspace-observation-registered observation) t))
+    (dirty . ,(and (chat-workspace-observation-dirty observation) t))
+    (reason . ,(chat-workspace-observation-reason observation))
+    (sampledAt . ,(chat-workspace-observation-sampled-at observation))))
+
+(defun chat-workspace--event (workspace type &optional reason observation)
+  "Publish TYPE for WORKSPACE with optional REASON and OBSERVATION."
   (chat-event-emit
    type
    :session-id (chat-workspace-session-id workspace)
@@ -227,6 +287,22 @@
                (cons 'kind (symbol-name (chat-workspace-kind workspace)))
                (cons 'status (symbol-name (chat-workspace-status workspace)))
                (cons 'dirty (and (chat-workspace-dirty workspace) t))
+               (and observation
+                    (cons 'observation_revision
+                          (chat-workspace-observation-revision observation)))
+               (and observation
+                    (cons 'observed_state
+                          (symbol-name
+                           (chat-workspace-observation-state observation))))
+               (and observation
+                    (cons 'path_exists
+                          (and (chat-workspace-observation-path-exists
+                                observation)
+                               t)))
+               (and observation
+                    (cons 'registered
+                          (and (chat-workspace-observation-registered observation)
+                               t)))
                (and reason
                     (cons 'reason
                           (truncate-string-to-width
@@ -264,14 +340,14 @@
     (dolist (line (split-string output "\n" t))
       (when (string-prefix-p "worktree " line)
         (let ((path (substring line (length "worktree "))))
-          (push (file-name-as-directory (file-truename path)) paths))))
+          (push (chat-workspace--canonical-directory path) paths))))
     (nreverse paths)))
 
 (defun chat-workspace--path-under-owned-root-p (path)
   "Return non-nil when PATH is under `chat-worktree-directory'."
-  (make-directory chat-worktree-directory t)
   (let ((root (file-name-as-directory
-               (file-truename chat-worktree-directory)))
+               (chat-workspace--canonical-directory
+                chat-worktree-directory)))
         (expanded (file-name-as-directory
                    (if (file-exists-p path)
                        (file-truename path)
@@ -280,11 +356,10 @@
 
 (defun chat-workspace--registered-p (workspace)
   "Return non-nil when Git registers WORKSPACE at its owned path."
-  (and (file-directory-p (chat-workspace-path workspace))
-       (member (file-name-as-directory
-                (file-truename (chat-workspace-path workspace)))
-               (chat-workspace--registered-paths
-                (chat-workspace-source-root workspace)))))
+  (member (chat-workspace--canonical-directory
+           (chat-workspace-path workspace))
+          (chat-workspace--registered-paths
+           (chat-workspace-source-root workspace))))
 
 (defun chat-workspace--dirty-p (workspace)
   "Return non-nil when WORKSPACE worktree contains changes."
@@ -294,24 +369,148 @@
               (chat-workspace-path workspace)
               "status" "--porcelain=v1" "--untracked-files=all")))))
 
+(defun chat-workspace--inspection-record (session workspace-id)
+  "Resolve the record visible to SESSION for optional WORKSPACE-ID."
+  (let* ((session-id (if (chat-session-p session)
+                         (chat-session-id session)
+                       session))
+         (owned (chat-workspace-get session-id))
+         (named (and workspace-id (chat-workspace-find-by-id workspace-id))))
+    (cond
+     ((and named (not (equal (chat-workspace-session-id named) session-id)))
+      (cons named 'foreign-active))
+     ((and workspace-id owned
+           (not (equal (chat-workspace-id owned) workspace-id)))
+      (cons owned 'foreign-active))
+     (named (cons named nil))
+     (owned (cons owned nil))
+     (t nil))))
+
+(defun chat-workspace-inspect (session &optional workspace-id)
+  "Sample SESSION's workspace and return one immutable observation.
+
+When WORKSPACE-ID names another session's record, return `foreign-active'
+without exposing authority to mutate it.  Git registration is sampled once."
+  (unless (or (chat-session-p session) (stringp session))
+    (signal 'chat-workspace-invalid (list "session" session)))
+  (let* ((session-id (if (chat-session-p session)
+                         (chat-session-id session)
+                       session))
+         (resolved (chat-workspace--inspection-record session workspace-id))
+         (workspace (car-safe resolved))
+         (forced-state (cdr-safe resolved))
+         (path (and workspace
+                    (chat-workspace--canonical-directory
+                     (chat-workspace-path workspace))))
+         (source-root (and workspace
+                           (chat-workspace--canonical-directory
+                            (chat-workspace-source-root workspace))))
+         (path-exists (and path (file-exists-p path)))
+         (under-owned-root
+          (and workspace (chat-workspace--path-under-owned-root-p path)))
+         (registered-paths
+          (and workspace source-root (file-directory-p source-root)
+               (condition-case nil
+                   (chat-workspace--registered-paths source-root)
+                 (error nil))))
+         (registered (and path (member path registered-paths)))
+         (dirty (and workspace (file-directory-p path) registered
+                     (condition-case nil
+                         (chat-workspace--dirty-p workspace)
+                       (error nil))))
+         (record-status (and workspace (chat-workspace-status workspace)))
+         state reason)
+    (cond
+     ((null workspace)
+      (setq state 'absent))
+     (forced-state
+      (setq state forced-state
+            reason "workspace ownership belongs to another session"))
+     ((not under-owned-root)
+      (setq state 'needs-attention
+            reason "path is outside the runtime-owned root"))
+     ((and path-exists registered (eq record-status 'releasing))
+      (setq state 'releasing))
+     ((and path-exists registered dirty)
+      (setq state 'dirty))
+     ((and path-exists registered)
+      (setq state 'owned-active))
+     ((and (not path-exists) registered)
+      (setq state 'missing-path
+            reason "Git registration remains but the owned path is missing"))
+     ((and path-exists (not registered))
+      (setq state 'stale-registration
+            reason "owned path exists without a Git worktree registration"))
+     ((eq record-status 'released)
+      (setq state 'released))
+     ((eq record-status 'releasing)
+      (setq state 'released))
+     (t
+      (setq state 'missing-path
+            reason "owned path and Git registration are missing")))
+    (let* ((facts
+            (list session-id
+                  (and workspace (chat-workspace-id workspace))
+                  state source-root path
+                  (and workspace (chat-workspace-base-revision workspace))
+                  (and path-exists t) (and registered t) (and dirty t) reason))
+           (revision (chat-workspace--digest facts)))
+      (chat-workspace-observation-create
+       :revision revision
+       :workspace-id (and workspace (chat-workspace-id workspace))
+       :session-id session-id
+       :state state
+       :kind (and workspace (chat-workspace-kind workspace))
+       :source-root source-root
+       :path path
+       :base-revision (and workspace (chat-workspace-base-revision workspace))
+       :path-exists (and path-exists t)
+       :registered (and registered t)
+       :dirty (and dirty t)
+       :reason reason
+       :sampled-at (chat-workspace--timestamp-ms)))))
+
+(defun chat-workspace--assert-revision (observation expected-revision)
+  "Require OBSERVATION to match EXPECTED-REVISION when it is non-nil."
+  (when (and expected-revision
+             (not (equal expected-revision
+                         (chat-workspace-observation-revision observation))))
+    (signal 'chat-workspace-stale-observation
+            (list expected-revision
+                  (chat-workspace-observation-revision observation)))))
+
+(defun chat-workspace--apply-observation (workspace observation)
+  "Apply OBSERVATION facts to durable WORKSPACE."
+  (setf (chat-workspace-status workspace)
+        (chat-workspace-observation-state observation)
+        (chat-workspace-dirty workspace)
+        (chat-workspace-observation-dirty observation)
+        (chat-workspace-reconciled-at workspace)
+        (chat-workspace--timestamp-ms))
+  workspace)
+
 (cl-defun chat-workspace-enable-worktree
-    (session source-root &key revision)
+    (session source-root &key revision expected-revision)
   "Create and assign an owned worktree to SESSION from SOURCE-ROOT.
 
 REVISION defaults to the source repository HEAD.  Source working-tree changes
-are neither copied nor modified."
+are neither copied nor modified.  EXPECTED-REVISION, when supplied, must match
+the latest `absent' or `released' observation."
   (unless (chat-session-p session)
     (signal 'chat-workspace-invalid (list "session" session)))
-  (when-let* ((existing (chat-workspace-get session)))
-    (unless (eq (chat-workspace-status existing) 'released)
-      (error "Session already owns workspace %s"
-             (chat-workspace-id existing))))
-  (let* ((source-root (chat-workspace--git-root source-root))
-         (base (chat-workspace--git
-                source-root "rev-parse" "--verify" (or revision "HEAD")))
+  (let ((before (chat-workspace-inspect session)))
+    (chat-workspace--assert-revision before expected-revision)
+    (unless (memq (chat-workspace-observation-state before) '(absent released))
+      (error "Session workspace is %s"
+             (chat-workspace-observation-state before))))
+  (let* ((source (chat-workspace-resolve-source source-root revision))
+         (source-root (plist-get source :source-root))
+         (base (plist-get source :base-revision))
          (path (chat-workspace--default-path
                 source-root (chat-session-id session)))
          (now (chat-workspace--timestamp-ms))
+         (session-id (chat-session-id session))
+         (previous (chat-workspace-get session))
          workspace)
     (when (file-exists-p path)
       (signal 'chat-workspace-ownership-mismatch
@@ -326,7 +525,7 @@ are neither copied nor modified."
            :source-root source-root
            :path path
            :base-revision base
-           :status 'active
+           :status 'owned-active
            :created-at now
            :reconciled-at now
            :dirty nil))
@@ -335,42 +534,81 @@ are neither copied nor modified."
       (ignore-errors
         (chat-workspace--git source-root "worktree" "remove" "--force" path))
       (signal 'chat-workspace-ownership-mismatch (list path)))
-    (puthash (chat-session-id session) workspace chat-workspace--registry)
-    (chat-workspace--maybe-save)
+    (condition-case err
+        (progn
+          (puthash session-id workspace chat-workspace--registry)
+          (chat-workspace--maybe-save))
+      (error
+       (if previous
+           (puthash session-id previous chat-workspace--registry)
+         (remhash session-id chat-workspace--registry))
+       (ignore-errors
+         (chat-workspace--git source-root "worktree" "remove" "--force" path))
+       (signal (car err) (cdr err))))
     (chat-workspace--update-session session workspace path)
-    (chat-workspace--event workspace 'workspace-created)
+    (let ((observation (chat-workspace-inspect session
+                                               (chat-workspace-id workspace))))
+      (unless (eq (chat-workspace-observation-state observation) 'owned-active)
+        (remhash (chat-session-id session) chat-workspace--registry)
+        (ignore-errors
+          (chat-workspace--git source-root "worktree" "remove" "--force" path))
+        (signal 'chat-workspace-ownership-mismatch
+                (list (chat-workspace-observation-state observation))))
+      (chat-workspace--event workspace 'workspace-created nil observation))
     workspace))
 
-(defun chat-workspace-reconcile (workspace &optional session)
-  "Reconcile durable WORKSPACE ownership and optionally update SESSION."
-  (let ((reason nil))
-    (cond
-     ((eq (chat-workspace-status workspace) 'released) nil)
-     ((not (chat-workspace--path-under-owned-root-p
-            (chat-workspace-path workspace)))
-      (setf (chat-workspace-status workspace) 'needs-attention)
-      (setq reason "path is outside the runtime-owned root"))
-     ((not (file-directory-p (chat-workspace-path workspace)))
-      (setf (chat-workspace-status workspace) 'needs-attention)
-      (setq reason "owned worktree path is missing"))
-     ((not (condition-case nil
-               (chat-workspace--registered-p workspace)
-             (error nil)))
-      (setf (chat-workspace-status workspace) 'needs-attention)
-      (setq reason "Git no longer registers the owned worktree"))
-     (t
-      (setf (chat-workspace-status workspace) 'active
-            (chat-workspace-dirty workspace)
-            (chat-workspace--dirty-p workspace))))
-    (setf (chat-workspace-reconciled-at workspace)
-          (chat-workspace--timestamp-ms))
+(defun chat-workspace-attach-owned (session workspace-id &optional expected-revision)
+  "Attach SESSION to its durable WORKSPACE-ID after exact ownership checks."
+  (let* ((observation (chat-workspace-inspect session workspace-id))
+         (workspace (chat-workspace-get session)))
+    (chat-workspace--assert-revision observation expected-revision)
+    (unless (and workspace
+                 (equal workspace-id (chat-workspace-id workspace))
+                 (memq (chat-workspace-observation-state observation)
+                       '(owned-active dirty)))
+      (signal 'chat-workspace-ownership-mismatch
+              (list workspace-id
+                    (chat-workspace-observation-state observation))))
+    (chat-workspace--apply-observation workspace observation)
     (chat-workspace--maybe-save)
-    (when (and session
-               (eq (chat-workspace-status workspace) 'active))
-      (chat-workspace--update-session
-       session workspace (chat-workspace-path workspace)))
-    (chat-workspace--event workspace 'workspace-reconciled reason)
-    workspace))
+    (chat-workspace--update-session
+     session workspace (chat-workspace-observation-path observation))
+    (chat-workspace--event workspace 'workspace-attached nil observation)
+    observation))
+
+(defun chat-workspace-reconcile (workspace &optional session expected-revision)
+  "Reconcile durable WORKSPACE from one observation.
+
+SESSION, when non-nil, must own WORKSPACE.  EXPECTED-REVISION provides an
+optional compare-and-swap guard for callers acting on a prior inspection."
+  (let* ((owner-id (chat-workspace-session-id workspace))
+         (session (or session (chat-session-get owner-id)))
+         (subject (or session owner-id))
+         (observation (chat-workspace-inspect
+                       subject (chat-workspace-id workspace))))
+    (chat-workspace--assert-revision observation expected-revision)
+    (when (eq (chat-workspace-observation-state observation) 'foreign-active)
+      (signal 'chat-workspace-ownership-mismatch
+              (list (chat-workspace-id workspace))))
+    (chat-workspace--apply-observation workspace observation)
+    (when (eq (chat-workspace-observation-state observation) 'released)
+      (setf (chat-workspace-released-at workspace)
+            (or (chat-workspace-released-at workspace)
+                (chat-workspace--timestamp-ms))))
+    (chat-workspace--maybe-save)
+    (when session
+      (cond
+       ((memq (chat-workspace-observation-state observation)
+              '(owned-active dirty))
+        (chat-workspace--update-session session workspace
+                                        (chat-workspace-path workspace)))
+       ((eq (chat-workspace-observation-state observation) 'released)
+        (chat-workspace--update-session session workspace
+                                        (chat-workspace-source-root workspace)))))
+    (chat-workspace--event
+     workspace 'workspace-reconciled
+     (chat-workspace-observation-reason observation) observation)
+    observation))
 
 (defun chat-workspace-reconcile-all ()
   "Reconcile every loaded workspace without creating live resources."
@@ -380,43 +618,77 @@ are neither copied nor modified."
      (chat-session-get (chat-workspace-session-id workspace))))
   (chat-workspace-list))
 
-(defun chat-workspace-release (session &optional force)
-  "Release SESSION's owned worktree, refusing dirty state unless FORCE."
-  (let ((workspace (chat-workspace-get session)))
-    (unless workspace
-      (error "Session owns no worktree"))
-    (unless (eq (chat-workspace-status workspace) 'released)
-      (unless (and (chat-workspace--path-under-owned-root-p
-                    (chat-workspace-path workspace))
-                   (chat-workspace--registered-p workspace))
-        (setf (chat-workspace-status workspace) 'needs-attention)
+(cl-defun chat-workspace-release
+    (session &optional discard-changes workspace-id expected-revision)
+  "Idempotently release SESSION's exact owned workspace.
+
+DISCARD-CHANGES permits removal of a dirty worktree.  WORKSPACE-ID and
+EXPECTED-REVISION bind the mutation to an inspected ownership record."
+  (let* ((before (chat-workspace-inspect session workspace-id))
+         (state (chat-workspace-observation-state before))
+         (workspace (chat-workspace-get session)))
+    (chat-workspace--assert-revision before expected-revision)
+    (when (memq state '(absent released))
+      (cl-return-from chat-workspace-release before))
+    (unless (and workspace
+                 (or (null workspace-id)
+                     (equal workspace-id (chat-workspace-id workspace)))
+                 (not (eq state 'foreign-active)))
+      (signal 'chat-workspace-ownership-mismatch
+              (list workspace-id state)))
+    (when (and (eq state 'dirty) (not discard-changes))
+      (chat-workspace--apply-observation workspace before)
+      (chat-workspace--maybe-save)
+      (chat-workspace--event workspace 'workspace-release-refused
+                             "worktree is dirty")
+      (signal 'chat-workspace-dirty (list (chat-workspace-path workspace))))
+    (unless (or (memq state '(owned-active dirty releasing))
+                (and (eq (chat-workspace-status workspace) 'releasing)
+                     (memq state '(missing-path stale-registration))))
+      (chat-workspace--apply-observation workspace before)
+      (chat-workspace--maybe-save)
+      (signal 'chat-workspace-ownership-mismatch
+              (list (chat-workspace-path workspace) state)))
+    (setf (chat-workspace-status workspace) 'releasing)
+    (chat-workspace--maybe-save)
+    (condition-case err
+        (if (eq state 'stale-registration)
+            (delete-directory (chat-workspace-path workspace) t)
+          (apply #'chat-workspace--git
+                 (chat-workspace-source-root workspace)
+                 "worktree" "remove"
+                 (append (when (or discard-changes
+                                   (eq state 'missing-path))
+                           (list "--force"))
+                         (list (chat-workspace-path workspace)))))
+      (error
+       (let ((after-error (chat-workspace-inspect
+                           session (chat-workspace-id workspace))))
+         (unless (eq (chat-workspace-observation-state after-error) 'released)
+           (chat-workspace--apply-observation workspace after-error)
+           (setf (chat-workspace-status workspace) 'releasing)
+           (chat-workspace--maybe-save)
+           (signal (car err) (cdr err))))))
+    (let ((after (chat-workspace-inspect session
+                                         (chat-workspace-id workspace))))
+      (unless (and (not (chat-workspace-observation-path-exists after))
+                   (not (chat-workspace-observation-registered after)))
+        (chat-workspace--apply-observation workspace after)
+        (setf (chat-workspace-status workspace) 'releasing)
         (chat-workspace--maybe-save)
         (signal 'chat-workspace-ownership-mismatch
-                (list (chat-workspace-path workspace))))
-      (let ((dirty (chat-workspace--dirty-p workspace)))
-        (setf (chat-workspace-dirty workspace) dirty)
-        (when (and dirty (not force))
-          (setf (chat-workspace-status workspace) 'needs-attention)
-          (chat-workspace--maybe-save)
-          (chat-workspace--event
-           workspace 'workspace-release-refused "worktree is dirty")
-          (signal 'chat-workspace-dirty
-                  (list (chat-workspace-path workspace)))))
-      (apply #'chat-workspace--git
-             (chat-workspace-source-root workspace)
-             "worktree" "remove"
-             (append (when force (list "--force"))
-                     (list (chat-workspace-path workspace))))
+                (list "release postconditions incomplete"
+                      (chat-workspace-observation-to-alist after))))
       (setf (chat-workspace-status workspace) 'released
-            (chat-workspace-released-at workspace)
-            (chat-workspace--timestamp-ms)
+            (chat-workspace-released-at workspace) (chat-workspace--timestamp-ms)
+            (chat-workspace-reconciled-at workspace) (chat-workspace--timestamp-ms)
             (chat-workspace-dirty workspace) nil)
       (chat-workspace--maybe-save)
       (chat-workspace--update-session
        session workspace (chat-workspace-source-root workspace))
-      (chat-workspace--event
-       workspace 'workspace-released (and force "forced release")))
-    workspace))
+      (setq after (chat-workspace-inspect session (chat-workspace-id workspace)))
+      (chat-workspace--event workspace 'workspace-released nil after)
+      after)))
 
 (defun chat-workspace-initialize ()
   "Load and reconcile durable workspace ownership records."

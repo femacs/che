@@ -14,7 +14,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
-(require 'chat-approval-grants)
+(require 'chat-authorization)
 (require 'chat-execution)
 (require 'chat-llm)
 (require 'chat-session)
@@ -33,6 +33,7 @@
     (programming_compile_task toolMenuVersion toolSchemas)
     (programming_verification_plan toolMenuVersion toolSchemas)
     (programming_verification_run toolMenuVersion toolSchemas)
+    (vcs_workspace workspace workingDirectory)
     (programming_goal_create toolMenuVersion toolSchemas)
     (programming_goal_block toolMenuVersion toolSchemas)
     (programming_goal_complete toolMenuVersion toolSchemas)
@@ -133,18 +134,22 @@ instead of granting every successful tool authority to absorb runtime drift.")
       '((class . "none") (configured . t))))))
 
 (defun chat-run-capability--authorization-ids (session)
-  "Return stable non-secret ids for grants effective in SESSION."
+  "Return live exact authorization ids effective in SESSION."
+  (sort
+   (mapcar #'chat-authorization-record-id (chat-authorizations session))
+   #'string<))
+
+(defun chat-run-capability--authorization-facts (session)
+  "Return bounded live authorization facts effective in SESSION."
   (sort
    (mapcar
-    (lambda (grant)
-      (chat-run-capability--digest
-       `((tool . ,(chat-approval-grant-tool grant))
-         (scope . ,(chat-approval-grant-scope grant))
-         (pattern . ,(chat-approval-grant-pattern grant))
-         (source . ,(chat-approval-grant-source grant))
-         (sessionId . ,(chat-approval-grant-session-id grant)))))
-    (chat-approval-grants session))
-   #'string<))
+    (lambda (record)
+      `((id . ,(chat-authorization-record-id record))
+        (expiresAt . ,(chat-authorization-record-expires-at record))
+        (remainingUses . ,(chat-authorization-record-remaining-uses record))))
+    (chat-authorizations session))
+   (lambda (left right)
+     (string< (alist-get 'id left) (alist-get 'id right)))))
 
 (defun chat-run-capability--workspace-facts (session)
   "Return bounded workspace identity facts for SESSION."
@@ -210,7 +215,10 @@ instead of granting every successful tool authority to absorb runtime drift.")
                                     execution-session)))
             (authorizationIds .
                               ,(chat-run-capability--authorization-ids
-                                execution-session)))))
+                                execution-session))
+            (authorizations .
+                            ,(chat-run-capability--authorization-facts
+                              execution-session)))))
     (chat-run-capability-snapshot-create-record
      :schema-version chat-run-capability-schema-version
      :revision revision

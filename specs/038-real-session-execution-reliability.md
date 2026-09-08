@@ -1,7 +1,9 @@
 # Real Session Execution Reliability
 
-Status: active; M22.1 runtime complete, paired-provider closure evidence pending,
-M22.2a capability snapshot complete, structured operation construction active
+Status: active; M22.1 runtime complete, paired-provider closure evidence pending;
+M22.2 structured execution and unchanged-retry refusal complete; M22.3
+deterministic construction complete; M22.4 admission and truthful task outcomes
+complete, composed closure next
 Date: 2026-09-07
 Roadmap: M22
 Product gate: Spec 042 P1
@@ -208,6 +210,55 @@ normalized effect plan before approval and execution.
 Tool descriptions include concise positive and negative examples, the exact
 grammar version and the supported alternative for every rejected shape.
 
+Grammar version 1 is a closed contract. `process_run` requires `executable`,
+literal `argv`, an existing `directory`, environment variable names, a positive
+`timeoutMs`, and explicit `reads` and `writes`; optional `stdin`, `stdout` and
+`stderr` handles name files directly, with output mode `truncate` or `append`.
+Environment values are neither accepted nor retained by the operation plan.
+Shell launchers are rejected instead of becoming an escape back to command
+strings.
+
+`process_pipeline` declares at least two uniquely named stages and exactly one
+typed `stdout`-to-`stdin` edge between each adjacent pair. Version 1 is linear:
+it does not infer a graph, reorder stages or allow a piped stream to also use a
+file handle. Normalization canonicalizes directories and resource paths,
+combines declared and redirection-derived resources into one sorted effect plan,
+and computes a stable plan digest before approval.
+
+The grammar, normalizer, provider-facing JSON schemas and deterministic tests
+are implemented in `chat-process-plan`. `process_run` and `process_pipeline`
+are Agent-visible, normalize before approval, execute each stage through the
+durable execution backend and feed the same effect plan into checkpoint
+ownership. The model-facing `shell_execute` path is deleted. Human-authored `!`
+commands are a separate UI facility and are not part of this grammar.
+
+Typed VCS grammar version 1 is also closed. `vcs_query` accepts only local
+`status`, `history`, `diff` and `refs` operations. It validates revisions and
+repository-relative paths, constructs exact Git argv without a shell, disables
+interactive prompts, pagers, global/system configuration, hooks that affect
+inspection, external diff and text conversion, and executes through the durable
+bounded `inspect` backend. Structured results reject truncation; only diff text
+may report an explicit bounded partial result.
+
+`vcs_remote` version 1 accepts `inspect` and `refs`. `inspect` reads local
+repository remote configuration and returns secret-safe transport, host and
+repository identity metadata without contacting a server, reading credentials
+or exposing raw URLs, userinfo, query strings or local absolute targets. `refs`
+accepts one exact configured remote name and a 1-100 result bound, then runs
+`git ls-remote --refs --quiet --sort=refname` through the read-only
+`network-inspect` backend. URL, path and option-shaped remote arguments are
+rejected. The prepared operation hashes the configured target set and execution
+revalidates that digest, so changing what the same remote name means after
+approval fails before network access.
+
+The outer tool decision issues a 60-second exact receipt that the execution
+adapter consumes to mint one request-bound network token. There is no second
+approval. Both transient values are removed on use or failure and excluded from
+durable request JSON; durable metadata retains only receipt/digest/evidence
+correlation. Credentials, the real user HOME, interactive prompting and Git
+credential helpers remain unavailable, so a credential-dependent remote fails
+explicitly rather than silently widening execution authority.
+
 ### 4. Failure Fingerprints And Recovery
 
 Normalize failures as:
@@ -222,6 +273,14 @@ evidence id plus supported alternatives. Two repeats trigger a recovery hint;
 three stop the affected atomic item as `blocked` without consuming another
 model call. A different argument, new evidence or changed capability snapshot
 is not an identical retry.
+
+The run-local breaker implements this contract before authorization or another
+side effect. It retains at most 32 digest-only failed-operation records. Every
+refusal names the prior lifecycle evidence id and supported recovery choices in
+the tool result, projects a bounded `execution-retry-refused` event into the
+session wire, adds the second-repeat recovery reminder, and ends the run as
+`blocked` on the third unchanged retry. Successful inspection or progress
+advances the semantic revision and permits a newly informed attempt.
 
 Model-output truncation is one turn failure, not one failure per partial tool
 call. The runtime records finish reason, reconstructed-call count and bounded
@@ -397,25 +456,52 @@ item stays explicitly pending.
 ### M22.2: Freeze Capabilities And Structured Commands
 
 1. Add the run capability snapshot and stale-snapshot refusal. **Complete.**
-2. Implement structured process and pipeline schemas.
-3. Move Agent command use off shell strings; retain human `!` behavior.
-4. Add failure fingerprints and unchanged-retry refusal.
+2. Implement structured process and pipeline schemas. **Complete.**
+3. Move Agent command use off shell strings; retain human `!` behavior. **Complete.**
+4. Add failure fingerprints and unchanged-retry refusal. **Complete.**
 
 ### M22.3: Typed Authorization And Workspace Operations
 
-1. Replace grants with exact operation authorization records.
+1. Replace grants with exact operation authorization records. **Runtime
+   complete; live guard qualification pending.** Authority is bound to exact
+   session, task, repository, operation, resource-set digest, command-plan
+   digest, expiry, remaining uses and decision evidence. Broad grant files are
+   rejected rather than migrated.
 2. Expose workspace and safe remote-query tools through the normal capability
-   pack.
+   pack. **Complete.** Workspace, local typed query, secret-safe remote
+   configuration inspection and bounded outbound remote refs all use the same
+   normalized approval, execution and evidence path.
 3. Implement one-revision workspace inspection and idempotent release.
+   **Complete.**
 4. Bind checkpoints and default directories to the frozen workspace id.
+   **Complete.**
 
 ### M22.4: Admission, Outcomes And Closure
 
-1. Implement Spec 027 follow-up admission and the user-only ledger.
-2. Separate Agent termination from task outcome.
+1. Implement Spec 027 follow-up admission and the user-only ledger. **Partially
+   complete.** Exact source input, normalized dispatch content, typed attachment
+   references and frozen model identity are append-only per session. Local,
+   queued, appended, interrupted and refused submissions receive stable linked
+   intake identities. Scheduled queue entries survive restart and dispatch once.
+   Inserted follow-ups inherit the active task and applicable plan, append after
+   the unchanged future DAG tail and authorize only the resulting plan snapshot
+   refresh. Queued follow-ups remain independent. Critical-runtime and
+   design-conflict policy remain open.
+2. Separate Agent termination from task outcome. **Complete.** Every tracked
+   run persists exactly one of `completed`, `partial`, `blocked`, `failed` or
+   `cancelled`. Runtime `agent-end` is enriched with that persisted outcome;
+   missing persistence downgrades the visible result to partial. A nonblank
+   final answer is required for completion, plan/capability barriers are
+   blocked, and stopped or owner-lost work is partial. Completed and cancelled
+   tasks preflight and settle every owned intake; a terminal conflict prevents
+   partial closeout and downgrades the task visibly.
 3. Implement composed remote/local closure with independent postconditions.
 4. Project queued follow-ups, waits, partial closure and blockers in the work
-   shelf without adding transcript noise.
+   shelf without adding transcript noise. **Partially complete.** Pending
+   requirements project count, immediate blocker and at most three next titles
+   from the durable intake store. A linked partial, blocked, failed or cancelled
+   task now appears with its bounded reason. Wait and composed-closure
+   projections remain open.
 
 ### M22.5: Context And Wire Compaction
 
@@ -519,10 +605,10 @@ directories and workspaces must be empty after every gate.
 |---|---|---|
 | Run snapshot | `lisp/agent/chat-agent-types.el`, `lisp/agent/chat-agent-loop.el` | snapshot identity, drift, continuation |
 | Timer/await | `lisp/core/chat-task.el`, `lisp/tools/chat-work.el`, Agent scheduler | await suspension, callback dispatch, timer/process completion, deadline, cancel/fire race, restart, dedupe, failure visibility, UI responsiveness |
-| Commands | `lisp/tools/chat-command-gate.el`, `lisp/tools/chat-tool-shell.el`, new structured process module | argv, pipeline, redirects, effects, human shell separation |
-| Authorization | `lisp/core/chat-approval-grants.el`, `lisp/core/chat-approval.el`, `lisp/core/chat-approval-guard.el` | scope matrix, expiry, use count, never-allow floor, audit |
+| Commands | `lisp/tools/chat-command-gate.el`, `lisp/tools/chat-tool-process.el`, `lisp/tools/chat-tool-vcs.el` | argv, pipeline, typed local VCS queries, remote metadata redaction, redirects, effects, human shell separation |
+| Authorization | `lisp/core/chat-authorization.el`, `lisp/core/chat-approval.el`, `lisp/core/chat-approval-guard.el` | exact identity matrix, expiry, use count, never-allow floor, audit |
 | Workspace | `lisp/core/chat-workspace.el`, capability packs, checkpoint integration | create/inspect/reconcile/release state matrix |
-| Admission and outcomes | `lisp/core/chat-session.el`, `lisp/core/chat-work-plan.el`, `lisp/core/chat-task.el`, UI shelf | follow-up classes, restart, partial closure, truthful labels |
+| Admission and outcomes | `lisp/core/chat-user-input.el`, `lisp/core/chat-requirement.el`, `lisp/core/chat-work-plan.el`, `lisp/core/chat-task.el`, `lisp/ui/chat-ui.el`, `lisp/ui/chat-work-shelf.el` | follow-up classes, restart, partial closure, truthful labels |
 | Context and wire | `lisp/core/chat-context.el`, `lisp/core/chat-session-log.el`, `lisp/agent/chat-agent-wire.el` | digest dedupe, redaction, coalescing, reconstruction, size bound |
 | Run intervention | Agent loop, model runtime, tool batch scheduler, execution attempts, work shelf | every safe boundary, hold race, restart ambiguity, non-idempotent refusal |
 | Work targets and control | session core, project detection, context scopes, workspace return, public API | multi-target routing, root/cwd independence, prompt recovery, concurrent buffers |

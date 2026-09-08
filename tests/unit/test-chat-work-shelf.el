@@ -2,6 +2,7 @@
 
 (require 'ert)
 (require 'test-helper)
+(require 'chat-requirement)
 (require 'chat-work-shelf)
 
 (ert-deftest chat-work-shelf-provider-registry-orders-and-bounds-output ()
@@ -54,6 +55,72 @@
        (should (equal '(todo)
                       (mapcar #'chat-work-shelf-section-id
                               (chat-work-shelf-project session))))))))
+
+(ert-deftest chat-work-shelf-projects-bounded-durable-requirements ()
+  "Pending requirements appear from the durable index with bounded detail."
+  (chat-test-with-temp-dir
+   (let ((chat-user-input--sequences (make-hash-table :test 'equal))
+         (chat-requirement--sequences (make-hash-table :test 'equal))
+         (chat-session-wire--sequences (make-hash-table :test 'equal))
+         (chat-session-wire--sizes (make-hash-table :test 'equal))
+         (session (chat-session-create "requirement shelf")))
+     (dotimes (index 4)
+       (let ((input (chat-user-input-record
+                     session (format "queued requirement %d" index)
+                     :message-id (format "msg-shelf-%d" index)
+                     :outcome 'queued)))
+         (chat-requirement-admit
+          session input :active-run t :send-mode 'queue
+          :model-dispatch-p t)))
+     (let ((section
+            (seq-find
+             (lambda (candidate)
+               (eq (chat-work-shelf-section-id candidate) 'requirements))
+             (chat-work-shelf-project session))))
+       (should section)
+       (should (string-match-p
+                "4 pending" (chat-work-shelf-section-summary section)))
+       (should (= 3 (length
+                     (chat-work-shelf-section-detail-lines section))))
+       (should (string-match-p
+                "queued requirement 0"
+                (car (chat-work-shelf-section-detail-lines section))))))))
+
+(ert-deftest chat-work-shelf-surfaces-linked-partial-task-outcome ()
+  "A pending requirement shows why its linked task did not complete it."
+  (chat-test-with-temp-dir
+   (let* ((chat-user-input--sequences (make-hash-table :test 'equal))
+          (chat-requirement--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sequences (make-hash-table :test 'equal))
+          (chat-session-wire--sizes (make-hash-table :test 'equal))
+          (chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (session (chat-session-create "partial shelf"))
+          (input (chat-user-input-record
+                  session "finish the change" :message-id "msg-partial"
+                  :outcome 'recorded))
+          (intake (chat-requirement-admit
+                   session input :active-run nil :model-dispatch-p t))
+          (task (chat-task-register
+                 (chat-task-create :id "partial-task" :kind 'agent
+                                   :title "Partial task"))))
+     (setq intake
+           (chat-requirement-link-task
+            session (chat-requirement-intake-id intake)
+            (chat-requirement-intake-revision intake) (chat-task-id task)))
+     (chat-task-transition task 'running)
+     (chat-task-transition task 'partial :error "final answer missing")
+     (let ((section
+            (seq-find
+             (lambda (candidate)
+               (eq (chat-work-shelf-section-id candidate) 'requirements))
+             (chat-work-shelf-project session))))
+       (should (string-match-p
+                "task partial" (chat-work-shelf-section-summary section)))
+       (should (string-match-p
+                "final answer missing"
+                (car (chat-work-shelf-section-detail-lines section))))))))
 
 (provide 'test-chat-work-shelf)
 ;;; test-chat-work-shelf.el ends here

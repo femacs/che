@@ -865,7 +865,7 @@ keeps the build sandbox."
   "Map verification STATUS to durable task state."
   (pcase status
     ((or 'passed 'not-run) 'completed)
-    ('cancelled 'canceled)
+    ('cancelled 'cancelled)
     (_ 'failed)))
 
 (defun chat-code-verify--finish-result (result task callback)

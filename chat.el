@@ -101,10 +101,13 @@ Returns the list of files that were loaded."
 (require 'chat-model-selection)
 (require 'chat-session-export)
 (require 'chat-session-wire)
+(require 'chat-user-input)
+(require 'chat-requirement)
 (require 'chat-event)
 (require 'chat-trace)
 (require 'chat-eval)
 (require 'chat-execution)
+(require 'chat-process-plan)
 (require 'chat-checkpoint)
 (require 'chat-workspace)
 (require 'chat-task)
@@ -133,7 +136,7 @@ Returns the list of files that were loaded."
 (require 'chat-knowledge)
 (require 'chat-files)
 (require 'chat-reading)
-(require 'chat-approval-grants)
+(require 'chat-authorization)
 (require 'chat-approval)
 (require 'chat-approval-guard)
 (require 'chat-wiki)
@@ -160,6 +163,9 @@ Returns the list of files that were loaded."
 (require 'chat-tool-forge-ai)
 (require 'chat-tool-caller)
 (require 'chat-tool-shell)
+(require 'chat-tool-process)
+(require 'chat-tool-vcs)
+(require 'chat-tool-workspace)
 (require 'chat-work)
 (require 'chat-timer)
 (require 'chat-mcp)
@@ -379,11 +385,10 @@ Approval (who decides whether a tool call runs):
                         goes back to the assistant, which may take another
                         route. Accepts the old name `auto'.
   /approve dangerous  - Everything runs unsandboxed, command gate off; asks to confirm
-  When asked, you can allow once, allow for this session, or allow from now
-  on. The last two are remembered as grants: M-x chat-approval-list-grants
-  shows all of them with their source, and
-  M-x chat-approval-clear-runtime-grants drops the ones chat.el recorded
-  while leaving your own configuration alone.
+  When asked, you can allow once, authorize this exact operation for the
+  session, remember the exact operation for bounded reuse, or deny it.
+  M-x chat-authorization-list shows usable records, and
+  M-x chat-authorization-clear-persistent revokes the persistent store.
 
 Language:
   Set `chat-language' for the interface, or leave it at `auto' to follow

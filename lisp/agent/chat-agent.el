@@ -25,6 +25,7 @@
 (require 'chat-llm)
 (require 'chat-task)
 (require 'chat-goal)
+(require 'chat-requirement)
 
 (defconst chat-agent-config-protocol-version 2
   "Version of the provider plus concrete-model Agent configuration contract.")
@@ -59,20 +60,73 @@
      (if (stringp value) value (format "%S" value))
      8000 nil nil t)))
 
+(defun chat-agent--task-outcome (event)
+  "Return the durable task outcome justified by agent-end EVENT."
+  (let ((status (plist-get event :status))
+        (reason (plist-get event :reason))
+        (content (chat-agent--task-result (plist-get event :content))))
+    (pcase status
+      ('completed (if (string-blank-p (or content "")) 'partial 'completed))
+      ('stopped
+       (if (memq reason '(work-plan-blocked capability-snapshot-stale))
+           'blocked
+         'partial))
+      ('cancelled 'cancelled)
+      (_ 'failed))))
+
+(defun chat-agent--task-metadata-id (task key)
+  "Return text identity KEY from TASK metadata."
+  (let ((value (alist-get key (chat-task-metadata task))))
+    (and (stringp value) (not (string-empty-p value)) value)))
+
+(defun chat-agent--linked-requirement (task)
+  "Return TASK's declared requirement intake, or signal when unresolved."
+  (when-let* ((intake-id
+               (chat-agent--task-metadata-id task 'requirementIntakeId)))
+    (let ((session-id (chat-task-session-id task)))
+      (unless session-id
+        (error "Linked requirement %s has no owning session" intake-id))
+      (or (chat-requirement-get session-id intake-id)
+          (error "Linked requirement %s does not exist in session %s"
+                 intake-id session-id)))))
+
+(defun chat-agent--settle-task-requirement (task outcome reason)
+  "Settle every requirement owned by TASK for OUTCOME, or signal.
+Only completion and cancellation close intake.  Partial, blocked and failed
+tasks deliberately leave their requirement pending for later reconciliation."
+  (let ((target (pcase outcome
+                  ('completed 'completed)
+                  ('cancelled 'cancelled))))
+    (when target
+      ;; Preserve the declared-admission fail-closed contract even if the
+      ;; intake store is damaged after dispatch began.
+      (chat-agent--linked-requirement task)
+      (chat-requirement-settle-task
+       (chat-task-session-id task) (chat-task-id task) target
+       (or (chat-agent--task-result reason)
+           (format "linked task %s" outcome))))))
+
 (defun chat-agent--finish-task (task event)
-  "Finish tracked TASK from an agent-end EVENT."
-  (unless (chat-task-terminal-p task)
-    (let ((status (plist-get event :status))
-          (content (chat-agent--task-result (plist-get event :content)))
-          (reason (chat-agent--task-result (plist-get event :reason))))
-      (pcase status
-        ((or 'completed 'stopped)
-         (chat-task-transition task 'completed :result content))
-        ('cancelled
-         (chat-task-transition task 'canceled :error reason))
-        (_
-         (chat-task-transition task 'failed
-                               :error (or reason content "Agent failed")))))))
+  "Finish tracked TASK from an agent-end EVENT and return its outcome."
+  (if (chat-task-terminal-p task)
+      (chat-task-status task)
+    (let* ((outcome (chat-agent--task-outcome event))
+           (content (chat-agent--task-result (plist-get event :content)))
+           (reason (chat-agent--task-result (plist-get event :reason))))
+      (condition-case err
+          (chat-agent--settle-task-requirement task outcome reason)
+        (error
+         (setq outcome 'partial
+               reason (format "Requirement closeout failed: %s"
+                              (error-message-string err)))))
+      (chat-task-transition
+       task outcome :result content
+       :error (unless (eq outcome 'completed)
+                (or reason
+                    (and (string-blank-p (or content ""))
+                         "Agent ended without a final answer.")
+                    (format "Agent ended %s" outcome))))
+      outcome)))
 
 (defun chat-agent--create-task (config)
   "Create the foreground runtime task requested by CONFIG."
@@ -99,9 +153,21 @@
              (runId . ,(plist-get config :run-id))
              (transport . ,(symbol-name
                             (or (plist-get config :transport) 'sync))))
-           :metadata '((adapter . "agent"))
+           :metadata (append '((adapter . "agent"))
+                             (copy-tree (plist-get config :task-metadata)))
            :child-policy 'cancel)))
     (chat-task-transition task 'running)
+    (when-let* ((intake-id
+                 (chat-agent--task-metadata-id task 'requirementIntakeId)))
+      (condition-case err
+          (let ((intake (chat-agent--linked-requirement task)))
+            (chat-requirement-link-task
+             (chat-task-session-id task) intake-id
+             (chat-requirement-intake-revision intake) (chat-task-id task)))
+        (error
+         (chat-task-transition task 'failed
+                               :error (error-message-string err))
+         (signal (car err) (cdr err)))))
     (when session
       (chat-goal-link-task session (chat-task-id task)))
     task))
@@ -127,6 +193,7 @@ CONFIG is a plist with these keys:
   :parent-task-id  optional parent id for the tracked task
   :task-title      optional display title for the tracked task
   :task-kind       optional task kind, default `agent'
+  :task-metadata   durable alist linking admitted input and requirement ids
   :transport       `sync' (default) or `stream'
   :on-event        event callback (lambda (event))
   :should-stop-fn  optional stop predicate (lambda (run processed))
@@ -195,11 +262,25 @@ Events are delivered synchronously through :on-event.  The final
               :context-target-path (plist-get config :context-target-path)
               :context-fragments (plist-get config :context-fragments)
               :progress-state (chat-agent-progress-state-create)
+              :failure-state (chat-agent-failure-state-create)
               :transport (or (plist-get config :transport) 'sync)
               :on-event
               (lambda (event)
                 (when (and task (eq (plist-get event :type) 'agent-end))
-                  (chat-agent--finish-task task event)
+                  (condition-case err
+                      (setq event
+                            (plist-put
+                             (plist-put event :task-id (chat-task-id task))
+                             :task-outcome
+                             (chat-agent--finish-task task event)))
+                    (error
+                     (setq event
+                           (plist-put
+                            (plist-put
+                             (plist-put event :task-id (chat-task-id task))
+                             :task-outcome 'partial)
+                            :task-outcome-error
+                            (error-message-string err)))))
                   (chat-agent--set-active-task-id
                    session previous-active-id))
                 (when on-event

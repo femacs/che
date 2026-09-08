@@ -41,7 +41,7 @@
          (test-real-session-reliability--contents
           "specs/038-real-session-execution-reliability.md")))
     (dolist (required '("M22.1 runtime complete, paired-provider closure evidence pending"
-                        "M22.2a capability snapshot complete, structured operation construction active"
+                        "M22.2 structured execution and unchanged-retry refusal complete"
                         "Roadmap: M22"
                         "M22.0: Freeze Anonymized Replays (complete)"
                         "M22.1" "M22.2" "M22.3"
@@ -50,7 +50,10 @@
                         "Deterministic replay" "Persistence and context"
                         "Live qualification" "Implementation Map"
                         "account-capacity block"
-                        "Supplementary evidence cannot be relabelled"))
+                        "Supplementary evidence cannot be relabelled"
+                        "execution-retry-refused"
+                        "32 digest-only failed-operation records"
+                        "Add failure fingerprints and unchanged-retry refusal. **Complete.**"))
       (should (string-match-p (regexp-quote required) text)))
     (should (string-match-p "zero model polls" text))
     (should (string-match-p "zero UI-thread wait" text))))

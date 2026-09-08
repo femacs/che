@@ -208,6 +208,32 @@ The help text has always advertised this command."
                         '(:user :assistant :tool :assistant
                                 :system))))))))
 
+(ert-deftest chat-ui-tracked-agent-outcome-never-falls-back-to-completed ()
+  "A missing durable outcome for a tracked task is visibly partial."
+  (should (eq 'partial
+              (chat-ui--agent-task-outcome
+               '(:status completed :task-id "task-without-outcome"))))
+  (should (eq 'completed
+              (chat-ui--agent-task-outcome '(:status completed))))
+  (should (eq 'blocked
+              (chat-ui--agent-task-outcome
+               '(:status stopped :task-id "task" :task-outcome blocked)))))
+
+(ert-deftest chat-ui-task-metadata-uses-the-latest-admitted-user-input ()
+  "Task creation receives the durable identities of the triggering input."
+  (let ((messages
+         (list
+          (make-chat-message :id "old" :role :user :content "old"
+                             :metadata '(:source-input-id "input-old"))
+          (make-chat-message :id "assistant" :role :assistant :content "ok")
+          (make-chat-message
+           :id "latest" :role :user :content "latest"
+           :metadata '(:source-input-id "input-new"
+                       :requirement-intake-id "intake-new")))))
+    (should (equal '((sourceInputId . "input-new")
+                     (requirementIntakeId . "intake-new"))
+                   (chat-ui--task-admission-metadata messages)))))
+
 (ert-deftest chat-ui-get-response-sync-uses-async-request-path ()
   "Test that non streaming UI requests go through the async LLM API."
   (chat-test-with-temp-dir
@@ -298,6 +324,84 @@ The help text has always advertised this command."
        (should (string= (chat-message-content
                          (car (chat-agent-run-state-steering-queue run)))
                         "Add this constraint"))))))
+
+(ert-deftest chat-ui-steering-binds-task-and-appends-current-plan-tail ()
+  "Inserted follow-up work joins the active task and plan without preemption."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Scoped steering" 'kimi))
+          (run (chat-agent--run-create
+                :provider 'kimi :model "k3-256k" :messages nil
+                :task-id "task-steering" :max-steps 10)))
+     (chat-session-metadata-set session 'activeTaskId "task-steering")
+     (let ((plan
+            (chat-work-plan-create
+             session "Current work"
+             '(((id . "current") (title . "Current"))
+               ((id . "future") (title . "Future")
+                (dependencies . ["current"]))))))
+       (setq plan
+             (chat-work-plan-transition-item
+              session (chat-work-plan-id plan) 1 "current" 'in-progress))
+       (with-temp-buffer
+         (setq-local chat--current-session session)
+         (setq-local chat-ui--active-agent-run run)
+         (chat-ui-setup-buffer session)
+         (goto-char (point-max))
+         (insert "Add this acceptance check")
+         (chat-ui-send-message)
+         (let* ((intake (car (chat-requirement-for-task
+                              session "task-steering")))
+                (updated (chat-work-plan-current session nil))
+                (appended (car (last (chat-work-plan-items updated))))
+                (refresh
+                 (chat-agent-run-state-capability-snapshot-refresh-required
+                  run)))
+           (should intake)
+           (should (equal (chat-work-plan-id plan)
+                          (chat-requirement-intake-plan-id intake)))
+           (should (equal '("current" "future")
+                          (mapcar #'chat-work-plan-item-id
+                                  (seq-take
+                                   (chat-work-plan-items updated) 2))))
+           (should (equal '("future")
+                          (chat-work-plan-item-dependencies appended)))
+           (should (equal (chat-requirement-intake-id intake)
+                          (alist-get
+                           'requirementIntakeId
+                           (chat-work-plan-item-metadata appended))))
+           (should (memq 'plan (plist-get refresh :allowed-fields)))))))))
+
+(ert-deftest chat-ui-queued-follow-up-does-not-inherit-current-task-scope ()
+  "Queued work remains an independent future run, not current plan work."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Queued scope" 'kimi))
+          (run (chat-agent--run-create
+                :provider 'kimi :model "k3-256k" :messages nil
+                :task-id "task-current" :max-steps 10)))
+     (chat-session-metadata-set session 'activeTaskId "task-current")
+     (chat-work-plan-create
+      session "Current work" '(((id . "one") (title . "One"))))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (setq-local chat-ui--active-agent-run run)
+       (let ((chat-ui--admission-boundary-active t)
+             (chat-ui--submitted-input-entry nil)
+             (chat-ui--submitted-requirement nil)
+             (chat-ui--submitted-raw-text "later work")
+             (chat-ui--submitted-command-name nil)
+             (chat-ui--submitted-model-target nil))
+         (chat-ui--ensure-admission
+          "later work" nil nil :action 'send :model-dispatch-p t
+          :send-mode 'queue
+          :model-target
+          (make-chat-model-target :provider 'kimi :model "k3-256k"))
+         (should-not
+          (chat-requirement-intake-task-id chat-ui--submitted-requirement))
+         (should-not
+          (chat-requirement-intake-plan-id
+           chat-ui--submitted-requirement)))))))
 
 (ert-deftest chat-ui-regenerate-last-response-creates-sibling-branch ()
   "Test regenerating branches without removing the original response."
@@ -485,8 +589,7 @@ The help text has always advertised this command."
             :tool "shell_execute"
             :actions ("C-c C-a once"
                       "C-c C-s session"
-                      "C-c C-t tool"
-                      "C-c C-c command"
+                      "C-c C-r remember exact operation"
                       "C-c C-d deny"))))))
       (should-not
        (chat-ui--maybe-announce-approval-shortcuts
@@ -495,8 +598,7 @@ The help text has always advertised this command."
            :tool "shell_execute"
            :actions ("C-c C-a once"
                      "C-c C-s session"
-                     "C-c C-t tool"
-                     "C-c C-c command"
+                     "C-c C-r remember exact operation"
                      "C-c C-d deny"))))))))
 
 (ert-deftest chat-ui-status-line-shows-pending-approval ()
@@ -513,8 +615,7 @@ The help text has always advertised this command."
                       :tool "shell_execute"
                       :actions ("C-c C-a once"
                                 "C-c C-s session"
-                                "C-c C-t tool"
-                                "C-c C-c command"
+                                "C-c C-r remember exact operation"
                                 "C-c C-d deny"))))
        (should (string-match-p "Approval Pending"
                                (chat-ui--status-line session)))

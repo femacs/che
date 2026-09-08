@@ -61,6 +61,7 @@
   effects               ; Effects: read/write/outbound/destructive
   capability-fields     ; Snapshot fields this tool may deliberately revise
   approval-predicate    ; Optional function called with tool call data
+  prepare-function      ; Optional (TOOL CALL) normalization before approval
   async-function        ; Optional (ARGS SUCCESS ERROR) asynchronous runner
   resource-function     ; Optional function mapping a call to resource accesses
   version               ; Tool version
@@ -209,7 +210,9 @@
    (when-let ((min-items (plist-get param :min-items)))
      `((minItems . ,min-items)))
    (when-let ((accepted-types (plist-get param :accepted-types)))
-     `((acceptedTypes . ,(vconcat accepted-types))))))
+     `((acceptedTypes . ,(vconcat accepted-types))))
+   (when-let ((schema (plist-get param :schema)))
+     `((schema . ,schema)))))
 
 (defun chat-tool-forge--parameters-to-json (parameters)
   "Convert PARAMETERS to a JSON array for persistence."
@@ -233,7 +236,9 @@
         (min-items (or (cdr (assoc "minItems" param))
                        (cdr (assoc 'minItems param))))
         (accepted-types (or (cdr (assoc "acceptedTypes" param))
-                            (cdr (assoc 'acceptedTypes param)))))
+                            (cdr (assoc 'acceptedTypes param))))
+        (schema (or (cdr (assoc "schema" param))
+                    (cdr (assoc 'schema param)))))
     (append
      (list :name name :type type)
      (when (and description (not (string-empty-p description)))
@@ -249,6 +254,8 @@
              (if (vectorp accepted-types)
                  (append accepted-types nil)
                accepted-types)))
+     (when schema
+       (list :schema schema))
      (list :required (and required (not (eq required :json-false)))))))
 
 (defun chat-tool-forge--parameters-from-json (parameters)

@@ -385,7 +385,8 @@ office tasks, and simple daily work:
 - `subagent_cancel`
 - `subagent_external_start`
 - `subagent_external_output`
-- `programming_git_status`
+- `vcs_query`
+- `vcs_remote`
 - `programming_flymake_diagnostics`
 - `programming_compile_task`
 - `programming_completion_at_point`
@@ -415,6 +416,10 @@ Risky tools require approval before execution. The shared gate evaluates
 tool sensitivity, effects, and call-specific policy, so new write,
 outbound, personal, correspondence, credential, and network capabilities
 do not depend on a manually maintained tool-id list.
+`vcs_remote` keeps local remote inspection offline and secret-safe; its bounded
+remote-ref query accepts only a configured remote name and carries the one outer
+approval into a read-only isolated network request through a short-lived,
+single-use capability.
 Generated tools also require approval before registration.
 Emacs live-buffer tools are scoped by default: buffer listing and reads stay within the current project or current non-file buffer, and credential-like buffers are hard-denied.
 
@@ -555,40 +560,27 @@ made. No extra model call, no added latency, no tool arguments leaving the
 process. The guard rules only when you switch to `guarded`, and the shadow
 runs only when you turn it on.
 
-### Grants: What Skips The Question
+### Exact Authorizations
 
-When `manual` asks, you can allow once, allow for this session, or allow
-from now on — by tool, by command, or by directory for file writes. The
-last two are recorded as grants, and grants come from four places that are
-kept apart:
+When `manual` asks, you can allow the call once, authorize that exact
+operation for the session, remember that exact operation for bounded reuse,
+or deny it. An authorization binds the session, task, repository, normalized
+operation, declared resource set and prepared command plan. Every field must
+match; there are no tool-wide, command-prefix or directory-wide records.
 
-| Source | Where | Who writes it | Lasts |
-| --- | --- | --- | --- |
-| builtin | `chat-approval-builtin-grants` | nobody, it is code | always |
-| user | `chat-approval-user-grants`, `chat-tool-shell-whitelist` | only you | always |
-| runtime | `~/.chat/approvals.eld` | only chat.el | until revoked |
-| session | the session | only chat.el | until the session ends |
+Session authorizations remain in the session. Persistent authorizations are
+stored atomically in `~/.chat/authorizations.eld`. Both have an expiry and a
+remaining-use count, and incompatible record versions are rejected instead of
+being interpreted broadly.
 
-Keeping them apart is the point. Runtime grants used to be pushed onto the
-customisation variables you had set by hand, which put entries you never
-wrote into `M-x customize`, risked a `custom-file` save writing them back,
-and left no way to drop what the program had granted without dropping your
-own configuration too. They also never survived a restart, so "always
-allow" expired when Emacs did.
+`M-x chat-authorization-list` shows currently usable records.
+`M-x chat-authorization-clear-persistent` revokes the persistent store. A
+record skips the question, not the command gate: only a person approving the
+particular call may override that gate for the one execution.
 
-`M-x chat-approval-list-grants` shows every grant with its source.
-`M-x chat-approval-clear-runtime-grants` drops the ones chat.el recorded
-and leaves builtin and user grants alone; those two cannot be revoked from
-inside, since one is code and the other is yours.
-
-A grant skips the question, not the rules: the command gate still applies
-to it. Only a person looking at a particular command can decide that it
-should run in spite of the rules.
-
-"Allow for this session" grants exactly what was approved. It used to set
-the session's auto-approve flag, which meant one yes to one shell command
-stopped every later tool in that session from asking — the option said
-"this" and did "everything".
+`chat-tool-shell-whitelist` is separate human runtime policy. It can permit a
+command typed directly by the user, but it cannot authorize an Agent tool
+call.
 
 ## Step Budget
 
@@ -1354,7 +1346,7 @@ automatically replays a mutating request.
 | `lisp/core/chat-stream.el` | SSE parsing and chunk handling |
 | `lisp/tools/chat-tool-caller.el` | Tool prompt contract, parsing, and execution |
 | `lisp/core/chat-approval.el` | Approval modes, rules, and the one entry point every tool call goes through |
-| `lisp/core/chat-approval-grants.el` | What may skip the question, kept apart by source |
+| `lisp/core/chat-authorization.el` | Exact operation authority, bounded by identity, expiry and use count |
 | `lisp/core/chat-files.el` | Built in file tools and path safety checks |
 | `lisp/core/chat-context.el` | Context trimming and summary generation |
 | `lisp/tools/chat-tool-forge.el` | Tool registry, compilation, loading, and execution |

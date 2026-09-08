@@ -124,6 +124,97 @@ Merging them would be `insert', and choosing `queue' is choosing not to."
     (setq-local chat-ui--queued-sends nil)
     (should-not (chat-ui--drain-queued-sends))))
 
+(ert-deftest chat-send-queued-command-survives-restart-and-runs-once ()
+  "A queued command keeps exact evidence but resumes its parsed payload once."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "durable-queue" 'kimi))
+          input-id
+          intake-id)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq-local chat-ui--active-agent-run
+                   (chat-agent--run-create :provider 'kimi :model "k3-256k"))
+       (goto-char (point-max))
+       (insert "/send queue repair the build")
+       (chat-ui-send-message)
+       (let* ((entry (car (chat-user-input--latest-projection session)))
+              (intake (car (chat-requirement-scheduled-queue session))))
+         (setq input-id (chat-user-input-entry-id entry)
+               intake-id (chat-requirement-intake-id intake))
+         (should (equal (chat-user-input-entry-text entry)
+                        "/send queue repair the build"))
+         (should (equal (chat-user-input-entry-dispatch-text entry)
+                        "repair the build"))
+         (should (eq (chat-user-input-entry-outcome entry) 'queued))))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (should (equal '("repair the build")
+                      (mapcar #'chat-ui--draft-text
+                              chat-ui--queued-sends)))
+       (cl-letf (((symbol-function 'chat-ui--checkpoint-user-message) #'ignore)
+                 ((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+                 ((symbol-function 'chat-ui--get-response) #'ignore))
+         (chat-ui--drain-queued-sends)
+         (sit-for 0.05))
+       (should (= 1 (seq-count
+                     (lambda (message)
+                       (and (eq (chat-message-role message) :user)
+                            (equal (chat-message-content message)
+                                   "repair the build")))
+                     (chat-session-messages session))))
+       (should (eq (chat-user-input-entry-outcome
+                    (chat-user-input-get session input-id))
+                   'executed))
+       (should (eq (chat-requirement-intake-status
+                    (chat-requirement-get session intake-id))
+                   'active)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (should-not chat-ui--queued-sends)))))
+
+(ert-deftest chat-send-queued-attachments-rebuild-from-durable-references ()
+  "Restart reconstructs typed attachments without embedding their bytes."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "durable-parts" 'kimi))
+          (digest (make-string 64 ?e))
+          (part (chat-content-part-create
+                 :type 'image :attachment-id digest :name "screen.png"
+                 :mime-type "image/png" :size 12 :sha256 digest)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (setq-local chat-ui--active-agent-run
+                   (chat-agent--run-create :provider 'kimi :model "k3-256k"))
+       (chat-ui--send-in-mode "look" 'queue (list part)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (let ((restored (chat-ui--draft-parts (car chat-ui--queued-sends))))
+         (should (= 1 (length restored)))
+         (should (equal digest
+                        (chat-content-part-attachment-id (car restored)))))))))
+
+(ert-deftest chat-send-policy-rejection-does-not-enter-runtime-queue ()
+  "Rejected queue input remains auditable but cannot execute later."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "rejected-queue" 'kimi)))
+     (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_) t))
+               ((symbol-function 'chat-event-publish)
+                (lambda (_event) (list :decision 'block :reason "policy"))))
+       (with-temp-buffer
+         (setq-local chat--current-session session)
+         (chat-ui--send-in-mode "do not run" 'queue)
+         (should-not chat-ui--queued-sends)))
+     (let ((entry (car (chat-user-input--latest-projection session)))
+           (intake (car (chat-requirement-list session))))
+       (should (eq (chat-user-input-entry-outcome entry) 'refused))
+       (should (eq (chat-requirement-intake-status intake) 'rejected))))))
+
 (ert-deftest chat-send-attachments-wait-as-one-typed-draft ()
   "An attachment submitted during a run starts the next turn intact."
   (let* ((digest (make-string 64 ?a))

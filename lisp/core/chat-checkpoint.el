@@ -19,16 +19,18 @@
 (require 'chat-files)
 (require 'chat-changed-files)
 (require 'chat-session)
+(require 'chat-workspace)
 
 (declare-function chat-code-session-project-root "chat-code" (session))
 (declare-function chat-files--tool-target-paths "chat-files" (tool-id arguments))
+(declare-function chat-tool-process-call-write-paths "chat-tool-process" (call))
 (declare-function chat-transcript-turn "chat-transcript" (message))
 
 (defgroup chat-checkpoint nil
   "Checkpointed recovery for runtime-owned changes."
   :group 'chat)
 
-(defconst chat-checkpoint-schema-version 1
+(defconst chat-checkpoint-schema-version 2
   "Current checkpoint and file entry schema version.")
 
 (defcustom chat-checkpoint-directory
@@ -65,11 +67,11 @@
                    (&key (schema-version chat-checkpoint-schema-version)
                          id session-id turn-id reason (status 'active)
                          created-at updated-at conversation-head-id
-                         workspace-kind workspace-root git-head git-status
+                         workspace-id workspace-kind workspace-root git-head git-status
                          files boundaries limitations rollbacks metadata)))
   "One durable recovery point."
   schema-version id session-id turn-id reason status created-at updated-at
-  conversation-head-id workspace-kind workspace-root git-head git-status
+  conversation-head-id workspace-id workspace-kind workspace-root git-head git-status
   files boundaries limitations rollbacks metadata)
 
 (defvar chat-checkpoint--registry (make-hash-table :test 'equal)
@@ -125,22 +127,55 @@
     (chat-checkpoint-session-id checkpoint)
     (chat-checkpoint-id checkpoint))))
 
-(defun chat-checkpoint--workspace-root (session)
-  "Return the canonical workspace root for SESSION, or nil."
-  (let ((root
-         (or (chat-session-working-directory session)
-             (and (fboundp 'chat-code-session-project-root)
-                  (chat-code-session-project-root session)))))
-    (when (and root (file-directory-p root))
-      (file-name-as-directory (file-truename root)))))
+(defun chat-checkpoint--canonical-root (root)
+  "Return ROOT as a canonical existing directory, or nil."
+  (when (and root (file-directory-p root))
+    (file-name-as-directory (file-truename root))))
 
-(defun chat-checkpoint--workspace-kind (session)
-  "Return SESSION's recorded workspace kind."
-  (let* ((data (chat-session-metadata-get session 'workspace))
-         (kind (and (listp data)
-                    (or (alist-get 'kind data)
-                        (plist-get data :kind)))))
-    (chat-checkpoint--symbol kind 'checkout)))
+(defun chat-checkpoint--workspace-identity (session)
+  "Return the frozen workspace identity currently owned by SESSION."
+  (let* ((observation (chat-workspace-inspect session))
+         (state (chat-workspace-observation-state observation)))
+    (if (memq state '(owned-active dirty))
+        (list :id (chat-workspace-observation-workspace-id observation)
+              :kind (chat-workspace-observation-kind observation)
+              :root (chat-workspace-observation-path observation))
+      (let ((root
+             (chat-checkpoint--canonical-root
+              (or (chat-session-working-directory session)
+                  (and (fboundp 'chat-code-session-project-root)
+                       (chat-code-session-project-root session))))))
+        (list :id (and root
+                       (concat "checkout-"
+                               (secure-hash 'sha256 root)))
+              :kind 'checkout
+              :root root)))))
+
+(defun chat-checkpoint--assert-workspace-identity (checkpoint)
+  "Refuse CHECKPOINT use after its managed workspace identity changed."
+  (let ((root (chat-checkpoint--canonical-root
+               (chat-checkpoint-workspace-root checkpoint))))
+    (if (eq (chat-checkpoint-workspace-kind checkpoint) 'worktree)
+        (let ((observation
+               (chat-workspace-inspect
+                (chat-checkpoint-session-id checkpoint)
+                (chat-checkpoint-workspace-id checkpoint))))
+          (unless (and root
+                       (equal (chat-checkpoint-workspace-id checkpoint)
+                              (chat-workspace-observation-workspace-id
+                               observation))
+                       (equal root
+                              (chat-checkpoint--canonical-root
+                               (chat-workspace-observation-path observation)))
+                       (memq (chat-workspace-observation-state observation)
+                             '(owned-active dirty)))
+            (signal 'chat-checkpoint-workspace-mismatch
+                    (list (chat-checkpoint-workspace-id checkpoint) root))))
+      (unless (equal (chat-checkpoint-workspace-id checkpoint)
+                     (and root
+                          (concat "checkout-" (secure-hash 'sha256 root))))
+        (signal 'chat-checkpoint-workspace-mismatch
+                (list (chat-checkpoint-workspace-id checkpoint) root))))))
 
 (defun chat-checkpoint--git-output (root &rest args)
   "Return trimmed Git output for ROOT and ARGS, or nil on failure."
@@ -183,6 +218,7 @@
 
 (defun chat-checkpoint--relative-path (checkpoint path)
   "Return PATH relative to CHECKPOINT workspace after containment checks."
+  (chat-checkpoint--assert-workspace-identity checkpoint)
   (let* ((root (chat-checkpoint-workspace-root checkpoint))
          (root (and root (file-name-as-directory (file-truename root))))
          (expanded (expand-file-name path))
@@ -276,6 +312,7 @@
     (createdAt . ,(chat-checkpoint-created-at checkpoint))
     (updatedAt . ,(chat-checkpoint-updated-at checkpoint))
     (conversationHeadId . ,(chat-checkpoint-conversation-head-id checkpoint))
+    (workspaceId . ,(chat-checkpoint-workspace-id checkpoint))
     (workspaceKind . ,(symbol-name
                        (chat-checkpoint-workspace-kind checkpoint)))
     (workspaceRoot . ,(chat-checkpoint-workspace-root checkpoint))
@@ -303,6 +340,7 @@
      :created-at (alist-get 'createdAt data)
      :updated-at (alist-get 'updatedAt data)
      :conversation-head-id (alist-get 'conversationHeadId data)
+     :workspace-id (alist-get 'workspaceId data)
      :workspace-kind (chat-checkpoint--symbol
                       (alist-get 'workspaceKind data) 'checkout)
      :workspace-root (alist-get 'workspaceRoot data)
@@ -400,7 +438,8 @@
   "Create and persist a checkpoint for SESSION before TURN-ID."
   (unless (chat-session-p session)
     (signal 'chat-checkpoint-invalid (list "session" session)))
-  (let* ((root (chat-checkpoint--workspace-root session))
+  (let* ((workspace (chat-checkpoint--workspace-identity session))
+         (root (plist-get workspace :root))
          (git (chat-checkpoint--git-observation root))
          (messages (chat-session-messages session))
          (now (chat-checkpoint--timestamp-ms))
@@ -414,7 +453,8 @@
            :updated-at now
            :conversation-head-id
            (and messages (chat-message-id (car (last messages))))
-           :workspace-kind (chat-checkpoint--workspace-kind session)
+           :workspace-id (plist-get workspace :id)
+           :workspace-kind (plist-get workspace :kind)
            :workspace-root root
            :git-head (car git)
            :git-status (cadr git)
@@ -497,11 +537,12 @@
 
 (defun chat-checkpoint--write-tool-p (tool-id)
   "Return non-nil when TOOL-ID has precise direct file targets."
-  (memq tool-id '(files_write files_replace files_patch apply_patch)))
+  (memq tool-id '(files_write files_replace files_patch apply_patch
+                  process_run process_pipeline)))
 
 (defun chat-checkpoint--opaque-tool-p (tool-id)
   "Return non-nil when TOOL-ID may change files without precise targets."
-  (memq tool-id '(shell_execute background_task_start workflow_execute
+  (memq tool-id '(background_task_start workflow_execute
                   subagent_start subagent_external_start)))
 
 (defun chat-checkpoint--call-tool-id (call)
@@ -519,6 +560,16 @@
              (nreverse alist)))
           ((listp arguments) arguments)
           (t nil))))
+
+(defun chat-checkpoint--call-target-paths (tool-id call)
+  "Return precise write targets for TOOL-ID and CALL."
+  (if (memq tool-id '(process_run process_pipeline))
+      (progn
+        (unless (require 'chat-tool-process nil t)
+          (error "Typed process tools are unavailable for checkpoint capture"))
+        (chat-tool-process-call-write-paths call))
+    (chat-files--tool-target-paths
+     tool-id (chat-checkpoint--call-arguments call))))
 
 (defun chat-checkpoint-add-limitation (checkpoint kind &optional detail)
   "Record coverage limitation KIND and bounded DETAIL on CHECKPOINT."
@@ -548,11 +599,11 @@
        ((chat-checkpoint--write-tool-p tool-id)
         (unless (require 'chat-files nil t)
           (error "File tools are unavailable for checkpoint capture"))
-        (let ((paths (chat-files--tool-target-paths
-                      tool-id (chat-checkpoint--call-arguments call))))
-          (unless paths
+        (let ((paths (chat-checkpoint--call-target-paths tool-id call)))
+          (unless (or paths (memq tool-id '(process_run process_pipeline)))
             (error "Checkpoint could not resolve targets for %s" tool-id))
-          (chat-checkpoint-capture-paths checkpoint paths)))
+          (when paths
+            (chat-checkpoint-capture-paths checkpoint paths))))
        ((chat-checkpoint--opaque-tool-p tool-id)
         (chat-checkpoint-add-limitation
          checkpoint 'opaque-execution
@@ -658,35 +709,35 @@ original state, so a repeated no-op write cannot masquerade as new progress."
   (if-let* ((checkpoint (chat-checkpoint-for-turn session turn-id))
             (tool-id (chat-checkpoint--call-tool-id call))
             ((chat-checkpoint--write-tool-p tool-id)))
-      (let ((paths
-             (chat-files--tool-target-paths
-              tool-id (chat-checkpoint--call-arguments call)))
+      (let ((paths (chat-checkpoint--call-target-paths tool-id call))
             changed)
-        (unless paths
+        (unless (or paths (memq tool-id '(process_run process_pipeline)))
           (error "Checkpoint could not resolve targets for %s" tool-id))
-        (dolist (path paths)
-          (let* ((relative (chat-checkpoint--relative-path checkpoint path))
-                 (entry (chat-checkpoint--find-file checkpoint relative))
-                 (state (chat-checkpoint--path-state path))
-                 (owned (and entry
-                             (eq (chat-checkpoint-file-status entry) 'owned)))
-                 (prior-kind
-                  (and entry
-                       (if owned
-                           (chat-checkpoint-file-post-kind entry)
-                         (chat-checkpoint-file-original-kind entry))))
-                 (prior-digest
-                  (and entry
-                       (if owned
-                           (chat-checkpoint-file-post-digest entry)
-                         (chat-checkpoint-file-original-digest entry)))))
-            (unless entry
-              (error "Checkpoint target was not captured before write: %s"
-                     relative))
-            (unless (and (eq prior-kind (plist-get state :kind))
-                         (equal prior-digest (plist-get state :digest)))
-              (setq changed t))))
-        (if changed 'changed 'unchanged))
+        (if (null paths)
+            'untracked
+          (dolist (path paths)
+            (let* ((relative (chat-checkpoint--relative-path checkpoint path))
+                   (entry (chat-checkpoint--find-file checkpoint relative))
+                   (state (chat-checkpoint--path-state path))
+                   (owned (and entry
+                               (eq (chat-checkpoint-file-status entry) 'owned)))
+                   (prior-kind
+                    (and entry
+                         (if owned
+                             (chat-checkpoint-file-post-kind entry)
+                           (chat-checkpoint-file-original-kind entry))))
+                   (prior-digest
+                    (and entry
+                         (if owned
+                             (chat-checkpoint-file-post-digest entry)
+                           (chat-checkpoint-file-original-digest entry)))))
+              (unless entry
+                (error "Checkpoint target was not captured before write: %s"
+                       relative))
+              (unless (and (eq prior-kind (plist-get state :kind))
+                           (equal prior-digest (plist-get state :digest)))
+                (setq changed t))))
+          (if changed 'changed 'unchanged)))
     'untracked))
 
 (defun chat-checkpoint-complete-tool (session turn-id call)
@@ -695,19 +746,20 @@ original state, so a repeated no-op write cannot masquerade as new progress."
     (let* ((tool-id (chat-checkpoint--call-tool-id call))
            (arguments (chat-checkpoint--call-arguments call)))
       (when (chat-checkpoint--write-tool-p tool-id)
-        (let* ((paths (chat-files--tool-target-paths tool-id arguments))
+        (let* ((paths (chat-checkpoint--call-target-paths tool-id call))
                (rename-pairs
                 (chat-checkpoint--patch-rename-pairs
                  checkpoint tool-id arguments)))
-          (chat-checkpoint-complete-paths checkpoint paths)
-          (chat-changed-files-record-success
-           session
-           (chat-checkpoint-id checkpoint)
-           (chat-checkpoint--successful-change-facts
-            checkpoint paths rename-pairs)
-           (mapcar (lambda (path)
-                     (chat-checkpoint--relative-path checkpoint path))
-                   paths))))
+          (when paths
+            (chat-checkpoint-complete-paths checkpoint paths)
+            (chat-changed-files-record-success
+             session
+             (chat-checkpoint-id checkpoint)
+             (chat-checkpoint--successful-change-facts
+              checkpoint paths rename-pairs)
+             (mapcar (lambda (path)
+                       (chat-checkpoint--relative-path checkpoint path))
+                     paths)))))
       checkpoint)))
 
 (defun chat-checkpoint-complete-paths (checkpoint paths)
@@ -830,6 +882,7 @@ original state, so a repeated no-op write cannot masquerade as new progress."
 
 (defun chat-checkpoint-rollback-code (checkpoint &optional force)
   "Restore CHECKPOINT owned files, refusing drift unless FORCE is non-nil."
+  (chat-checkpoint--assert-workspace-identity checkpoint)
   (let ((root (chat-checkpoint-workspace-root checkpoint))
         (owned (seq-filter
                 (lambda (entry)

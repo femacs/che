@@ -9,7 +9,7 @@
 
 ;;; Commentary:
 
-;; Unit tests for the built in shell tool registration.
+;; Unit tests for the human-authored `!' shell backend.
 
 ;;; Code:
 
@@ -19,14 +19,10 @@
 (require 'chat-code)
 (require 'chat-tool-shell)
 
-(ert-deftest chat-tool-shell-is-registered-active ()
-  "Test that the built in shell tool is active after registration."
-  (let ((tool (chat-tool-forge-get 'shell_execute)))
-    (should tool)
-    (should (chat-forged-tool-is-active tool))
-    (should (equal (chat-forged-tool-parameters tool)
-                   '((:name "command" :type "string" :required t)
-                     (:name "timeout" :type "number" :required nil))))))
+(ert-deftest chat-tool-shell-is-not-registered-for-agents ()
+  "The human shell backend exists without exposing a string tool to Agents."
+  (should (fboundp 'chat-tool-shell-execute))
+  (should-not (chat-tool-forge-get 'shell_execute)))
 
 (ert-deftest chat-tool-shell-allows-directory-size-command ()
   "Test that common directory inspection commands are allowed."
@@ -179,20 +175,11 @@ else."
     (should-not (string-match-p "Press RETURN" result))
     (should (string-match-p "\\`[0-9a-f]\\{40\\}" (string-trim result)))))
 
-(ert-deftest chat-tool-shell-the-description-lists-what-is-allowed ()
-  "The description is generated from the program list, not written out.
-
-Written out, the two drift -- and the description is the only one of them
-a model reads, so the drift is invisible until a model declines to use a
-command that works."
-  (let ((tool (chat-tool-forge-get 'shell_execute)))
-    (should tool)
-    (let ((description (chat-forged-tool-description tool)))
-      (dolist (program chat-tool-shell-allowed-commands)
-        (should (string-match-p (regexp-quote program) description)))
-      (should (string-match-p "read-only git" description))
-      ;; And the shape restriction, which is what the incident hit first.
-      (should (string-match-p "cd DIR" description)))))
+(ert-deftest chat-tool-shell-human-backend-keeps-its-explicit-allow-list ()
+  "Human `!' execution keeps a readable allow list without advertising it."
+  (dolist (program '("pwd" "git" "find"))
+    (should (member program chat-tool-shell-allowed-commands)))
+  (should-not (chat-tool-forge-get 'shell_execute)))
 
 (ert-deftest chat-tool-shell-dangerous-mode-runs-on-the-local-backend ()
   "Dangerous approval mode means it: no sandbox profile, no gate.

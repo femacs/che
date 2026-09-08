@@ -29,12 +29,19 @@ fall back to unrestricted local execution.
 - `local` is an explicit unrestricted user choice and retains inherited environment behavior.
 - `inspect` reads only canonical project roots, writes nowhere and has no network.
 - `build` reads and writes declared project roots and has no network.
-- `networked-build` has build access plus network after a fresh shared approval and Guard decision.
+- `network-inspect` reads declared roots, writes nowhere and has network after
+  one fresh exact outer tool decision.
+- `networked-build` has build access plus network after one fresh exact outer
+  tool decision.
 
-Network authorization is opaque, bound to request and session identity and
-consumed once. Retry requires a new decision. Approval and Guard continue to own
-their existing session audit records; execution emits correlated policy and
-network facts without creating another approval store.
+Network authorization is opaque, bound to request, session, task, operation,
+permission evidence and approved resource/command digests, and consumed once.
+The outer tool approval issues one 60-second runtime receipt; the execution
+adapter consumes it to mint the request token without asking again. A mismatch,
+cancellation or preparation failure spends or revokes the transient authority.
+Retry requires a new decision. Approval and Guard continue to own their existing
+session audit records; execution emits correlated policy and network facts
+without creating another approval store.
 
 ## Darwin Backend
 
@@ -82,7 +89,10 @@ read an inaccessible implementation path.
 - project reads succeed while project-external reads fail;
 - project writes and real Clang compilation succeed;
 - parent writes and symbolic-link escapes fail;
-- inspect/build network bind fails and approved networked-build bind succeeds;
+- inspect/build network bind fails while approved network-inspect and
+  networked-build binds succeed;
+- network receipt and request token are exact, one-use, absent from durable
+  request JSON and removed on cancellation or preparation failure;
 - undeclared environment variables and the real user HOME are hidden;
 - backend mismatch and missing platform capability fail before process creation;
 - timeout and cancellation remove shell children, listeners and temporary roots;

@@ -17,7 +17,7 @@
 ;;   turn-start  turn-ended  turn-failed  model-request-started
 ;;   stream-chunk
 ;;   stream-reasoning  stream-result  model-tool-call-delta  model-usage
-;;   model-retry
+;;   model-retry  execution-retry-refused
 ;;   tool-batch-start  tool-event  tool-batch-end
 ;;   stagnation-detected  stagnation-recovered  stagnation-stopped
 ;;   message-appended  truncated  response  followup  steering
@@ -72,6 +72,7 @@ beyond the tokens the retry costs."
   provider model messages session execution-session profile transport task-id run-id
   project-root context-target-path context-fragments last-context-bundle
   goal-projection-revision work-plan-projection-revision progress-state
+  failure-state
   (work-plan-finalization-attempts 0)
   on-event should-stop-fn steering-fn
   followup-fn transform-context-fn prepare-next-turn-fn

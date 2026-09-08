@@ -16,6 +16,8 @@
 (require 'chat-changed-files)
 (require 'chat-goal)
 (require 'chat-plan-mode)
+(require 'chat-requirement)
+(require 'chat-task)
 (require 'chat-work-plan)
 (require 'chat-repl)
 
@@ -254,6 +256,84 @@
                               (plist-get projection :omitted))))
       lines)))
 
+(defun chat-work-shelf--requirement-project (session)
+  "Return SESSION's pending requirement projection."
+  (let ((projection (chat-requirement-projection session)))
+    (when (> (plist-get projection :pending-count) 0)
+      projection)))
+
+(defun chat-work-shelf--requirement-task (intake)
+  "Return INTAKE's linked durable task, when it still exists."
+  (when-let* ((task-id (chat-requirement-intake-task-id intake)))
+    (chat-task-get task-id)))
+
+(defun chat-work-shelf--requirement-task-outcome (intake)
+  "Return INTAKE's non-success terminal task outcome, when present."
+  (when-let* ((task (chat-work-shelf--requirement-task intake))
+              (status (chat-task-status task)))
+    (and (memq status '(partial blocked failed cancelled)) status)))
+
+(defun chat-work-shelf--requirement-summary (projection)
+  "Return one-line requirement summary for PROJECTION."
+  (let* ((count (plist-get projection :pending-count))
+         (blocker (plist-get projection :immediate-blocker))
+         (next (car (plist-get projection :next)))
+         (task-outcome
+          (and next (chat-work-shelf--requirement-task-outcome next))))
+    (propertize
+     (concat (format "Requirements · %d pending" count)
+             (when blocker " · blocked")
+             (when task-outcome
+               (format " · task %s" task-outcome))
+             (when next
+               (format " · next: %s"
+                       (chat-requirement-intake-title next))))
+     'face (if (or blocker task-outcome)
+               'warning
+             'font-lock-keyword-face))))
+
+(defun chat-work-shelf--requirement-status-label (status)
+  "Return a compact label for requirement STATUS."
+  (pcase status
+    ('active "[>]")
+    ('scheduled "[ ]")
+    (_ "[~]")))
+
+(defun chat-work-shelf--requirement-details (projection)
+  "Return bounded pending requirement rows for PROJECTION."
+  (mapcar
+   (lambda (intake)
+     (let* ((status (chat-requirement-intake-status intake))
+            (urgency (chat-requirement-intake-urgency intake))
+            (task (chat-work-shelf--requirement-task intake))
+            (task-outcome
+             (and task
+                  (chat-work-shelf--requirement-task-outcome intake)))
+            (attention-p
+             (or (eq urgency 'immediate)
+                 task-outcome
+                 (memq (chat-requirement-intake-disposition intake)
+                       '(preempt block-current)))))
+       (concat
+        (propertize (if attention-p
+                        "[!]"
+                      (chat-work-shelf--requirement-status-label status))
+                    'face (if attention-p 'warning 'shadow))
+        " "
+        (chat-requirement-intake-title intake)
+        (propertize (format " · %s · %s" urgency status)
+                    'face 'shadow)
+        (when task-outcome
+          (propertize
+           (format " · task %s%s"
+                   task-outcome
+                   (if-let* ((reason (chat-task-error task)))
+                       (format ": %s"
+                               (chat-work-shelf--truncate reason 80))
+                     ""))
+           'face 'warning)))))
+   (plist-get projection :next)))
+
 (defun chat-work-shelf--goal-project (session)
   "Return SESSION's selected nonterminal Goal projection."
   (when-let ((projection (chat-goal-ui-projection session)))
@@ -378,6 +458,13 @@
     :summary-fn #'chat-work-shelf--changed-files-summary
     :details-fn #'chat-work-shelf--changed-files-details
     :event-types '(changed-files-updated changed-files-rolled-back)))
+  (chat-work-shelf-register-provider
+   (chat-work-shelf-provider-create
+    :id 'requirements :priority 25
+    :project-fn #'chat-work-shelf--requirement-project
+    :summary-fn #'chat-work-shelf--requirement-summary
+    :details-fn #'chat-work-shelf--requirement-details
+    :event-types '(requirement-admitted requirement-transitioned)))
   (chat-work-shelf-register-provider
    (chat-work-shelf-provider-create
     :id 'goal :priority 30

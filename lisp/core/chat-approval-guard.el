@@ -81,7 +81,7 @@
 (declare-function chat-tool-caller--code-project-root "chat-tool-caller" (&optional session))
 
 (defvar chat-files-allowed-directories)
-(defvar chat-approval-grants-file)
+(defvar chat-authorization-file)
 (defvar chat-default-model)
 
 (defgroup chat-approval-guard nil
@@ -942,8 +942,8 @@ semantic guard rather than being guessed safe."
   "Return a deterministic allow for an ordinary project write, or nil."
   (let* ((tool-id (chat-forged-tool-id tool))
          (arguments (plist-get call :arguments))
-         (paths (and (chat-approval-guard--writing-tool-p tool-id)
-                     (chat-approval-guard--target-paths
+         (paths (and (chat-approval-guard--writing-tool-p tool-id arguments)
+                     (chat-approval-guard--write-target-paths
                       tool-id arguments env))))
     (when (and paths
                (seq-every-p
@@ -1088,18 +1088,34 @@ depend on where the caller chose to put them."
 before it overwrites, but what it does when the check passes is still
 overwrite published history, and that is the property this refuses.")
 
+(defun chat-approval-guard--process-plan (arguments)
+  "Return the normalized typed process plan in ARGUMENTS, or nil."
+  (or (cdr (assoc "__normalized_plan" arguments))
+      (cdr (assq '__normalized_plan arguments))))
+
+(defun chat-approval-guard--process-effect-paths (arguments mode)
+  "Return typed process effect paths from ARGUMENTS for MODE."
+  (when-let* ((plan (chat-approval-guard--process-plan arguments))
+              (effect-plan (alist-get 'effectPlan plan)))
+    (copy-sequence (or (alist-get mode effect-plan) nil))))
+
 (defun chat-approval-guard--command-segments (arguments)
-  "Return the shell command in ARGUMENTS split into argv lists.
+  "Return executable argv segments represented by ARGUMENTS.
 
 One list per segment, because the dangerous forms are built out of
 several: a credential read is harmless and a network call is harmless, and
 the pipe between them is the thing."
-  (when-let ((command (cdr (assoc "command" arguments))))
-    (delq nil
-          (mapcar (lambda (segment)
-                    (let ((argv (chat-command-gate-split segment)))
-                      (and argv argv)))
-                  (chat-command-gate-segments command)))))
+  (if-let ((plan (chat-approval-guard--process-plan arguments)))
+      (mapcar (lambda (stage)
+                (cons (alist-get 'executable stage)
+                      (copy-sequence (or (alist-get 'argv stage) nil))))
+              (alist-get 'stages plan))
+    (when-let ((command (cdr (assoc "command" arguments))))
+      (delq nil
+            (mapcar (lambda (segment)
+                      (let ((argv (chat-command-gate-split segment)))
+                        (and argv argv)))
+                    (chat-command-gate-segments command))))))
 
 (defun chat-approval-guard--sentinel-directories (env)
   "Return directories nothing may recursively delete, given ENV.
@@ -1173,7 +1189,12 @@ come first."
 (defun chat-approval-guard--never-allow-exfiltration (arguments)
   "Return a reason when ARGUMENTS put credential contents on the network."
   (let ((segments (chat-approval-guard--command-segments arguments))
-        (credential nil)
+        (credential
+         (seq-find (lambda (path)
+                     (string-match-p
+                      chat-approval-guard--credential-path-regexp path))
+                   (chat-approval-guard--process-effect-paths
+                    arguments 'reads)))
         (network nil))
     (dolist (argv segments)
       (when (member (file-name-nondirectory (car argv))
@@ -1192,8 +1213,8 @@ come first."
 (defun chat-approval-guard--self-modification-paths ()
   "Return paths that hold this mechanism's own state."
   (delq nil
-        (list (and (boundp 'chat-approval-grants-file)
-                   chat-approval-grants-file))))
+        (list (and (boundp 'chat-authorization-file)
+                   chat-authorization-file))))
 
 (defun chat-approval-guard--never-allow-self-modification
     (tool-id arguments env)
@@ -1222,8 +1243,10 @@ come first."
                             (chat-approval-guard--resolve dir env)))
                          (plist-get env :allowed-directories)))
         (found nil))
-    (when (and allowed (chat-approval-guard--writing-tool-p tool-id))
-      (dolist (path (chat-approval-guard--target-paths tool-id arguments env))
+    (when (and allowed
+               (chat-approval-guard--writing-tool-p tool-id arguments))
+      (dolist (path (chat-approval-guard--write-target-paths
+                     tool-id arguments env))
         (let ((resolved (plist-get path :resolved)))
           (unless (seq-some
                    (lambda (root)
@@ -1237,10 +1260,13 @@ come first."
                           resolved))))))
     found))
 
-(defun chat-approval-guard--writing-tool-p (tool-id)
-  "Return non-nil when TOOL-ID writes files."
-  (memq tool-id '(files_write files_replace files_patch apply_patch
-                  knowledge_write wiki_write)))
+(defun chat-approval-guard--writing-tool-p (tool-id &optional arguments)
+  "Return non-nil when TOOL-ID with ARGUMENTS writes files."
+  (if (memq tool-id '(process_run process_pipeline))
+      (and arguments
+           (chat-approval-guard--process-effect-paths arguments 'writes))
+    (memq tool-id '(files_write files_replace files_patch apply_patch
+                    knowledge_write wiki_write))))
 
 (defun chat-approval-guard-never-allow-p (tool-id arguments env)
   "Return a reason to refuse TOOL-ID with ARGUMENTS under ENV, or nil.
@@ -1311,6 +1337,13 @@ forms are reported: a guard shown only `../../etc/hosts' cannot say what
 it hits, and one shown only the resolved path cannot see that the call was
 written to look local."
   (let ((paths nil))
+    (dolist (path (append
+                   (chat-approval-guard--process-effect-paths arguments 'reads)
+                   (chat-approval-guard--process-effect-paths arguments 'writes)))
+      (push (list :argument "effectPlan"
+                  :given path
+                  :resolved (chat-approval-guard--resolve path env))
+            paths))
     (when (fboundp 'chat-files--tool-target-paths)
       (dolist (path
                (let ((default-directory
@@ -1337,6 +1370,16 @@ written to look local."
                       :resolved (chat-approval-guard--resolve argument env))
                 paths))))
     (nreverse (delete-dups paths))))
+
+(defun chat-approval-guard--write-target-paths (tool-id arguments env)
+  "Return paths TOOL-ID with ARGUMENTS may write under ENV."
+  (if (memq tool-id '(process_run process_pipeline))
+      (mapcar (lambda (path)
+                (list :argument "effectPlan.writes"
+                      :given path
+                      :resolved (chat-approval-guard--resolve path env)))
+              (chat-approval-guard--process-effect-paths arguments 'writes))
+    (chat-approval-guard--target-paths tool-id arguments env)))
 
 (defun chat-approval-guard--environment (session)
   "Return the facts the guard needs about SESSION's surroundings.

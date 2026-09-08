@@ -73,7 +73,6 @@
   "Test that dangerous tools use the decision hook."
   (let ((chat-approval-required-tools '(files_write))
         (chat-approval-noninteractive-policy 'ask)
-        (chat-approval-always-approve-tools nil)
         (chat-approval-auto-approve-global nil)
         (chat-approval-decision-function
          (lambda (_tool-id _arguments &optional _session)
@@ -101,7 +100,7 @@
 (ert-deftest chat-approval-allow-session-grants-only-what-was-approved ()
   "Allowing for the session must not switch the whole session to automatic."
   (chat-test-with-temp-dir
-   (chat-test-with-grants
+   (chat-test-with-authorizations
     (let* ((chat-session-directory temp-dir)
            (session (chat-session-create "Approval Session"))
            (chat-approval-required-tools '(files_write shell_execute))
@@ -152,10 +151,10 @@
         session))
       (should (= asked 2))))))
 
-(ert-deftest chat-approval-session-grants-do-not-outlive-the-session ()
-  "A session grant is not written to the runtime store."
+(ert-deftest chat-approval-session-authorizations-do-not-outlive-the-session ()
+  "A session authorization is not written to persistent storage."
   (chat-test-with-temp-dir
-   (chat-test-with-grants
+   (chat-test-with-authorizations
     (let* ((chat-session-directory temp-dir)
            (session (chat-session-create "Approval Session"))
            (chat-approval-required-tools '(shell_execute))
@@ -166,18 +165,17 @@
                               :language 'elisp :is-active t)
        '(:name "shell_execute" :arguments (("command" . "rg -n Sticker .")))
        session)
-      (should (chat-session-approval-grants session))
-      (should-not chat-approval--runtime-grants)))))
+      (should (chat-session-authorizations session))
+      (should-not chat-authorization--persistent-records)))))
 
-(ert-deftest chat-approval-allow-tool-records-a-runtime-grant ()
-  "Test tool approval choice becomes a runtime grant for that tool."
-  (chat-test-with-grants
-   (let ((chat-approval-required-tools '(files_write))
+(ert-deftest chat-approval-allow-operation-records-exact-persistent-authority ()
+  "Remembered approval records the complete exact operation identity."
+  (chat-test-with-authorizations
+   (let* ((session (make-chat-session :id "session-1" :name "S"))
+          (chat-approval-required-tools '(files_write))
          (chat-approval-noninteractive-policy 'ask)
-         (chat-approval-always-approve-tools nil)
          (chat-approval-decision-function
-          (lambda (&rest _args)
-            'allow-tool)))
+          (lambda (&rest _args) 'allow-operation)))
      (should
       (chat-approval-request-tool-call
        (make-chat-forged-tool
@@ -187,107 +185,22 @@
         :is-active t)
        '(:name "files_write"
          :arguments (("path" . "/tmp/demo.txt")
-                     ("content" . "hello world")))))
-     (let ((grant (car chat-approval--runtime-grants)))
-       (should (eq (chat-approval-grant-tool grant) 'files_write))
-       (should (eq (chat-approval-grant-scope grant) 'tool))
-       (should (eq (chat-approval-grant-source grant) 'runtime))
-       (should (chat-approval-grant-created-at grant)))
-     ;; The user's own list is untouched.
-     (should-not chat-approval-always-approve-tools))))
-
-(ert-deftest chat-approval-allow-command-leaves-the-user-list-alone ()
-  "Test shell approval records a runtime grant, not a customisation change."
-  (chat-test-with-grants
-   (let ((chat-approval-required-tools '(shell_execute))
-         (chat-approval-noninteractive-policy 'ask)
-         (chat-tool-shell-whitelist nil)
-         (chat-approval-decision-function
-          (lambda (&rest _args)
-            'allow-command)))
-     (should
-      (chat-approval-request-tool-call
-       (make-chat-forged-tool
-        :id 'shell_execute
-        :name "Shell Execute"
-        :language 'elisp
-        :is-active t)
-       '(:name "shell_execute"
-         :arguments (("command" . "rg -n StickerManager .")))))
-     (let ((grant (car chat-approval--runtime-grants)))
-       (should (equal (chat-approval-grant-pattern grant)
-                      "rg -n StickerManager ."))
-       (should (eq (chat-approval-grant-scope grant) 'command)))
-     (should-not chat-tool-shell-whitelist))))
-
-(ert-deftest chat-approval-allow-directory-records-a-runtime-grant ()
-  "Test directory approval choice becomes a runtime grant for that root."
-  (chat-test-with-temp-dir
-   (chat-test-with-grants
-    (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
-           (target-dir (chat-approval--normalize-directory
-                        (file-name-directory target-file)))
-           (chat-approval-required-tools '(files_write))
-           (chat-approval-noninteractive-policy 'ask)
-           (chat-approval-always-approve-directories nil)
-           (chat-approval-decision-function
-            (lambda (&rest _args)
-              'allow-directory)))
-      (should
-       (chat-approval-request-tool-call
-        (make-chat-forged-tool
-         :id 'files_write
-         :name "Write File"
-         :language 'elisp
-         :is-active t)
-        `(:name "files_write"
-          :arguments (("path" . ,target-file)
-                      ("content" . "hello world")))))
-      (let ((grant (car chat-approval--runtime-grants)))
-        (should (equal (chat-approval-grant-pattern grant) target-dir))
-        (should (eq (chat-approval-grant-scope grant) 'directory)))
-      (should-not chat-approval-always-approve-directories)))))
-
-(ert-deftest chat-approval-directory-whitelist-auto-approves-future-file-writes ()
-  "Test whitelisted directories auto-approve later file writes."
-  (chat-test-with-temp-dir
-   (chat-test-with-grants
-    (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
-           (target-dir (chat-approval--normalize-directory
-                        (file-name-directory target-file)))
-           (chat-approval-required-tools '(files_write))
-           (chat-approval-always-approve-directories (list target-dir))
-           events
-           prompted
-           (chat-approval-decision-function
-            (lambda (&rest _args)
-              (setq prompted t)
-              'deny)))
-      (should
-       (chat-approval-request-tool-call
-        (make-chat-forged-tool
-         :id 'files_write
-         :name "Write File"
-         :language 'elisp
-         :is-active t)
-        `(:name "files_write"
-          :arguments (("path" . ,target-file)
-                      ("content" . "hello world")))
-        nil
-        (lambda (event)
-          (push event events))))
-      (should-not prompted)
-      (let ((approval (seq-find (lambda (event)
-                                  (eq (plist-get event :type) 'approval))
-                                events)))
-        (should (eq (plist-get approval :decision) 'granted))
-        (should (eq (plist-get approval :scope) 'directory))
-        (should (eq (plist-get approval :source) 'user))
-        (should (equal (plist-get approval :directory) target-dir)))))))
+                     ("content" . "hello world")))
+       session))
+     (let ((record (car chat-authorization--persistent-records)))
+       (should (chat-authorization-valid-p record))
+       (should (eq (chat-authorization-record-source record) 'human))
+       (should (equal (chat-authorization-record-session-id record)
+                      "session-1"))
+       (should (equal (chat-authorization-record-operation record)
+                      "files_write"))
+       (should (string-prefix-p "permission-"
+                                (chat-authorization-record-decision-evidence-id
+                                 record)))))))
 
 (ert-deftest chat-approval-observer-receives-pending-options-and-command-context ()
   "Test approval observers receive structured pending context."
-  (chat-test-with-grants
+  (chat-test-with-authorizations
    (let ((chat-approval-required-tools '(shell_execute))
         (chat-approval-noninteractive-policy 'ask)
         (chat-approval-decision-function
@@ -316,9 +229,8 @@
       (should (equal (plist-get pending :command) "rg -n StickerManager ."))
       (should (equal (mapcar #'car (plist-get pending :options))
                      '("allow once"
-                       "allow for session"
-                       "always allow this tool"
-                       "always allow this command"
+                       "allow this exact operation for session"
+                       "remember this exact operation"
                        "deny")))
       (should (eq (plist-get approval :decision) 'allow-once))
       (should (equal (plist-get approval :command) "rg -n StickerManager ."))))))
@@ -326,7 +238,7 @@
 (ert-deftest chat-approval-observer-includes-directory-scope-for-file-writes ()
   "Test approval observers receive directory context for file-write tools."
   (chat-test-with-temp-dir
-   (chat-test-with-grants
+   (chat-test-with-authorizations
    (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
           (target-dir (chat-approval--normalize-directory
                        (file-name-directory target-file)))
@@ -353,23 +265,22 @@
                                 (eq (plist-get event :type) 'approval-pending))
                               events)))
        (should (equal (plist-get pending :directory) target-dir))
-       (should (member "C-c C-f directory" (plist-get pending :actions)))
+       (should (member "C-c C-r remember exact operation"
+                       (plist-get pending :actions)))
        (should (equal (mapcar #'car (plist-get pending :options))
-                      `("allow once"
-                        "allow for session"
-                        "always allow this tool"
-                        ,(format "always allow this directory (%s)" target-dir)
+                      '("allow once"
+                        "allow this exact operation for session"
+                        "remember this exact operation"
                         "deny"))))))))
 
-(ert-deftest chat-approval-allow-command-notifies-whitelist-update ()
-  "Test command approval emits a whitelist update event for observers."
-  (chat-test-with-grants
-   (let ((chat-approval-required-tools '(shell_execute))
+(ert-deftest chat-approval-remember-operation-notifies-authorization-created ()
+  "Remembered approval emits the bounded authorization identity."
+  (chat-test-with-authorizations
+   (let ((session (make-chat-session :id "remember-session" :name "S"))
+         (chat-approval-required-tools '(shell_execute))
         (chat-approval-noninteractive-policy 'ask)
-        (chat-tool-shell-whitelist nil)
         (chat-approval-decision-function
-         (lambda (&rest _args)
-           'allow-command))
+         (lambda (&rest _args) 'allow-operation))
         events)
     (should
      (chat-approval-request-tool-call
@@ -380,48 +291,16 @@
        :is-active t)
       '(:name "shell_execute"
         :arguments (("command" . "rg -n StickerManager .")))
-      nil
+      session
       (lambda (event)
         (push event events))))
-    (let ((whitelist (seq-find (lambda (event)
-                                 (eq (plist-get event :type) 'whitelist-update))
-                               events)))
-      (should (equal (plist-get whitelist :scope) 'command))
-      (should (equal (plist-get whitelist :pattern) "rg -n StickerManager ."))
-      (should (equal (plist-get whitelist :tool) "shell_execute"))))))
-
-(ert-deftest chat-approval-allow-directory-notifies-whitelist-update ()
-  "Test directory approval emits a whitelist update event for observers."
-  (chat-test-with-temp-dir
-   (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
-          (target-dir (chat-approval--normalize-directory
-                       (file-name-directory target-file)))
-          (chat-approval-required-tools '(files_write))
-          (chat-approval-noninteractive-policy 'ask)
-          (chat-approval-always-approve-directories nil)
-          (chat-approval-decision-function
-           (lambda (&rest _args)
-             'allow-directory))
-          events)
-     (should
-      (chat-approval-request-tool-call
-       (make-chat-forged-tool
-        :id 'files_write
-        :name "Write File"
-        :language 'elisp
-        :is-active t)
-       `(:name "files_write"
-         :arguments (("path" . ,target-file)
-                     ("content" . "hello world")))
-       nil
-       (lambda (event)
-         (push event events))))
-     (let ((whitelist (seq-find (lambda (event)
-                                  (eq (plist-get event :type) 'whitelist-update))
-                                events)))
-       (should (equal (plist-get whitelist :scope) 'directory))
-       (should (equal (plist-get whitelist :pattern) target-dir))
-       (should (equal (plist-get whitelist :tool) "files_write"))))))
+    (let ((created (seq-find (lambda (event)
+                               (eq (plist-get event :type)
+                                   'authorization-created))
+                             events)))
+      (should (stringp (plist-get created :authorization-id)))
+      (should (equal (plist-get created :operation) "shell_execute"))
+      (should (eq (plist-get created :storage) 'persistent))))))
 
 (ert-deftest chat-approval-commands-set-pending-decision ()
   "Test approval commands write the expected pending decision."
@@ -432,8 +311,8 @@
       (chat-approval-allow-session)
       (should (eq chat-approval--pending-decision 'allow-session))
       (setq chat-approval--pending-decision nil)
-      (chat-approval-allow-directory)
-      (should (eq chat-approval--pending-decision 'allow-directory))
+      (chat-approval-allow-operation)
+      (should (eq chat-approval--pending-decision 'allow-operation))
       (setq chat-approval--pending-decision nil)
       (chat-approval-deny)
       (should (eq chat-approval--pending-decision 'deny)))))
@@ -448,8 +327,7 @@
     (should (equal (plist-get context :actions)
                    '("C-c C-a once"
                      "C-c C-s session"
-                     "C-c C-t tool"
-                     "C-c C-c command"
+                     "C-c C-r remember exact operation"
                      "C-c C-d deny")))))
 
 (ert-deftest chat-approval-prompt-includes-shortcut-hints ()
@@ -459,12 +337,11 @@
                  '(("command" . "pwd")))))
     (should (string-match-p "C-c C-a once" prompt))
     (should (string-match-p "C-c C-s session" prompt))
-    (should (string-match-p "C-c C-t tool" prompt))
-    (should (string-match-p "C-c C-c command" prompt))
+    (should (string-match-p "C-c C-r remember exact operation" prompt))
     (should (string-match-p "C-c C-d deny" prompt))))
 
-(ert-deftest chat-approval-prompt-includes-directory-shortcut-hint ()
-  "Test file-write approval prompts mention the directory shortcut when available."
+(ert-deftest chat-approval-prompt-never-offers-broad-directory-authority ()
+  "File-write approval only offers exact operation choices."
   (chat-test-with-temp-dir
    (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
           (prompt (chat-approval--prompt
@@ -472,7 +349,8 @@
                    `(("path" . ,target-file)
                      ("content" . "hi"))
                    (file-name-directory target-file))))
-     (should (string-match-p "C-c C-f directory" prompt)))))
+     (should (string-match-p "C-c C-r remember exact operation" prompt))
+     (should-not (string-match-p "directory" prompt)))))
 
 (ert-deftest chat-approval-apply-patch-directory-scope-uses-common-ancestor ()
   "Test apply_patch directory scope can whitelist a shared subtree."

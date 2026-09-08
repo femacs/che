@@ -52,6 +52,61 @@
                             "checkpoint-old-2"
                             (chat-checkpoint-id checkpoint))))))))
 
+(ert-deftest chat-checkpoint-binds-the-managed-workspace-id ()
+  "Checkpoint paths remain bound to the exact owned workspace identity."
+  (chat-test-with-temp-dir
+   (chat-checkpoint-test--repository temp-dir)
+   (let* ((chat-checkpoint-directory
+           (expand-file-name "checkpoints/" chat-state-dir))
+          (chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-checkpoint--registry (make-hash-table :test 'equal))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (session (chat-checkpoint-test--session temp-dir))
+          (workspace (chat-workspace-enable-worktree session temp-dir))
+          (checkpoint (chat-checkpoint-create session :turn-id 1))
+          (path (expand-file-name "owned.txt"
+                                  (chat-workspace-path workspace))))
+     (should (equal (chat-checkpoint-workspace-id checkpoint)
+                    (chat-workspace-id workspace)))
+     (should (eq (chat-checkpoint-workspace-kind checkpoint) 'worktree))
+     (chat-checkpoint-capture-path checkpoint path)
+     (setf (chat-workspace-id workspace) "workspace-replaced")
+     (should-error (chat-checkpoint-capture-path checkpoint path)
+                   :type 'chat-checkpoint-workspace-mismatch)
+     (setf (chat-workspace-id workspace)
+           (chat-checkpoint-workspace-id checkpoint))
+     (chat-workspace-release session t))))
+
+(ert-deftest chat-checkpoint-refuses-an-unregistered-lookalike-workspace ()
+  "An ordinary directory at an old worktree path has no recovery authority."
+  (chat-test-with-temp-dir
+   (chat-checkpoint-test--repository temp-dir)
+   (let* ((chat-checkpoint-directory
+           (expand-file-name "checkpoints/" chat-state-dir))
+          (chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-checkpoint--registry (make-hash-table :test 'equal))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (session (chat-checkpoint-test--session temp-dir))
+          (workspace (chat-workspace-enable-worktree session temp-dir))
+          (checkpoint (chat-checkpoint-create session :turn-id 1))
+          (worktree (chat-workspace-path workspace))
+          (path (expand-file-name "owned.txt" worktree)))
+     (chat-checkpoint-test--git temp-dir "worktree" "remove" "--force" worktree)
+     (make-directory worktree t)
+     (with-temp-file path (insert "lookalike"))
+     (should-error (chat-checkpoint-capture-path checkpoint path)
+                   :type 'chat-checkpoint-workspace-mismatch)
+     (should (equal (with-temp-buffer
+                      (insert-file-contents path)
+                      (buffer-string))
+                    "lookalike")))))
+
 (ert-deftest chat-checkpoint-owned-rollback-preserves-preexisting-dirty-work ()
   "Rollback restores one owned file and leaves unrelated user dirt intact."
   (chat-test-with-temp-dir

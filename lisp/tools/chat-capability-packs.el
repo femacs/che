@@ -36,12 +36,13 @@
 (defconst chat-capability-programming-base-tools
   '(programming_capability_activate
     programming_plan_create
-    programming_git_status
+    vcs_query
     files_read files_read_lines files_list files_grep open_file)
   "Initial tool menu advertised before a programming plan exists.")
 
 (defconst chat-capability-programming-execution-tools
-  '(files_write files_replace files_patch apply_patch)
+  '(files_write files_replace files_patch apply_patch
+    process_run process_pipeline)
   "Mutating tools advertised only after an ordinary work plan starts.")
 
 (defconst chat-capability-programming-verification-fallback-tools
@@ -86,6 +87,10 @@
   '(programming_context_inspect)
   "Programming tools advertised for scoped context inspection.")
 
+(defconst chat-capability-programming-workspace-tools
+  '(vcs_workspace vcs_remote)
+  "Programming tools advertised for typed workspace and remote inspection.")
+
 (defconst chat-capability-programming-goal-tools
   '(programming_goal_create programming_goal_read programming_goal_list
     programming_goal_progress programming_goal_block programming_goal_complete)
@@ -109,7 +114,8 @@ record, its lifecycle tools and read-only Plan Mode UI remain.")
     (goal . ,chat-capability-programming-goal-tools)
     (notes . ,chat-capability-programming-work-note-tools)
     (verification . ,chat-capability-programming-verification-tools)
-    (context . ,chat-capability-programming-context-tools))
+    (context . ,chat-capability-programming-context-tools)
+    (workspace . ,chat-capability-programming-workspace-tools))
   "On-demand programming tool groups keyed by activation name.")
 
 (defconst chat-capability-programming-tools
@@ -167,7 +173,7 @@ record, its lifecycle tools and read-only Plan Mode UI remain.")
   "Tools exposed by the daily profile.")
 
 (defconst chat-capability-review-tools
-  '(programming_git_status
+  '(vcs_query vcs_remote
     programming_review_diff
     programming_review_repo_map
     programming_flymake_diagnostics
@@ -394,17 +400,6 @@ could manage plans but neither read code nor run a shell."
   (chat-capability-apply-profile
    (or session (chat-capability--current-session))
    'daily))
-
-(defun chat-capability-programming-git-status (&optional directory)
-  "Return read-only git status for DIRECTORY."
-  (let ((default-directory (file-name-as-directory
-                            (or directory default-directory))))
-    (with-temp-buffer
-      (let ((exit (process-file "git" nil t nil "status" "--short")))
-        (if (zerop exit)
-            (buffer-string)
-          (format "git status failed with exit %s\n%s"
-                  exit (buffer-string)))))))
 
 (defun chat-capability-programming-flymake-diagnostics ()
   "Return Flymake diagnostics for the current buffer when available."
@@ -1283,13 +1278,8 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
            "verification tools.")
    '((:name "capability" :type "string" :required t
       :enum ("background" "exploration" "plan" "goal" "notes"
-             "verification" "context")))
+             "verification" "context" "workspace")))
    #'chat-capability-programming-capability-activate 'project '(state))
-  (chat-capability--register-tool
-   'programming_git_status "Programming Git Status"
-   "Return read-only git status for a directory."
-   '((:name "directory" :type "string" :required nil))
-   #'chat-capability-programming-git-status 'project '(read))
   (chat-capability--register-tool
    'programming_flymake_diagnostics "Programming Flymake Diagnostics"
    "Return Flymake diagnostics for the current buffer."

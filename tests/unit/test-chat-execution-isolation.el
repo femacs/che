@@ -20,11 +20,25 @@
    :backend 'darwin-sandbox :command command :directory root
    :environment environment :policy policy :read-roots (list root)
    :write-roots (and (memq policy '(build networked-build)) (list root))
-   :network (eq policy 'networked-build)
+   :network (and (memq policy '(network-inspect networked-build)) t)
    :environment-keys '("PATH" "VISIBLE")
    :require-process-tree-cleanup t :timeout (or timeout 3)
    :session-id "isolation-session" :task-id "isolation-task"
    :idempotency 'idempotent))
+
+(defun chat-execution-isolation-test--network-receipt (request)
+  "Issue one exact transient receipt for networked REQUEST."
+  (let ((digest (secure-hash 'sha256 "isolation-test")))
+    (chat-authorization-issue-receipt
+     (list :session-id (chat-execution-request-session-id request)
+           :task-id (chat-execution-request-task-id request)
+           :repository-id digest
+           :operation (alist-get 'operation
+                                 (chat-execution-request-metadata request))
+           :resource-set-digest digest
+           :command-plan-digest digest
+           :decision-evidence-id "permission-isolation-test")
+     'guard)))
 
 (defmacro chat-execution-isolation-test--with-runtime (&rest body)
   "Run BODY with isolated execution registries and Darwin backend."
@@ -34,7 +48,8 @@
          (chat-execution--records (make-hash-table :test 'equal))
          (chat-execution--backends (make-hash-table :test 'eq))
          (chat-execution--network-authorizations
-          (make-hash-table :test 'equal)))
+          (make-hash-table :test 'equal))
+         (chat-authorization--receipts (make-hash-table :test 'equal)))
      (chat-execution-install-local-backend)
      (chat-execution-install-darwin-backend)
      ,@body))
@@ -521,36 +536,121 @@
     (should-not (chat-execution-request-write-roots request))))
 
 (ert-deftest chat-execution-isolation-networked-build-needs-one-use-approval ()
-  "Network is authorized by the shared approval path and consumed once."
+  "A transient outer approval receipt enables one networked build attempt."
   (skip-unless (eq system-type 'darwin))
   (chat-test-with-temp-dir
    (chat-execution-isolation-test--with-runtime
      (let* ((project (expand-file-name "project/" temp-dir))
-            (session (make-chat-session :id "isolation-session"))
             (request
              (chat-execution-isolation-test--request
               project
               '("/usr/bin/python3" "-c"
                 "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); s.close()")
               'networked-build))
-            approved record)
+            record)
        (make-directory project)
-       (setf (chat-execution-request-session-id request) nil)
+       (setf (chat-execution-request-metadata request)
+             '((operation . "execution.networked-build")))
        (should-error (chat-execution-start request)
                      :type 'chat-execution-network-authorization-required)
-       (cl-letf (((symbol-function 'chat-approval-authorize-async)
-                  (lambda (_tool _call _session _observer callback)
-                    (funcall callback 'guard nil))))
-         (chat-execution-authorize-network
-          request session (lambda (consent _reason) (setq approved consent))))
-       (should (eq approved 'guard))
-       (should (equal "isolation-session"
-                      (chat-execution-request-session-id request)))
+       (chat-execution-claim-network-authorization
+        request (chat-execution-isolation-test--network-receipt request))
        (setq record (chat-execution-start request))
        (chat-execution-isolation-test--wait record)
        (should (eq 'completed (chat-execution-record-status record)))
        (should-error (chat-execution-retry record)
                      :type 'chat-execution-network-authorization-required)))))
+
+(ert-deftest chat-execution-isolation-network-inspect-is-read-only-and-one-use ()
+  "Outbound inspection has network access but cannot acquire write roots."
+  (skip-unless (eq system-type 'darwin))
+  (chat-test-with-temp-dir
+   (chat-execution-isolation-test--with-runtime
+     (let* ((project (expand-file-name "project/" temp-dir))
+            (request
+             (chat-execution-isolation-test--request
+              project
+              '("/usr/bin/python3" "-c"
+                "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); s.close()")
+              'network-inspect))
+            record)
+       (make-directory project)
+       (setf (chat-execution-request-metadata request)
+             '((operation . "vcs.remote.refs")))
+       (let ((invalid (copy-chat-execution-request request)))
+         (setf (chat-execution-request-write-roots invalid) (list project))
+         (should-error (chat-execution-prepare-request invalid)
+                       :type 'chat-execution-invalid-request))
+       (chat-execution-claim-network-authorization
+        request (chat-execution-isolation-test--network-receipt request))
+       (setq record (chat-execution-start request))
+       (chat-execution-isolation-test--wait record)
+       (should (eq 'completed (chat-execution-record-status record)))
+       (should-error (chat-execution-retry record)
+                     :type 'chat-execution-network-authorization-required)))))
+
+(ert-deftest chat-execution-network-claim-refuses-identity-drift-and-spends-receipt ()
+  "A mismatched operation cannot reuse the attempted approval receipt."
+  (let* ((chat-execution--network-authorizations
+          (make-hash-table :test 'equal))
+         (chat-authorization--receipts (make-hash-table :test 'equal))
+         (request
+          (chat-execution-request-create
+           :id "claim-drift" :policy 'network-inspect :network t
+           :session-id "isolation-session" :task-id "isolation-task"
+           :metadata '((operation . "vcs.remote.refs"))))
+         (receipt (chat-execution-isolation-test--network-receipt request)))
+    (setf (chat-execution-request-metadata request)
+          '((operation . "vcs.remote.fetch")))
+    (should-error
+     (chat-execution-claim-network-authorization request receipt)
+     :type 'chat-execution-invalid-request)
+    (setf (chat-execution-request-metadata request)
+          '((operation . "vcs.remote.refs")))
+    (should-error
+     (chat-execution-claim-network-authorization request receipt)
+     :type 'chat-authorization-invalid)))
+
+(ert-deftest chat-execution-network-token-tamper-fails-closed-and-is-spent ()
+  "A failed token check invalidates the token instead of leaving authority."
+  (let* ((chat-execution--network-authorizations
+          (make-hash-table :test 'equal))
+         (chat-authorization--receipts (make-hash-table :test 'equal))
+         (request
+          (chat-execution-request-create
+           :id "token-tamper" :policy 'network-inspect :network t
+           :session-id "isolation-session" :task-id "isolation-task"
+           :metadata '((operation . "vcs.remote.refs")))))
+    (chat-execution-claim-network-authorization
+     request (chat-execution-isolation-test--network-receipt request))
+    (let ((metadata (chat-execution-request-metadata request)))
+      (setcdr (assq 'permissionEvidenceId metadata) "tampered"))
+    (should-error (chat-execution--consume-network-authorization request)
+                  :type 'chat-execution-network-authorization-required)
+    (should-not (chat-execution-request-network-authorization-id request))
+    (should (zerop (hash-table-count chat-execution--network-authorizations)))
+    (should-error (chat-execution--consume-network-authorization request)
+                  :type 'chat-execution-network-authorization-required)))
+
+(ert-deftest chat-execution-preparation-failure-revokes-network-token ()
+  "A request that cannot start leaves no reusable network capability."
+  (let* ((chat-execution--network-authorizations
+          (make-hash-table :test 'equal))
+         (chat-authorization--receipts (make-hash-table :test 'equal))
+         (request
+          (chat-execution-request-create
+           :id "prepare-failure" :backend 'missing-backend
+           :command '("/bin/true") :directory temporary-file-directory
+           :policy 'network-inspect :network t
+           :session-id "isolation-session" :task-id "isolation-task"
+           :metadata '((operation . "vcs.remote.refs")))))
+    (chat-execution-claim-network-authorization
+     request (chat-execution-isolation-test--network-receipt request))
+    (should (= 1 (hash-table-count chat-execution--network-authorizations)))
+    (should-error (chat-execution-start request)
+                  :type 'chat-execution-unknown-backend)
+    (should-not (chat-execution-request-network-authorization-id request))
+    (should (zerop (hash-table-count chat-execution--network-authorizations)))))
 
 (provide 'test-chat-execution-isolation)
 ;;; test-chat-execution-isolation.el ends here
