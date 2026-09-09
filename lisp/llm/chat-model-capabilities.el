@@ -55,22 +55,31 @@
        provider model (source 'unknown) updated-at expires-at
        (stream 'unknown) (tools 'unknown) (tool-choice 'unknown)
        (reasoning 'unknown) (reasoning-replay 'unknown)
+       (thinking-options 'unknown) (reasoning-efforts 'unknown)
        (input-modalities 'unknown)
        (structured-output 'unknown) (context-window 'unknown)
-       (max-output-tokens 'unknown) (supported-options 'unknown))))
+       (max-output-tokens 'unknown) (supported-options 'unknown)
+       (fixed-options 'unknown) (incompatible-options 'unknown))))
   "Resolved, versioned facts for one provider MODEL.
 
 Boolean capabilities use t, nil or `unknown'.  Enumerated, collection and
 numeric capabilities also use `unknown' when no declaration is available."
   schema-version provider model source updated-at expires-at
-  stream tools tool-choice reasoning reasoning-replay input-modalities
-  structured-output context-window max-output-tokens supported-options)
+  stream tools tool-choice reasoning reasoning-replay thinking-options
+  reasoning-efforts input-modalities structured-output context-window
+  max-output-tokens supported-options fixed-options incompatible-options)
 
 (defconst chat-model-capabilities--fields
-  '(:stream :tools :tool-choice :reasoning :reasoning-replay :input-modalities
+  '(:stream :tools :tool-choice :reasoning :reasoning-replay
+    :thinking-options :reasoning-efforts :input-modalities
     :structured-output :context-window :max-output-tokens
-    :supported-options)
+    :supported-options :fixed-options :incompatible-options)
   "Capability keys accepted in registration plists.")
+
+(defconst chat-model-capabilities--tuning-options
+  '(:temperature :top-p :presence-penalty :frequency-penalty
+    :reasoning :reasoning-effort :thinking :max-tokens)
+  "Request tuning keys governed by exact model capability facts.")
 
 (defvar chat-model-capabilities--registry nil
   "Capability declarations before source-priority resolution.")
@@ -168,6 +177,10 @@ with the same provider, model and source replaces the earlier one."
      (setf (chat-model-capabilities-reasoning capabilities) value))
     (:reasoning-replay
      (setf (chat-model-capabilities-reasoning-replay capabilities) value))
+    (:thinking-options
+     (setf (chat-model-capabilities-thinking-options capabilities) value))
+    (:reasoning-efforts
+     (setf (chat-model-capabilities-reasoning-efforts capabilities) value))
     (:input-modalities
      (setf (chat-model-capabilities-input-modalities capabilities) value))
     (:structured-output
@@ -177,7 +190,11 @@ with the same provider, model and source replaces the earlier one."
     (:max-output-tokens
      (setf (chat-model-capabilities-max-output-tokens capabilities) value))
     (:supported-options
-     (setf (chat-model-capabilities-supported-options capabilities) value))))
+     (setf (chat-model-capabilities-supported-options capabilities) value))
+    (:fixed-options
+     (setf (chat-model-capabilities-fixed-options capabilities) value))
+    (:incompatible-options
+     (setf (chat-model-capabilities-incompatible-options capabilities) value))))
 
 (defun chat-model-capabilities-resolve (provider &optional model)
   "Resolve capability facts for PROVIDER and optional MODEL."
@@ -221,6 +238,10 @@ with the same provider, model and source replaces the earlier one."
     (:reasoning (chat-model-capabilities-reasoning capabilities))
     (:reasoning-replay
      (chat-model-capabilities-reasoning-replay capabilities))
+    (:thinking-options
+     (chat-model-capabilities-thinking-options capabilities))
+    (:reasoning-efforts
+     (chat-model-capabilities-reasoning-efforts capabilities))
     (:input-modalities (chat-model-capabilities-input-modalities capabilities))
     (:structured-output
      (chat-model-capabilities-structured-output capabilities))
@@ -229,6 +250,10 @@ with the same provider, model and source replaces the earlier one."
      (chat-model-capabilities-max-output-tokens capabilities))
     (:supported-options
      (chat-model-capabilities-supported-options capabilities))
+    (:fixed-options
+     (chat-model-capabilities-fixed-options capabilities))
+    (:incompatible-options
+     (chat-model-capabilities-incompatible-options capabilities))
     (_ (error "Unknown model capability: %S" key))))
 
 (defun chat-model-capability-supported-p (capabilities key)
@@ -268,12 +293,89 @@ with the same provider, model and source replaces the earlier one."
         ((stringp value) (intern value))
         (t value)))
 
+(defun chat-model-capabilities--normalized-option-value (key value)
+  "Return VALUE in the comparison form used for tuning option KEY."
+  (if (eq key :thinking)
+      (cond ((eq value t) 'enabled)
+            ((null value) 'disabled)
+            (t (chat-model-capabilities--requested-mode value)))
+    (chat-model-capabilities--requested-mode value)))
+
+(defun chat-model-capabilities--validate-enumerated-option
+    (provider model prepared key vocabulary label)
+  "Validate PREPARED KEY against exact VOCABULARY for PROVIDER MODEL.
+
+LABEL names the setting in diagnostics."
+  (when (plist-member prepared key)
+    (let ((requested
+           (chat-model-capabilities--normalized-option-value
+            key (plist-get prepared key))))
+      (cond
+       ((eq vocabulary 'unknown)
+        (error "Exact %s values are unknown for model %s on %s"
+               label model provider))
+       ((null vocabulary)
+        (error "Model %s on %s does not support %s"
+               model provider label))
+       ((not (memq requested vocabulary))
+        (error "Model %s on %s does not support %s %s"
+               model provider label requested))))))
+
+(defun chat-model-capabilities--apply-fixed-options
+    (provider model prepared fixed)
+  "Apply exact FIXED options to PREPARED for PROVIDER MODEL.
+
+An explicit conflicting caller value is rejected instead of overwritten."
+  (when (and (not (eq fixed 'unknown))
+             (not (zerop (% (length fixed) 2))))
+    (error "Invalid fixed option declaration for %s/%s" provider model))
+  (cl-loop for (key value) on (unless (eq fixed 'unknown) fixed) by #'cddr
+           do
+           (when (and (plist-member prepared key)
+                      (not (equal
+                            (chat-model-capabilities--normalized-option-value
+                             key (plist-get prepared key))
+                            (chat-model-capabilities--normalized-option-value
+                             key value))))
+             (error "Model %s on %s requires %s to be %S"
+                    model provider key value))
+           (setq prepared (plist-put prepared key value)))
+  prepared)
+
+(defun chat-model-capabilities--reject-incompatible-options
+    (provider model prepared rules)
+  "Reject exact incompatible option RULES present in PREPARED."
+  (dolist (rule (unless (eq rules 'unknown) rules))
+    (unless (and (listp rule) (= (length rule) 4)
+                 (keywordp (nth 0 rule)) (keywordp (nth 2 rule)))
+      (error "Invalid incompatible option declaration for %s/%s"
+             provider model))
+    (let ((left-key (nth 0 rule))
+          (left-value (nth 1 rule))
+          (right-key (nth 2 rule))
+          (right-value (nth 3 rule)))
+      (when (and
+             (plist-member prepared left-key)
+             (plist-member prepared right-key)
+             (equal
+              (chat-model-capabilities--normalized-option-value
+               left-key (plist-get prepared left-key))
+              (chat-model-capabilities--normalized-option-value
+               left-key left-value))
+             (equal
+              (chat-model-capabilities--normalized-option-value
+               right-key (plist-get prepared right-key))
+              (chat-model-capabilities--normalized-option-value
+               right-key right-value)))
+        (error "Model %s on %s rejects %s=%S with %s=%S"
+               model provider left-key left-value right-key right-value)))))
+
 (defun chat-model-capabilities-prepare-options (provider model options)
   "Validate and normalize request OPTIONS for PROVIDER and MODEL.
 
-Known unsupported feature combinations signal before dispatch.  Optional
-sampling controls that are known to be ignored are removed.  Unknown facts
-remain visible through the resolved contract and do not become false."
+Known unsupported or unknown tuning values signal before dispatch.  Exact
+fixed values are injected only when the caller did not provide a conflicting
+value.  Unknown facts remain visible and never authorize a silent fallback."
   (let* ((capabilities (chat-model-capabilities-resolve provider model))
          (prepared (copy-tree options))
          (stream (chat-model-capabilities-stream capabilities))
@@ -281,9 +383,19 @@ remain visible through the resolved contract and do not become false."
          (choices (chat-model-capabilities-tool-choice capabilities))
          (structured (chat-model-capabilities-structured-output capabilities))
          (reasoning (chat-model-capabilities-reasoning capabilities))
+         (thinking-options
+          (chat-model-capabilities-thinking-options capabilities))
+         (reasoning-efforts
+          (chat-model-capabilities-reasoning-efforts capabilities))
          (modalities (chat-model-capabilities-input-modalities capabilities))
          (max-output (chat-model-capabilities-max-output-tokens capabilities))
-         (supported (chat-model-capabilities-supported-options capabilities)))
+         (supported (chat-model-capabilities-supported-options capabilities))
+         (fixed (chat-model-capabilities-fixed-options capabilities))
+         (incompatible
+          (chat-model-capabilities-incompatible-options capabilities)))
+    (setq prepared
+          (chat-model-capabilities--apply-fixed-options
+           provider model prepared fixed))
     (when (and (plist-get prepared :stream) (null stream))
       (error "Model %s on %s does not support streaming" model provider))
     (when (and (plist-get prepared :tools) (null tools))
@@ -305,37 +417,87 @@ remain visible through the resolved contract and do not become false."
          ((and (listp structured) (not (memq mode structured)))
           (error "Model %s on %s does not support structured output %s"
                  model provider mode)))))
-    (when (and (or (plist-get prepared :reasoning)
-                   (plist-get prepared :thinking))
+    (when (and (or (and (plist-member prepared :reasoning)
+                        (plist-get prepared :reasoning))
+                   (plist-member prepared :thinking)
+                   (plist-member prepared :reasoning-effort))
                (null reasoning))
       (error "Model %s on %s does not support reasoning" model provider))
+    (chat-model-capabilities--validate-enumerated-option
+     provider model prepared :thinking thinking-options "thinking mode")
+    (chat-model-capabilities--validate-enumerated-option
+     provider model prepared :reasoning-effort reasoning-efforts
+     "reasoning effort")
     (when-let* ((requested (plist-get prepared :modalities)))
       (when (and (listp modalities)
                  (seq-some (lambda (item) (not (memq item modalities)))
                            requested))
         (error "Model %s on %s does not support requested modalities"
                model provider)))
-    (when-let* ((requested-max (plist-get prepared :max-tokens)))
-      (when (and (integerp max-output)
-                 (> requested-max max-output))
-        (error "Requested %d output tokens exceeds %s limit %d"
-               requested-max model max-output)))
-    (when (listp supported)
-      (dolist (key '(:temperature :top-p :presence-penalty
-                     :frequency-penalty :reasoning-effort))
-        (when (and (plist-member prepared key)
-                   (not (memq key supported)))
-          (setq prepared (chat-model-capabilities--plist-delete
-                          prepared key)))))
+    (when (plist-member prepared :max-tokens)
+      (let ((requested-max (plist-get prepared :max-tokens)))
+        (unless (and (integerp requested-max) (> requested-max 0))
+          (error "Output token budget for %s/%s must be a positive integer"
+                 provider model))
+        (when (and (integerp max-output)
+                   (> requested-max max-output))
+          (error "Requested %d output tokens exceeds %s limit %d"
+                 requested-max model max-output))))
+    (dolist (key chat-model-capabilities--tuning-options)
+      (when (and (plist-member prepared key)
+                 (not (and (listp supported) (memq key supported)))
+                 (not (and (listp fixed) (plist-member fixed key))))
+        (if (eq supported 'unknown)
+            (error "Exact support for option %s is unknown for %s/%s"
+                   key provider model)
+          (error "Model %s on %s does not support option %s"
+                 model provider key))))
+    (chat-model-capabilities--reject-incompatible-options
+     provider model prepared incompatible)
     prepared))
 
-(defun chat-model-capabilities--plist-delete (plist key)
-  "Return a copy of PLIST without KEY and its value."
-  (let (result)
-    (cl-loop for (item value) on plist by #'cddr
-             unless (eq item key)
-             do (setq result (append result (list item value))))
-    result))
+(defun chat-model-capabilities--option-facts (options)
+  "Return bounded JSON-safe tuning facts from OPTIONS."
+  (let (facts)
+    (dolist (key chat-model-capabilities--tuning-options (nreverse facts))
+      (when (plist-member options key)
+        (push (cons (intern (substring (symbol-name key) 1))
+                    (chat-model-capabilities--wire-value
+                     (plist-get options key)))
+              facts)))))
+
+(defun chat-model-capabilities-effective-facts (provider model options)
+  "Return exact public model and effective tuning facts for one request."
+  (let* ((capabilities (chat-model-capabilities-resolve provider model))
+         (prepared
+          (chat-model-capabilities-prepare-options provider model options)))
+    `((provider . ,(symbol-name provider))
+      (model . ,model)
+      (source . ,(symbol-name
+                   (chat-model-capabilities-source capabilities)))
+      (updatedAt . ,(chat-model-capabilities-updated-at capabilities))
+      (expiresAt . ,(chat-model-capabilities-expires-at capabilities))
+      (contextWindow . ,(chat-model-capabilities--wire-value
+                          (chat-model-capabilities-context-window
+                           capabilities)))
+      (maxOutputTokens . ,(chat-model-capabilities--wire-value
+                            (chat-model-capabilities-max-output-tokens
+                             capabilities)))
+      (supportedOptions . ,(chat-model-capabilities--wire-value
+                             (chat-model-capabilities-supported-options
+                              capabilities)))
+      (thinkingOptions . ,(chat-model-capabilities--wire-value
+                            (chat-model-capabilities-thinking-options
+                             capabilities)))
+      (reasoningEfforts . ,(chat-model-capabilities--wire-value
+                             (chat-model-capabilities-reasoning-efforts
+                              capabilities)))
+      (fixedOptions . ,(chat-model-capabilities--option-facts
+                         (let ((fixed
+                                (chat-model-capabilities-fixed-options
+                                 capabilities)))
+                           (unless (eq fixed 'unknown) fixed))))
+      (effectiveOptions . ,(chat-model-capabilities--option-facts prepared)))))
 
 (defun chat-model-capabilities--wire-value (value)
   "Encode capability VALUE for JSON persistence."
@@ -344,9 +506,7 @@ remain visible through the resolved contract and do not become false."
         ((eq value t) t)
         ((symbolp value) (symbol-name value))
         ((listp value)
-         (vconcat (mapcar (lambda (item)
-                            (if (symbolp item) (symbol-name item) item))
-                          value)))
+         (vconcat (mapcar #'chat-model-capabilities--wire-value value)))
         (t value)))
 
 (defun chat-model-capabilities--unwire-value (value)
@@ -354,9 +514,10 @@ remain visible through the resolved contract and do not become false."
   (cond ((equal value "unknown") 'unknown)
         ((eq value :json-false) nil)
         ((vectorp value)
-         (mapcar (lambda (item)
-                   (if (stringp item) (intern item) item))
-                 (append value nil)))
+         (mapcar #'chat-model-capabilities--unwire-value (append value nil)))
+        ((consp value)
+         (mapcar #'chat-model-capabilities--unwire-value value))
+        ((stringp value) (intern value))
         (t value)))
 
 (defun chat-model-capabilities--values-to-wire (values)

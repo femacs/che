@@ -20,6 +20,7 @@
 (require 'chat-llm)
 (require 'chat-stream)
 (require 'chat-model-capabilities)
+(require 'chat-connection-profile)
 (require 'chat-model-event)
 
 (defconst chat-model-event-observer-protocol-version 1
@@ -42,6 +43,7 @@ logged and the application callback still receives the original event."
   "Return a copy of OPTIONS without runtime-internal controls."
   (let ((transport-options (copy-tree options)))
     (cl-remf transport-options :event-observer)
+    (cl-remf transport-options :connection-session)
     transport-options))
 
 (defun chat-model-runtime--request-id ()
@@ -169,6 +171,7 @@ Returns the low-level cancellable request handle, or nil after a preflight
 failure."
   (let* ((config (chat-llm--ensure-provider provider))
          (event-observer (plist-get options :event-observer))
+         (connection-session (plist-get options :connection-session))
          (transport-options
           (chat-model-runtime--transport-options options))
          (model (or (plist-get transport-options :model)
@@ -216,21 +219,48 @@ failure."
               (and reasoning-parts
                    (list :partial-reasoning
                          (apply #'concat (nreverse reasoning-parts))))))))
+         connection
+         model-profile
          prepared)
     (condition-case err
         (progn
           (unless (or (null event-observer) (functionp event-observer))
             (error "Model event observer must be a function"))
           (chat-model-capabilities-validate-messages provider model messages)
+          (setq connection
+                (or (plist-get transport-options :connection-profile)
+                    (chat-connection-profile-resolve
+                     provider model transport-options connection-session)))
+          (chat-connection-profile-assert-resolved
+           connection provider (chat-llm-provider-protocol provider))
+          (cl-remf transport-options :connection-profile-id)
+          (unless (plist-member transport-options :timeout)
+            (setq transport-options
+                  (plist-put transport-options :timeout
+                             (plist-get connection :request-timeout))))
           (setq prepared
                 (chat-model-capabilities-prepare-options
                  provider model (plist-put transport-options
-                                           :request-id request-id))))
+                                           :request-id request-id)))
+          (setq model-profile
+                (chat-model-capabilities-effective-facts
+                 provider model prepared))
+          (setq prepared
+                (plist-put prepared :connection-profile
+                           (copy-tree connection)))
+          (setq prepared
+                (plist-put
+                 prepared :provider-config
+                 (chat-connection-profile-apply-provider-config
+                  connection config))))
       (error
        (funcall finish-error (error-message-string err))))
     (when prepared
       (funcall emit 'started
                (list :stream (and (plist-get prepared :stream) t)
+                     :connection-profile
+                     (chat-connection-profile-public-facts connection)
+                     :model-profile model-profile
                      :capabilities
                      (chat-model-capabilities-resolve provider model)))
       (if (plist-get prepared :stream)

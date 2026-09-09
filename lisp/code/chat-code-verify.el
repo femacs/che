@@ -20,7 +20,7 @@
 (require 'chat-execution)
 (require 'chat-task)
 
-(declare-function chat-approval-dangerous-mode-p "chat-approval" (&optional session))
+(declare-function chat-approval-local-execution-p "chat-approval" (&optional session))
 (declare-function chat-session-get "chat-session" (session-id))
 
 (defgroup chat-code-verify nil
@@ -603,17 +603,17 @@ STEPS prevents a manifest-declared TypeScript check from being duplicated."
 (defun chat-code-verify--execution-request (step context)
   "Build the execution request for verification STEP under CONTEXT.
 
-Dangerous approval mode lifts isolation to the unrestricted local backend
-so profile steps can use the real toolchain and network.  Every other mode
-keeps the build sandbox."
+Explicit approval or dangerous mode lifts isolation to the unrestricted local
+backend so profile steps use the real toolchain and network.  Purely automatic
+decisions keep the build sandbox."
   (let* ((argv (chat-verification-step-argv step))
          (directory (chat-verification-step-directory step))
          (project-root (plist-get context :project-root))
-         (dangerous
-          (and (fboundp 'chat-approval-dangerous-mode-p)
-               (chat-approval-dangerous-mode-p
+         (local
+          (and (fboundp 'chat-approval-local-execution-p)
+               (chat-approval-local-execution-p
                 (chat-code-verify--approval-session context)))))
-    (if dangerous
+    (if local
         (chat-execution-request-from-context
          argv
          :backend 'local

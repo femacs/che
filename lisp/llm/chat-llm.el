@@ -37,6 +37,10 @@
 (declare-function chat-message-metadata "chat-session" (message))
 (declare-function chat-message-tool-calls "chat-session" (message))
 (declare-function chat-message-tool-results "chat-session" (message))
+(declare-function chat-connection-profile-proxy-authorization
+                  "chat-connection-profile" (resolved))
+(declare-function chat-connection-profile-proxy-url
+                  "chat-connection-profile" (resolved))
 
 (defgroup chat-llm nil
   "LLM provider abstraction for chat.el."
@@ -91,11 +95,12 @@ sixteen vendors nobody has an account with.  Use
            chat-llm-providers)))
 
 (defun chat-llm-provider-configured-p (symbol)
-  "Return non-nil when provider SYMBOL is enabled and has a key to use.
+  "Return non-nil when provider SYMBOL is enabled and can authenticate.
 
-The key is what separates a provider chat.el can speak to from one this
-machine can actually reach, and it is the only test available: nothing
-else about a registration says whether an account exists behind it.
+Most providers require a key.  A provider may explicitly declare
+`:auth-required' nil when its protocol endpoint is intentionally unauthenticated,
+as with a local Ollama runtime.  Such a provider must also declare at least one
+concrete model before it is offered as configured.
 
 Answered afresh each time rather than remembered, so a key set halfway
 through a session counts from the next look.  That costs a call to the
@@ -105,13 +110,20 @@ own answer -- the request path already calls it per request.
 A key function that fails answers no.  This runs while drawing, and a
 provider whose key cannot be fetched is unusable either way, so the
 error belongs to the request that tries it rather than to the prompt."
-  (and (chat-llm-provider-enabled-p symbol)
-       (not (null (condition-case nil
-                      (chat-llm--get-api-key symbol)
-                    (error nil))))))
+  (let ((config (chat-llm-get-provider-config symbol)))
+    (and (chat-llm-provider-enabled-p symbol)
+         (if (chat-llm--authentication-required-p config)
+             (not (null (condition-case nil
+                            (chat-llm--get-api-key symbol config)
+                          (error nil))))
+           (or (and (stringp (plist-get config :model))
+                    (not (string-empty-p (plist-get config :model))))
+               (seq-some (lambda (model)
+                           (and (stringp model) (not (string-empty-p model))))
+                         (plist-get config :models)))))))
 
 (defun chat-llm-configured-providers ()
-  "Return the enabled provider symbols that have a key to use.
+  "Return the enabled provider symbols that can authenticate.
 
 What to offer someone choosing a provider.  A list of every vendor chat.el
 was built to speak to is not a choice; it is a catalogue."
@@ -200,6 +212,7 @@ CONFIG is a plist with keys:
   :request-url-fn - Function computing full request URL
   :api-key - API key string
   :api-key-fn - Function to retrieve API key
+  :auth-required - Explicit nil only for intentionally unauthenticated endpoints
   :auth-source-host - Host name for auth-source lookup
   :auth-headers-fn - Function building authentication headers
   :model - Default model name
@@ -223,6 +236,16 @@ CONFIG is a plist with keys:
           (error "Provider is disabled: %s" symbol)
         (error "Unknown provider: %s" symbol))))
 
+(defun chat-llm--request-config (provider options)
+  "Return a private provider CONFIG for PROVIDER and request OPTIONS."
+  (let ((config (or (plist-get options :provider-config)
+                    (chat-llm--ensure-provider provider))))
+    (unless (and (listp config)
+                 (or (null (plist-get config :provider))
+                     (eq provider (plist-get config :provider))))
+      (error "Invalid request-local provider configuration for %s" provider))
+    (copy-tree config)))
+
 (defun chat-llm-provider-option (symbol key)
   "Get provider config KEY for SYMBOL."
   (plist-get (chat-llm--ensure-provider symbol) key))
@@ -231,14 +254,19 @@ CONFIG is a plist with keys:
 ;; API Key Management
 ;; ------------------------------------------------------------------
 
-(defun chat-llm--get-api-key (provider)
+(defun chat-llm--authentication-required-p (config)
+  "Return non-nil unless CONFIG explicitly disables authentication."
+  (not (and (plist-member config :auth-required)
+            (null (plist-get config :auth-required)))))
+
+(defun chat-llm--get-api-key (provider &optional config)
   "Get API key for PROVIDER.
 
 Checks in order:
 1. api-key-fn from config
 2. api-key from config
 3. auth-source lookup"
-  (let ((config (chat-llm--ensure-provider provider)))
+  (let ((config (or config (chat-llm--ensure-provider provider))))
     (or (when-let ((fn (plist-get config :api-key-fn)))
           (funcall fn))
         (plist-get config :api-key)
@@ -259,10 +287,12 @@ Checks in order:
               (funcall secret)
             secret))))))
 
-(defun chat-llm--require-api-key (provider)
+(defun chat-llm--require-api-key (provider &optional config)
   "Return API key for PROVIDER or signal a helpful error."
-  (or (chat-llm--get-api-key provider)
-      (error "No API key configured for provider: %s" provider)))
+  (let ((config (or config (chat-llm--ensure-provider provider))))
+    (when (chat-llm--authentication-required-p config)
+      (or (chat-llm--get-api-key provider config)
+          (error "No API key configured for provider: %s" provider)))))
 
 ;; ------------------------------------------------------------------
 ;; Request Building
@@ -484,11 +514,10 @@ request field."
 
 (defun chat-llm--build-request (provider messages options)
   "Build request payload for PROVIDER with MESSAGES and OPTIONS."
-  (let* ((config (chat-llm--ensure-provider provider))
+  (let* ((config (chat-llm--request-config provider options))
          (builder (chat-llm--request-builder config))
          (model (or (plist-get options :model)
                     (plist-get config :model)))
-         (temperature (or (plist-get options :temperature) 0.7))
          (max-tokens (plist-get options :max-tokens))
          (stream (plist-get options :stream)))
     ;; The whole payload used to go through `%S' here on every request,
@@ -500,17 +529,23 @@ request field."
               provider model (chat-llm--message-shape messages))
     (if builder
         (funcall builder messages options)
-      (list :model model
-            :messages (chat-llm--format-messages
-                       messages
-                       (chat-llm--reasoning-replay-mode provider model))
-            :temperature temperature
-            :stream stream
-            :max_tokens max-tokens))))
+      (let ((payload
+             (list :model model
+                   :messages
+                   (chat-llm--format-messages
+                    messages
+                    (chat-llm--reasoning-replay-mode provider model))
+                   :stream stream
+                   :max_tokens max-tokens)))
+        (when (plist-member options :temperature)
+          (setq payload
+                (plist-put payload :temperature
+                           (plist-get options :temperature))))
+        payload))))
 
 (defun chat-llm--request-url (provider &optional options)
   "Return the request URL for PROVIDER using OPTIONS."
-  (let* ((config (chat-llm--ensure-provider provider))
+  (let* ((config (chat-llm--request-config provider options))
          (request-url-fn (plist-get config :request-url-fn))
          (base-url (plist-get config :base-url))
          (request-path (or (plist-get config :request-path)
@@ -523,25 +558,28 @@ request field."
 ;; HTTP Utilities
 ;; ------------------------------------------------------------------
 
-(defun chat-llm--make-headers (provider)
+(defun chat-llm--make-headers (provider &optional config)
   "Generate HTTP headers for PROVIDER."
-  (let* ((config (chat-llm--ensure-provider provider))
+  (let* ((config (or config (chat-llm--ensure-provider provider)))
          (extra-headers-raw (plist-get config :headers))
          (extra-headers (if (functionp extra-headers-raw)
                             (funcall extra-headers-raw)
                           extra-headers-raw))
+         (auth-required (chat-llm--authentication-required-p config))
          (auth-headers-fn (plist-get config :auth-headers-fn))
-         (api-key (unless auth-headers-fn
-                    (chat-llm--require-api-key provider)))
+         (api-key (when (and auth-required (not auth-headers-fn))
+                    (chat-llm--require-api-key provider config)))
          (auth-headers
-          (if auth-headers-fn
+          (cond
+           ((not auth-required) nil)
+           (auth-headers-fn
               (funcall auth-headers-fn
-                       (chat-llm--require-api-key provider)
+                       (chat-llm--require-api-key provider config)
                        provider
-                       config)
-            (when api-key
-              (list (cons "Authorization"
-                          (format "Bearer %s" api-key)))))))
+                       config))
+           (api-key
+            (list (cons "Authorization"
+                        (format "Bearer %s" api-key)))))))
     (append
      (list (cons "Content-Type" "application/json"))
      auth-headers
@@ -568,7 +606,92 @@ request field."
   "Return curl config option NAME with quoted VALUE."
   (format "%s = \"%s\"\n" name (chat-llm--curl-config-escape value)))
 
-(defun chat-llm--curl-post-config (url headers &optional stream include)
+(defun chat-llm--connection-profile (config)
+  "Return CONFIG's frozen connection profile, or nil."
+  (plist-get config :connection-profile))
+
+(defun chat-llm--request-timeout (config options)
+  "Return the effective response timeout from CONFIG and OPTIONS."
+  (or (plist-get (chat-llm--connection-profile config) :request-timeout)
+      (plist-get options :timeout)
+      60))
+
+(defun chat-llm--proxy-mode (config)
+  "Return the request-local proxy mode for CONFIG."
+  (or (plist-get (chat-llm--connection-profile config) :proxy-mode)
+      'inherit))
+
+(defun chat-llm--url-scheme (url)
+  "Return the normalized scheme from URL."
+  (downcase (or (url-type (url-generic-parse-url url)) "https")))
+
+(defun chat-llm--configured-inherited-proxy (url)
+  "Return Emacs' inherited proxy URL for URL, or nil."
+  (when-let* ((entry (assoc (chat-llm--url-scheme url)
+                            url-proxy-services))
+              (address (cdr entry)))
+    (if (string-match-p "\\`[[:alpha:]][[:alnum:]+.-]*://" address)
+        address
+      (concat "http://" address))))
+
+(defun chat-llm--ambient-proxy-p (url)
+  "Return non-nil when URL has an inherited Emacs or process proxy."
+  (let* ((scheme (chat-llm--url-scheme url))
+         (upper (upcase scheme)))
+    (or (chat-llm--configured-inherited-proxy url)
+        (getenv (concat upper "_PROXY"))
+        (getenv (concat scheme "_proxy"))
+        (getenv "ALL_PROXY")
+        (getenv "all_proxy"))))
+
+(defun chat-llm--curl-required-p (config url)
+  "Return non-nil when CONFIG requires curl proxy handling for URL."
+  (when (chat-llm--connection-profile config)
+    (pcase (chat-llm--proxy-mode config)
+      ('explicit t)
+      ('inherit (and (chat-llm--ambient-proxy-p url) t))
+      (_ nil))))
+
+(defun chat-llm--proxy-authorization (config)
+  "Resolve CONFIG's request-local explicit proxy authorization value."
+  (let ((profile (chat-llm--connection-profile config)))
+    (when (and profile (eq (plist-get profile :proxy-mode) 'explicit))
+      (unless (fboundp 'chat-connection-profile-proxy-authorization)
+        (error "Connection-profile proxy resolver is unavailable"))
+      (chat-connection-profile-proxy-authorization profile))))
+
+(defun chat-llm--curl-transport-config (url config stream)
+  "Return private curl options for URL under CONFIG.
+
+STREAM requests retain their existing unbounded response wait; both streaming
+and non-streaming requests enforce the frozen connection timeout."
+  (let* ((profile (chat-llm--connection-profile config))
+         (mode (chat-llm--proxy-mode config))
+         (connect-timeout (plist-get profile :connect-timeout))
+         (request-timeout (plist-get profile :request-timeout))
+         (proxy-url
+          (pcase mode
+            ('explicit
+             (unless (fboundp 'chat-connection-profile-proxy-url)
+               (error "Connection-profile proxy resolver is unavailable"))
+             (chat-connection-profile-proxy-url profile))
+            ('inherit (chat-llm--configured-inherited-proxy url)))))
+    (when profile
+      (concat
+       (when (eq mode 'direct)
+         (chat-llm--curl-config-option "noproxy" "*"))
+       (when proxy-url
+         (chat-llm--curl-config-option "proxy" proxy-url))
+       (when-let ((authorization (chat-llm--proxy-authorization config)))
+         (chat-llm--curl-config-option
+          "proxy-header" (concat "Proxy-Authorization: " authorization)))
+       (when connect-timeout
+         (chat-llm--curl-config-option "connect-timeout" connect-timeout))
+       (when (and request-timeout (not stream))
+         (chat-llm--curl-config-option "max-time" request-timeout))))))
+
+(defun chat-llm--curl-post-config
+    (url headers &optional stream include config)
   "Return a curl config for posting to URL with HEADERS.
 
 STREAM requests disable output buffering.  INCLUDE requests retain response
@@ -583,7 +706,9 @@ config, never in the process command line."
   (concat
    "silent\nshow-error\n"
    (when stream "no-buffer\n")
+   (when stream "fail-with-body\n")
    (when include "include\n")
+   (chat-llm--curl-transport-config url config stream)
    (chat-llm--curl-config-option "request" "POST")
    (mapconcat
     (lambda (header)
@@ -627,7 +752,7 @@ config, never in the process command line."
   (process-send-string process (encode-coding-string body 'utf-8))
   (process-send-eof process))
 
-(defun chat-llm--post-sync (url headers body timeout-secs)
+(defun chat-llm--post-sync (url headers body timeout-secs &optional config)
   "Make synchronous POST request to URL with TIMEOUT-SECS.
 
 HEADERS is an alist of HTTP headers.
@@ -637,6 +762,10 @@ Returns (BODY . STATUS-CODE) on success, or signals error on failure."
   (chat-log "[LLM] Body length: %d bytes" (length body))
   (let ((url-request-method "POST")
         (url-request-extra-headers headers)
+        (url-proxy-services
+         (if (eq (chat-llm--proxy-mode config) 'direct)
+             nil
+           url-proxy-services))
         ;; Ensure body is unibyte for HTTP request (fix multibyte text error)
         (url-request-data (if (multibyte-string-p body)
                               (encode-coding-string body 'utf-8)
@@ -645,7 +774,8 @@ Returns (BODY . STATUS-CODE) on success, or signals error on failure."
         (url-user-agent (or (cdr (assoc "User-Agent" headers))
                             "chat.el/1.0"))
         response-buffer status-code response-body)
-    (chat-log "[LLM] Headers: %S" headers)
+    (chat-log "[LLM] Header names: %s"
+              (mapconcat #'car headers ", "))
     (chat-log "[LLM] User-Agent: %s" url-user-agent)
     (condition-case err
         (progn
@@ -692,17 +822,65 @@ Returns a cons cell of raw response body and status code."
     (chat-log "[LLM] Response body length: %d bytes" (length response-body))
     (cons response-body status-code)))
 
+(defun chat-llm--post-sync-curl (url headers body config)
+  "Make a synchronous curl POST to URL under request-local CONFIG."
+  (let* ((curl (or (executable-find "curl")
+                   (error "curl executable not found in PATH")))
+         (response-buffer (generate-new-buffer " *chat-llm-curl-sync*"))
+         (error-file (make-temp-file "chat-curl-error-"))
+         (curl-config
+          (chat-llm--curl-post-config url headers nil t config))
+         (curl-config-file (chat-llm--make-curl-config-file curl-config))
+         exit-status)
+    (unwind-protect
+        (progn
+          (with-temp-buffer
+            (insert body)
+            (setq exit-status
+                  (call-process-region
+                   (point-min) (point-max) curl nil
+                   (list response-buffer error-file) nil
+                   "--config" curl-config-file "--data-binary" "@-")))
+          (unless (and (integerp exit-status) (zerop exit-status))
+            (let ((detail
+                   (with-temp-buffer
+                     (insert-file-contents error-file nil 0 4096)
+                     (string-trim (buffer-string)))))
+              (error "curl request failed with exit %s%s"
+                     exit-status
+                     (if (string-empty-p detail) ""
+                       (concat ": " detail)))))
+          (with-current-buffer response-buffer
+            (chat-llm--parse-http-response-buffer)))
+      (chat-llm--delete-curl-config-file curl-config-file)
+      (when (file-exists-p error-file)
+        (delete-file error-file))
+      (when (buffer-live-p response-buffer)
+        (kill-buffer response-buffer)))))
+
+(defun chat-llm--post-sync-dispatch
+    (config url headers body timeout-secs)
+  "Send one synchronous request using frozen CONFIG transport policy."
+  (if (chat-llm--curl-required-p config url)
+      (chat-llm--post-sync-curl url headers body config)
+    (chat-llm--post-sync url headers body timeout-secs config)))
+
 (defun chat-llm--header-value (headers name)
   "Return header NAME from HEADERS."
   (cdr (assoc name headers)))
 
-(defun chat-llm--post-async (url headers body success error &optional timeout-secs)
+(defun chat-llm--post-async
+    (url headers body success error &optional timeout-secs config)
   "Make asynchronous POST request to URL.
 SUCCESS receives RAW-BODY and STATUS-CODE.
 ERROR receives a string message."
   (chat-log "[LLM] Async POST to %s" url)
   (let ((url-request-method "POST")
         (url-request-extra-headers headers)
+        (url-proxy-services
+         (if (eq (chat-llm--proxy-mode config) 'direct)
+             nil
+           url-proxy-services))
         (url-request-data (if (multibyte-string-p body)
                               (encode-coding-string body 'utf-8)
                             body))
@@ -757,14 +935,15 @@ ERROR receives a string message."
               timeout-secs))))
       request-buffer))))
 
-(defun chat-llm--post-async-curl (url headers body success error &optional timeout-secs)
+(defun chat-llm--post-async-curl
+    (url headers body success error &optional timeout-secs config)
   "Make asynchronous POST request to URL with curl.
 SUCCESS receives RAW-BODY and STATUS-CODE.
 ERROR receives a string message."
   (let* ((curl (or (executable-find "curl")
                    (error "curl executable not found in PATH")))
          (request-buffer (generate-new-buffer " *chat-llm-curl*"))
-         (curl-config (chat-llm--curl-post-config url headers nil t))
+         (curl-config (chat-llm--curl-post-config url headers nil t config))
          (curl-config-file (chat-llm--make-curl-config-file curl-config))
          (curl-command
           (list curl "--config" curl-config-file
@@ -843,11 +1022,12 @@ ERROR receives a string message."
 
 (defun chat-llm--post-async-dispatch (config url headers body success error timeout-secs)
   "Send one async request using CONFIG specific transport."
-  (pcase (plist-get config :async-transport)
-    ('curl
-     (chat-llm--post-async-curl url headers body success error timeout-secs))
-    (_
-     (chat-llm--post-async url headers body success error timeout-secs))))
+  (if (or (eq (plist-get config :async-transport) 'curl)
+          (chat-llm--curl-required-p config url))
+      (chat-llm--post-async-curl
+       url headers body success error timeout-secs config)
+    (chat-llm--post-async
+     url headers body success error timeout-secs config)))
 
 (defun chat-llm--json-list (value)
   "Normalize VALUE to a list when it is a vector."
@@ -1009,10 +1189,10 @@ OPTIONS is an optional plist of request parameters.
 
 Returns a plist with :content, :raw-request and :raw-response."
   (chat-log "[LLM] Starting request to provider: %s" provider)
-  (let* ((config (chat-llm--ensure-provider provider))
+  (let* ((config (chat-llm--request-config provider options))
          (request-body (chat-llm--build-request provider messages options))
-         (headers (chat-llm--make-headers provider))
-         (timeout (or (plist-get options :timeout) 60))
+         (headers (chat-llm--make-headers provider config))
+         (timeout (chat-llm--request-timeout config options))
          (raw-request (json-encode request-body))
          (request-id (plist-get options :request-id)))
     (chat-log "[LLM] Base URL: %s" (plist-get config :base-url))
@@ -1021,11 +1201,9 @@ Returns a plist with :content, :raw-request and :raw-response."
     (when request-id
       (chat-request-diagnostics-record-raw
        request-id 'request raw-request "application/json"))
-    (let* ((result (chat-llm--post-sync
-                    (chat-llm--request-url provider options)
-                    headers
-                    raw-request
-                    timeout)))
+    (let* ((result (chat-llm--post-sync-dispatch
+                    config (chat-llm--request-url provider options)
+                    headers raw-request timeout)))
       (unless (and (consp result)
                    (stringp (car result))
                    (integerp (cdr result)))
@@ -1046,10 +1224,10 @@ SUCCESS-CALLBACK receives the response plist.
 ERROR-CALLBACK receives an error string.
 Returns a request handle."
   (chat-log "[LLM] Starting async request to provider: %s" provider)
-  (let* ((config (chat-llm--ensure-provider provider))
+  (let* ((config (chat-llm--request-config provider options))
          (request-body (chat-llm--build-request provider messages options))
-         (headers (chat-llm--make-headers provider))
-         (timeout (or (plist-get options :timeout) 60))
+         (headers (chat-llm--make-headers provider config))
+         (timeout (chat-llm--request-timeout config options))
          (raw-request (json-encode request-body))
          (request-id (plist-get options :request-id))
          (url (chat-llm--request-url provider options))
@@ -1198,7 +1376,6 @@ OPTIONS is an optional plist of request parameters."
   (let* ((config (chat-llm--ensure-provider provider))
          (model (or (plist-get options :model)
                     (plist-get config :model)))
-         (temperature (or (plist-get options :temperature) 0.7))
          (max-tokens (or (plist-get options :max-tokens)
                          (plist-get config :max-output-tokens)))
          (stream (plist-get options :stream)))
@@ -1207,10 +1384,18 @@ OPTIONS is an optional plist of request parameters."
                          (chat-llm--format-messages
                           messages
                           (chat-llm--reasoning-replay-mode provider model))
-                         :temperature temperature
                          :max_tokens max-tokens
                          :stream stream))
           (tools (plist-get options :tools)))
+      (dolist (mapping '((:temperature . :temperature)
+                         (:top-p . :top_p)
+                         (:presence-penalty . :presence_penalty)
+                         (:frequency-penalty . :frequency_penalty)
+                         (:reasoning-effort . :reasoning_effort)))
+        (when (plist-member options (car mapping))
+          (setq payload
+                (plist-put payload (cdr mapping)
+                           (plist-get options (car mapping))))))
       (if tools
           (append payload
                   (list :tools tools

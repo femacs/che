@@ -153,6 +153,8 @@ Returns the list of files that were loaded."
 (require 'chat-llm-claude)
 (require 'chat-llm-gemini)
 (require 'chat-llm-ark)
+(require 'chat-connection-profile)
+(require 'chat-ollama-runtime)
 (require 'chat-model-runtime)
 (require 'chat-session-title)
 
@@ -296,6 +298,9 @@ size when the user chooses the more-sessions action."
                           a bounded runtime checkpoint would miss it
   /help [topic]         - This help, or only the lines mentioning topic
   /model <name>         - Switch this session's model (C-c C-m, no name prompts)
+  /ollama launch        - Start one asynchronously managed local Ollama runtime
+  /ollama status        - Report process ownership and API readiness
+  /ollama stop          - Stop only the exact Ollama process chat.el owns
 
 Persistent REPL:
   /repl start shell     - Start an isolated persistent shell

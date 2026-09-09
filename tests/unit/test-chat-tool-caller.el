@@ -331,8 +331,8 @@ turn one repeated call into two executions."
            (should (string-match-p "outside allowed directories"
                                    (plist-get inspection :error-text)))))))))
 
-(ert-deftest chat-tool-caller-active-target-excludes-process-read-roots ()
-  "A typed process cannot declare a read in a sibling target."
+(ert-deftest chat-tool-caller-defers-process-boundary-until-after-approval ()
+  "A complete typed process proposal reaches approval before boundary selection."
   (chat-test-with-temp-dir
    (let* ((active (expand-file-name "active" temp-dir))
           (sibling (expand-file-name "sibling" temp-dir)))
@@ -360,9 +360,9 @@ turn one repeated call into two executions."
                  ("reads" . [,(expand-file-name "value.txt" sibling-root)])
                  ("writes" . [])))
               (list :capability-snapshot snapshot))))
-       (should (eq (plist-get inspection :error-type) 'tool-route-invalid))
-       (should (string-match-p "outside allowed directories"
-                               (plist-get inspection :error-text)))))))
+       (should-not (plist-get inspection :error))
+       (should (equal (plist-get (plist-get inspection :call) :route)
+                      (plist-get inspection :route)))))))
 
 (ert-deftest chat-tool-caller-unselected-route-allows-bounded-read-only-scope ()
   "Registered targets and the frozen cwd remain inspectable before selection."

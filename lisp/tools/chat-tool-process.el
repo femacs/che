@@ -19,6 +19,9 @@
 (require 'chat-process-plan)
 (require 'chat-tool-forge)
 
+(declare-function chat-approval-local-execution-p "chat-approval"
+                  (&optional session))
+
 (defgroup chat-tool-process nil
   "Typed Agent process execution."
   :group 'chat)
@@ -95,10 +98,6 @@
          (operation (alist-get 'operation plan)))
     (unless (equal expected operation)
       (error "Tool %s cannot execute operation %s" expected operation))
-    ;; The routed caller validates the frozen path set during inspection.  Keep
-    ;; this direct-session check as a second boundary for non-Agent callers.
-    (when (bound-and-true-p chat-tool-caller-current-session)
-      (chat-tool-process--validate-boundary plan))
     (let ((derived (copy-chat-forged-tool tool)))
       (setf (chat-forged-tool-effects derived)
             (if (chat-tool-process--effect-paths plan 'write)
@@ -227,9 +226,17 @@
          (fboundp 'chat-run-capability-snapshot-id)
          (chat-run-capability-snapshot-id snapshot))))
 
+(defun chat-tool-process--local-execution-p ()
+  "Return non-nil when this exact process call uses the normal host environment."
+  (and (fboundp 'chat-approval-local-execution-p)
+       (chat-approval-local-execution-p
+        (and (boundp 'chat-tool-caller-current-session)
+             chat-tool-caller-current-session))))
+
 (defun chat-tool-process--stage-request (plan stage index)
   "Build a durable execution request for STAGE in PLAN at INDEX."
-  (let* ((writes (chat-tool-process--stage-roots stage 'writes))
+  (let* ((local (chat-tool-process--local-execution-p))
+         (writes (chat-tool-process--stage-roots stage 'writes))
          (write-roots (and (or (alist-get 'writes stage)
                                (alist-get 'stdout stage)
                                (alist-get 'stderr stage))
@@ -237,13 +244,15 @@
          (read-roots (delete-dups
                       (append (chat-tool-process--stage-roots stage 'reads)
                               write-roots)))
-         (policy (if write-roots 'build 'inspect)))
+         (policy (if local 'local (if write-roots 'build 'inspect))))
     (chat-execution-request-from-context
      (cons (alist-get 'executable stage) (alist-get 'argv stage))
-     :backend (chat-execution-backend-for-policy policy)
+     :backend (if local 'local (chat-execution-backend-for-policy policy))
      :directory (alist-get 'directory stage)
-     :environment (chat-tool-process--environment
-                   (alist-get 'environmentKeys stage))
+     :environment (if local
+                      (copy-sequence process-environment)
+                    (chat-tool-process--environment
+                     (alist-get 'environmentKeys stage)))
      :environment-keys (alist-get 'environmentKeys stage)
      :timeout (/ (alist-get 'timeoutMs stage) 1000.0)
      :idempotency (if write-roots 'non-idempotent 'read-only)
@@ -280,6 +289,13 @@
          (cancelled nil)
          (finished nil)
          failure)
+    ;; Preparation must be able to present the complete proposed plan for an
+    ;; approval decision.  Once that decision is known, automatic rule paths
+    ;; still enforce the session boundary while explicit consent runs exactly
+    ;; as it would in the user's normal shell environment.
+    (unless (chat-tool-process--local-execution-p)
+      (when (bound-and-true-p chat-tool-caller-current-session)
+        (chat-tool-process--validate-boundary plan)))
     (cl-labels
         ((cleanup-pipes
           ()

@@ -14,7 +14,7 @@
 (require 'subr-x)
 
 (declare-function chat-approval-command-consent-p "chat-approval" ())
-(declare-function chat-approval-dangerous-mode-p "chat-approval" (&optional session))
+(declare-function chat-approval-local-execution-p "chat-approval" (&optional session))
 
 (defcustom chat-tool-shell-enabled nil
   "Enable shell command execution tool.
@@ -219,27 +219,26 @@ the argv path."
   "Execute COMMAND as a subprocess with TIMEOUT and output limits."
   (chat-tool-shell--run-argv (chat-tool-shell--split-command command) timeout))
 
-(defun chat-tool-shell--dangerous-p ()
-  "Return non-nil when this call runs under dangerous approval mode.
+(defun chat-tool-shell--local-execution-p ()
+  "Return non-nil when this exact call uses the normal host environment.
 
-Delegates to `chat-approval-dangerous-mode-p': only the mode lifts
-isolation, never a one-off human or guard consent."
-  (and (fboundp 'chat-approval-dangerous-mode-p)
-       (chat-approval-dangerous-mode-p)))
+This includes dangerous mode and explicit consent for the current proposal."
+  (and (fboundp 'chat-approval-local-execution-p)
+       (chat-approval-local-execution-p)))
 
 (defun chat-tool-shell--execution-request (argv timeout)
   "Build the execution request for ARGV with TIMEOUT.
 
-Dangerous approval mode runs the command on the unrestricted local
-backend: inherited environment, real HOME, network, no sandbox profile.
-Every other mode stays on the inspect sandbox -- read-only project root,
-no writes, no network, filtered environment."
-  (if (chat-tool-shell--dangerous-p)
+Dangerous mode and explicit consent for this proposal use the unrestricted
+local backend: inherited environment, real HOME, network, no sandbox profile.
+Deterministic rule decisions stay on the inspect sandbox -- read-only project
+root, no writes, no network, filtered environment."
+  (if (chat-tool-shell--local-execution-p)
       (chat-execution-request-from-context
        argv
        :backend 'local
        :directory default-directory
-       :environment process-environment
+       :environment (copy-sequence process-environment)
        :policy 'local
        :idempotency 'non-idempotent
        :timeout timeout
@@ -248,7 +247,7 @@ no writes, no network, filtered environment."
      argv
      :backend (chat-execution-backend-for-policy 'inspect)
      :directory default-directory
-     :environment process-environment
+     :environment (copy-sequence process-environment)
      :policy 'inspect
      :read-roots (list default-directory)
      :network nil
@@ -423,7 +422,8 @@ Optional TIMEOUT (seconds) overrides `chat-tool-shell-timeout' and is
 capped by `chat-tool-shell-max-timeout'.
 
 The command list applies unless somebody already took responsibility for
-this command: a person who read it and approved it, or dangerous mode.
+this exact command: a person, a guard, an exact remembered approval, or
+dangerous mode.
 Checking the list afterwards would not make either case safer, it would
 only overrule the decision -- which is what happened when a user approved
 `make test' at the prompt and watched the gate refuse it anyway.

@@ -22,6 +22,19 @@
 (require 'chat-request-diagnostics)
 (require 'chat-stream-net)
 
+(declare-function chat-llm-get-provider "chat-llm" (provider))
+(declare-function chat-llm--request-config "chat-llm" (provider options))
+(declare-function chat-llm--make-headers "chat-llm" (provider &optional config))
+(declare-function chat-llm--build-request "chat-llm" (provider messages options))
+(declare-function chat-llm--curl-required-p "chat-llm" (config url))
+(declare-function chat-llm--connection-profile "chat-llm" (config))
+(declare-function chat-llm--curl-post-config
+                  "chat-llm" (url headers &optional stream include config))
+(declare-function chat-llm--make-curl-config-file "chat-llm" (config))
+(declare-function chat-llm--send-curl-body "chat-llm" (process body))
+(declare-function chat-llm--cleanup-curl-config "chat-llm" (process))
+(declare-function chat-llm--delete-curl-config-file "chat-llm" (file))
+
 ;; ------------------------------------------------------------------
 ;; Variables
 ;; ------------------------------------------------------------------
@@ -50,14 +63,14 @@ Handles format: data: {...} or data:{...} (with or without space)"
       (unless (string= data "[DONE]")
         data)))))
 
-(defun chat-stream--extract-content (json-string provider)
-  "Extract content from JSON-STRING based on PROVIDER format."
+(defun chat-stream--extract-content (json-string provider &optional config)
+  "Extract content from JSON-STRING using request-local CONFIG for PROVIDER."
   (condition-case nil
       (let* ((json-object-type 'alist)
              (json-array-type 'list)
              (json-key-type 'symbol)
              (data (json-read-from-string json-string))
-             (config (chat-llm-get-provider provider))
+               (config (or config (chat-llm-get-provider provider)))
              (parser (or (plist-get config :stream-fn)
                          #'chat-stream--extract-openai-content)))
         (funcall parser data))
@@ -264,6 +277,91 @@ Handles format: data: {...} or data:{...} (with or without space)"
 ;; Main Stream Function
 ;; ------------------------------------------------------------------
 
+(defun chat-stream--curl-error-class (status)
+  "Return a transport error class for curl exit STATUS."
+  (cond
+   ((memq status '(5 6)) 'dns)
+   ((memq status '(7 28)) 'connect)
+   ((eq status 22) 'http)
+   ((memq status '(35 51 58 59 60 64 77 80 83 90 91)) 'tls)
+   (t 'transport)))
+
+(defun chat-stream--curl-stderr-detail (buffer)
+  "Return a bounded trimmed error detail from BUFFER."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (string-trim
+       (buffer-substring-no-properties
+        (point-min) (min (point-max) 4097))))))
+
+(defun chat-stream--curl-finish (process stderr-buffer on-data on-terminal)
+  "Settle curl PROCESS once and release STDERR-BUFFER."
+  (when (and (memq (process-status process) '(exit signal))
+             (not (process-get process 'chat-stream-curl-settled)))
+    (process-put process 'chat-stream-curl-settled t)
+    (chat-llm--cleanup-curl-config process)
+    (when (and (buffer-live-p (process-buffer process))
+               (with-current-buffer (process-buffer process)
+                 (and (stringp chat-stream--partial-line)
+                      (not (string-empty-p chat-stream--partial-line)))))
+      (funcall on-data process "\n"))
+    (let* ((status (process-exit-status process))
+           (detail (chat-stream--curl-stderr-detail stderr-buffer))
+           (terminal
+            (if (and (eq (process-status process) 'exit)
+                     (zerop status))
+                '(:status ok)
+              (list
+               :status 'error
+               :class (chat-stream--curl-error-class status)
+               :message
+               (format "curl stream failed with exit %s%s"
+                       status
+                       (if (string-empty-p (or detail ""))
+                           ""
+                         (concat ": " detail)))))))
+      (when (buffer-live-p stderr-buffer)
+        (kill-buffer stderr-buffer))
+      (funcall on-terminal process terminal))))
+
+(defun chat-stream--curl-post
+    (url headers body config buffer on-data on-terminal)
+  "Stream one curl POST to URL using frozen CONFIG into BUFFER."
+  (let* ((curl (or (executable-find "curl")
+                   (error "curl executable not found in PATH")))
+         (stderr-buffer (generate-new-buffer " *chat-stream-curl-error*"))
+         (curl-config
+          (chat-llm--curl-post-config url headers t nil config))
+         (curl-config-file (chat-llm--make-curl-config-file curl-config))
+         process)
+    (condition-case err
+        (progn
+          (setq process
+                (make-process
+                 :name "chat-stream-curl"
+                 :buffer buffer
+                 :command (list curl "--config" curl-config-file
+                                "--data-binary" "@-")
+                 :coding 'binary
+                 :connection-type 'pipe
+                 :noquery t
+                 :stderr stderr-buffer
+                 :filter on-data
+                 :sentinel
+                 (lambda (proc _event)
+                   (chat-stream--curl-finish
+                    proc stderr-buffer on-data on-terminal))))
+          (process-put process 'chat-curl-config-file curl-config-file)
+          (chat-llm--send-curl-body process body)
+          process)
+      (error
+       (when (and process (process-live-p process))
+         (delete-process process))
+       (chat-llm--delete-curl-config-file curl-config-file)
+       (when (buffer-live-p stderr-buffer)
+         (kill-buffer stderr-buffer))
+       (signal (car err) (cdr err))))))
+
 (defun chat-stream-request (provider messages callback &optional options)
   "Make streaming request to PROVIDER with MESSAGES.
 
@@ -271,17 +369,15 @@ CALLBACK is called with each content chunk as it arrives.
 OPTIONS is an optional plist of request parameters.
 Returns the network process.
 
-The transport is in-process: TLS and HTTP/1.1 run through
-`chat-stream-net-post' (see chat-stream-net.el).  There is no external
-program, credentials never touch a temporary file, and the terminal
-state arrives as the structured `chat-stream-terminal' process property
-rather than a process exit string."
+Direct requests use the in-process TLS and HTTP/1.1 transport.  Explicit or
+active inherited proxies use curl with a private request config and stdin body.
+Both paths return structured terminal state on the process."
   ;; Check dependencies
   (unless (fboundp 'chat-llm-get-provider)
     (error "chat-llm-get-provider not defined - check chat-llm.el is loaded"))
   (unless (fboundp 'chat-llm--build-request)
     (error "chat-llm--build-request not defined - check chat-llm.el is loaded"))
-  (let* ((config (chat-llm-get-provider provider))
+  (let* ((config (chat-llm--request-config provider options))
          (request-url-fn (plist-get config :request-url-fn))
          ;; Endpoint failover applies to the default URL shape; a
          ;; provider with its own url function owns its addressing.
@@ -292,7 +388,7 @@ rather than a process exit string."
                   (or (plist-get config :base-urls)
                       (list (plist-get config :base-url))))
                  (or (plist-get config :request-path) "/chat/completions"))))
-         (headers (chat-llm--make-headers provider))
+         (headers (chat-llm--make-headers provider config))
          (request-id (plist-get options :request-id))
          (reasoning-callback (plist-get options :on-reasoning))
          (payload-callback (plist-get options :on-payload))
@@ -309,24 +405,24 @@ rather than a process exit string."
          (_ (chat-log-timing-mark "encode"))
          ;; Buffer for the SSE layer's partial-line state
          (buffer (generate-new-buffer " *chat-stream*"))
+         (use-curl (chat-llm--curl-required-p config url))
          (process nil))
 
     (with-current-buffer buffer
       (setq-local chat-stream--partial-line ""))
 
-    (chat-log "[REQUEST] %s | %d bytes | %d messages | transport in-process"
+    (chat-log "[REQUEST] %s | %d bytes | %d messages | transport %s"
               url
               (string-bytes body-encoded)
-              (length messages))
+              (length messages)
+              (if use-curl "private-curl" "in-process"))
     (when request-id
       (chat-request-diagnostics-record-raw
        request-id 'request body-str "application/json"))
     (chat-log-timing-mark "log")
     (condition-case err
         (progn
-          (setq process
-                (chat-stream-net-post
-                 url headers body-encoded
+          (let ((on-data
                  (lambda (proc chunk)
                    ;; A stream that reached its completion marker is
                    ;; transport-complete even when the body framing was
@@ -337,7 +433,8 @@ rather than a process exit string."
                      (process-put proc 'chat-stream-net-saw-done t))
                    (chat-stream--handle-output
                     proc chunk provider callback reasoning-callback
-                    payload-callback))
+                    payload-callback config)))
+                (on-terminal
                  (lambda (proc terminal)
                    (process-put proc 'chat-stream-terminal terminal)
                    (when (eq (plist-get terminal :status) 'error)
@@ -346,7 +443,18 @@ rather than a process exit string."
                    (let ((process-buffer (process-buffer proc)))
                      (when (buffer-live-p process-buffer)
                        (kill-buffer process-buffer))))))
-            (set-process-buffer process buffer))
+            (setq process
+                  (if use-curl
+                      (chat-stream--curl-post
+                       url headers body-encoded config buffer
+                       on-data on-terminal)
+                    (chat-stream-net-post
+                     url headers body-encoded on-data on-terminal
+                     (plist-get
+                      (chat-llm--connection-profile config)
+                      :connect-timeout))))
+            (unless use-curl
+              (set-process-buffer process buffer))))
       (error
        (when request-id
          (chat-request-diagnostics-record
@@ -372,7 +480,7 @@ rather than a process exit string."
 
 (defun chat-stream--handle-output
     (proc string provider callback
-          &optional reasoning-callback payload-callback)
+          &optional reasoning-callback payload-callback config)
   "Handle output STRING from process PROC."
   (chat-log "[STREAM] Received %d bytes" (length string))
   (condition-case err
@@ -431,7 +539,9 @@ rather than a process exit string."
                                (chat-log
                                 "[STREAM] Reasoning callback error: %s"
                                 (error-message-string callback-error)))))))
-                      (let ((content (chat-stream--extract-content data provider)))
+                      (let ((content
+                             (chat-stream--extract-content
+                              data provider config)))
                         (when (and (stringp content) (not (string-empty-p content)))
                           (when-let* ((trace
                                        (and request-id

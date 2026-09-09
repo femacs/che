@@ -43,6 +43,7 @@
    ("恢复" . "resume")
    ("终止" . "stop")
    ("模型" . "model")
+   ("本地模型" . "ollama")
    ("发送" . "send")
    ("快问" . "quick")
    ("命令" . "cmd")
@@ -88,6 +89,9 @@
                         - 按 RFC3339 截止时间排队；仅在有界安全检查点会误期时抢占
   /help [关键词]        - 本帮助，或只看含关键词的行
   /model <名称>         - 切换本会话的模型（C-c C-m，不给名称则提示选择）
+  /ollama launch        - 异步启动一个由 chat.el 管理的本地 Ollama 运行时
+  /ollama status        - 查看进程归属和 API 就绪状态
+  /ollama stop          - 只停止 chat.el 精确拥有的 Ollama 进程
 
 持久 REPL：
   /repl start shell     - 启动隔离且持久的 shell

@@ -144,21 +144,72 @@
      (should (assoc "__normalized_plan" (plist-get approved-call :arguments)))
      (should (string-match-p "Denied:" result)))))
 
-(ert-deftest chat-tool-process-rejects-out-of-session-resources-before-approval ()
-  "A normalized process plan cannot widen the session file boundary."
+(ert-deftest chat-tool-process-preserves-outside-resources-for-approval ()
+  "Preparation exposes the complete plan instead of denying it before approval."
+  (chat-test-with-temp-dir
+   (let* ((outside (make-temp-file "chat-process-outside-" t))
+          (chat-files-allowed-directories (list temp-dir))
+          (chat-tool-caller-current-session (make-chat-session :id "process"))
+          prepared)
+     (unwind-protect
+         (progn
+           (setq prepared
+                 (chat-tool-caller--prepare-call
+                  (chat-tool-forge-get 'process_run)
+                  (list :name "process_run"
+                        :arguments
+                        (chat-tool-process-test--run-operation
+                         outside "/usr/bin/printf" '("no")))))
+           (should (plist-get prepared :call)))
+       (when (file-directory-p outside) (delete-directory outside t))))))
+
+(ert-deftest chat-tool-process-automatic-call-enforces-session-boundary ()
+  "A process allowed only by deterministic rules remains inside its session."
   (chat-test-with-temp-dir
    (let* ((outside (make-temp-file "chat-process-outside-" t))
           (chat-files-allowed-directories (list temp-dir))
           (chat-tool-caller-current-session (make-chat-session :id "process")))
      (unwind-protect
          (should-error
-          (chat-tool-caller--prepare-call
-           (chat-tool-forge-get 'process_run)
-           (list :name "process_run"
-                 :arguments
-                 (chat-tool-process-test--run-operation
-                  outside "/usr/bin/printf" '("no")))))
+          (chat-tool-process--run-async
+           (list
+            (chat-process-plan-normalize
+             (chat-tool-process-test--run-operation
+              outside "/usr/bin/printf" '("no"))))
+           #'ignore #'ignore)
+          :type 'error)
        (when (file-directory-p outside) (delete-directory outside t))))))
+
+(ert-deftest chat-tool-process-explicit-approval-uses-normal-host-request ()
+  "A specifically approved process uses local backend and inherited environment."
+  (chat-test-with-temp-dir
+   (let* ((chat-approval-consent 'human)
+          (chat-tool-caller-current-session (make-chat-session :id "process"))
+          (process-environment '("HOME=/real/home" "PATH=/real/bin" "TOKEN=hidden"))
+          (plan (chat-process-plan-normalize
+                 (chat-tool-process-test--run-operation
+                  temp-dir "/usr/bin/printf" '("ok"))))
+          (request (chat-tool-process--stage-request
+                    plan (car (alist-get 'stages plan)) 0)))
+     (should (eq (chat-execution-request-backend request) 'local))
+     (should (eq (chat-execution-request-policy request) 'local))
+     (should (equal (chat-execution-request-environment request)
+                    process-environment)))))
+
+(ert-deftest chat-tool-process-rule-approval-keeps-isolated-request ()
+  "Automatic approval does not silently widen the command environment."
+  (chat-test-with-temp-dir
+   (let* ((chat-approval-consent 'rule)
+          (process-environment '("HOME=/real/home" "PATH=/real/bin" "TOKEN=hidden"))
+          (plan (chat-process-plan-normalize
+                 (chat-tool-process-test--run-operation
+                  temp-dir "/usr/bin/printf" '("ok"))))
+          (request (chat-tool-process--stage-request
+                    plan (car (alist-get 'stages plan)) 0)))
+     (should-not (eq (chat-execution-request-backend request) 'local))
+     (should (eq (chat-execution-request-policy request) 'build))
+     (should (equal (chat-execution-request-environment request)
+                    '("PATH=/real/bin"))))))
 
 (ert-deftest chat-tool-process-runs-direct-executable-through-durable-runtime ()
   "One typed stage returns output and leaves one completed execution record."

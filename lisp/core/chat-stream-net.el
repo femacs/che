@@ -544,7 +544,8 @@ status surfaces, so a slow stretch reads as slow instead of stuck."
 ;; Entry point
 ;; ------------------------------------------------------------------
 
-(defun chat-stream-net-post (url headers body on-data on-terminal)
+(defun chat-stream-net-post
+    (url headers body on-data on-terminal &optional connect-timeout)
   "POST BODY to URL with HEADERS, streaming the response.
 
 HEADERS is an alist of (NAME . VALUE).  BODY may be multibyte and is
@@ -556,7 +557,9 @@ error plus :class and :message.
 The returned network process carries the terminal plist on its
 `chat-stream-terminal' property, so a wrapping sentinel can settle
 without parsing event strings."
-  (let* ((parsed (url-generic-parse-url url))
+  (let* ((connect-timeout (or connect-timeout
+                              chat-stream-connect-timeout))
+         (parsed (url-generic-parse-url url))
          (scheme (downcase (or (url-type parsed) "https")))
          (host (or (url-host parsed) (error "No host in %s" url)))
          (port (or (url-port parsed)
@@ -592,7 +595,7 @@ without parsing event strings."
           (process-put
            proc 'chat-stream-net-connect-timer
            (run-at-time
-            chat-stream-connect-timeout nil
+            connect-timeout nil
             (lambda (process)
               (when (and (process-live-p process)
                          (null (process-get process
@@ -605,7 +608,7 @@ without parsing event strings."
                         'connect
                         (process-get process 'chat-stream-net-host)
                         (format "no connection after %s seconds"
-                                chat-stream-connect-timeout))))
+                                connect-timeout))))
                 (chat-stream-net-endpoint-record-failure
                  (process-get process 'chat-stream-net-endpoint-key)
                  'connect)

@@ -37,9 +37,11 @@
 (require 'chat-plan-mode)
 (require 'chat-event)
 (require 'chat-checkpoint)
+(require 'chat-content)
 (require 'chat-files)
 (require 'chat-tool-caller)
 (require 'chat-llm)
+(require 'chat-connection-profile)
 (require 'chat-model-runtime)
 
 (declare-function chat-agent-profile-id "chat-agent-profile" (profile))
@@ -75,7 +77,9 @@
           session (chat-agent-run-state-run-id run)))))
 
 (defconst chat-agent--durable-request-option-keys
-  '(:temperature :max-tokens :timeout)
+  '(:temperature :top-p :presence-penalty :frequency-penalty
+    :reasoning :reasoning-effort :thinking :max-tokens :timeout
+    :connection-profile-id)
   "Transport options safe and meaningful to retain across restart.")
 
 (defun chat-agent--durable-request-options (options)
@@ -95,7 +99,10 @@
     (while stored
       (let ((key (pop stored))
             (value (pop stored)))
-        (unless (member key '("temperature" "max-tokens" "timeout"))
+        (unless (member key '("temperature" "top-p" "presence-penalty"
+                              "frequency-penalty" "reasoning"
+                              "reasoning-effort" "thinking" "max-tokens"
+                              "timeout" "connection-profile-id"))
           (error "Unsupported durable request option: %s" key))
         (setq result (plist-put result (intern (concat ":" key)) value))))
     result))
@@ -493,8 +500,16 @@ watching a run must not be able to change what the run does.")
   "Capture capability REVISION for RUN from current runtime owners."
   (let* ((execution-session (chat-agent-run-execution-session run))
          (state-session (chat-agent-run-state-session run))
+         (request-options (chat-agent--options-for-turn run))
+         (connection
+          (chat-connection-profile-resolve
+           (chat-agent-run-state-provider run)
+           (chat-agent-run-state-model run)
+           request-options
+           state-session))
          (chat-tool-caller-current-session execution-session)
          (tools (chat-tool-caller-provider-tools)))
+    (setf (chat-agent-run-state-connection-profile run) connection)
     (chat-run-capability-capture
      :revision revision
      :run-id (chat-agent-run-state-run-id run)
@@ -504,6 +519,8 @@ watching a run must not be able to change what the run does.")
      :state-session state-session
      :task-id (chat-agent-run-state-task-id run)
      :project-root (chat-agent-run-state-project-root run)
+     :connection-profile connection
+     :request-options request-options
      :tool-definitions tools)))
 
 (defun chat-agent--synchronize-capability-snapshot (run)
@@ -891,6 +908,12 @@ direction can overwrite a Plan or Goal that the tool just committed."
       (setq base
             (plist-put base :capability-snapshot-id
                        (chat-run-capability-snapshot-id snapshot))))
+    (when-let* ((connection (chat-agent-run-state-connection-profile run)))
+      (setq base
+            (plist-put base :connection-profile (copy-tree connection))))
+    (setq base
+          (plist-put base :connection-session
+                     (chat-agent-run-state-session run)))
     ;; Provider profiles and follow-up options may change budgets, never model
     ;; identity.  Pin last so no secondary option source can override the run.
     (plist-put base :model (chat-agent-run-state-model run))))
@@ -1462,11 +1485,13 @@ from roles, which cannot tell an intermediate step from a final answer."
    :category (if (or calls continues) 'ai-progress 'ai-final)
    :work (and (or calls continues) 'message)))
 
-(defun chat-agent--make-tool-message (run call result-text)
-  "Build a :tool transcript message for CALL and RESULT-TEXT."
+(defun chat-agent--make-tool-message
+    (run call result-text &optional content-parts)
+  "Build a :tool transcript message for CALL, RESULT-TEXT and CONTENT-PARTS."
   (let* ((id (chat-agent-tool-call-id call))
          (name (plist-get call :name))
          (source (string-trim-right (or result-text "")))
+         (bounded (chat-tool-caller-truncate-result source))
          (format-name
           (and (stringp result-text)
                (<= (length source) chat-tool-caller-result-max-chars)
@@ -1476,7 +1501,9 @@ from roles, which cannot tell an intermediate step from a final answer."
      (make-chat-message
       :id (chat-session-new-message-id (format "tool-%s" id))
       :role :tool
-      :content (chat-tool-caller-truncate-result source)
+      :content bounded
+      :content-parts
+      (chat-content-parts-with-text content-parts bounded)
       :timestamp (current-time)
       :metadata (append (list :tool-call-id id :name name)
                         (when format-name
@@ -1516,6 +1543,9 @@ from roles, which cannot tell an intermediate step from a final answer."
    :provider (chat-agent-run-state-provider run)
    :model (chat-agent-run-state-model run)
    :project-root (chat-agent-run-state-project-root run)
+   :connection-profile
+   (copy-tree (chat-agent-run-state-connection-profile run))
+   :request-options (chat-agent--options-for-turn run)
    :capability-snapshot (chat-agent-run-state-capability-snapshot run)
    :capability-snapshot-id
    (when-let* ((snapshot (chat-agent-run-state-capability-snapshot run)))
@@ -1547,6 +1577,9 @@ need approval carry exclusive accesses and therefore remain serialized."
          (durable-batch (chat-agent--durable-intervention-p run))
          (results (vconcat (or (plist-get continuation :tool-results)
                                (make-list count nil))))
+         (content-parts
+          (vconcat (or (plist-get continuation :tool-content-parts)
+                       (make-list count nil))))
          (failures (vconcat (or (plist-get continuation :tool-failures)
                                 (make-list count nil))))
          (progresses (make-vector count 'untracked))
@@ -1601,6 +1634,7 @@ need approval carry exclusive accesses and therefore remain serialized."
                                 (chat-requirement-intake-id blocked)))
          (funcall callback
                   (list :results (append results nil)
+                        :content-parts (append content-parts nil)
                         :failures (append failures nil)
                         :progresses (append progresses nil)
                         :cancelled cancelled
@@ -1644,6 +1678,11 @@ need approval carry exclusive accesses and therefore remain serialized."
                     (format "Tool changed files but checkpoint ownership failed: %s"
                             (error-message-string err))))))
          (unless (aref results index)
+           (when (chat-content-tool-output-p result)
+             (setq result (chat-content-tool-output-validate result))
+             (aset content-parts index
+                   (chat-content-tool-output-parts result))
+             (setq result (chat-content-tool-output-text result)))
            (aset results index result)
            (aset failures index (and failed t))
            (remhash index running)
@@ -1681,7 +1720,8 @@ need approval carry exclusive accesses and therefore remain serialized."
                 (aref results index)
                 :execution-id
                 (when-let* ((handle (plist-get completed-job :handle)))
-                  (chat-tool-caller-handle-execution-id handle))))
+                  (chat-tool-caller-handle-execution-id handle))
+                :content-parts (aref content-parts index)))
              (when (and failed (not retry-refused))
                (let ((tool (or (plist-get completed-job :tool)
                                (chat-tool-caller-call-tool call)))
@@ -2035,6 +2075,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
     (plist-get result :reasoning)))
   (let ((calls (plist-get processed :tool-calls))
         (results (plist-get processed :tool-results))
+        (content-parts (plist-get processed :tool-content-parts))
         (failures (or (plist-get processed :tool-failures)
                       (make-list
                        (length (plist-get processed :tool-calls)) nil)))
@@ -2046,9 +2087,11 @@ TRUNCATED is non-nil when tool calls were refused for length."
     (while (and calls results)
       (chat-agent--append-message
        run
-       (chat-agent--make-tool-message run (car calls) (car results)))
+       (chat-agent--make-tool-message
+        run (car calls) (car results) (car content-parts)))
       (setq calls (cdr calls)
-            results (cdr results))))
+            results (cdr results)
+            content-parts (cdr content-parts))))
   (setf (chat-agent-run-state-content run) (plist-get processed :content)
         (chat-agent-run-state-tool-calls run)
         (append (chat-agent-run-state-tool-calls run)
@@ -2118,6 +2161,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
              :tool-results
              (mapcar (lambda (_call) chat-agent-truncated-tool-result-text)
                      calls)
+             :tool-content-parts (make-list (length calls) nil)
              :tool-failures (make-list (length calls) t)
              :tool-events nil
              :parse-error nil
@@ -2146,6 +2190,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
                        (chat-tool-caller-extract-content content))
                       :tool-calls calls
                       :tool-results (plist-get execution :results)
+                      :tool-content-parts
+                      (plist-get execution :content-parts)
                       :tool-failures (plist-get execution :failures)
                       :tool-progresses (plist-get execution :progresses)
                       :tool-events (nreverse tool-events)
@@ -2212,6 +2258,49 @@ TRUNCATED is non-nil when tool calls were refused for length."
              (chat-run-intervention-execution-context-get
               stored 'requestOptions))))))
 
+(defun chat-agent--restore-connection-profile (run)
+  "Rehydrate and verify RUN's private connection profile after restart."
+  (let* ((snapshot (chat-agent-run-state-capability-snapshot run))
+         (expected
+          (and snapshot
+               (alist-get
+                'connectionProfile
+                (chat-run-capability-snapshot-facts snapshot))))
+         (provider (chat-agent-run-state-provider run))
+         (resolved
+          (chat-connection-profile-resolve
+           provider
+           (chat-agent-run-state-model run)
+           (chat-agent-run-state-request-options run)
+           (chat-agent-run-state-session run)))
+         (actual
+          (chat-run-capability--json-stable
+           (chat-connection-profile-public-facts resolved))))
+    (chat-connection-profile-assert-resolved
+     resolved provider (chat-llm-provider-protocol provider))
+    (unless (equal expected actual)
+      (signal
+       'chat-connection-profile-invalid
+       (list "connection profile changed since the run snapshot"
+             expected actual)))
+    (setf (chat-agent-run-state-connection-profile run) resolved)))
+
+(defun chat-agent--restore-model-profile (run)
+  "Re-resolve and verify RUN's exact model profile after restart."
+  (let* ((snapshot (chat-agent-run-state-capability-snapshot run))
+         (expected
+          (and snapshot
+               (alist-get
+                'modelProfile
+                (chat-run-capability-snapshot-facts snapshot))))
+         (actual
+          (chat-run-capability-model-profile
+           (chat-agent-run-state-provider run)
+           (chat-agent-run-state-model run)
+           (chat-agent--options-for-turn run))))
+    (unless (equal expected actual)
+      (error "Exact model profile changed since the run snapshot"))))
+
 (defun chat-agent--restore-execution-context (run context)
   "Restore RUN's executable fields from validated durable CONTEXT."
   (let ((get (lambda (key)
@@ -2271,6 +2360,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
      (chat-agent-progress-state-from-alist (funcall get 'progressState))
      (chat-agent-run-state-failure-state run)
      (chat-agent-failure-state-from-alist (funcall get 'failureState)))
+    (chat-agent--restore-connection-profile run)
+    (chat-agent--restore-model-profile run)
     run))
 
 (defun chat-agent--install-restart-continuation (run plan)

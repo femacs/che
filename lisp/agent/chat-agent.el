@@ -593,9 +593,7 @@ Events are delivered synchronously through :on-event.  The final
       (unless (and task
                    (memq (chat-task-status task) '(running needs-attention)))
         (error "Agent restart task is missing or not attachable: %s"
-               (chat-run-intervention-task-id attach-record)))
-      (chat-agent--restore-execution-context
-       run (chat-run-intervention-execution-context attach-record)))
+               (chat-run-intervention-task-id attach-record))))
     (when task
       (chat-agent--set-active-task-id session (chat-task-id task))
       (when-let ((execution (chat-agent-run-state-execution-session run)))
@@ -607,6 +605,9 @@ Events are delivered synchronously through :on-event.  The final
                 (chat-agent-cancel run)))))
     (condition-case err
         (progn
+          (when attach-record
+            (chat-agent--restore-execution-context
+             run (chat-run-intervention-execution-context attach-record)))
           (if attach-record
               (progn
                 (when (eq (chat-task-status task) 'needs-attention)

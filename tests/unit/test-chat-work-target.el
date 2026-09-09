@@ -37,6 +37,9 @@
            :model "kimi-k2.5" :execution-session session
            :state-session session :task-id "target-task"
            :project-root root
+           :connection-profile
+           (chat-connection-profile-resolve
+            'kimi "kimi-k2.5" nil session)
            :tool-definitions (chat-tool-caller-provider-tools))))
     (chat-agent--run-create
      :provider 'kimi :model "kimi-k2.5"

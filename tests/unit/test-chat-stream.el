@@ -362,7 +362,8 @@ cost that cannot be measured anywhere but the sender's own Emacs."
                    ((symbol-function 'chat-llm--build-request)
                     (lambda (&rest _) '(:messages [])))
                    ((symbol-function 'chat-stream-net-post)
-                    (lambda (url headers body _on-data _on-terminal)
+                   (lambda (url headers body _on-data _on-terminal
+                                &optional _connect-timeout)
                       (setq posted (list :url url :headers headers
                                          :body body))
                       stand-in)))
@@ -385,6 +386,149 @@ cost that cannot be measured anywhere but the sender's own Emacs."
             (when (process-live-p stand-in)
               (delete-process stand-in))))
       (delete-file log-file))))
+
+(ert-deftest chat-stream-direct-profile-passes-frozen-connect-timeout ()
+  "The in-process stream receives the request-local connect timeout."
+  (let ((stand-in (make-pipe-process :name "chat-stream-connect-timeout"
+                                     :noquery t))
+        observed)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chat-llm--make-headers)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'chat-llm--build-request)
+                   (lambda (&rest _) '(:messages [])))
+                  ((symbol-function 'chat-stream-net-post)
+                   (lambda (_url _headers _body _on-data _on-terminal
+                                 &optional connect-timeout)
+                     (setq observed connect-timeout)
+                     stand-in)))
+          (chat-stream-request
+           'deepseek nil #'ignore
+           '(:provider-config
+             (:provider deepseek :model "fixture"
+              :base-url "https://provider.example/v1"
+              :connection-profile
+              (:proxy-mode direct :connect-timeout 9))))
+          (should (= observed 9)))
+      (when (process-live-p stand-in)
+        (delete-process stand-in)))))
+
+(ert-deftest chat-stream-explicit-proxy-uses-private-curl-transport ()
+  "An explicit proxy never enters the direct in-process stream path."
+  (let ((stand-in (make-pipe-process :name "chat-stream-explicit-proxy"
+                                     :noquery t))
+        dispatched)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chat-llm--make-headers)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'chat-llm--build-request)
+                   (lambda (&rest _) '(:messages [])))
+                  ((symbol-function 'chat-stream--curl-post)
+                   (lambda (&rest _args)
+                     (setq dispatched 'curl)
+                     stand-in))
+                  ((symbol-function 'chat-stream-net-post)
+                   (lambda (&rest _args)
+                     (setq dispatched 'in-process)
+                     stand-in)))
+          (chat-stream-request
+           'deepseek nil #'ignore
+           '(:provider-config
+             (:provider deepseek :model "fixture"
+              :base-url "https://provider.example/v1"
+              :connection-profile
+              (:proxy-mode explicit :proxy-scheme http
+               :proxy-host "proxy.example" :proxy-port 8080
+               :connect-timeout 9 :request-timeout 60))))
+          (should (eq dispatched 'curl)))
+      (when (process-live-p stand-in)
+        (delete-process stand-in)))))
+
+(ert-deftest chat-stream-curl-classifies-http-failure-and-enables-fail-with-body ()
+  "Proxy streams expose HTTP rejection instead of reporting false success."
+  (should (eq 'http (chat-stream--curl-error-class 22)))
+  (should
+   (string-match-p
+    "fail-with-body"
+    (chat-llm--curl-post-config
+     "https://provider.example/v1/chat/completions" nil t nil
+     '(:connection-profile (:proxy-mode explicit
+                            :proxy-scheme http
+                            :proxy-host "proxy.example"
+                            :proxy-port 8080)))))
+  (should-not
+   (string-match-p
+    "fail-with-body"
+    (chat-llm--curl-post-config
+     "https://provider.example/v1/chat/completions" nil nil t
+     '(:connection-profile (:proxy-mode direct))))))
+
+(ert-deftest chat-stream-content-parser-stays-frozen-after-dispatch ()
+  "A provider registry change cannot replace an in-flight stream parser."
+  (let ((frozen-called nil)
+        (mutable-called nil)
+        (payload "{\"choices\":[]}"))
+    (cl-letf (((symbol-function 'chat-llm-get-provider)
+               (lambda (_provider)
+                 (list :stream-fn
+                       (lambda (_data)
+                         (setq mutable-called t)
+                         "mutable")))))
+      (should
+       (equal
+        "frozen"
+        (chat-stream--extract-content
+         payload 'fixture
+         (list :stream-fn
+               (lambda (_data)
+                 (setq frozen-called t)
+                 "frozen")))))
+      (should frozen-called)
+      (should-not mutable-called))))
+
+(ert-deftest chat-stream-private-curl-keeps-body-and-headers-out-of-argv ()
+  "The streaming curl process receives secrets only through private channels."
+  (let ((stand-in (make-pipe-process :name "chat-stream-private-curl"
+                                     :noquery t))
+        command config-file stderr-buffer sent-body result-buffer)
+    (unwind-protect
+        (cl-letf (((symbol-function 'executable-find)
+                   (lambda (_program) "/usr/bin/curl"))
+                  ((symbol-function 'make-process)
+                   (lambda (&rest args)
+                     (setq command (plist-get args :command)
+                           stderr-buffer (plist-get args :stderr))
+                     stand-in))
+                  ((symbol-function 'process-send-string)
+                   (lambda (_process value) (setq sent-body value)))
+                  ((symbol-function 'process-send-eof) #'ignore))
+          (setq result-buffer (generate-new-buffer " *chat-stream-private*"))
+          (should
+           (eq stand-in
+               (chat-stream--curl-post
+                "https://provider.example/v1/chat/completions"
+                '(("Authorization" . "Bearer private-stream-token"))
+                "{\"private\":\"stream body\"}"
+                '(:connection-profile
+                  (:proxy-mode direct :connect-timeout 5
+                   :request-timeout 60))
+                result-buffer #'ignore #'ignore)))
+          (setq config-file (nth 2 command))
+          (should-not
+           (string-match-p "private-stream-token"
+                           (mapconcat #'identity command " ")))
+          (should-not
+           (string-match-p "stream body"
+                           (mapconcat #'identity command " ")))
+          (should (= (logand (file-modes config-file) #o777) #o600))
+          (should (string-match-p "stream body" sent-body)))
+      (when (process-live-p stand-in)
+        (delete-process stand-in))
+      (chat-llm--delete-curl-config-file config-file)
+      (when (buffer-live-p stderr-buffer)
+        (kill-buffer stderr-buffer))
+      (when (buffer-live-p result-buffer)
+        (kill-buffer result-buffer)))))
 
 (provide 'test-chat-stream)
 ;;; test-stream.el ends here

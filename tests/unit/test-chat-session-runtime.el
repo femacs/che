@@ -22,7 +22,8 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
          (model (or model "kimi-k2.5"))
          (chat-llm-providers
           (cons (cons provider
-                      (list :model model :protocol 'openai :api-key secret))
+                      (list :model model :protocol 'openai :api-key secret
+                            :base-url "https://runtime.example/v1"))
                 chat-llm-providers))
          (session
           (make-chat-session
@@ -37,12 +38,15 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
           (mapcar #'chat-session-runtime-test--tool
                   '("session_log" "files_read" "files_write"
                     "knowledge_read" "knowledge_search" "knowledge_write")))
+         (connection
+          (chat-connection-profile-resolve provider model nil session))
          (snapshot
           (chat-run-capability-capture
            :revision 1 :run-id "runtime-run"
            :provider provider :model model
            :execution-session session :state-session session
            :task-id "runtime-task" :project-root default-directory
+           :connection-profile connection
            :tool-definitions tools))
          (run
           (chat-agent--run-create
@@ -56,7 +60,8 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
            :messages nil :native-tools t
            :progress-state (chat-agent-progress-state-create)
            :failure-state (chat-agent-failure-state-create)
-           :capability-snapshot snapshot)))
+           :capability-snapshot snapshot
+           :connection-profile connection)))
     (list session snapshot run)))
 
 (ert-deftest chat-session-runtime-projects-exact-bounded-run-facts ()
@@ -163,33 +168,37 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
 (ert-deftest chat-session-runtime-send-mode-survives-execution-context-restore ()
   "The input mode remains an exact fact after durable Agent restoration."
   (chat-test-with-temp-dir
-   (let* ((fixture (chat-session-runtime-test--fixture))
-          (session (nth 0 fixture))
-          (run (nth 2 fixture)))
-     (setf (chat-agent-run-state-capability-snapshot-refresh-required run)
-           '(:reason work-target-selected :allowed-fields (workTargets)))
-     (let* ((context (chat-agent--execution-context run))
-            (restored
-             (chat-agent--run-create
-              :provider 'kimi :model "kimi-k2.5"
-              :session session :execution-session session
-              :run-id "runtime-run" :task-id "runtime-task"
-              :transport 'stream))
-            (invalid
-             (chat-agent--replace-durable-capability-refresh
-              context '(:reason invalid-transition :allowed-fields (root)))))
-       (should (chat-run-intervention-execution-context-valid-p
-                context "runtime-session" "runtime-run" "runtime-task"))
-       (should-not (chat-run-intervention-execution-context-valid-p
-                    invalid "runtime-session" "runtime-run" "runtime-task"))
-       (chat-agent--restore-execution-context restored context)
-       (should (eq 'append (chat-agent-run-state-send-mode restored)))
-       (should
-        (equal '(:reason work-target-selected :allowed-fields (workTargets))
-               (chat-agent-run-state-capability-snapshot-refresh-required
-                restored)))
-       (should (equal (chat-session-runtime-data run)
-                      (chat-session-runtime-data restored)))))))
+   (let ((chat-llm-providers
+          (cons '(kimi :model "kimi-k2.5" :protocol openai
+                       :base-url "https://runtime.example/v1")
+                chat-llm-providers)))
+     (let* ((fixture (chat-session-runtime-test--fixture))
+            (session (nth 0 fixture))
+            (run (nth 2 fixture)))
+       (setf (chat-agent-run-state-capability-snapshot-refresh-required run)
+             '(:reason work-target-selected :allowed-fields (workTargets)))
+       (let* ((context (chat-agent--execution-context run))
+              (restored
+               (chat-agent--run-create
+                :provider 'kimi :model "kimi-k2.5"
+                :session session :execution-session session
+                :run-id "runtime-run" :task-id "runtime-task"
+                :transport 'stream))
+              (invalid
+               (chat-agent--replace-durable-capability-refresh
+                context '(:reason invalid-transition :allowed-fields (root)))))
+         (should (chat-run-intervention-execution-context-valid-p
+                  context "runtime-session" "runtime-run" "runtime-task"))
+         (should-not (chat-run-intervention-execution-context-valid-p
+                      invalid "runtime-session" "runtime-run" "runtime-task"))
+         (chat-agent--restore-execution-context restored context)
+         (should (eq 'append (chat-agent-run-state-send-mode restored)))
+         (should
+          (equal '(:reason work-target-selected :allowed-fields (workTargets))
+                 (chat-agent-run-state-capability-snapshot-refresh-required
+                  restored)))
+         (should (equal (chat-session-runtime-data run)
+                        (chat-session-runtime-data restored))))))))
 
 (provide 'test-chat-session-runtime)
 ;;; test-chat-session-runtime.el ends here

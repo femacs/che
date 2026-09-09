@@ -68,15 +68,18 @@ use `build`. Existing MCP, external subagent and transport processes remain
 explicit local paths until their own policy requirements are designed; they are
 not relabeled as isolated.
 
-Approval mode selects the execution boundary for every model-directed command
-path. Under `dangerous` the shell tool, background work tasks, verification
-steps and REPL processes all run on the explicit unrestricted `local` backend --
-inherited environment, real HOME, network, no sandbox profile -- because that
-mode's meaning is "stop protecting me", and a sandbox that stays up after it has
-only the cost of a boundary. `manual` and `guarded` keep `inspect` for the shell
-tool and `build` for work tasks, verification and REPL. A one-off consent (a
-human approval, a guard verdict) never relaxes isolation: the objection was
-adjudicated once, and execution policy is not its prize.
+Approval mode and exact consent select the execution boundary for every
+model-directed command path. `dangerous`, a one-time person approval, a Guard
+approval and a matching exact human authorization run only the covered command
+on the explicit unrestricted `local` backend: inherited environment, real HOME,
+normal network and no sandbox profile. `dangerous` applies this contract to the
+whole session; exact consent applies it only to the approved proposal.
+
+Deterministic rule decisions remain isolated: shell inspection uses `inspect`,
+while background work, verification and REPL use `build`. A process proposal is
+fully normalized before approval, but its project boundary is enforced only
+after the consent kind is known. File-tool containment and frozen target
+identity remain independent capability boundaries.
 
 An Agent-facing background-task summary exposes only its public task ID,
 command, status and exit code. Backend log paths remain internal because they
@@ -98,9 +101,13 @@ read an inaccessible implementation path.
 - timeout and cancellation remove shell children, listeners and temporary roots;
 - backend preparation failure removes a temporary root created before process start;
 - v1 records load as local without replay;
-- dangerous approval mode runs shell commands, background tasks, verification
-  steps and REPL processes on the `local` backend while manual and guarded modes
-  keep the `inspect` / `build` sandboxes with no network.
+- dangerous mode runs shell commands, background tasks, verification steps and
+  REPL processes on the `local` backend;
+- a one-time person approval, Guard approval or matching exact human
+  authorization preserves host cwd, HOME, environment and network for exactly
+  the covered process proposal;
+- deterministic rule-authorized process calls retain the `inspect` / `build`
+  sandbox and boundary checks;
 - shell, background task and verification adapters preserve their existing behavior.
 
 ## Verification

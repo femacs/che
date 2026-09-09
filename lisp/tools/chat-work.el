@@ -46,6 +46,7 @@
 
 (declare-function chat-approval-command-consent-p "chat-approval" ())
 (declare-function chat-approval-dangerous-mode-p "chat-approval" (&optional session))
+(declare-function chat-approval-local-execution-p "chat-approval" (&optional session))
 (declare-function chat-session-get "chat-session" (session-id))
 
 (defgroup chat-work nil
@@ -306,24 +307,24 @@ this tool is for, and refusing it would be refusing the tool."
 (defun chat-work--execution-request (task)
   "Build the execution request for background TASK.
 
-Dangerous approval mode uses the unrestricted local backend -- the same
-boundary `shell_execute' gets -- so `programming_compile_task' and
-`work_task_start' are not a sandboxed back door beside an open shell.
-Every other mode keeps the build sandbox: project roots only, no network."
+An explicit approval or dangerous mode uses the unrestricted local backend --
+the same boundary `shell_execute' gets -- so `programming_compile_task' and
+`work_task_start' execute with the environment the operator approved.  Purely
+automatic decisions keep the build sandbox: project roots only, no network."
   (let* ((id (chat-work-task-id task))
          (command (chat-work-task-command task))
          (directory (chat-work-task-directory task))
          (argv (list shell-file-name shell-command-switch command))
-         (dangerous
-          (and (fboundp 'chat-approval-dangerous-mode-p)
-               (chat-approval-dangerous-mode-p
+         (local
+          (and (fboundp 'chat-approval-local-execution-p)
+               (chat-approval-local-execution-p
                 (chat-work--task-approval-session task)))))
-    (if dangerous
+    (if local
         (chat-execution-request-from-context
          argv
          :backend 'local
          :directory directory
-         :environment process-environment
+         :environment (copy-sequence process-environment)
          :policy 'local
          :session-id (chat-work-task-session-id task)
          :task-id id

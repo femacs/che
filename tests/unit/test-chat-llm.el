@@ -119,6 +119,20 @@ catalogue of everything the package was built against."
     (let ((chat-llm-enabled-providers '(wanted)))
       (should (equal '(wanted) (chat-llm-configured-providers))))))
 
+(ert-deftest chat-llm-explicit-no-auth-provider-needs-a-concrete-model ()
+  "No-auth is an explicit protocol fact, not a shortcut around configuration."
+  (test-chat-llm--with-own-registry
+    (chat-llm-register-provider
+     'local-empty :name "Local Empty" :base-url "http://127.0.0.1:1/v1"
+     :auth-required nil)
+    (should-not (chat-llm-provider-configured-p 'local-empty))
+    (chat-llm-register-provider
+     'local-ready :name "Local Ready" :base-url "http://127.0.0.1:1/v1"
+     :auth-required nil :model "local-model")
+    (should (chat-llm-provider-configured-p 'local-ready))
+    (should (equal '(("Content-Type" . "application/json"))
+                   (chat-llm--make-headers 'local-ready)))))
+
 (ert-deftest chat-llm-a-key-lookup-that-fails-answers-no ()
   "This runs while drawing, so the error belongs to the request instead."
   (test-chat-llm--with-own-registry
@@ -232,7 +246,7 @@ catalogue of everything the package was built against."
                                 :api-key "token"
                                 :response-fn (lambda (_json-data) "async ok"))
     (cl-letf (((symbol-function 'chat-llm--post-async)
-               (lambda (_url _headers _body success _error &optional _timeout)
+               (lambda (_url _headers _body success _error &optional _timeout _config)
                  (funcall success "{\"choices\":[{\"message\":{\"content\":\"ignored\"}}]}" 200)
                  'fake-handle)))
       (let ((handle (chat-llm-request-async
@@ -254,7 +268,7 @@ catalogue of everything the package was built against."
                                 :base-url "https://async.example.com"
                                 :api-key "token")
     (cl-letf (((symbol-function 'chat-llm--post-async)
-               (lambda (_url _headers _body _success error &optional _timeout)
+               (lambda (_url _headers _body _success error &optional _timeout _config)
                  (funcall error "network failed")
                  'fake-handle)))
       (chat-llm-request-async
@@ -274,7 +288,7 @@ catalogue of everything the package was built against."
                                 :api-key "token"
                                 :async-transport 'curl)
     (cl-letf (((symbol-function 'chat-llm--post-async-curl)
-               (lambda (_url _headers _body success _error &optional _timeout)
+               (lambda (_url _headers _body success _error &optional _timeout _config)
                  (setq captured-dispatch 'curl)
                  (funcall success "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}" 200)
                  'curl-handle))
@@ -345,6 +359,68 @@ catalogue of everything the package was built against."
       (when (process-live-p process)
         (delete-process process))
       (chat-llm--delete-curl-config-file file))))
+
+(ert-deftest chat-llm-private-curl-config-enforces-frozen-proxy-and-timeouts ()
+  "Curl consumes proxy and timeout facts without putting them in argv."
+  (let* ((profile
+          '(:proxy-mode explicit :proxy-scheme http
+            :proxy-host "proxy.example" :proxy-port 8080
+            :connect-timeout 7 :request-timeout 41))
+         (config (list :connection-profile profile))
+         private)
+    (cl-letf (((symbol-function 'chat-connection-profile-proxy-authorization)
+               (lambda (_resolved) "Basic private-proxy-token")))
+      (setq private
+            (chat-llm--curl-post-config
+             "https://provider.example/v1/chat/completions"
+             '(("Authorization" . "Bearer private-provider-token"))
+             nil t config)))
+    (should (string-match-p
+             "proxy = \"http://proxy.example:8080\"" private))
+    (should (string-match-p "connect-timeout = \"7\"" private))
+    (should (string-match-p "max-time = \"41\"" private))
+    (should (string-match-p "private-proxy-token" private))
+    (should (string-match-p "private-provider-token" private))))
+
+(ert-deftest chat-llm-direct-async-request-clears-ambient-emacs-proxy ()
+  "A direct frozen profile cannot inherit Emacs proxy configuration."
+  (let ((url-proxy-services '(("https" . "ambient.example:3128")))
+        observed)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (&rest _args)
+                 (setq observed url-proxy-services)
+                 (generate-new-buffer " *chat-llm-direct*"))))
+      (let ((handle
+             (chat-llm--post-async
+              "https://provider.example" nil "{}" #'ignore #'ignore 5
+              '(:connection-profile (:proxy-mode direct)))))
+        (unwind-protect
+            (should-not observed)
+          (when (buffer-live-p handle)
+            (kill-buffer handle)))))))
+
+(ert-deftest chat-llm-inherited-proxy-selects-private-curl-dispatch ()
+  "An active inherited proxy is handled by the private curl path."
+  (let ((url-proxy-services '(("https" . "ambient.example:3128")))
+        dispatched)
+    (cl-letf (((symbol-function 'chat-llm--post-async-curl)
+               (lambda (&rest _args) (setq dispatched 'curl)))
+              ((symbol-function 'chat-llm--post-async)
+               (lambda (&rest _args) (setq dispatched 'url))))
+      (chat-llm--post-async-dispatch
+       '(:connection-profile (:proxy-mode inherit))
+       "https://provider.example" nil "{}" #'ignore #'ignore 5)
+      (should (eq dispatched 'curl)))))
+
+(ert-deftest chat-llm-frozen-profile-owns-the-effective-request-timeout ()
+  "A stale caller timeout cannot override the frozen connection profile."
+  (should
+   (= 41
+      (chat-llm--request-timeout
+       '(:connection-profile (:request-timeout 41))
+       '(:timeout 5))))
+  (should (= 5 (chat-llm--request-timeout nil '(:timeout 5))))
+  (should (= 60 (chat-llm--request-timeout nil nil))))
 
 (ert-deftest chat-llm-post-async-installs-timeout-timer ()
   "Test async transport installs a timeout timer for request handles."
@@ -419,7 +495,7 @@ catalogue of everything the package was built against."
                                 :api-key "token"
                                 :response-fn (lambda (_json-data) "async ok"))
     (cl-letf (((symbol-function 'chat-llm--post-async)
-               (lambda (_url _headers _body success _error &optional _timeout)
+               (lambda (_url _headers _body success _error &optional _timeout _config)
                  (let ((handle (generate-new-buffer " *chat-llm-diag*")))
                    (funcall success "{\"choices\":[{\"message\":{\"content\":\"ignored\"}}]}" 200)
                    handle))))
@@ -457,7 +533,7 @@ catalogue of everything the package was built against."
              :response-fn (lambda (_json-data) response-secret))
             (cl-letf (((symbol-function 'chat-llm--post-async)
                        (lambda (_url _headers _body success _error
-                                      &optional _timeout)
+                                      &optional _timeout _config)
                          (funcall success
                                   (format "{\"content\":\"%s\"}"
                                           response-secret)
@@ -558,18 +634,20 @@ catalogue of everything the package was built against."
     (should (equal (plist-get request :model) "kimi-for-coding"))
     (should (equal (plist-get request :system) "Rule"))))
 
-(ert-deftest chat-llm-kimi-code-pins-temperature-to-one ()
-  "Test the Kimi Code provider sends temperature 1 whatever the caller asks.
+(ert-deftest chat-llm-kimi-code-builder-does-not-hide-temperature-drift ()
+  "The low-level builder defaults to 1 but never overwrites an explicit value.
 
-The endpoint accepts only 1 and answers 400 `invalid temperature' for
-anything else, on k3, k3-256k and kimi-for-coding alike, while
-`chat-ui' always passes 0.7."
+The model capability preflight owns rejecting any explicit value other than
+the endpoint's exact fixed value."
   (let* ((messages (list (make-chat-message :role :user :content "Hello")))
          (default (chat-llm-kimi-code--build-request messages nil))
-         (overridden (chat-llm-kimi-code--build-request
-                      messages '(:temperature 0.7))))
+         (prepared (chat-llm-kimi-code--build-request
+                    messages '(:temperature 1)))
+         (conflicting (chat-llm-kimi-code--build-request
+                       messages '(:temperature 0.7))))
     (should (equal (alist-get 'temperature default) 1))
-    (should (equal (alist-get 'temperature overridden) 1))))
+    (should (equal (alist-get 'temperature prepared) 1))
+    (should (equal (alist-get 'temperature conflicting) 0.7))))
 
 (ert-deftest chat-llm-kimi-code-stream-requests-usage ()
   "Live streamed evaluations ask the endpoint for trusted token counts."
@@ -596,7 +674,7 @@ anything else, on k3, k3-256k and kimi-for-coding alike, while
   (let* ((messages (list (make-chat-message :role :user :content "Hello")))
          (openai-req (chat-llm--build-request 'ark-code messages nil))
          (anthropic-req (chat-llm-claude--build-request
-                         'ark-code-anthropic messages nil)))
+                         'ark-code-anthropic messages '(:max-tokens 4096))))
     (should (equal (plist-get openai-req :model) "ark-code-latest"))
     (should (equal (plist-get anthropic-req :model) "ark-code-latest"))))
 
@@ -902,6 +980,26 @@ second turn's results would pair with the first turn's calls."
                    (list :tools tools))))
     (should (equal (plist-get request :tool_choice) "auto"))
     (should (equal (plist-get request :tools) tools))))
+
+(ert-deftest chat-llm-openai-compatible-request-uses-only-effective-tuning ()
+  "The wire payload contains exact prepared tuning and no hidden temperature."
+  (chat-llm-register-provider 'tuning-test :model "test-model")
+  (let* ((messages
+          (list (make-chat-message :role :user :content "Hi")))
+         (plain
+          (chat-llm-build-openai-compatible-request
+           'tuning-test messages '(:max-tokens 20)))
+         (tuned
+          (chat-llm-build-openai-compatible-request
+           'tuning-test messages
+           '(:temperature 0.2 :top-p 0.8 :presence-penalty 0.1
+             :frequency-penalty 0.3 :reasoning-effort high))))
+    (should-not (plist-member plain :temperature))
+    (should (= 0.2 (plist-get tuned :temperature)))
+    (should (= 0.8 (plist-get tuned :top_p)))
+    (should (= 0.1 (plist-get tuned :presence_penalty)))
+    (should (= 0.3 (plist-get tuned :frequency_penalty)))
+    (should (eq 'high (plist-get tuned :reasoning_effort)))))
 
 ;; ------------------------------------------------------------------
 ;; Vendor, protocol, models

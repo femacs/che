@@ -47,11 +47,22 @@
   (let* ((messages (list (make-chat-message :role :system :content "System rule")
                          (make-chat-message :role :user :content "Hello")
                          (make-chat-message :role :assistant :content "Hi")))
-         (request (chat-llm-claude--build-request 'claude messages '(:stream t))))
+         (request (chat-llm-claude--build-request
+                   'claude messages '(:stream t :max-tokens 8192))))
     (should (equal (plist-get request :model) "claude-sonnet-4-5"))
     (should (equal (plist-get request :system) "System rule"))
     (should (= (length (plist-get request :messages)) 2))
+    (should (= (plist-get request :max_tokens) 8192))
+    (should-not (plist-member request :temperature))
     (should (plist-get request :stream))))
+(ert-deftest chat-llm-claude-requires-explicit-output-budget ()
+  "Test Claude requests fail instead of inventing an output budget."
+  (should-error
+   (chat-llm-claude--build-request
+    'claude
+    (list (make-chat-message :role :user :content "Hello"))
+    nil)
+   :type 'error))
 (ert-deftest chat-llm-claude-parses-text-blocks ()
   "Test Claude response parser concatenates text blocks."
   (let ((json-data '((content . [((type . "text") (text . "Hello"))
@@ -62,10 +73,20 @@
   "Test Gemini request builder maps messages and system instruction."
   (let* ((messages (list (make-chat-message :role :system :content "You are precise")
                          (make-chat-message :role :user :content "Hello")))
-         (request (chat-llm-gemini--build-request messages '(:temperature 0.2))))
+         (request (chat-llm-gemini--build-request
+                   messages '(:temperature 0.2 :max-tokens 8192))))
     (should (plist-get request :systemInstruction))
     (should (= (length (plist-get request :contents)) 1))
-    (should (= (plist-get (plist-get request :generationConfig) :temperature) 0.2))))
+    (should (= (plist-get (plist-get request :generationConfig) :temperature) 0.2))
+    (should (= (plist-get (plist-get request :generationConfig) :maxOutputTokens)
+               8192))))
+(ert-deftest chat-llm-gemini-does-not-invent-generation-options ()
+  "Test Gemini omits generation options that were not explicitly prepared."
+  (let ((request
+         (chat-llm-gemini--build-request
+          (list (make-chat-message :role :user :content "Hello"))
+          nil)))
+    (should-not (plist-member request :generationConfig))))
 (ert-deftest chat-llm-gemini-parses-candidate-parts ()
   "Test Gemini response parser joins candidate text parts."
   (let ((json-data '((candidates . [((content . ((parts . [((text . "Hello"))

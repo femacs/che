@@ -49,6 +49,7 @@
 (require 'chat-transcript)
 (require 'chat-markdown)
 (require 'chat-llm)
+(require 'chat-ollama-runtime)
 (require 'chat-stream)
 (require 'chat-model-runtime)
 (require 'chat-tool-forge-ai)
@@ -216,6 +217,24 @@ See `chat-ui-send-modes'.")
 (defvar-local chat-ui--request-refresh-timer nil
   "Timer used to refresh live request surfaces.")
 
+(defcustom chat-ui-live-render-interval 0.1
+  "Minimum seconds between transcript paints during an active request.
+
+Transport events may arrive far faster than Emacs can render Markdown.
+The UI keeps the newest accumulated state and paints it at this cadence;
+terminal states are still rendered synchronously."
+  :type 'number
+  :group 'chat)
+
+(defvar-local chat-ui--live-render-timer nil
+  "One-shot timer for the next coalesced live transcript paint.")
+
+(defvar-local chat-ui--pending-live-render nil
+  "Newest arguments waiting for a coalesced live transcript paint.")
+
+(defvar-local chat-ui--last-live-render-at nil
+  "Float time when the last coalesced live transcript paint completed.")
+
 (defvar-local chat-ui--request-diagnostics-observer nil
   "Observer callback registered for live diagnostics updates.")
 
@@ -230,6 +249,9 @@ See `chat-ui-send-modes'.")
 
 (defvar-local chat-ui--last-tracked-tool-paths nil
   "Most recent file targets seen in this chat buffer.")
+
+(defvar-local chat-ui--last-tracked-tool-event-count nil
+  "Number of tool events examined for recent target tracking.")
 
 (defvar-local chat-ui--live-response-content ""
   "Accumulated visible content for the current live response.")
@@ -401,6 +423,13 @@ worst way for this to fail."
     (cancel-timer chat-ui--request-refresh-timer))
   (setq chat-ui--request-refresh-timer nil))
 
+(defun chat-ui--clear-live-render-timer ()
+  "Cancel the pending coalesced paint and discard its state."
+  (when (timerp chat-ui--live-render-timer)
+    (cancel-timer chat-ui--live-render-timer))
+  (setq chat-ui--live-render-timer nil)
+  (setq chat-ui--pending-live-render nil))
+
 (defun chat-ui--unsubscribe-request-diagnostics ()
   "Remove the current request diagnostics observer."
   (when (and chat-ui--current-request-id
@@ -430,29 +459,61 @@ started on.  A session without code capability has no focus to move."
   (when (and session
              (fboundp 'chat-code-session-p)
              (chat-code-session-p session))
-    (when paths
-      (chat-code-session-set-context-files
-       session
-       (delete-dups
-        (append (mapcar #'chat-files--resolved-path paths)
-                (chat-code-session-context-files session)))))
-    (when latest-single-target
-      (chat-code-session-set-focus-file
-       session (chat-files--resolved-path latest-single-target)))))
+    (let ((changed nil))
+      (when paths
+        (let ((context-files
+               (delete-dups
+                (append (mapcar #'chat-files--resolved-path paths)
+                        (chat-code-session-context-files session)))))
+          (unless (equal context-files
+                         (chat-code-session-context-files session))
+            (chat-code-session-set-context-files session context-files)
+            (setq changed t))))
+      (when latest-single-target
+        (let ((target (chat-files--resolved-path latest-single-target)))
+          (unless (equal target (chat-code-session-focus-file session))
+            (chat-code-session-set-focus-file session target)
+            (setq changed t))))
+      changed)))
 
 (defun chat-ui--track-tool-targets (tool-events)
-  "Update recent file target state from TOOL-EVENTS."
-  (when-let ((target-data (chat-request-surface-tool-targets tool-events)))
-    (let ((all-paths (delete-dups (plist-get target-data :paths)))
-          (latest-single-target (plist-get target-data :latest-single-target)))
-      (setq chat-ui--last-tracked-tool-paths all-paths)
-      (chat-ui--session-metadata-set :chat-ui-recent-target-paths all-paths)
-      (when latest-single-target
-        (chat-ui--session-metadata-set
-         :chat-ui-preferred-target-path
-         (chat-files--resolved-path latest-single-target)))
-      (chat-ui--promote-code-focus
-       chat--current-session all-paths latest-single-target))))
+  "Update recent file target state from new TOOL-EVENTS.
+
+Rendering may revisit the same accumulated event list many times.  Target
+tracking is derived state, so identical input must neither rescan it nor
+rewrite the complete session file."
+  (let ((event-count (length tool-events)))
+    (unless (equal event-count chat-ui--last-tracked-tool-event-count)
+      (setq chat-ui--last-tracked-tool-event-count event-count)
+      (when-let ((target-data (chat-request-surface-tool-targets tool-events)))
+        (let* ((all-paths (delete-dups (plist-get target-data :paths)))
+               (latest-single-target
+                (plist-get target-data :latest-single-target))
+               (preferred-target
+                (and latest-single-target
+                     (chat-files--resolved-path latest-single-target)))
+               (changed nil))
+          (setq chat-ui--last-tracked-tool-paths all-paths)
+          (unless (equal all-paths
+                         (chat-ui--session-metadata-get
+                          :chat-ui-recent-target-paths))
+            (chat-session-metadata-set
+             chat--current-session :chat-ui-recent-target-paths all-paths)
+            (setq changed t))
+          (when (and preferred-target
+                     (not (equal preferred-target
+                                 (chat-ui--session-metadata-get
+                                  :chat-ui-preferred-target-path))))
+            (chat-session-metadata-set
+             chat--current-session
+             :chat-ui-preferred-target-path
+             preferred-target)
+            (setq changed t))
+          (when (chat-ui--promote-code-focus
+                 chat--current-session all-paths latest-single-target)
+            (setq changed t))
+          (when (and changed chat-session-auto-save)
+            (chat-session-save chat--current-session)))))))
 
 (defvar-local chat-ui--last-outcome nil
   "Text of the last finished run's terminal state, shown in the status line.
@@ -508,11 +569,10 @@ opening the request panel."
 (defun chat-ui--refresh-live-surfaces (&optional snapshot)
   "Refresh transcript and panel surfaces from SNAPSHOT."
   (when chat-ui--current-request-id
-    (chat-ui--refresh-live-response snapshot)
-    (chat-request-surface-update-panel-if-visible
-     (current-buffer)
-     chat-ui--current-request-id
-     chat-ui--request-tool-events)))
+    ;; The coalesced transcript paint updates the request panel from the same
+    ;; snapshot.  Updating it here as well made every diagnostics event redraw
+    ;; the panel immediately and then redraw it a second time at paint time.
+    (chat-ui--refresh-live-response snapshot)))
 
 (defun chat-ui--handle-request-diagnostics-update (id _trace _event)
   "Handle diagnostics update for request ID."
@@ -624,11 +684,13 @@ with the region on the next redraw and the record draws it from then on."
        :summary summary))
     (chat-ui--unsubscribe-request-diagnostics)
     (chat-ui--clear-request-refresh-timer)
+    (chat-ui--clear-live-render-timer)
     (chat-ui--clear-request-hint-timer)
     (setq chat-ui--request-hint-shown nil))
   (setq chat-ui--request-tool-events nil)
   (setq chat-ui--last-approval-hint nil)
   (setq chat-ui--last-tracked-tool-paths nil)
+  (setq chat-ui--last-tracked-tool-event-count nil)
   (setq chat-ui--live-response-content "")
   (setq chat-ui--live-reasoning-content "")
   (setq chat-ui--live-trailers nil)
@@ -702,6 +764,9 @@ improvement."
     (setq chat-ui--request-tool-events nil)
     (setq chat-ui--live-response-content "")
     (setq chat-ui--live-reasoning-content "")
+    (chat-ui--clear-live-render-timer)
+    (setq chat-ui--last-live-render-at nil)
+    (setq chat-ui--last-tracked-tool-event-count nil)
     (setq chat-ui--request-diagnostics-observer
           (chat-request-surface-buffer-observer
            (current-buffer)
@@ -764,6 +829,7 @@ design was.")
     (:name "deadline" :handler chat-ui--command-deadline :while-busy t)
     (:name "help"     :handler chat-ui--command-help   :while-busy t)
     (:name "model"    :handler chat-ui--command-model  :while-busy t)
+    (:name "ollama"   :handler chat-ui--command-ollama :while-busy t)
     (:name "send"     :handler chat-ui--command-send   :default sticky :while-busy t)
     (:name "quick"    :handler chat-ui--command-quick  :default reset)
     (:name "cmd"      :handler chat-ui--command-shell  :default sticky)
@@ -3836,6 +3902,33 @@ is what lets the display group them instead of guessing from position."
                (chat-model-target-provider target)
                (chat-model-target-model target)))))
 
+(defun chat-ui--ollama-result-callback (buffer)
+  "Return a callback that writes an Ollama result into chat BUFFER."
+  (lambda (text)
+    (if (not (buffer-live-p buffer))
+        (message "%s" text)
+      (with-current-buffer buffer
+        (chat-ui--insert-system-message text)
+        (chat-ui--render-input-prompt)))))
+
+(defun chat-ui--command-ollama (arg)
+  "Manage the explicit Ollama runtime according to ARG."
+  (let* ((action (downcase (string-trim (or arg ""))))
+         (callback (chat-ui--ollama-result-callback (current-buffer))))
+    (pcase action
+      ((or "" "status")
+       (message "Checking Ollama runtime...")
+       (chat-ollama-status callback))
+      ("launch"
+       (message "Checking Ollama ownership before launch...")
+       (chat-ollama-launch callback))
+      ("stop"
+       (message "Checking Ollama ownership before stop...")
+       (chat-ollama-stop callback))
+      (_
+       (chat-ui--insert-system-message
+        "Usage: /ollama launch | status | stop")))))
+
 (defun chat-ui--command-shell (arg)
   "Run ARG as a shell command."
   (if (string-empty-p arg)
@@ -5322,11 +5415,10 @@ the same text, which they did as long as each carried its own
 formatting."
   (insert (chat-markdown-render content)))
 
-(defun chat-ui--render-response-state (ui-buffer content-start content tool-events
-                                                 &optional live-detail
-                                                 tool-summary
-                                                 tool-loop-limit-reached)
-  "Render the in-flight tail of the current turn in UI-BUFFER.
+(defun chat-ui--render-response-state-now
+    (ui-buffer content-start content tool-events
+               &optional live-detail tool-summary tool-loop-limit-reached)
+  "Immediately render the in-flight tail of the current turn in UI-BUFFER.
 
 CONTENT is what has arrived and not yet been recorded; TOOL-EVENTS,
 LIVE-DETAIL, TOOL-SUMMARY and TOOL-LOOP-LIMIT-REACHED describe the state
@@ -5362,6 +5454,63 @@ step on screen once it has been recorded."
                     :limit-reached tool-loop-limit-reached))
         (chat-ui--render-live-region)
         (chat-ui--follow-live-output ui-buffer window-state)))))
+
+(defun chat-ui--flush-live-render (ui-buffer)
+  "Paint the newest coalesced live state for UI-BUFFER."
+  (when (buffer-live-p ui-buffer)
+    (with-current-buffer ui-buffer
+      (setq chat-ui--live-render-timer nil)
+      (when-let ((state chat-ui--pending-live-render))
+        (setq chat-ui--pending-live-render nil)
+        (apply #'chat-ui--render-response-state-now state)
+        ;; Measure cadence from paint completion.  Expensive Markdown rendering
+        ;; must not be followed immediately by another queued paint.
+        (setq chat-ui--last-live-render-at (float-time))))))
+
+(defun chat-ui--schedule-live-render
+    (ui-buffer content-start content tool-events
+               &optional live-detail tool-summary tool-loop-limit-reached)
+  "Coalesce an active request paint for UI-BUFFER.
+
+Only the newest accumulated state matters.  At most one timer is live,
+which bounds both rendering work and retained intermediate strings."
+  (when (buffer-live-p ui-buffer)
+    (with-current-buffer ui-buffer
+      (setq chat-ui--pending-live-render
+            (list ui-buffer content-start content tool-events live-detail
+                  tool-summary tool-loop-limit-reached))
+      (unless (timerp chat-ui--live-render-timer)
+        (let* ((now (float-time))
+               (elapsed (and chat-ui--last-live-render-at
+                             (- now chat-ui--last-live-render-at)))
+               (delay (if elapsed
+                          (max 0 (- chat-ui-live-render-interval elapsed))
+                        0)))
+          (setq chat-ui--live-render-timer
+                (run-at-time delay nil
+                             #'chat-ui--flush-live-render ui-buffer)))))))
+
+(defun chat-ui--render-response-state
+    (ui-buffer content-start content tool-events
+               &optional live-detail tool-summary tool-loop-limit-reached)
+  "Render or coalesce the in-flight state for UI-BUFFER.
+
+An active transport can deliver hundreds of events per second.  Such
+events update one latest-state slot and paint at
+`chat-ui-live-render-interval'.  Once the request is terminal, rendering
+is synchronous so completion cannot leave an undrawn final state."
+  (if (and (buffer-live-p ui-buffer)
+           (with-current-buffer ui-buffer
+             (chat-ui--response-active-p)))
+      (chat-ui--schedule-live-render
+       ui-buffer content-start content tool-events live-detail
+       tool-summary tool-loop-limit-reached)
+    (when (buffer-live-p ui-buffer)
+      (with-current-buffer ui-buffer
+        (chat-ui--clear-live-render-timer))
+      (chat-ui--render-response-state-now
+       ui-buffer content-start content tool-events live-detail
+       tool-summary tool-loop-limit-reached))))
 
 (defun chat-ui--tool-result-lines (tool-calls tool-results)
   "Format TOOL-CALLS and TOOL-RESULTS into readable lines."
@@ -5904,8 +6053,7 @@ that may be reused by an isolated automatic-title request."
                       session))
                    :request-options
                    (append
-                    (list :temperature 0.7
-                          :max-tokens (chat-ui--request-output-budget provider)
+                    (list :max-tokens (chat-ui--request-output-budget provider)
                           :timeout chat-ui-request-timeout)
                     (when request-id
                       (list :request-id request-id)))
@@ -6650,7 +6798,7 @@ This is an ephemeral query - the result is displayed but not persisted."
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
                (chat-ui--insert-system-message (chat-i18n 'error-note "❌ Error: %s" err)))))
-         '(:temperature 0.7))))))
+         nil)))))
 
 (defun chat-ui--insert-system-message (content)
   "Insert a system message CONTENT into chat buffer."

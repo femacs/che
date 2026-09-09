@@ -14,6 +14,11 @@
   (declare (indent 0))
   `(let ((chat-llm-providers nil)
          (chat-llm-enabled-providers nil)
+         (chat-connection-profile-file nil)
+         (chat-connection-profile--loaded-p t)
+         (chat-connection-profile--profiles nil)
+         (chat-connection-profile--application-default nil)
+         (chat-connection-profile--provider-bindings nil)
          (chat-model-capabilities--registry nil)
          (chat-model-discovery--cache (make-hash-table :test 'eq))
          (chat-model-discovery--loaded t)
@@ -24,6 +29,7 @@
   "Register the fixture provider with CAPABILITIES."
   (chat-llm-register-provider
    'model-runtime-fixture
+   :base-url "https://model-runtime.example/v1"
    :model "fixture-model"
    :capabilities
    (or capabilities
@@ -66,6 +72,40 @@
                            :result)
                 :content)
                "answer")))))
+
+(ert-deftest chat-model-runtime-freezes-connection-facts-and-timeout ()
+  "The request boundary freezes one profile and hides selection controls."
+  (test-chat-model-runtime--isolated
+    (test-chat-model-runtime--register)
+    (let (events transport-options)
+      (cl-letf (((symbol-function 'chat-llm-request-async)
+                 (lambda (_provider _messages success _error options)
+                   (setq transport-options options)
+                   (funcall success '(:content "answer"))
+                   'fixture-handle)))
+        (chat-model-request-events
+         'model-runtime-fixture nil
+         (lambda (event) (push event events))))
+      (setq events (nreverse events))
+      (let* ((started (car events))
+             (facts (plist-get (chat-model-event-payload started)
+                               :connection-profile))
+             (frozen (plist-get transport-options :connection-profile))
+             (provider-config
+              (plist-get transport-options :provider-config)))
+        (should (equal "provider:model-runtime-fixture"
+                       (alist-get 'id facts)))
+        (should (equal (alist-get 'digest facts)
+                       (plist-get frozen :digest)))
+        (should (= 60 (plist-get transport-options :timeout)))
+        (should (equal "https://model-runtime.example/v1"
+                       (plist-get provider-config :base-url)))
+        (should (equal (plist-get frozen :digest)
+                       (plist-get
+                        (plist-get provider-config :connection-profile)
+                        :digest)))
+        (should-not (plist-member transport-options :connection-profile-id))
+        (should-not (plist-member transport-options :connection-session))))))
 
 (ert-deftest chat-model-runtime-observer-is-request-scoped-and-internal ()
   "A request observer sees normalized events without reaching the provider."
@@ -149,6 +189,52 @@
          '(:tools [((type . "function"))])))
       (should-not dispatched)
       (should (equal (mapcar #'chat-model-event-type events) '(error))))))
+
+(ert-deftest chat-model-runtime-dispatches-one-effective-exact-profile ()
+  "Fixed tuning reaches transport and the started event as one exact profile."
+  (test-chat-model-runtime--isolated
+    (test-chat-model-runtime--register
+     '(:stream t :tools t :reasoning t :input-modalities (text)
+       :supported-options (:temperature :max-tokens)
+       :fixed-options (:temperature 1)
+       :context-window 200 :max-output-tokens 50))
+    (let (events transport-options)
+      (cl-letf (((symbol-function 'chat-llm-request-async)
+                 (lambda (_provider _messages success _error options)
+                   (setq transport-options options)
+                   (funcall success '(:content "answer"))
+                   'fixture-handle)))
+        (chat-model-request-events
+         'model-runtime-fixture nil
+         (lambda (event) (push event events))
+         '(:max-tokens 20)))
+      (setq events (nreverse events))
+      (let* ((profile
+              (plist-get (chat-model-event-payload (car events))
+                         :model-profile))
+             (effective (alist-get 'effectiveOptions profile)))
+        (should (= 1 (plist-get transport-options :temperature)))
+        (should (= 20 (plist-get transport-options :max-tokens)))
+        (should (= 200 (alist-get 'contextWindow profile)))
+        (should (= 1 (alist-get 'temperature effective)))
+        (should (= 20 (alist-get 'max-tokens effective)))))))
+
+(ert-deftest chat-model-runtime-rejects-fixed-option-conflict-before-transport ()
+  "A caller cannot bypass an exact fixed value through request options."
+  (test-chat-model-runtime--isolated
+    (test-chat-model-runtime--register
+     '(:input-modalities (text) :supported-options (:temperature)
+       :fixed-options (:temperature 1)))
+    (let (events dispatched)
+      (cl-letf (((symbol-function 'chat-llm-request-async)
+                 (lambda (&rest _args) (setq dispatched t))))
+        (chat-model-request-events
+         'model-runtime-fixture nil
+         (lambda (event) (push event events))
+         '(:temperature 0.7)))
+      (should-not dispatched)
+      (should (equal '(error)
+                     (mapcar #'chat-model-event-type events))))))
 
 (ert-deftest chat-model-runtime-normalizes-openai-stream-fixture ()
   "OpenAI-shaped SSE preserves reasoning, text, tools and usage."

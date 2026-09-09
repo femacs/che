@@ -496,6 +496,50 @@
        (should (equal '(nil t)
                       (plist-get continuation :tool-failures)))))))
 
+(ert-deftest chat-run-intervention-restores-tool-artifacts-with-exact-owner ()
+  "A completed artifact survives batch persistence and restart reconstruction."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments/" temp-dir))
+          (session (chat-run-intervention-test--session))
+          (session-id (chat-session-id session))
+          (run-id "run-artifact")
+          (call-id "call-artifact")
+          (call `(:id ,call-id :name "render_report" :arguments nil))
+          (response-ref
+           (chat-run-intervention-persist-response
+            session run-id 1 "response-artifact" "request-artifact"
+            'kimi-code "k3-256k"
+            (list :content "" :finish-reason "tool_calls"
+                  :tool-calls (list call))))
+          (part
+           (chat-content-attach-artifact
+            "artifact body" "report.txt" "text/plain"
+            (chat-content-artifact-provenance-create
+             'tool session-id run-id call-id))))
+     (chat-run-intervention-open session run-id)
+     (chat-run-intervention-plan-tool-batch
+      session run-id "batch-artifact" response-ref 1
+      (list (list :call call :idempotency 'read-only)))
+     (chat-run-intervention-finish-tool-call
+      session run-id "batch-artifact" call-id 'succeeded "saved"
+      :content-parts (list part))
+     (setq session (chat-session-load session-id))
+     (let* ((continuation
+             (chat-run-intervention-reconstruct-continuation session run-id))
+            (restored (car (plist-get continuation :tool-content-parts))))
+       (should (plist-get continuation :ready))
+       (should (equal '("saved")
+                      (plist-get continuation :tool-results)))
+       (should (= 1 (length restored)))
+       (should (equal (chat-content-part-attachment-id part)
+                      (chat-content-part-attachment-id (car restored))))
+       (should
+        (equal call-id
+               (alist-get
+                'toolCallId
+                (alist-get 'provenance
+                           (chat-content-part-metadata (car restored))))))))))
+
 (ert-deftest chat-run-intervention-restart-never-replays-unknown-effects ()
   "Restart classifies unresolved calls without returning them as executable."
   (chat-test-with-temp-dir

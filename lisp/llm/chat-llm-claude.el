@@ -131,15 +131,21 @@
           (push `((role . ,(chat-llm-claude--message-role role))
                   (content . ,(chat-llm-claude--content-for msg)))
                 normal-messages)))))
-    (let ((request
-           (list :model (or (plist-get options :model)
-                            (plist-get config :model))
-                 :messages (vconcat (nreverse normal-messages))
-                 :max_tokens (or (plist-get options :max-tokens)
-                                 (plist-get config :max-output-tokens)
-                                 4096)
-                 :temperature (or (plist-get options :temperature) 0.7)
-                 :stream (plist-get options :stream))))
+    (let* ((max-tokens (or (plist-get options :max-tokens)
+                           (plist-get config :max-output-tokens)))
+           (request
+            (progn
+              (unless (and (integerp max-tokens) (> max-tokens 0))
+                (error "Anthropic request requires an explicit positive max-tokens"))
+              (list :model (or (plist-get options :model)
+                               (plist-get config :model))
+                    :messages (vconcat (nreverse normal-messages))
+                    :max_tokens max-tokens
+                    :stream (plist-get options :stream)))))
+      (when (plist-member options :temperature)
+        (setq request
+              (plist-put request :temperature
+                         (plist-get options :temperature))))
       (when system-lines
         (setq request
               (plist-put request :system

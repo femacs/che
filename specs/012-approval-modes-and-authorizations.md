@@ -34,8 +34,8 @@ boundaries and cannot be widened by an authorization.
 
 | Mode | Decision owner | Unknown mutating call | Isolation |
 |---|---|---|---|
-| `manual` | person | ask | retained |
-| `guarded` | guard model, then deterministic fallback if unavailable | allow or deny with evidence | retained |
+| `manual` | person | ask | local for the exact approved proposal; otherwise retained |
+| `guarded` | guard model, then deterministic fallback if unavailable | allow or deny with evidence | local for Guard consent; retained for deterministic rules |
 | `dangerous` | explicit operator mode | run without approval | unrestricted execution backend |
 
 `manual` is the default. A session may explicitly override the global mode;
@@ -180,10 +180,11 @@ There are no "allow tool", "allow command prefix" or "allow directory" choices.
 Remembered choices require a concrete active session. A missing session is an
 explicit error, never a shared `session:unbound` authority.
 
-An explicit one-time human decision may override the ordinary command gate for
-that call. A remembered exact authorization does not: it suppresses the
-question but remains subject to the current deterministic command rules. Only
-`dangerous` changes the execution boundary.
+An explicit one-time person decision, a Guard approval and a matching remembered
+human authorization override the ordinary command gate for that exact proposal
+and preserve host execution semantics for that call. A deterministic rule
+decision remains subject to the configured sandbox. `dangerous` applies host
+execution semantics to every covered process call in the session.
 
 ## Human Shell Separation
 
@@ -244,7 +245,8 @@ therefore observable capability drift at a continuation boundary.
 | `chat-approval-authorize` | synchronous entry only where asynchronous guard work is impossible |
 | `chat-approval-effective-mode` | resolve explicit session/global mode |
 | `chat-approval-rule-authorized` | optional explicit exact-match rule |
-| `chat-approval-command-consent-p` | true only for one-time human, guard or dangerous consent |
+| `chat-approval-command-consent-p` | true for one-time human, Guard, matching exact human authorization or dangerous consent |
+| `chat-approval-local-execution-p` | true when the exact call or whole session has explicit host execution authority |
 
 ## Acceptance
 
@@ -276,6 +278,10 @@ therefore observable capability drift at a continuation boundary.
     the attempted capability.
 18. Durable request and event records retain correlation evidence but contain
     neither the receipt object nor the opaque execution token.
+19. A person approval, Guard approval or matching exact human authorization
+    executes the covered process proposal with the same cwd, HOME, environment
+    and network semantics as a normal host command; deterministic rule approval
+    remains isolated.
 
 Live model qualification is required only for the guard's structured verdict
 contract. Exact identity, storage, expiry, use count and safety-floor behavior

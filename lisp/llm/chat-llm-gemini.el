@@ -92,11 +92,19 @@
                     (parts . ,(vconcat
                                (mapcar #'chat-llm-gemini--content-part parts))))
                   contents)))))
-    (let ((request
-           (list :contents (vconcat (nreverse contents))
-                 :generationConfig
-                 (list :temperature (or (plist-get options :temperature) 0.7)
-                       :maxOutputTokens (or (plist-get options :max-tokens) 4096)))))
+    (let ((generation-config nil)
+          (request (list :contents (vconcat (nreverse contents)))))
+      (when (plist-member options :temperature)
+        (setq generation-config
+              (plist-put generation-config :temperature
+                         (plist-get options :temperature))))
+      (when (plist-member options :max-tokens)
+        (setq generation-config
+              (plist-put generation-config :maxOutputTokens
+                         (plist-get options :max-tokens))))
+      (when generation-config
+        (setq request
+              (plist-put request :generationConfig generation-config)))
       (when system-lines
         (setq request
               (plist-put request :systemInstruction

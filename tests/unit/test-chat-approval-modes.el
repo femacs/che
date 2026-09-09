@@ -512,16 +512,16 @@ told the program was not on a list."
      (let ((chat-approval-consent nil))
        (should-error (chat-work-task-start "env true"))))))
 
-(ert-deftest chat-approval-an-authorization-skips-the-question-not-the-rules ()
-  "Authorization means do not ask.  It does not stop the command gate:
-only a person looking at this particular command can decide that."
+(ert-deftest chat-approval-an-exact-authorization-retains-host-semantics ()
+  "A remembered human decision runs that exact command as originally approved."
   (chat-test-with-authorizations
    (let ((chat-approval-consent 'authorization)
-         (chat-tool-shell-enabled t))
-     (should-not (chat-approval-command-consent-p))
-     (should (string-match-p
-              "not available"
-              (chat-tool-shell-execute "echo hi | tr a-z A-Z"))))))
+          (chat-tool-shell-enabled t))
+     (should (chat-approval-command-consent-p))
+     (should (chat-approval-local-execution-p))
+     (should (equal (string-trim
+                     (chat-tool-shell-execute "printf approved"))
+                    "approved")))))
 
 (ert-deftest chat-approval-no-interactive-choice-reaches-dangerous-mode ()
   "None of the approval decisions may switch the mode."

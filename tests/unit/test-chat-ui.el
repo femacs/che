@@ -734,6 +734,31 @@ The help text has always advertised this command."
                        (chat-ui--session-metadata-get
                         :chat-ui-recent-target-paths)))))))
 
+(ert-deftest chat-ui-track-tool-targets-does-not-resave-identical-state ()
+  "Repeated paints do not rescan tools or rewrite the complete session."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Track Once" 'kimi))
+          (events '((:type tool-call :tool "files_read")))
+          (more-events '((:type tool-call :tool "files_read")
+                         (:type tool-result :tool "files_read")))
+          (scans 0)
+          (saves 0))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (cl-letf (((symbol-function 'chat-request-surface-tool-targets)
+                  (lambda (_events)
+                    (setq scans (1+ scans))
+                    (list :paths '("/tmp/one.el")
+                          :latest-single-target "/tmp/one.el")))
+                 ((symbol-function 'chat-session-save)
+                  (lambda (_session) (setq saves (1+ saves)) t)))
+         (chat-ui--track-tool-targets events)
+         (chat-ui--track-tool-targets events)
+         (chat-ui--track-tool-targets more-events)
+         (should (= scans 2))
+         (should (= saves 1)))))))
+
 (ert-deftest chat-ui-prepare-messages-with-tools-includes-followup-target-note ()
   "Test tool prompt carries the recent file target hint for vague follow-ups."
   (chat-test-with-temp-dir
@@ -2278,6 +2303,18 @@ Carried over, `k3' would be sent to DeepSeek, which can only refuse it."
    (should (equal (plist-get (chat-llm-get-provider-config 'kimi-code) :model)
                   (plist-get (chat-ui-auto-test--agent-config) :model)))))
 
+(ert-deftest chat-ui-request-options-do-not-invent-model-tuning ()
+  "The UI supplies budgets and timing but no hidden model tuning default."
+  (chat-ui-auto-test--with-session
+   (let* ((config (chat-ui-auto-test--agent-config))
+          (options (plist-get config :request-options)))
+     (should (plist-member options :max-tokens))
+     (should (plist-member options :timeout))
+     (should-not (plist-member options :temperature))
+     (should-not (plist-member options :top-p))
+     (should-not (plist-member options :reasoning-effort))
+     (should-not (plist-member options :thinking)))))
+
 (ert-deftest chat-ui-switching-provider-prepares-mid-response ()
   "The prompt can change while the active reply stays on its pinned model."
   (chat-ui-auto-test--with-session
@@ -2937,6 +2974,71 @@ as the send having waited for it."
          (chat-ui--render-response-state (current-buffer) content-start "ab" nil)
          (should (string-match-p "Assistant (live):\nab\n\n"
                                  (buffer-string))))))))
+
+(ert-deftest chat-ui-active-response-coalesces-live-paints ()
+  "A burst of transport events schedules one paint with the newest state."
+  (let (scheduled-callback scheduled-buffer paints)
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'chat-ui--response-active-p)
+                 (lambda () t))
+                ((symbol-function 'timerp)
+                 (lambda (value) (eq value 'scheduled)))
+                ((symbol-function 'run-at-time)
+                 (lambda (_delay _repeat callback buffer)
+                   (setq scheduled-callback callback)
+                   (setq scheduled-buffer buffer)
+                   'scheduled))
+                ((symbol-function 'chat-ui--render-response-state-now)
+                 (lambda (_buffer _start content &rest _)
+                   (push content paints))))
+        (dotimes (index 100)
+          (chat-ui--render-response-state
+           (current-buffer) nil (number-to-string index) nil))
+        (should (eq chat-ui--live-render-timer 'scheduled))
+        (should-not paints)
+        (funcall scheduled-callback scheduled-buffer)
+        (should (equal paints '("99")))
+        (should-not chat-ui--live-render-timer)
+        (should-not chat-ui--pending-live-render)))))
+
+(ert-deftest chat-ui-terminal-response-discards-pending-paint ()
+  "Terminal rendering is synchronous and cannot be overwritten by a timer."
+  (let ((active t)
+        rendered
+        cancelled)
+    (with-temp-buffer
+      (setq-local chat-ui--live-render-timer 'scheduled)
+      (setq-local chat-ui--pending-live-render '(stale))
+      (cl-letf (((symbol-function 'chat-ui--response-active-p)
+                 (lambda () active))
+                ((symbol-function 'timerp)
+                 (lambda (value) (eq value 'scheduled)))
+                ((symbol-function 'cancel-timer)
+                 (lambda (_timer) (setq cancelled t)))
+                ((symbol-function 'chat-ui--render-response-state-now)
+                 (lambda (_buffer _start content &rest _)
+                   (setq rendered content))))
+        (setq active nil)
+        (chat-ui--render-response-state
+         (current-buffer) nil "final" nil)
+        (should cancelled)
+        (should (equal rendered "final"))
+        (should-not chat-ui--live-render-timer)
+        (should-not chat-ui--pending-live-render)))))
+
+(ert-deftest chat-ui-diagnostics-refresh-does-not-paint-panel-twice ()
+  "One diagnostics event enters the shared coalesced paint path only once."
+  (let ((refreshes 0)
+        (panel-updates 0))
+    (with-temp-buffer
+      (setq-local chat-ui--current-request-id "request")
+      (cl-letf (((symbol-function 'chat-ui--refresh-live-response)
+                 (lambda (&optional _snapshot) (setq refreshes (1+ refreshes))))
+                ((symbol-function 'chat-request-surface-update-panel-if-visible)
+                 (lambda (&rest _) (setq panel-updates (1+ panel-updates)))))
+        (chat-ui--refresh-live-surfaces '(:status active))
+        (should (= refreshes 1))
+        (should (zerop panel-updates))))))
 
 (ert-deftest chat-ui-insertion-goes-through-the-one-renderer ()
   "Styling arrives with the text rather than from a pass over it after.

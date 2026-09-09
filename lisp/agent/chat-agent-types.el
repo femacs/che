@@ -95,7 +95,7 @@ beyond the tokens the retry costs."
   handle cancelled done status reason
   phase safe-checkpoint-at-ms safe-checkpoint-basis
   (stream-resume-attempts 0)
-  capability-snapshot capability-snapshot-refresh-required
+  capability-snapshot capability-snapshot-refresh-required connection-profile
   pending-model-switch
   intervention-continuation intervention-boundary-id pending-response-ref
   (steering-queue nil)

@@ -4,6 +4,7 @@
 (require 'cl-lib)
 (require 'test-helper)
 (require 'chat-agent)
+(require 'chat-capability-packs)
 (require 'chat-run-capability)
 
 (defun chat-test-run-capability--tool-definitions (session)
@@ -12,7 +13,7 @@
     (chat-tool-caller-provider-tools)))
 
 (defun chat-test-run-capability--capture
-    (session provider model run-id revision)
+    (session provider model run-id revision &optional request-options)
   "Capture a test snapshot for SESSION and concrete model identity."
   (chat-run-capability-capture
    :revision revision
@@ -23,7 +24,51 @@
    :state-session session
    :task-id "task-1"
    :project-root (chat-session-root-directory session)
+   :request-options request-options
    :tool-definitions (chat-test-run-capability--tool-definitions session)))
+
+(ert-deftest chat-run-capability-freezes-exact-effective-model-profile ()
+  "The immutable snapshot preserves exact tuning, limits and provenance."
+  (chat-test-with-temp-dir
+   (let ((chat-model-capabilities--registry nil)
+         (chat-model-discovery--cache (make-hash-table :test 'eq))
+         (chat-model-discovery--loaded t)
+         (chat-model-discovery-cache-file nil)
+         (chat-llm-providers nil)
+         (chat-llm-enabled-providers nil))
+     (chat-llm-register-provider
+      'profile-provider :protocol 'openai :model "profile-model"
+      :capabilities
+      '(:context-window 200 :max-output-tokens 50
+        :supported-options (:temperature :max-tokens)
+        :fixed-options (:temperature 1)))
+     (let* ((session
+             (make-chat-session
+              :id "profile-session"
+              :model-id 'profile-provider :model-name "profile-model"
+              :metadata `((root-directory . ,temp-dir)
+                          (working-directory . ,temp-dir))))
+            (snapshot
+             (chat-test-run-capability--capture
+              session 'profile-provider "profile-model" "profile-run" 1
+              '(:max-tokens 20)))
+            (profile
+             (alist-get 'modelProfile
+                        (chat-run-capability-snapshot-facts snapshot)))
+            (effective (alist-get 'effectiveOptions profile))
+            (restored
+             (chat-run-capability-from-alist
+              (chat-run-capability-to-alist snapshot))))
+       (should (equal "openai" (alist-get 'protocol profile)))
+       (should (= 200 (alist-get 'contextWindow profile)))
+       (should (= 1 (alist-get 'temperature effective)))
+       (should (= 20 (alist-get 'max-tokens effective)))
+       (should-not (chat-run-capability-diff snapshot restored))
+       (should
+        (equal profile
+               (alist-get
+                'modelProfile
+                (chat-run-capability-public-facts restored))))))))
 
 (ert-deftest chat-run-capability-survives-session-json-roundtrip ()
   "A durable snapshot keeps its identity through the real JSON value shape."
@@ -45,6 +90,66 @@
      (should (equal (chat-run-capability-snapshot-id snapshot)
                     (chat-run-capability-snapshot-id restored)))
      (should-not (chat-run-capability-diff snapshot restored)))))
+
+(ert-deftest chat-run-capability-preserves-strict-frozen-tool-schemas ()
+  "Every frozen tool schema reaches the provider with exact JSON types."
+  (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+        (chat-llm-providers (copy-tree chat-llm-providers))
+        (chat-model-capabilities--registry
+         (copy-tree chat-model-capabilities--registry)))
+    (chat-llm-register-provider
+     'schema-provider :model "schema-model" :protocol 'openai
+     :capabilities '(:input-modalities (text)))
+    (chat-files-register-built-in-tools)
+    (chat-capability-register-tools)
+    (let* ((snapshot
+            (chat-run-capability-capture
+             :revision 1 :run-id "run-schema" :provider 'schema-provider
+             :model "schema-model"
+             :tool-definitions (chat-tool-caller-provider-tools)))
+           (stored (chat-run-capability-to-alist snapshot))
+           (restored (chat-run-capability-from-alist stored))
+           (frozen
+            (chat-run-capability-snapshot-tool-definitions restored))
+           (definition
+            (seq-find
+             (lambda (item)
+               (equal (alist-get 'name (alist-get 'function item))
+                      "apply_patch"))
+             (append frozen nil)))
+           (parameters
+            (alist-get 'parameters (alist-get 'function definition)))
+           (empty-definition
+            (seq-find
+             (lambda (item)
+               (equal (alist-get 'name (alist-get 'function item))
+                      "daily_calendar_today"))
+             (append frozen nil)))
+           (empty-parameters
+            (alist-get 'parameters (alist-get 'function empty-definition)))
+           (request
+            (chat-llm-build-openai-compatible-request
+             'schema-provider
+             (list (make-chat-message :role :user :content "Inspect"))
+             (list :model "schema-model" :tools frozen)))
+           (wire (json-encode request)))
+      (should definition)
+      (should empty-definition)
+      (should (eq (alist-get 'additionalProperties parameters) :json-false))
+      (should (equal "{}" (json-encode
+                           (alist-get 'properties empty-parameters))))
+      (dolist (item (append frozen nil))
+        (let ((schema (alist-get 'parameters (alist-get 'function item))))
+          (should (equal "object" (alist-get 'type schema)))
+          (should-not (equal "null" (json-encode schema)))))
+      (should (string-match-p
+               (regexp-quote "\"additionalProperties\":false") wire))
+      (should (string-match-p
+               (regexp-quote
+                "\"daily_calendar_today\"") wire))
+      (should (string-match-p
+               (regexp-quote "\"properties\":{}") wire))
+      (should-not (string-match-p (regexp-quote "\"json-false\"") wire)))))
 
 (ert-deftest chat-run-capability-survives-string-keyed-runtime-sealing ()
   "A sealed in-process context cannot change an immutable snapshot identity."

@@ -81,21 +81,106 @@
        (chat-model-capabilities-prepare-options
         'caps-strict "m" options)))))
 
-(ert-deftest chat-model-capabilities-remove-ignored-sampling-controls ()
-  "A provider declaration can remove controls it is known to ignore."
+(ert-deftest chat-model-capabilities-reject-unsupported-tuning-controls ()
+  "A declared unsupported tuning control fails instead of disappearing."
   (test-chat-model-capabilities--isolated
     (chat-llm-register-provider
      'caps-options :model "m"
      :capabilities '(:supported-options (:max-tokens)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-options "m" '(:temperature 0 :max-tokens 20)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-options "m" '(:top-p 0.5 :max-tokens 20)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-options "m" '(:max-tokens 0)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-options "m" '(:max-tokens "20")))
+    (should (= 20
+               (plist-get
+                (chat-model-capabilities-prepare-options
+                 'caps-options "m" '(:max-tokens 20))
+                :max-tokens)))))
+
+(ert-deftest chat-model-capabilities-apply-exact-fixed-options ()
+  "A fixed model value is explicit and a conflicting request is rejected."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider
+     'caps-fixed :model "m"
+     :capabilities
+     '(:supported-options (:temperature :max-tokens)
+       :fixed-options (:temperature 1)))
     (let ((prepared
            (chat-model-capabilities-prepare-options
-            'caps-options "m"
-            '(:temperature 0 :top-p 0.5 :frequency-penalty 1
-              :max-tokens 20))))
-      (should-not (plist-member prepared :temperature))
-      (should-not (plist-member prepared :top-p))
-      (should-not (plist-member prepared :frequency-penalty))
-      (should (= (plist-get prepared :max-tokens) 20)))))
+            'caps-fixed "m" '(:max-tokens 20))))
+      (should (= 1 (plist-get prepared :temperature)))
+      (should (= 20 (plist-get prepared :max-tokens))))
+    (should (= 1
+               (plist-get
+                (chat-model-capabilities-prepare-options
+                 'caps-fixed "m" '(:temperature 1))
+                :temperature)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-fixed "m" '(:temperature 0.7)))))
+
+(ert-deftest chat-model-capabilities-validate-exact-reasoning-vocabulary ()
+  "Thinking and effort values use the exact model vocabulary and conflicts."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider
+     'caps-reasoning :model "m"
+     :capabilities
+     '(:reasoning t
+       :supported-options (:thinking :reasoning-effort)
+       :thinking-options (enabled disabled)
+       :reasoning-efforts (low high)
+       :incompatible-options
+       ((:thinking disabled :reasoning-effort high))))
+    (let ((prepared
+           (chat-model-capabilities-prepare-options
+            'caps-reasoning "m" '(:thinking t :reasoning-effort "low"))))
+      (should (eq t (plist-get prepared :thinking)))
+      (should (equal "low" (plist-get prepared :reasoning-effort))))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-reasoning "m" '(:reasoning-effort medium)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-reasoning "m" '(:thinking nil :reasoning-effort high)))))
+
+(ert-deftest chat-model-capabilities-reject-unknown-reasoning-vocabulary ()
+  "Reasoning support alone cannot invent an effort vocabulary."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider
+     'caps-unknown-effort :model "m"
+     :capabilities
+     '(:reasoning t :supported-options (:reasoning-effort)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-unknown-effort "m" '(:reasoning-effort high)))))
+
+(ert-deftest chat-model-capabilities-expose-effective-model-facts ()
+  "Effective request facts include exact provenance and applied fixed values."
+  (test-chat-model-capabilities--isolated
+    (chat-model-capabilities-register
+     'caps-facts "m"
+     '(:context-window 200 :max-output-tokens 50
+       :supported-options (:temperature :max-tokens)
+       :fixed-options (:temperature 1))
+     'user 100 200)
+    (let* ((facts
+            (chat-model-capabilities-effective-facts
+             'caps-facts "m" '(:max-tokens 20)))
+           (effective (alist-get 'effectiveOptions facts)))
+      (should (equal "caps-facts" (alist-get 'provider facts)))
+      (should (equal "m" (alist-get 'model facts)))
+      (should (equal "user" (alist-get 'source facts)))
+      (should (= 200 (alist-get 'contextWindow facts)))
+      (should (= 1 (alist-get 'temperature effective)))
+      (should (= 20 (alist-get 'max-tokens effective))))))
 
 (ert-deftest chat-model-discovery-round-trips-versioned-cache ()
   "Discovered model facts survive a cache write and reload."
@@ -105,7 +190,15 @@
           (let ((chat-model-discovery-cache-file file))
             (chat-model-discovery-update
              'caps-cache
-             '((:id "dynamic-model" :capabilities (:tools t)))
+             '((:id "dynamic-model"
+                :capabilities
+                (:tools t :reasoning t
+                 :supported-options (:thinking :reasoning-effort)
+                 :thinking-options (enabled disabled)
+                 :reasoning-efforts (low high)
+                 :fixed-options (:thinking enabled)
+                 :incompatible-options
+                 ((:thinking disabled :reasoning-effort high)))))
              600)
             (setq chat-model-capabilities--registry nil
                   chat-model-discovery--cache (make-hash-table :test 'eq)
@@ -117,7 +210,19 @@
              (eq t
                  (chat-model-capabilities-tools
                   (chat-model-capabilities-resolve
-                   'caps-cache "dynamic-model")))))
+                   'caps-cache "dynamic-model"))))
+            (let ((caps
+                   (chat-model-capabilities-resolve
+                    'caps-cache "dynamic-model")))
+              (should (equal '(enabled disabled)
+                             (chat-model-capabilities-thinking-options caps)))
+              (should (equal '(low high)
+                             (chat-model-capabilities-reasoning-efforts caps)))
+              (should (equal '(:thinking enabled)
+                             (chat-model-capabilities-fixed-options caps)))
+              (should
+               (equal '((:thinking disabled :reasoning-effort high))
+                      (chat-model-capabilities-incompatible-options caps)))))
         (delete-file file)))))
 
 (ert-deftest chat-model-discovery-rejects-future-cache-schema ()

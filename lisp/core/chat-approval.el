@@ -422,7 +422,7 @@ read is a credential."
             chat-approval-rules))
 
 (defun chat-approval-command-consent-p ()
-  "Return non-nil when a person, a guard, or dangerous mode permitted this.
+  "Return non-nil when an explicit decision permitted this exact command.
 
 Tools call this before applying their own gate.  A gate that refuses what
 somebody just read and approved adds no safety; it only voids the
@@ -437,7 +437,17 @@ in docs/troubleshooting-pitfalls.md, and it is not worth having twice.
 What that costs is that a wrong verdict skips the gate, which is why
 `chat-approval-guard-never-allow-p' runs first and is a predicate rather
 than a rule the guard weighs."
-  (memq chat-approval-consent '(human guard dangerous)))
+  (memq chat-approval-consent '(human guard dangerous authorization)))
+
+(defun chat-approval-local-execution-p (&optional session)
+  "Return non-nil when the current command must use the normal host environment.
+
+A human or guard decision, including a matching exact authorization created by
+a human, settles both permission and execution semantics for that one call.
+Dangerous mode settles the same question for every call in SESSION.  Purely
+deterministic rule decisions remain isolated."
+  (or (chat-approval-command-consent-p)
+      (chat-approval-dangerous-mode-p session)))
 
 (defun chat-approval--context-session (&optional session)
   "Return SESSION or the chat session currently executing a tool, if any."
@@ -456,9 +466,8 @@ approval prompts, and run model-directed commands on the unrestricted
 sandbox profile).  That covers `shell_execute', background work tasks,
 verification steps and REPL processes alike.
 
-Only the named mode lifts isolation.  A one-off human or guard consent
-never does -- approving one command must not take the rest of the session
-out of the sandbox."
+Only the named mode changes the whole session.  One-off and remembered exact
+approvals use the normal host environment only for the command they cover."
   (or (and (boundp 'chat-approval-consent)
            (eq chat-approval-consent 'dangerous))
       (eq (chat-approval-effective-mode

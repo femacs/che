@@ -18,6 +18,7 @@
 (require 'cl-lib)
 (require 'chat-agent-budget)
 (require 'chat-approval)
+(require 'chat-content)
 (require 'chat-files)
 (require 'chat-i18n)
 (require 'chat-llm)
@@ -917,6 +918,19 @@ enumerated values."
           (propertize mdp 'chat-tool-result-format 'mdp)
         (string-trim-right (pp-to-string result)))))))
 
+(defun chat-tool-caller--execution-result (result)
+  "Return validated RESULT without flattening generated content parts."
+  (if (chat-content-tool-output-p result)
+      (chat-content-tool-output-validate result)
+    (chat-tool-caller--stringify-result result)))
+
+(defun chat-tool-caller--execution-result-text (result)
+  "Return the model-visible text projection of execution RESULT."
+  (if (chat-content-tool-output-p result)
+      (chat-content-tool-output-text
+       (chat-content-tool-output-validate result))
+    (chat-tool-caller--stringify-result result)))
+
 (defun chat-tool-caller--compact-text (text &optional max-chars)
   "Normalize TEXT and keep at most MAX-CHARS characters."
   (let* ((limit (or max-chars 120))
@@ -939,7 +953,8 @@ enumerated values."
 
 (defun chat-tool-caller--tool-result-summary (result)
   "Return a compact summary for RESULT."
-  (chat-tool-caller--compact-text (chat-tool-caller--stringify-result result)))
+  (chat-tool-caller--compact-text
+   (chat-tool-caller--execution-result-text result)))
 
 (defun chat-tool-caller--event-command-context (arguments)
   "Return event plist additions for shell command ARGUMENTS."
@@ -1215,14 +1230,16 @@ approved by Guard are exactly the values the runner receives."
 
 (defun chat-tool-caller--route-prepared-call (route tool call)
   "Attach ROUTE to prepared CALL and validate precise filesystem effects."
-  (let* ((access-paths (chat-tool-caller--filesystem-access-paths tool call))
+  (let* ((tool-id (and tool (chat-forged-tool-id tool)))
+         (process-tool-p (memq tool-id '(process_run process_pipeline)))
+         (access-paths (chat-tool-caller--filesystem-access-paths tool call))
          (write-paths (chat-tool-caller--filesystem-write-paths tool call))
          (effect-root (and route (plist-get route :effect-root)))
          (routed-call (copy-sequence call)))
-    (when (and route write-paths (null effect-root))
+    (when (and route write-paths (null effect-root) (not process-tool-p))
       (signal 'chat-tool-route-invalid
               '("filesystem writes require an active work target")))
-    (when route
+    (when (and route (not process-tool-p))
       (dolist (path write-paths)
         (let ((resolved (chat-files--resolved-path path)))
           (unless (chat-tool-caller--route-directory-inside-p
@@ -1230,7 +1247,7 @@ approved by Guard are exactly the values the runner receives."
             (signal 'chat-tool-route-invalid
                     (list "write is outside the active work target" resolved
                           effect-root))))))
-    (when route
+    (when (and route (not process-tool-p))
       (dolist (path access-paths)
         (chat-tool-caller--validate-routed-path path)))
     (when route
@@ -1432,14 +1449,15 @@ process before returning."
            (chat-forged-tool-async-function tool)
            argv
            (lambda (result)
-             (let ((text (chat-tool-caller--stringify-result result)))
+             (let* ((result (chat-tool-caller--execution-result result))
+                    (text (chat-tool-caller--execution-result-text result)))
                (chat-tool-caller--notify
                 observer
                 (list :type 'tool-result
                       :tool name
                       :result-summary
                       (chat-tool-caller--tool-result-summary text)))
-               (funcall success text)))
+               (funcall success result)))
            (lambda (message)
              (let ((text (format "Error executing tool '%s': %s" name message)))
                (chat-tool-caller--notify
@@ -1465,6 +1483,9 @@ process before returning."
              :state-session state-session
              :task-id (plist-get execution-context :task-id)
              :project-root (plist-get execution-context :project-root)
+             :connection-profile
+             (plist-get execution-context :connection-profile)
+             :request-options (plist-get execution-context :request-options)
              :tool-definitions (chat-tool-caller-provider-tools))))
       (chat-run-capability-diff snapshot current))))
 
@@ -1682,7 +1703,7 @@ The caller has re-established the execution context."
         (tool-id (chat-forged-tool-id tool)))
     (condition-case err
         (let ((result
-               (chat-tool-caller--stringify-result
+               (chat-tool-caller--execution-result
                 (unwind-protect
                     (let ((chat-approval-consent consent)
                           (chat-approval-current-receipt receipt))
@@ -1713,7 +1734,12 @@ The caller has re-established the execution context."
          result)))))
 
 (defun chat-tool-caller-execute (call &optional session observer)
-  "Execute one parsed tool CALL synchronously and return its result text.
+  "Execute one parsed tool CALL synchronously and return its result.
+
+Ordinary tools return text.  Tools that generate files or images may return a
+validated `chat-content-tool-output' carrying both bounded text and content
+parts.
+
 Optional SESSION is the current chat session for approval context.
 If SESSION is nil, uses `chat--current-session' if bound.
 

@@ -61,15 +61,17 @@ Uses OpenAI-compatible format."
   (let* ((model (or (plist-get options :model)
                     chat-llm-kimi-code-default-model))
          (max-tokens (or (plist-get options :max-tokens) 32768))
+         (temperature (if (plist-member options :temperature)
+                          (plist-get options :temperature)
+                        1))
          (stream (plist-get options :stream)))
     `((model . ,model)
       (messages . ,(chat-llm--format-messages
                     messages
                     (chat-llm--reasoning-replay-mode 'kimi-code model)))
-      ;; 这个端点只接受 temperature 1，k3、k3-256k、kimi-for-coding 一律
-      ;; 如此，别的值一律 400 invalid temperature。调用方给的值只能丢掉：
-      ;; chat-ui 固定传 0.7，照传过去每个请求都会失败。
-      (temperature . 1)
+      ;; The exact model profile injects 1 and rejects conflicts before this
+      ;; builder.  The fallback keeps direct internal builder calls valid.
+      (temperature . ,temperature)
       (max_tokens . ,max-tokens)
       ,@(when stream
           `((stream . ,stream)
@@ -163,7 +165,8 @@ generation, the highspeed one gated behind a higher tier.")
  :capabilities '(:stream t :tools t :tool-choice (auto)
                  :reasoning t :input-modalities (text)
                  :structured-output unknown
-                 :supported-options (:max-tokens))
+                 :supported-options (:temperature :max-tokens)
+                 :fixed-options (:temperature 1))
  :model-capabilities
  (mapcar (lambda (model)
            (cons model '(:reasoning-replay all-assistant)))

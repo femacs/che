@@ -18,6 +18,8 @@
 (require 'chat-authorization)
 (require 'chat-execution)
 (require 'chat-llm)
+(require 'chat-connection-profile)
+(require 'chat-model-capabilities)
 (require 'chat-session)
 (require 'chat-work-plan)
 (require 'chat-work-target)
@@ -27,7 +29,8 @@
   "Current immutable run capability snapshot schema version.")
 
 (defconst chat-run-capability-model-switch-fields
-  '(provider model protocol toolMenuVersion toolSchemas credential)
+  '(provider model protocol connectionProfile modelProfile
+             toolMenuVersion toolSchemas credential)
   "Snapshot fields an explicit model switch may deliberately replace.")
 
 (defconst chat-run-capability-tool-transition-fields
@@ -95,14 +98,42 @@ instead of granting every successful tool authority to absorb runtime drift.")
     (mapcar #'chat-run-capability--canonical value))
    (t value)))
 
+(defun chat-run-capability--decoded-json-value (value)
+  "Normalize decoded JSON VALUE without collapsing an empty object to nil."
+  (cond
+   ((hash-table-p value)
+    (if (zerop (hash-table-count value))
+        (make-hash-table :test 'equal)
+      (let (entries)
+        (maphash
+         (lambda (key item)
+           (push (cons key (chat-run-capability--decoded-json-value item))
+                 entries))
+         value)
+        (sort entries
+              (lambda (left right)
+                (string< (format "%s" (car left))
+                         (format "%s" (car right))))))))
+   ((vectorp value)
+    (vconcat
+     (mapcar #'chat-run-capability--decoded-json-value (append value nil))))
+   ((consp value)
+    (mapcar #'chat-run-capability--decoded-json-value value))
+   (t value)))
+
 (defun chat-run-capability--json-stable (value)
   "Return VALUE in the exact shape preserved by session JSON storage."
-  (let ((json-object-type 'alist)
-        (json-array-type 'vector)
-        (json-key-type 'symbol)
-        (json-false nil)
-        (json-null nil))
-    (json-read-from-string (json-encode value))))
+  ;; Encode before rebinding decoder markers.  Rebinding `json-false' while
+  ;; encoding turns the real :json-false marker into the string
+  ;; "json-false", which corrupts strict provider tool schemas.
+  (let ((encoded (json-encode value)))
+    (let ((json-object-type 'hash-table)
+          (json-array-type 'vector)
+          (json-key-type 'symbol)
+          (json-false :json-false)
+          (json-null nil))
+      (chat-run-capability--decoded-json-value
+       (json-read-from-string encoded)))))
 
 (defun chat-run-capability--digest (value)
   "Return a JSON-semantic SHA-256 digest of VALUE.
@@ -196,6 +227,14 @@ Symbol and string object keys have the same durable identity."
   (and definitions
        (chat-run-capability--json-stable definitions)))
 
+(defun chat-run-capability-model-profile (provider model request-options)
+  "Return the exact durable model profile for one request boundary."
+  (chat-run-capability--json-stable
+   (append
+    (chat-model-capabilities-effective-facts
+     provider model request-options)
+    `((protocol . ,(symbol-name (chat-llm-provider-protocol provider)))))))
+
 (defun chat-run-capability-to-alist (snapshot)
   "Return a JSON-safe durable representation of SNAPSHOT."
   (when snapshot
@@ -247,7 +286,8 @@ Symbol and string object keys have the same durable identity."
 
 (cl-defun chat-run-capability-capture
     (&key revision run-id provider model execution-session state-session
-          task-id project-root tool-definitions)
+          task-id project-root connection-profile request-options
+          tool-definitions)
   "Capture one immutable run capability revision from explicit inputs."
   (let* ((root (chat-run-capability--directory
                 (or project-root
@@ -265,6 +305,13 @@ Symbol and string object keys have the same durable identity."
              (protocol . ,(and provider
                                 (symbol-name
                                  (chat-llm-provider-protocol provider))))
+             (connectionProfile .
+                                ,(and connection-profile
+                                      (chat-connection-profile-public-facts
+                                       connection-profile)))
+             (modelProfile .
+                           ,(chat-run-capability-model-profile
+                             provider model request-options))
              (sessionId . ,(and state-session
                                  (chat-session-id state-session)))
              (executionSessionId . ,(and execution-session
@@ -335,6 +382,13 @@ The returned list is a copy so a caller cannot mutate the registry."
      (cons 'provider (alist-get 'provider facts))
      (cons 'model (alist-get 'model facts))
      (cons 'protocol (alist-get 'protocol facts))
+     (cons 'connectionProfileId
+           (alist-get 'id (alist-get 'connectionProfile facts)))
+     (cons 'connectionProfileRevision
+           (alist-get 'revision (alist-get 'connectionProfile facts)))
+     (cons 'connectionProfileDigest
+           (alist-get 'digest (alist-get 'connectionProfile facts)))
+     (cons 'modelProfile (copy-tree (alist-get 'modelProfile facts)))
      (cons 'toolMenuVersion (alist-get 'toolMenuVersion facts))
      (cons 'repositoryIdentity (alist-get 'repositoryIdentity facts))
      (cons 'workTargetRegistryDigest

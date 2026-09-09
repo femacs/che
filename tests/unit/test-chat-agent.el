@@ -1317,6 +1317,20 @@ steps spent on the question left the correction two."
                  (equal "pinned-model" (plist-get options :model)))
                seen-options)))))
 
+(ert-deftest chat-agent-persists-exact-model-tuning-options ()
+  "Restart-safe request state preserves every governed tuning control."
+  (let* ((options
+          '(:temperature 0.2 :top-p 0.8 :presence-penalty 0.1
+            :frequency-penalty 0.3 :reasoning t :reasoning-effort high
+            :thinking enabled :max-tokens 200 :timeout 60
+            :connection-profile-id "profile-1"
+            :api-key "must-not-persist"))
+         (stored (chat-agent--durable-request-options options))
+         (restored (chat-agent--restore-request-options stored)))
+    (dolist (key chat-agent--durable-request-option-keys)
+      (should (equal (plist-get options key) (plist-get restored key))))
+    (should-not (plist-member restored :api-key))))
+
 (ert-deftest chat-agent-refuses-a-run-without-concrete-model-identity ()
   "A provider without a model cannot start an untraceable Agent run."
   (let ((chat-llm-providers (copy-tree chat-llm-providers)))
@@ -2548,11 +2562,51 @@ steps spent on the question left the correction two."
          (should-not
           (chat-run-intervention-runtime-run loaded run-id)))))))
 
+(ert-deftest chat-agent-restart-refuses-exact-model-profile-drift ()
+  "Restart refuses changed exact-model facts before another request or effect."
+  (chat-test-with-temp-dir
+   (let ((chat-model-capabilities--registry
+          (copy-tree chat-model-capabilities--registry))
+         (session (chat-session-create "Restart model drift" 'kimi "k3-256k"))
+         (request-count 0)
+         run)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages _receiver _options)
+                  (cl-incf request-count)
+                  'model-handle)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message))
+                    :track-task t))))
+     (let ((run-id (chat-agent-run-state-run-id run))
+           (task-id (chat-agent-run-state-task-id run)))
+       (chat-run-intervention-unregister-runtime session run-id run)
+       (chat-agent-test--reload-durable-tasks)
+       (chat-model-capabilities-register
+        'kimi "k3-256k" '(:max-output-tokens 123) 'user 1 nil)
+       (let* ((chat-run-intervention-runtime-instance-id
+               "runtime-restart-model-drift")
+              (loaded (chat-session-load (chat-session-id session))))
+         (should-error
+          (chat-agent-attach (list :session loaded :run-id run-id))
+          :type 'error)
+         (should (= 1 request-count))
+         (should-not
+          (chat-run-intervention-runtime-run loaded run-id))
+         (let ((task (chat-task-get task-id)))
+           (should (eq 'needs-attention (chat-task-status task)))
+           (should
+            (string-match-p
+             "Exact model profile changed"
+             (or (chat-task-error task) "")))))))))
+
 (ert-deftest chat-agent-restart-tool-batch-runs-only-planned-remainder ()
   "A completed tool effect is retained and never replayed after restart."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-approval-enabled nil)
+         (chat-attachment-directory (expand-file-name "attachments/" temp-dir))
          (session (chat-session-create "Restart tools" 'kimi "k3-256k"))
          (transport-calls (list nil))
          callbacks
@@ -2588,7 +2642,15 @@ steps spent on the question left the correction two."
        (chat-run-intervention-request
         session run-id (chat-run-intervention-revision record)
         'pause "pause-restart-tools")
-       (funcall (cdar callbacks) "first")
+       (let ((artifact
+              (chat-content-attach-artifact
+               "first bytes" "first.txt" "text/plain"
+               (chat-content-artifact-provenance-create
+                'tool (chat-session-id session) run-id "restart-1"))))
+         (funcall
+          (cdar callbacks)
+          (chat-content-tool-output-create
+           :text "first" :parts (list artifact))))
        (should (equal '("one") (mapcar #'car callbacks)))
        (chat-run-intervention-unregister-runtime session run-id run)
        (let ((task-id (chat-agent-run-state-task-id run)))
@@ -2600,6 +2662,26 @@ steps spent on the question left the correction two."
               (loaded (chat-session-load (chat-session-id session)))
               (attached (chat-agent-attach
                          (list :session loaded :run-id run-id))))
+         (should (chat-agent-run-state-connection-profile attached))
+         (should
+          (equal
+           (chat-run-capability--json-stable
+            (chat-connection-profile-public-facts
+             (chat-agent-run-state-connection-profile attached)))
+           (alist-get
+            'connectionProfile
+            (chat-run-capability-snapshot-facts
+             (chat-agent-run-state-capability-snapshot attached)))))
+         (should
+          (equal
+           (chat-run-capability-model-profile
+            (chat-agent-run-state-provider attached)
+            (chat-agent-run-state-model attached)
+            (chat-agent--options-for-turn attached))
+           (alist-get
+            'modelProfile
+            (chat-run-capability-snapshot-facts
+             (chat-agent-run-state-capability-snapshot attached)))))
          (chat-agent-resume attached)
          (should (equal '("one" "two") (mapcar #'car callbacks)))
          (funcall (cdr (cadr callbacks)) "second")
@@ -2608,6 +2690,19 @@ steps spent on the question left the correction two."
            (should (= 2 (length results)))
            (should (string-suffix-p "\nfirst" (nth 0 results)))
            (should (string-suffix-p "\nsecond" (nth 1 results))))
+         (let* ((tool-message
+                 (seq-find
+                  (lambda (message)
+                    (and (eq :tool (chat-message-role message))
+                         (equal "restart-1"
+                                (plist-get (chat-message-metadata message)
+                                           :tool-call-id))))
+                  (chat-agent-run-state-messages attached))))
+           (should tool-message)
+           (should
+            (equal '(text file)
+                   (mapcar #'chat-content-part-type
+                           (chat-message-parts tool-message)))))
          (should (eq 'completed (chat-agent-run-state-status attached)))
          (should (= 2 (length (car transport-calls))))))))))
 
@@ -2993,7 +3088,8 @@ nothing to call."
    (let* ((chat-session-directory temp-dir)
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (chat-llm-providers
-           '((kimi :model "test-model" :context-window 100000)))
+           '((kimi :model "test-model" :context-window 100000
+                   :base-url "https://example.invalid/v1")))
           (chat-approval-required-effects nil)
           (session (chat-session-create "Plan state authority" 'kimi))
           (execution (copy-chat-session session))
@@ -3415,7 +3511,8 @@ per piece for that to stop being true."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-llm-providers
-          '((kimi :model "test-model" :context-window 100000)))
+          '((kimi :model "test-model" :context-window 100000
+                  :base-url "https://example.invalid/v1")))
          (chat-approval-required-effects nil)
          (session (chat-session-create "Read-only planning" 'kimi))
          (calls (list nil))
@@ -3470,7 +3567,8 @@ per piece for that to stop being true."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-llm-providers
-          '((kimi :model "test-model" :context-window 100000)))
+          '((kimi :model "test-model" :context-window 100000
+                  :base-url "https://example.invalid/v1")))
          (chat-approval-required-effects nil)
          (session (chat-session-create "Planned write" 'kimi))
          (calls (list nil))

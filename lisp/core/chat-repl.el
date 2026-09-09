@@ -19,7 +19,7 @@
 (require 'chat-session)
 (require 'chat-task)
 
-(declare-function chat-approval-dangerous-mode-p "chat-approval" (&optional session))
+(declare-function chat-approval-local-execution-p "chat-approval" (&optional session))
 
 (defgroup chat-repl nil
   "Persistent REPL processes owned by chat sessions."
@@ -567,8 +567,8 @@
 (defun chat-repl--execution-boundary (session)
   "Return (BACKEND . POLICY) for REPL SESSION under the current approval mode.
 
-Dangerous mode uses unrestricted local execution; every other mode keeps
-the build sandbox required by the REPL isolation contract."
+Explicit approval or dangerous mode uses unrestricted local execution;
+purely automatic decisions keep the build sandbox."
   (let* ((chat-id (chat-repl-session-chat-session-id session))
          (chat-session
           (or (and (boundp 'chat-tool-caller-current-session)
@@ -576,10 +576,10 @@ the build sandbox required by the REPL isolation contract."
               (and (boundp 'chat--current-session)
                    chat--current-session)
               (and chat-id (ignore-errors (chat-session-get chat-id)))))
-         (dangerous
-          (and (fboundp 'chat-approval-dangerous-mode-p)
-               (chat-approval-dangerous-mode-p chat-session))))
-    (if dangerous
+         (local
+          (and (fboundp 'chat-approval-local-execution-p)
+               (chat-approval-local-execution-p chat-session))))
+    (if local
         (cons 'local 'local)
       (cons (chat-execution-backend-for-policy 'build) 'build))))
 
@@ -605,7 +605,7 @@ the build sandbox required by the REPL isolation contract."
                  :id execution-id
                  :backend backend
                  :directory directory
-                 :environment process-environment
+                 :environment (copy-sequence process-environment)
                  :session-id (chat-repl-session-chat-session-id session)
                  :idempotency 'non-idempotent
                  :policy 'local
@@ -693,8 +693,8 @@ the build sandbox required by the REPL isolation contract."
                  (ignore-errors (chat-session-get chat-id)))))
         (unless (funcall (chat-repl-adapter-availability-function adapter))
           (signal 'chat-repl-adapter-unavailable (list adapter-id)))
-        (if (and (fboundp 'chat-approval-dangerous-mode-p)
-                 (chat-approval-dangerous-mode-p chat-session))
+        (if (and (fboundp 'chat-approval-local-execution-p)
+                 (chat-approval-local-execution-p chat-session))
             (chat-execution-get-backend 'local)
           (chat-execution-backend-for-policy 'build)))
       (puthash (chat-repl-session-id session) session chat-repl--sessions)

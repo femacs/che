@@ -546,8 +546,8 @@ and gh still failed inside sandbox-exec."
      (should (eq (chat-execution-request-backend captured) 'local))
      (should (eq (chat-execution-request-policy captured) 'local)))))
 
-(ert-deftest chat-work-manual-mode-keeps-the-build-sandbox ()
-  "Modes short of dangerous keep background tasks on the build sandbox."
+(ert-deftest chat-work-explicit-human-approval-uses-the-local-backend ()
+  "A manually approved background command keeps normal host semantics."
   (chat-test-with-temp-dir
    (let ((captured nil)
          (chat-approval-mode 'manual)
@@ -559,17 +559,6 @@ and gh still failed inside sandbox-exec."
          (chat-work-notify-task-completion nil)
          (chat-execution--backends (make-hash-table :test 'eq)))
      (chat-execution-install-local-backend)
-     (chat-execution-register-backend
-      (chat-execution-backend-create
-       :id 'darwin-sandbox
-       :capabilities
-       (chat-execution-capabilities-create
-        :filesystem 'scoped :network 'controlled :environment 'explicit
-        :timeout t :process-tree-cleanup t :platform 'test
-        :availability "available")
-       :start-function #'chat-execution--local-start
-       :cancel-function #'chat-execution--local-cancel
-       :live-p-function #'chat-execution--local-live-p))
      (cl-letf (((symbol-function 'chat-execution-start)
                 (lambda (request &rest _options)
                   (setq captured request)
@@ -578,9 +567,8 @@ and gh still failed inside sandbox-exec."
          (chat-test-silently
           (chat-work-task-start "printf hi" default-directory))))
      (should (chat-execution-request-p captured))
-     (should (eq (chat-execution-request-policy captured) 'build))
-     (should-not (eq (chat-execution-request-backend captured) 'local))
-     (should-not (chat-execution-request-network captured)))))
+     (should (eq (chat-execution-request-policy captured) 'local))
+     (should (eq (chat-execution-request-backend captured) 'local)))))
 
 (ert-deftest chat-work-delay-only-commands-are-refused-as-background-tasks ()
   "A bare sleep must not become a background task the Agent can busy-poll.

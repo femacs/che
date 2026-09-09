@@ -5,9 +5,9 @@
 
 ;;; Commentary:
 
-;; Message text remains available as a compatibility projection, while this
-;; module owns typed content parts and durable attachment references.  Binary
-;; payloads live outside session JSONL files and are addressed by content hash.
+;; Typed content parts are the canonical message content.  Ordinary text is a
+;; derived projection, while binary payloads live outside session JSONL files
+;; and are addressed by content hash.
 
 ;;; Code:
 
@@ -27,6 +27,12 @@
 (defconst chat-content-part-types
   '(text image file reasoning tool-call tool-result)
   "Content part types understood by the runtime.")
+
+(defconst chat-content-artifact-provenance-schema-version 1
+  "Current generated artifact provenance schema version.")
+
+(defconst chat-content-artifact-producers '(assistant tool)
+  "Runtime producers allowed to create generated artifacts.")
 
 (defcustom chat-attachment-directory
   (expand-file-name "attachments/" (expand-file-name "~/.chat/"))
@@ -54,6 +60,21 @@
   "One versioned message content part."
   schema-version type text attachment-id name mime-type size sha256 metadata)
 
+(cl-defstruct
+    (chat-content-tool-output
+     (:constructor chat-content-tool-output-create (&key text parts)))
+  "One tool result with bounded model text and durable generated parts."
+  text parts)
+
+(defun chat-content--get (object key)
+  "Return KEY from decoded alist OBJECT with symbol or string keys."
+  (or (cdr (assq key object))
+      (cdr (assoc (symbol-name key) object))))
+
+(defun chat-content--key-name (key)
+  "Return object KEY as a stable string."
+  (if (symbolp key) (symbol-name key) key))
+
 (defun chat-content--symbol (value)
   "Return VALUE as a symbol when possible."
   (cond ((symbolp value) value)
@@ -67,6 +88,82 @@
                    (and (>= character 32) (/= character 127)))
                  value)))
 
+(defun chat-content--bounded-id-p (value)
+  "Return non-nil when VALUE is a bounded durable identity."
+  (and (chat-content--safe-display-string-p value)
+       (<= (length value) 256)))
+
+(defun chat-content-artifact-provenance-create
+    (producer session-id run-id &optional tool-call-id)
+  "Return validated provenance for a generated artifact.
+
+PRODUCER is `assistant' or `tool'.  SESSION-ID and RUN-ID are required.
+TOOL-CALL-ID is required exactly for tool-produced artifacts."
+  (let ((producer (chat-content--symbol producer)))
+    (unless (and (memq producer chat-content-artifact-producers)
+                 (chat-content--bounded-id-p session-id)
+                 (chat-content--bounded-id-p run-id)
+                 (if (eq producer 'tool)
+                     (chat-content--bounded-id-p tool-call-id)
+                   (null tool-call-id)))
+      (signal 'chat-content-invalid-part
+              (list "invalid artifact provenance")))
+    (delq nil
+          `((schemaVersion .
+                           ,chat-content-artifact-provenance-schema-version)
+            (producer . ,(symbol-name producer))
+            (sessionId . ,session-id)
+            (runId . ,run-id)
+            ,(when tool-call-id (cons 'toolCallId tool-call-id))))))
+
+(defun chat-content--artifact-provenance-normalize (value)
+  "Return validated generated artifact provenance VALUE."
+  (unless (listp value)
+    (signal 'chat-content-invalid-part
+            (list "artifact provenance must be an object")))
+  (let* ((schema (chat-content--get value 'schemaVersion))
+         (producer (chat-content--symbol
+                    (chat-content--get value 'producer)))
+         (session-id (chat-content--get value 'sessionId))
+         (run-id (chat-content--get value 'runId))
+         (tool-call-id (chat-content--get value 'toolCallId))
+         (expected-keys
+          (if (eq producer 'tool)
+              '("schemaVersion" "producer" "sessionId" "runId" "toolCallId")
+            '("schemaVersion" "producer" "sessionId" "runId"))))
+    (unless (and (= (length value) (length expected-keys))
+                 (seq-every-p (lambda (entry)
+                                (member (chat-content--key-name (car entry))
+                                        expected-keys))
+                              value)
+                 (integerp schema)
+                 (= schema chat-content-artifact-provenance-schema-version))
+      (signal 'chat-content-invalid-part
+              (list "invalid artifact provenance fields")))
+    (chat-content-artifact-provenance-create
+     producer session-id run-id tool-call-id)))
+
+(defun chat-content-artifact-metadata
+    (producer session-id run-id &optional tool-call-id)
+  "Return exact attachment metadata for a generated artifact."
+  `((provenance .
+                ,(chat-content-artifact-provenance-create
+                  producer session-id run-id tool-call-id))))
+
+(defun chat-content--attachment-metadata-normalize (metadata)
+  "Return validated attachment METADATA without path-bearing extensions."
+  (cond
+   ((null metadata) nil)
+   ((and (listp metadata)
+         (= (length metadata) 1)
+         (equal (chat-content--key-name (caar metadata)) "provenance"))
+    `((provenance .
+                  ,(chat-content--artifact-provenance-normalize
+                    (cdar metadata)))))
+   (t
+    (signal 'chat-content-invalid-part
+            (list "attachment metadata must contain exact provenance")))))
+
 (defun chat-content--safe-name (name)
   "Return NAME with control characters replaced for transcript display."
   (let ((safe (apply #'string
@@ -76,6 +173,12 @@
                                  character))
                              (string-to-list name)))))
     (if (string-empty-p safe) "attachment" safe)))
+
+(defun chat-content--artifact-name-p (value)
+  "Return non-nil when VALUE is a display name rather than a local path."
+  (and (chat-content--safe-display-string-p value)
+       (not (string-match-p "[/\\\\]" value))
+       (not (member value '("." "..")))))
 
 (defun chat-content-part-validate (part)
   "Validate and return PART."
@@ -106,7 +209,10 @@
                       (integerp (chat-content-part-size part))
                       (>= (chat-content-part-size part) 0))
            (signal 'chat-content-invalid-part
-                   (list type "requires a content-addressed attachment")))))))
+                   (list type "requires a content-addressed attachment")))
+         (setf (chat-content-part-metadata part)
+               (chat-content--attachment-metadata-normalize
+                (chat-content-part-metadata part)))))))
   part)
 
 (defun chat-content-text-part (text &optional metadata)
@@ -131,15 +237,15 @@
   "Return a validated content part decoded from DATA."
   (chat-content-part-validate
    (chat-content-part-create
-    :schema-version (or (alist-get 'schemaVersion data) 0)
-    :type (chat-content--symbol (alist-get 'type data))
-    :text (alist-get 'text data)
-    :attachment-id (alist-get 'attachmentId data)
-    :name (alist-get 'name data)
-    :mime-type (alist-get 'mimeType data)
-    :size (alist-get 'size data)
-    :sha256 (alist-get 'sha256 data)
-    :metadata (alist-get 'metadata data))))
+    :schema-version (or (chat-content--get data 'schemaVersion) 0)
+    :type (chat-content--symbol (chat-content--get data 'type))
+    :text (chat-content--get data 'text)
+    :attachment-id (chat-content--get data 'attachmentId)
+    :name (chat-content--get data 'name)
+    :mime-type (chat-content--get data 'mimeType)
+    :size (chat-content--get data 'size)
+    :sha256 (chat-content--get data 'sha256)
+    :metadata (chat-content--get data 'metadata))))
 
 (defun chat-content-parts-normalize (content parts)
   "Return validated PARTS, falling back to text CONTENT."
@@ -188,6 +294,27 @@
                (_ 'text)))
            parts)))
 
+(defun chat-content-tool-output-validate (output)
+  "Validate and return generated tool OUTPUT."
+  (unless (and (chat-content-tool-output-p output)
+               (stringp (chat-content-tool-output-text output)))
+    (signal 'chat-content-invalid-part '("invalid tool output")))
+  (let ((parts
+         (chat-content-parts-normalize
+          nil (chat-content-tool-output-parts output))))
+    (dolist (part parts)
+      (let* ((type (chat-content-part-type part))
+             (metadata (chat-content-part-metadata part))
+             (provenance (and metadata (alist-get 'provenance metadata))))
+        (unless (and (memq type '(image file))
+                     (equal "tool" (alist-get 'producer provenance)))
+          (signal 'chat-content-invalid-part
+                  '("tool output parts require tool provenance")))))
+    (setf (chat-content-tool-output-text output)
+          (substring-no-properties (chat-content-tool-output-text output))
+          (chat-content-tool-output-parts output) parts))
+  output)
+
 (defun chat-content--file-size (file)
   "Return FILE size in bytes, signaling when it is unavailable."
   (let ((attributes (file-attributes file 'string)))
@@ -207,6 +334,17 @@
   (or (and-let* ((extension (file-name-extension file)))
         (mailcap-extension-to-mime (downcase extension)))
       "application/octet-stream"))
+
+(defun chat-content--attachment-type (type mime-type)
+  "Return validated attachment TYPE for MIME-TYPE."
+  (let ((resolved (or type
+                      (if (string-prefix-p "image/" mime-type)
+                          'image
+                        'file))))
+    (unless (memq resolved '(image file))
+      (signal 'chat-content-invalid-part
+              (list "attachment type" resolved)))
+    resolved))
 
 (defun chat-content-attachment-path (attachment-id)
   "Return the local payload path for ATTACHMENT-ID."
@@ -237,6 +375,31 @@
                         actual-sha256)))))
     file))
 
+(defun chat-content--commit-attachment
+    (temp name mime-type type metadata)
+  "Commit bounded TEMP bytes and return their durable attachment part."
+  (let ((stored-size (chat-content--file-size temp)))
+    (when (> stored-size chat-attachment-max-bytes)
+      (signal 'chat-content-attachment-too-large
+              (list stored-size chat-attachment-max-bytes)))
+    (let* ((sha256 (chat-content--file-sha256 temp))
+           (target (chat-content-attachment-path sha256))
+           (part
+            (chat-content-part-validate
+             (chat-content-part-create
+              :type (chat-content--attachment-type type mime-type)
+              :attachment-id sha256
+              :name (chat-content--safe-name name)
+              :mime-type mime-type
+              :size stored-size
+              :sha256 sha256
+              :metadata metadata))))
+      (make-directory (file-name-directory target) t)
+      (unless (file-exists-p target)
+        (rename-file temp target t))
+      (chat-content-part-file part)
+      part)))
+
 (defun chat-content-attach-file (file &optional type)
   "Copy FILE into durable storage and return an image or file part.
 
@@ -246,13 +409,7 @@ TYPE may be `image' or `file'.  When omitted it is inferred from MIME type."
     (when (> size chat-attachment-max-bytes)
       (signal 'chat-content-attachment-too-large
               (list file size chat-attachment-max-bytes)))
-    (let* ((mime-type (chat-content--mime-type file))
-           (type (or type
-                     (if (string-prefix-p "image/" mime-type)
-                         'image
-                       'file))))
-      (unless (memq type '(image file))
-        (signal 'chat-content-invalid-part (list "attachment type" type)))
+    (let ((mime-type (chat-content--mime-type file)))
       (make-directory chat-attachment-directory t)
       (let ((temp (make-temp-file
                    (expand-file-name ".attachment-"
@@ -262,29 +419,40 @@ TYPE may be `image' or `file'.  When omitted it is inferred from MIME type."
               ;; Address the copied snapshot, not a source that may change
               ;; between hashing and copying.
               (copy-file file temp t)
-              (let ((stored-size (chat-content--file-size temp)))
-                (when (> stored-size chat-attachment-max-bytes)
-                  (signal 'chat-content-attachment-too-large
-                          (list file stored-size chat-attachment-max-bytes)))
-                (let* ((sha256 (chat-content--file-sha256 temp))
-                       (target (chat-content-attachment-path sha256))
-                       (part
-                        (chat-content-part-validate
-                         (chat-content-part-create
-                          :type type
-                          :attachment-id sha256
-                          :name (chat-content--safe-name
-                                 (file-name-nondirectory file))
-                          :mime-type mime-type
-                          :size stored-size
-                          :sha256 sha256))))
-                  (make-directory (file-name-directory target) t)
-                  (unless (file-exists-p target)
-                    (rename-file temp target t))
-                  (chat-content-part-file part)
-                  part)))
+              (chat-content--commit-attachment
+               temp (file-name-nondirectory file) mime-type type nil))
           (when (file-exists-p temp)
             (delete-file temp)))))))
+
+(defun chat-content-attach-artifact
+    (bytes name mime-type provenance &optional type)
+  "Store generated BYTES and return a durable artifact content part.
+
+NAME is display-only, MIME-TYPE is explicit, and PROVENANCE must come from
+`chat-content-artifact-provenance-create'.  TYPE may be `image' or `file'."
+  (unless (and (stringp bytes)
+               (chat-content--artifact-name-p name)
+               (chat-content--safe-display-string-p mime-type))
+    (signal 'chat-content-invalid-part
+            (list "artifact bytes, name and MIME type are required")))
+  (let ((size (string-bytes bytes)))
+    (when (> size chat-attachment-max-bytes)
+      (signal 'chat-content-attachment-too-large
+              (list size chat-attachment-max-bytes)))
+    (make-directory chat-attachment-directory t)
+    (let ((temp (make-temp-file
+                 (expand-file-name ".artifact-" chat-attachment-directory))))
+      (unwind-protect
+          (progn
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (insert (encode-coding-string bytes 'binary t))
+              (let ((coding-system-for-write 'binary))
+                (write-region (point-min) (point-max) temp nil 'silent)))
+            (chat-content--commit-attachment
+             temp name mime-type type `((provenance . ,provenance))))
+        (when (file-exists-p temp)
+          (delete-file temp))))))
 
 (defun chat-content-part-base64 (part)
   "Return PART's attachment payload as unibyte base64 text."

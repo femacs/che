@@ -159,7 +159,9 @@ families:
   or run completion;
 - repeated equivalent diagnostics do not converge to a bounded failure and a
   prolonged no-chunk stream exposes no durable terminal outcome;
-- user and assistant Markdown bypass different parts of the document renderer.
+- user and assistant Markdown bypass different parts of the document renderer;
+- high-frequency stream events repeatedly serialize an unchanged full session
+  or repaint the same request panel, saturating the editor main thread.
 
 Fixtures preserve normalized event shapes and expected state transitions, never
 private transcript text, local paths or external project identities.
@@ -222,6 +224,8 @@ failures before spending more model calls.
   cannot be mistaken for a successful no-op;
 - manual scroll, role faces, fold state, draft and prompt remain stable under a
   1,000-update stress run;
+- the same stress run keeps at most one pending live paint, does not duplicate a
+  panel refresh and does not save unchanged derived session metadata;
 - the direct force-stop control remains reachable throughout a nonterminal run
   and shares one operation/event identity with command-based stop;
 - the work shelf reports context usage percentage and bounded details from the

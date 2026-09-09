@@ -15,6 +15,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'chat-content)
 (require 'chat-event)
 (require 'chat-session)
 
@@ -1191,7 +1192,32 @@ BOUNDARY-ID makes repeated delivery idempotent."
     'completed)
    (t 'active)))
 
-(defun chat-run-intervention--validate-tool-call (call expected-index seen)
+(defun chat-run-intervention--tool-content-parts-normalize
+    (value session-id run-id call-id)
+  "Return VALUE as validated tool artifact parts for one durable call."
+  (let ((parts (chat-content-parts-normalize nil value)))
+    (dolist (part parts)
+      (let* ((metadata (chat-content-part-metadata part))
+             (provenance (and metadata (alist-get 'provenance metadata))))
+        (unless (and (memq (chat-content-part-type part) '(image file))
+                     (equal "tool" (alist-get 'producer provenance))
+                     (equal session-id (alist-get 'sessionId provenance))
+                     (equal run-id (alist-get 'runId provenance))
+                     (equal call-id (alist-get 'toolCallId provenance)))
+          (signal 'chat-run-intervention-invalid
+                  '("tool artifact provenance does not match its call")))))
+    parts))
+
+(defun chat-run-intervention--tool-content-parts-json
+    (parts session-id run-id call-id)
+  "Return validated PARTS as JSON data bound to SESSION-ID, RUN-ID and CALL-ID."
+  (vconcat
+   (mapcar #'chat-content-part-to-json
+           (chat-run-intervention--tool-content-parts-normalize
+            parts session-id run-id call-id))))
+
+(defun chat-run-intervention--validate-tool-call
+    (call expected-index seen session-id run-id)
   "Validate batch CALL at EXPECTED-INDEX, recording its id in SEEN."
   (let* ((index (chat-run-intervention--get call 'index))
          (call-id (chat-run-intervention--get call 'callId))
@@ -1230,6 +1256,9 @@ BOUNDARY-ID makes repeated delivery idempotent."
                  (or (null completed-at) (numberp completed-at)))
       (signal 'chat-run-intervention-invalid
               '("invalid durable tool call")))
+    (chat-run-intervention--tool-content-parts-normalize
+     (chat-run-intervention--get call 'contentParts)
+     session-id run-id call-id)
     (when (gethash call-id seen)
       (signal 'chat-run-intervention-invalid
               '("duplicate durable tool call id")))
@@ -1277,7 +1306,8 @@ BOUNDARY-ID makes repeated delivery idempotent."
       (signal 'chat-run-intervention-invalid '("invalid durable tool batch")))
     (cl-loop for call in calls
              for index from 0
-             do (chat-run-intervention--validate-tool-call call index seen))
+             do (chat-run-intervention--validate-tool-call
+                 call index seen session-id run-id))
     (unless (and (eq state (chat-run-intervention--tool-batch-state calls))
                  (equal digest
                         (chat-run-intervention--tool-batch-digest normalized)))
@@ -1416,6 +1446,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
                 (status . "planned")
                 (executionId . nil)
                 (result . nil)
+                (contentParts . [])
                 (restartDisposition . nil)
                 (startedAt . nil)
                 (completedAt . nil)))))
@@ -1526,30 +1557,38 @@ BOUNDARY-ID makes repeated delivery idempotent."
    'run-tool-call-transitioned))
 
 (cl-defun chat-run-intervention-finish-tool-call
-    (session run-id batch-id call-id status result &key execution-id)
+    (session run-id batch-id call-id status result
+             &key execution-id content-parts)
   "Persist CALL-ID's terminal STATUS and bounded model-visible RESULT."
   (unless (memq status '(succeeded failed cancelled))
     (signal 'chat-run-intervention-invalid '("invalid terminal tool status")))
-  (chat-run-intervention--mutate-tool-call
-   session run-id batch-id call-id
-   (lambda (call)
-     (let ((current
-            (chat-run-intervention--symbol
-             (chat-run-intervention--get call 'status))))
-       (unless (or (memq current '(planned running))
-                   (eq current status))
-         (signal 'chat-run-intervention-transition-invalid
-                 (list current status)))
-       (setcdr (assq 'status call) (symbol-name status))
-       (when execution-id
-         (setcdr (assq 'executionId call) execution-id))
-       (setcdr (assq 'result call)
-               (chat-run-intervention--bounded-tool-result result))
-       (setcdr (assq 'restartDisposition call) nil)
-       (unless (chat-run-intervention--get call 'completedAt)
-         (setcdr (assq 'completedAt call)
-                 (chat-run-intervention--now)))))
-   'run-tool-call-transitioned))
+  (when (and content-parts (not (eq status 'succeeded)))
+    (signal 'chat-run-intervention-invalid
+            '("only successful tool calls can retain artifacts")))
+  (let ((stored-parts
+         (chat-run-intervention--tool-content-parts-json
+          content-parts (chat-session-id session) run-id call-id)))
+    (chat-run-intervention--mutate-tool-call
+     session run-id batch-id call-id
+     (lambda (call)
+       (let ((current
+              (chat-run-intervention--symbol
+               (chat-run-intervention--get call 'status))))
+         (unless (or (memq current '(planned running))
+                     (eq current status))
+           (signal 'chat-run-intervention-transition-invalid
+                   (list current status)))
+         (setcdr (assq 'status call) (symbol-name status))
+         (when execution-id
+           (setcdr (assq 'executionId call) execution-id))
+         (setcdr (assq 'result call)
+                 (chat-run-intervention--bounded-tool-result result))
+         (setcdr (assq 'contentParts call) stored-parts)
+         (setcdr (assq 'restartDisposition call) nil)
+         (unless (chat-run-intervention--get call 'completedAt)
+           (setcdr (assq 'completedAt call)
+                   (chat-run-intervention--now)))))
+     'run-tool-call-transitioned)))
 
 (defun chat-run-intervention-cancel-open-tool-calls
     (session run-id reason &optional unresolved-call-ids)
@@ -1575,6 +1614,7 @@ the number of calls changed."
         (setcdr (assq 'status call) "cancelled")
         (setcdr (assq 'result call)
                 (chat-run-intervention--bounded-tool-result reason))
+        (setcdr (assq 'contentParts call) [])
         (setcdr (assq 'restartDisposition call) nil)
         (setcdr (assq 'completedAt call) now)
         (push (chat-run-intervention--get call 'callId) changed)))
@@ -1626,6 +1666,7 @@ the number of calls changed."
           (setcdr (assq 'status call) "planned")
           (setcdr (assq 'executionId call) nil)
           (setcdr (assq 'result call) nil)
+          (setcdr (assq 'contentParts call) [])
           (setcdr (assq 'restartDisposition call) nil)
           (setcdr (assq 'startedAt call) nil)
           (setcdr (assq 'completedAt call) nil))
@@ -1633,6 +1674,7 @@ the number of calls changed."
           (setcdr (assq 'status call) (symbol-name action))
           (setcdr (assq 'result call)
                   (chat-run-intervention--bounded-tool-result result))
+          (setcdr (assq 'contentParts call) [])
           (setcdr (assq 'restartDisposition call) nil)
           (setcdr (assq 'completedAt call)
                   (chat-run-intervention--now)))
@@ -1662,7 +1704,7 @@ the number of calls changed."
                (chat-run-intervention--get batch 'calls)))
              (calls (chat-run-intervention--require-response-calls
                      session response-ref stored-calls))
-             pending unknown results failures)
+             pending unknown results content-parts failures)
         (cl-loop
          for stored in stored-calls
          for call in calls
@@ -1670,6 +1712,12 @@ the number of calls changed."
                        (chat-run-intervention--get stored 'status))
          do
          (push (chat-run-intervention--get stored 'result) results)
+         (push
+          (chat-run-intervention--tool-content-parts-normalize
+           (chat-run-intervention--get stored 'contentParts)
+           (chat-session-id session) run-id
+           (chat-run-intervention--get stored 'callId))
+          content-parts)
          (push (and (memq status '(failed cancelled)) t) failures)
          (pcase status
            ('planned (push call pending))
@@ -1694,6 +1742,7 @@ the number of calls changed."
               :pending-calls (nreverse pending)
               :unknown-calls (nreverse unknown)
               :tool-results (nreverse results)
+              :tool-content-parts (nreverse content-parts)
               :tool-failures (nreverse failures))))))
 
 (defun chat-run-intervention--response-digest (record)

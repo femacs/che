@@ -199,9 +199,19 @@ not chat.el's."
     (should (eq (chat-execution-request-backend captured) 'local))
     (should (eq (chat-execution-request-policy captured) 'local))))
 
-(ert-deftest chat-tool-shell-guarded-mode-keeps-the-inspect-sandbox ()
-  "Any approval mode short of dangerous keeps the inspect sandbox:
-read-only project root, no network, filtered environment."
+(ert-deftest chat-tool-shell-explicit-approval-runs-on-the-local-backend ()
+  "A one-command person approval preserves normal host execution semantics."
+  (let* ((chat-approval-mode 'manual)
+         (chat-approval-consent 'human)
+         (process-environment '("HOME=/real/home" "PATH=/real/bin"))
+         (request (chat-tool-shell--execution-request '("echo" "hi") 5)))
+    (should (eq (chat-execution-request-backend request) 'local))
+    (should (eq (chat-execution-request-policy request) 'local))
+    (should (equal (chat-execution-request-environment request)
+                   process-environment))))
+
+(ert-deftest chat-tool-shell-unresolved-mode-keeps-the-inspect-sandbox ()
+  "Without explicit consent, manual and guarded calls remain isolated."
   (dolist (mode '(manual guarded))
     (let ((captured nil)
           (chat-tool-shell-enabled t)

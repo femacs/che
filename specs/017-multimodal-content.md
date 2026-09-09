@@ -1,6 +1,6 @@
 # Multimodal Content
 
-Status: implemented input baseline; M26 redesign planned
+Status: input and durable tool-output path implemented; provider/UI wiring active
 Date: 2026-09-07
 Roadmap: M26
 Decision: 0023
@@ -91,6 +91,22 @@ text or an invisible message.
 The Agent can create, inspect and reference artifacts only through scoped tools.
 Local source paths, temporary upload URLs and credentials are not transcript
 content. Retention and deletion are session-owned and auditable.
+
+The generated-artifact store accepts bounded bytes only through explicit assistant
+or tool provenance. Session and run identities are mandatory; tool artifacts
+additionally require the originating tool-call identity, while assistant artifacts
+must not invent one. Display names are single safe names rather than paths, and
+attachment metadata admits only the versioned provenance object.
+
+Tool execution may return one validated structured result containing bounded
+model-visible text plus generated image/file parts. Durable tool batches persist
+those parts beside the result text, verify their exact session/run/tool-call owner,
+clear them on failure or cancellation, and reconstruct them after restart without
+re-running a completed tool. The reconstructed tool message keeps text and artifact
+parts together in `chat-message.content-parts` while its legacy text accessor remains
+a projection. Provider-native output normalization and transcript/UI rendering are
+the remaining M26 wiring work; this runtime completion alone is not bidirectional
+acceptance.
 
 ## Long Paste As A Text Artifact
 
