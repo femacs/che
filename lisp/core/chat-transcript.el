@@ -308,52 +308,44 @@ through; a reader wants to see which file."
   "Return non-nil when TEXT has nothing to show."
   (or (null text) (string-empty-p (string-trim text))))
 
+(defun chat-transcript--attachment-content-parts (message)
+  "Return MESSAGE parts when they contain an attachment, otherwise nil."
+  (let ((parts (chat-message-parts message)))
+    (when (seq-some
+           (lambda (part)
+             (memq (chat-content-part-type part) '(image file)))
+           parts)
+      parts)))
+
 (defun chat-transcript--assistant-parts (message)
   "Return the parts assistant MESSAGE contributes, in production order."
   (let* ((calls (chat-message-tool-calls message))
          (content (chat-message-content message))
+         (content-parts
+          (chat-transcript--attachment-content-parts message))
          (reasoning (chat-transcript-reasoning message))
          parts)
     (when reasoning
       (push (chat-transcript--part message 'ai-progress 'thinking reasoning)
             parts))
-    (unless (chat-transcript--blank-p content)
+    (unless (and (chat-transcript--blank-p content)
+                 (null content-parts))
       (let ((category (chat-transcript-category message)))
-        (push (if (eq category 'ai-final)
-                  (chat-transcript--part message 'ai-final nil content)
-                (chat-transcript--part message category
-                                       (or (chat-transcript-work message) 'message)
-                                       content))
-              parts)))
+        (push
+         (apply #'chat-transcript--part
+                message
+                (if (eq category 'ai-final) 'ai-final category)
+                (unless (eq category 'ai-final)
+                  (or (chat-transcript-work message) 'message))
+                content
+                (when content-parts (list :content-parts content-parts)))
+         parts)))
     (dolist (call calls)
       (push (chat-transcript--part message 'ai-progress 'tool-call
                                    (chat-transcript-tool-call-label call)
                                    :tool-call call)
             parts))
     (nreverse parts)))
-
-(defun chat-transcript--attachment-summary (message)
-  "Return the durable attachment summary shown with user MESSAGE."
-  (let (lines)
-    (dolist (part (chat-message-parts message))
-      (when (memq (chat-content-part-type part) '(image file))
-        (push (format "[%s] %s (%s)"
-                      (symbol-name (chat-content-part-type part))
-                      (chat-content-part-name part)
-                      (chat-content-part-mime-type part))
-              lines)))
-    (when lines
-      (concat "Attachments:\n" (string-join (nreverse lines) "\n")))))
-
-(defun chat-transcript--user-text (message)
-  "Return MESSAGE text followed by its attachment references."
-  (let ((text (chat-message-text message))
-        (attachments (chat-transcript--attachment-summary message)))
-    (cond
-     ((and (not (chat-transcript--blank-p text)) attachments)
-      (concat text "\n\n" attachments))
-     (attachments attachments)
-     (t text))))
 
 (defun chat-transcript-message-parts (message)
   "Return the ordered parts MESSAGE contributes to a transcript."
@@ -363,14 +355,16 @@ through; a reader wants to see which file."
            ;; Everything else contributes one part, typed by whatever the
            ;; producer stamped: a captured shell run, a command reply and a
            ;; bookkeeping notice are all stored, and each reads differently.
-           (let* ((part
-                   (chat-transcript--part
-                    message
-                    (chat-transcript-category message)
-                    (chat-transcript-work message)
-                    (if (eq (chat-message-role message) :user)
-                        (chat-transcript--user-text message)
-                      (chat-message-text message))))
+           (let* ((content-parts
+                   (chat-transcript--attachment-content-parts message))
+                  (part
+                   (apply #'chat-transcript--part
+                          message
+                          (chat-transcript-category message)
+                          (chat-transcript-work message)
+                          (chat-message-text message)
+                          (when content-parts
+                            (list :content-parts content-parts))))
                   (content-format
                    (plist-get (chat-message-metadata message)
                               :content-format)))

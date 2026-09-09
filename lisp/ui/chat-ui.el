@@ -202,6 +202,19 @@ See `chat-ui-send-modes'.")
 (defvar-local chat-ui--pending-content-parts nil
   "Attachment parts staged beside the current input text.")
 
+(defvar-local chat-ui--attachment-image-cache nil
+  "Verified inline image specs keyed by immutable payload file stamps.")
+
+(defcustom chat-ui-inline-image-max-width 720
+  "Maximum pixel width requested for an inline transcript image."
+  :type 'integer
+  :group 'chat)
+
+(defcustom chat-ui-inline-image-max-height 480
+  "Maximum pixel height requested for an inline transcript image."
+  :type 'integer
+  :group 'chat)
+
 (defvar-local chat-ui--active-agent-run nil
   "Currently active agent run state, or nil.")
 
@@ -1307,6 +1320,51 @@ identities is inferred from whichever buffer happened to be current."
     (setq choices (nreverse choices))
     (cdr (assoc (completing-read prompt choices nil t) choices))))
 
+(defun chat-ui--open-attachment-part (part)
+  "Preview or open durable attachment PART."
+  (let ((file (chat-content-part-file part)))
+    (if (eq (chat-content-part-type part) 'image)
+        (let ((image (create-image file nil nil))
+              (buffer (get-buffer-create "*chat-attachment-preview*")))
+          (unless image
+            (user-error "Emacs cannot decode %s"
+                        (chat-content-part-mime-type part)))
+          (with-current-buffer buffer
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (insert-image image (chat-content-part-name part))
+              (insert "\n"))
+            (special-mode))
+          (pop-to-buffer buffer))
+      (find-file-other-window file))))
+
+(defun chat-ui--attachment-at-point ()
+  "Return the transcript attachment at point, including the row's end."
+  (or (get-text-property (point) 'chat-ui-attachment)
+      (and (> (point) (point-min))
+           (get-text-property (1- (point)) 'chat-ui-attachment))))
+
+(defun chat-ui-open-attachment-at-point ()
+  "Open the transcript attachment under point."
+  (interactive)
+  (let ((part (chat-ui--attachment-at-point)))
+    (unless part
+      (user-error "No attachment at point"))
+    (chat-ui--open-attachment-part part)))
+
+(defun chat-ui--open-attachment-at-mouse (event)
+  "Open the transcript attachment clicked by EVENT."
+  (interactive "e")
+  (mouse-set-point event)
+  (chat-ui-open-attachment-at-point))
+
+(defvar chat-ui-attachment-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'chat-ui-open-attachment-at-point)
+    (define-key map [mouse-1] #'chat-ui--open-attachment-at-mouse)
+    map)
+  "Keymap active on transcript attachment rows and inline images.")
+
 (defun chat-ui-preview-attachment ()
   "Preview a staged or recorded attachment."
   (interactive)
@@ -1314,21 +1372,7 @@ identities is inferred from whichever buffer happened to be current."
          (part (and parts (chat-ui--choose-attachment parts "Preview: "))))
     (unless part
       (user-error "No attachments are available"))
-    (let ((file (chat-content-part-file part)))
-      (if (eq (chat-content-part-type part) 'image)
-          (let ((image (create-image file nil nil))
-                (buffer (get-buffer-create "*chat-attachment-preview*")))
-            (unless image
-              (user-error "Emacs cannot decode %s"
-                          (chat-content-part-mime-type part)))
-            (with-current-buffer buffer
-              (let ((inhibit-read-only t))
-                (erase-buffer)
-                (insert-image image (chat-content-part-name part))
-                (insert "\n"))
-              (special-mode))
-            (pop-to-buffer buffer))
-        (find-file-other-window file)))))
+    (chat-ui--open-attachment-part part)))
 
 (defun chat-ui-remove-attachment (&optional all)
   "Remove one staged attachment, or every staged attachment with ALL."
@@ -1606,6 +1650,108 @@ any other language, leaving the note on screen under the answer.")
                              (alist-get role chat-ui--role-faces)))
         (setq position next)))))
 
+(defun chat-ui--attachment-inline-image (part)
+  "Return a verified bounded image spec for PART, or nil as text fallback."
+  (when (and (eq (chat-content-part-type part) 'image)
+             (display-graphic-p))
+    (let* ((path (chat-content-attachment-path
+                  (chat-content-part-attachment-id part)))
+           (attributes (file-attributes path 'string))
+           (key (list (chat-content-part-attachment-id part)
+                      (and attributes (file-attribute-size attributes))
+                      (and attributes
+                           (file-attribute-modification-time attributes))
+                      chat-ui-inline-image-max-width
+                      chat-ui-inline-image-max-height))
+           (cache (or chat-ui--attachment-image-cache
+                      (setq chat-ui--attachment-image-cache
+                            (make-hash-table :test 'equal))))
+           (cached (gethash key cache 'missing)))
+      (if (not (eq cached 'missing))
+          (unless (eq cached 'unavailable) cached)
+        (when (> (hash-table-count cache) 64)
+          (clrhash cache))
+        (let ((image
+               (condition-case nil
+                   (create-image
+                    (chat-content-part-file part) nil nil
+                    :max-width chat-ui-inline-image-max-width
+                    :max-height chat-ui-inline-image-max-height)
+                 (error nil))))
+          (puthash key (or image 'unavailable) cache)
+          image)))))
+
+(defun chat-ui--insert-attachment-part (part &optional prefix face)
+  "Insert attachment PART as an inline image or compact actionable row.
+
+PREFIX and FACE are used when the row belongs to folded Agent detail."
+  (unless (bolp)
+    (insert "\n"))
+  (let* ((prefix (or prefix ""))
+         (image (chat-ui--attachment-inline-image part))
+         (label (format "[%s] %s  %s  %s"
+                        (symbol-name (chat-content-part-type part))
+                        (chat-content-part-name part)
+                        (chat-content-part-mime-type part)
+                        (chat-ui--human-bytes
+                         (chat-content-part-size part))))
+         (start (point)))
+    (insert prefix)
+    (let ((action-start (point)))
+      (insert label)
+      (add-text-properties
+       action-start (point)
+       `(face ,face
+         display ,image
+         keymap ,chat-ui-attachment-map
+         mouse-face highlight
+         help-echo ,(if image
+                        "RET or mouse-1 to preview this image"
+                      "RET or mouse-1 to open this attachment")
+         chat-ui-attachment ,part
+         rear-nonsticky
+         (display keymap mouse-face help-echo chat-ui-attachment))))
+    (add-text-properties start (point) '(rear-nonsticky t))
+    (insert "\n")))
+
+(defun chat-ui--insert-content-parts (parts)
+  "Insert ordered message content PARTS with Markdown text and artifacts."
+  (dolist (content-part parts)
+    (pcase (chat-content-part-type content-part)
+      ('text
+       (chat-ui--insert-formatted-response
+        (chat-content-part-text content-part)))
+      ((or 'image 'file)
+       (chat-ui--insert-attachment-part content-part)))))
+
+(defun chat-ui--insert-detail-content (label parts face content-format)
+  "Insert ordered detail PARTS below LABEL using FACE and CONTENT-FORMAT."
+  (insert (propertize
+           (concat chat-ui-detail-indent
+                   (or label (chat-i18n 'detail-label "Detail"))
+                   "\n")
+           'face face))
+  (dolist (content-part parts)
+    (pcase (chat-content-part-type content-part)
+      ('text
+       (let ((text (string-trim-right
+                    (chat-content-part-text content-part))))
+         (unless (string-empty-p text)
+           (if (or (eq content-format 'mdp)
+                   (equal content-format "mdp"))
+               (progn
+                 (insert (chat-markdown-render text face))
+                 (insert "\n"))
+             (dolist (line (split-string text "\n"))
+               (insert (propertize
+                        (concat chat-ui-detail-indent
+                                chat-ui-detail-indent line "\n")
+                        'face face)))))))
+      ((or 'image 'file)
+       (chat-ui--insert-attachment-part
+        content-part (concat chat-ui-detail-indent chat-ui-detail-indent)
+        face)))))
+
 (defun chat-ui--insert-part (part)
   "Insert transcript PART at point.
 
@@ -1613,30 +1759,41 @@ A question and an answer read as themselves.  Everything else is the
 run's account of its own work, so it is indented, labeled and drawn in
 the face its channel calls for -- present, but not competing with the
 answer for the reader's attention."
-  (let ((text (or (plist-get part :text) "")))
+  (let ((text (or (plist-get part :text) ""))
+        (content-parts (plist-get part :content-parts)))
     (pcase (plist-get part :category)
       ('user
        (chat-ui--open-block)
        (chat-ui--insert-role-label 'user)
-       (chat-ui--insert-formatted-response text)
+       (if content-parts
+           (chat-ui--insert-content-parts content-parts)
+         (chat-ui--insert-formatted-response text))
        (insert "\n\n"))
       ('ai-final
        (chat-ui--open-block)
        (chat-ui--insert-role-label 'assistant)
-       (chat-ui--insert-formatted-response text)
+       (if content-parts
+           (chat-ui--insert-content-parts content-parts)
+         (chat-ui--insert-formatted-response text))
        (insert "\n\n"))
       (_
        (let ((content-format (plist-get part :content-format)))
-         (if (and (eq (plist-get part :work) 'tool-result)
+         (if content-parts
+             (chat-ui--insert-detail-content
+              (chat-transcript-part-label part)
+              content-parts
+              (chat-transcript-part-face part)
+              content-format)
+           (if (and (eq (plist-get part :work) 'tool-result)
                   (or (eq content-format 'mdp)
                       (equal content-format "mdp")))
-             (chat-ui--insert-mdp-detail
-              (chat-transcript-part-label part)
-              text
-              (chat-transcript-part-face part))
-           (chat-ui--insert-detail (chat-transcript-part-label part)
-                                   text
-                                   (chat-transcript-part-face part))))))))
+               (chat-ui--insert-mdp-detail
+                (chat-transcript-part-label part)
+                text
+                (chat-transcript-part-face part))
+             (chat-ui--insert-detail (chat-transcript-part-label part)
+                                     text
+                                     (chat-transcript-part-face part)))))))))
 
 (defun chat-ui--prose-part-p (part)
   "Return non-nil when PART is prose rather than a labeled event.
@@ -1656,14 +1813,22 @@ it would be counted in a fold row standing for nothing."
   (delq nil
         (mapcar
          (lambda (part)
-           (let ((text (if (chat-ui--prose-part-p part)
+           (let* ((text (if (chat-ui--prose-part-p part)
                            (string-trim
                             (chat-tool-caller-extract-content
                              (or (plist-get part :text) "")))
-                         (plist-get part :text))))
+                         (plist-get part :text)))
+                  (copy (plist-put (copy-sequence part) :text text))
+                  (content-parts (plist-get copy :content-parts)))
+             (when content-parts
+               (setq copy
+                     (plist-put
+                      copy :content-parts
+                      (chat-content-parts-reconcile-text content-parts text))))
              (unless (and (chat-ui--prose-part-p part)
-                          (string-empty-p (or text "")))
-               (plist-put (copy-sequence part) :text text))))
+                          (string-empty-p (or text ""))
+                          (null content-parts))
+               copy)))
          parts)))
 
 (defun chat-ui--render-parts (parts)

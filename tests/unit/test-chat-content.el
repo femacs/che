@@ -65,6 +65,16 @@
      :mime-type "text/plain" :size 1 :sha256 "../../etc/passwd"))
    :type 'chat-content-invalid-part))
 
+(ert-deftest chat-content-image-parts-require-an-image-mime-type ()
+  "An image display claim cannot carry an unrelated MIME type."
+  (let ((digest (make-string 64 ?a)))
+    (should-error
+     (chat-content-part-validate
+      (chat-content-part-create
+       :type 'image :attachment-id digest :name "report.txt"
+       :mime-type "text/plain" :size 1 :sha256 digest))
+     :type 'chat-content-invalid-part)))
+
 (ert-deftest chat-content-resolve-rejects-a-size-mismatch ()
   "A changed or forged payload is rejected before request encoding reads it."
   (chat-test-with-temp-dir
@@ -175,6 +185,72 @@
        (chat-content-tool-output-create
         :text "bad" :parts (list (chat-content-text-part "inline"))))
       :type 'chat-content-invalid-part))))
+
+(ert-deftest chat-content-materializes-ordered-provider-artifacts ()
+  "Provider bytes become ordered, assistant-owned durable parts."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments/" temp-dir))
+          (parts
+           (list
+            (chat-content-provider-text-part "before")
+            (chat-content-provider-artifact-part
+             (base64-encode-string "image bytes" t)
+             "chart.png" "image/png")
+            (chat-content-provider-text-part "after")
+            (chat-content-provider-artifact-part
+             (base64-encode-string "file bytes" t)
+             "report.bin" "application/octet-stream")))
+          (durable
+           (chat-content-materialize-provider-parts
+            parts "session-provider" "run-provider")))
+     (should (equal '(text image text file)
+                    (mapcar #'chat-content-part-type durable)))
+     (should (equal "beforeafter" (chat-content-parts-text durable)))
+     (dolist (part (seq-filter
+                    (lambda (part)
+                      (memq (chat-content-part-type part) '(image file)))
+                    durable))
+       (should
+        (equal
+         '((schemaVersion . 1)
+           (producer . "assistant")
+           (sessionId . "session-provider")
+           (runId . "run-provider"))
+         (alist-get 'provenance (chat-content-part-metadata part))))))))
+
+(ert-deftest chat-content-provider-artifact-rejects-invalid-or-oversized-base64 ()
+  "Provider output is bounded and decoded before durable storage begins."
+  (let ((chat-attachment-max-bytes 64))
+    (should-error
+     (chat-content-provider-artifact-part
+      "not base64!" "bad.bin" "application/octet-stream")
+     :type 'chat-content-invalid-part))
+  (let ((chat-attachment-max-bytes 3))
+    (should-error
+     (chat-content-provider-artifact-part
+      (base64-encode-string "four" t) "large.bin"
+      "application/octet-stream")
+     :type 'chat-content-attachment-too-large)))
+
+(ert-deftest chat-content-reconciles-text-without-moving-artifacts ()
+  "Trailing text edits retain the provider's mixed-part order."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments/" temp-dir))
+          (artifact
+           (chat-content-attach-artifact
+            "bytes" "chart.png" "image/png"
+            (chat-content-artifact-provenance-create
+             'assistant "session-order" "run-order")))
+          (parts (list (chat-content-text-part "before") artifact
+                       (chat-content-text-part "after  \n")))
+          (reconciled
+           (chat-content-parts-reconcile-text
+            parts "beforeafter\n\nverified")))
+     (should (equal '(text image text text)
+                    (mapcar #'chat-content-part-type reconciled)))
+     (should (eq artifact (nth 1 reconciled)))
+     (should (equal "beforeafter\n\nverified"
+                    (chat-content-parts-text reconciled))))))
 
 (provide 'test-chat-content)
 ;;; test-chat-content.el ends here

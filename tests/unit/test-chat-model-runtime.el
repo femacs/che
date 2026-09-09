@@ -243,10 +243,12 @@
     (let (types text reasoning usage error)
       (chat-model-runtime--stream-payload
        'model-runtime-fixture
+       (chat-llm--ensure-provider 'model-runtime-fixture)
        "{\"choices\":[{\"delta\":{\"reasoning_content\":\"why\",\"content\":\"yes\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}]}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":2,\"total_tokens\":2}}"
        (lambda (type _payload) (push type types))
        (lambda (piece) (setq text piece))
        (lambda (piece) (setq reasoning piece))
+       #'ignore
        (lambda (value) (setq usage value))
        (lambda (message) (setq error message)))
       (should (equal (nreverse types)
@@ -274,10 +276,12 @@
              "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"read\",\"input\":{}}}"
              "{\"type\":\"message_delta\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}"))
         (chat-model-runtime--stream-payload
-         'anthropic-fixture payload
+         'anthropic-fixture
+         (chat-llm--ensure-provider 'anthropic-fixture) payload
          (lambda (type _value) (push type types))
          (lambda (piece) (setq text piece))
          (lambda (piece) (setq reasoning piece))
+         #'ignore
          (lambda (value) (setq usage value))
          (lambda (message) (setq error message))))
       (should (equal (nreverse types)
@@ -286,6 +290,46 @@
       (should (equal reasoning "why"))
       (should (= (plist-get usage :total-tokens) 7))
       (should-not error))))
+
+(ert-deftest chat-model-runtime-normalizes-multipart-stream-parts-in-order ()
+  "A multipart stream event drives both text and transient artifact output."
+  (test-chat-model-runtime--isolated
+    (chat-llm-register-provider
+     'multipart-fixture :model "fixture-model"
+     :stream-fn #'chat-llm-parse-openai-compatible-stream
+     :content-parts-fn #'chat-llm-parse-openai-compatible-content-parts)
+    (let (text parts error)
+      (chat-model-runtime--stream-payload
+       'multipart-fixture
+       (chat-llm--ensure-provider 'multipart-fixture)
+       (format
+        "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"before\"},{\"type\":\"image_url\",\"name\":\"chart.png\",\"image_url\":{\"url\":\"data:image/png;base64,%s\"}},{\"type\":\"text\",\"text\":\"after\"}]}}]}"
+        (base64-encode-string "png" t))
+       #'ignore
+       (lambda (piece) (setq text piece))
+       #'ignore
+       (lambda (value) (setq parts value))
+       #'ignore
+       (lambda (message) (setq error message)))
+      (should (equal "beforeafter" text))
+      (should (equal '(text image text)
+                     (mapcar #'chat-content-provider-part-type parts)))
+      (should-not error))))
+
+(ert-deftest chat-model-runtime-reports-multipart-stream-normalization-errors ()
+  "Malformed provider artifacts terminate through the payload error channel."
+  (test-chat-model-runtime--isolated
+    (chat-llm-register-provider
+     'multipart-error-fixture :model "fixture-model"
+     :content-parts-fn #'chat-llm-parse-openai-compatible-content-parts)
+    (let (error)
+      (chat-model-runtime--stream-payload
+       'multipart-error-fixture
+       (chat-llm--ensure-provider 'multipart-error-fixture)
+       "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.invalid/a.png\"}}]}}]}"
+       #'ignore #'ignore #'ignore #'ignore #'ignore
+       (lambda (message) (setq error message)))
+      (should (string-match-p "unsupported remote" error)))))
 
 (ert-deftest chat-model-runtime-decode-preserves-reasoning-and-usage ()
   "Non-streaming decoding keeps model reasoning and token counters."

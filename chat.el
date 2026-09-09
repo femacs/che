@@ -560,8 +560,7 @@ programmatic callers that deliberately create an already named session."
       (user-error "Working directory does not exist: %s" working-directory))
     (let ((chat-session-auto-save nil))
       (setq session (chat-session-create name model-id))
-      (chat-session-set-working-directory session working-directory)
-      (chat-session-set-root-directory session working-directory))
+      (chat-work-target-initialize-session session working-directory))
     (when auto-save
       (chat-session-save session))
     (chat--open-session session)))

@@ -66,6 +66,14 @@
   "One tool result with bounded model text and durable generated parts."
   text parts)
 
+(cl-defstruct
+    (chat-content-provider-part
+     (:constructor
+      chat-content-provider-part-create
+      (&key type text bytes name mime-type)))
+  "One transient provider output part before durable ownership is assigned."
+  type text bytes name mime-type)
+
 (defun chat-content--get (object key)
   "Return KEY from decoded alist OBJECT with symbol or string keys."
   (or (cdr (assq key object))
@@ -198,14 +206,16 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
        (unless (stringp (chat-content-part-text part))
          (signal 'chat-content-invalid-part (list type "requires text"))))
       ((or 'image 'file)
-       (let ((attachment-id (chat-content-part-attachment-id part)))
+       (let ((attachment-id (chat-content-part-attachment-id part))
+             (mime-type (chat-content-part-mime-type part)))
          (unless (and (stringp attachment-id)
                       (string-match-p "\\`[0-9a-f]\\{64\\}\\'" attachment-id)
                       (equal attachment-id (chat-content-part-sha256 part))
                       (chat-content--safe-display-string-p
                        (chat-content-part-name part))
-                      (chat-content--safe-display-string-p
-                       (chat-content-part-mime-type part))
+                      (chat-content--safe-display-string-p mime-type)
+                      (or (eq type 'file)
+                          (string-prefix-p "image/" mime-type))
                       (integerp (chat-content-part-size part))
                       (>= (chat-content-part-size part) 0))
            (signal 'chat-content-invalid-part
@@ -284,6 +294,46 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
         non-text
       (cons (chat-content-text-part text) non-text))))
 
+(defun chat-content-parts-reconcile-text (parts text)
+  "Return PARTS with their text projection reconciled to TEXT.
+
+Provider output order is retained.  TEXT may remove trailing provider text or
+append a suffix such as a verification summary; unrelated rewrites fail
+instead of silently moving artifacts around."
+  (let* ((parts (chat-content-parts-normalize nil parts))
+         (source (chat-content-parts-text parts))
+         (base (string-trim-right source))
+         (target (or text ""))
+         (prefix
+          (cond
+           ((equal source target) source)
+           ((string-prefix-p base target) base)
+           ((string-prefix-p target source) target)
+           (t
+            (signal 'chat-content-invalid-part
+                    '("message text does not match ordered content parts")))))
+         (remaining (length prefix))
+         reconciled)
+    (dolist (part parts)
+      (if (eq (chat-content-part-type part) 'text)
+          (let* ((value (chat-content-part-text part))
+                 (count (min remaining (length value))))
+            (when (> count 0)
+              (push (chat-content-text-part
+                     (substring value 0 count)
+                     (chat-content-part-metadata part))
+                    reconciled))
+            (setq remaining (- remaining count)))
+        (push part reconciled)))
+    (unless (zerop remaining)
+      (signal 'chat-content-invalid-part
+              '("message text prefix exceeds content parts")))
+    (setq reconciled (nreverse reconciled))
+    (let ((suffix (substring target (length prefix))))
+      (if (string-empty-p suffix)
+          reconciled
+        (append reconciled (list (chat-content-text-part suffix)))))))
+
 (defun chat-content-parts-modalities (parts)
   "Return the distinct input modalities required by PARTS."
   (delete-dups
@@ -293,6 +343,106 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
                ('file 'file)
                (_ 'text)))
            parts)))
+
+(defun chat-content-provider-part-validate (part)
+  "Validate and return transient provider output PART."
+  (unless (chat-content-provider-part-p part)
+    (signal 'chat-content-invalid-part '("invalid provider output part")))
+  (pcase (chat-content-provider-part-type part)
+    ('text
+     (unless (and (stringp (chat-content-provider-part-text part))
+                  (null (chat-content-provider-part-bytes part))
+                  (null (chat-content-provider-part-name part))
+                  (null (chat-content-provider-part-mime-type part)))
+       (signal 'chat-content-invalid-part
+               '("provider text part contains invalid fields"))))
+    ((or 'image 'file)
+     (let ((bytes (chat-content-provider-part-bytes part)))
+       (unless (and (stringp bytes)
+                    (<= (string-bytes bytes) chat-attachment-max-bytes)
+                    (chat-content--artifact-name-p
+                     (chat-content-provider-part-name part))
+                    (chat-content--safe-display-string-p
+                     (chat-content-provider-part-mime-type part))
+                    (null (chat-content-provider-part-text part)))
+         (signal 'chat-content-invalid-part
+                 '("provider artifact part contains invalid fields")))))
+    (_
+     (signal 'chat-content-invalid-part
+             (list "unsupported provider output type"
+                   (chat-content-provider-part-type part)))))
+  part)
+
+(defun chat-content-provider-text-part (text)
+  "Return a validated transient provider text part for TEXT."
+  (chat-content-provider-part-validate
+   (chat-content-provider-part-create :type 'text :text text)))
+
+(defun chat-content-provider-artifact-part
+    (base64 name mime-type &optional type)
+  "Decode BASE64 into a validated transient provider artifact part.
+
+NAME is display-only.  MIME-TYPE is required and TYPE is inferred as `image'
+or `file' when omitted.  Encoded input is bounded before decoding."
+  (unless (and (stringp base64)
+               (<= (length base64)
+                   (* 4 (ceiling chat-attachment-max-bytes 3))))
+    (signal 'chat-content-attachment-too-large
+            (list (and (stringp base64) (length base64))
+                  chat-attachment-max-bytes)))
+  (let ((bytes
+         (condition-case nil
+             (base64-decode-string base64)
+           (error
+            (signal 'chat-content-invalid-part
+                    '("provider artifact is not valid base64"))))))
+    (unless (equal base64 (base64-encode-string bytes t))
+      (signal 'chat-content-invalid-part
+              '("provider artifact is not canonical base64")))
+    (chat-content-provider-part-validate
+     (chat-content-provider-part-create
+      :type (chat-content--attachment-type type mime-type)
+      :bytes bytes :name name :mime-type mime-type))))
+
+(defun chat-content-provider-parts-normalize (parts)
+  "Return validated transient provider output PARTS."
+  (mapcar #'chat-content-provider-part-validate
+          (cond ((vectorp parts) (append parts nil))
+                ((listp parts) parts)
+                ((null parts) nil)
+                (t (list parts)))))
+
+(defun chat-content-provider-parts-text (parts)
+  "Return the ordinary text projection of transient provider PARTS."
+  (mapconcat
+   (lambda (part)
+     (if (eq (chat-content-provider-part-type part) 'text)
+         (chat-content-provider-part-text part)
+       ""))
+   (chat-content-provider-parts-normalize parts)
+   ""))
+
+(defun chat-content-materialize-provider-parts
+    (parts session-id run-id)
+  "Store transient provider PARTS for SESSION-ID and RUN-ID.
+
+The returned list contains only durable `chat-content-part' values."
+  (let ((provenance
+         (chat-content-artifact-provenance-create
+          'assistant session-id run-id)))
+    (mapcar
+     (lambda (part)
+       (pcase (chat-content-provider-part-type part)
+         ('text (chat-content-text-part
+                 (chat-content-provider-part-text part)))
+         ((or 'image 'file)
+          (chat-content-attach-artifact
+           (chat-content-provider-part-bytes part)
+           (chat-content-provider-part-name part)
+           (chat-content-provider-part-mime-type part)
+           provenance
+           (chat-content-provider-part-type part)))))
+     (chat-content-provider-parts-normalize parts))))
 
 (defun chat-content-tool-output-validate (output)
   "Validate and return generated tool OUTPUT."

@@ -1,6 +1,6 @@
 # Multimodal Content
 
-Status: input and durable tool-output path implemented; provider/UI wiring active
+Status: bidirectional deterministic workflow implemented; final provider acceptance active
 Date: 2026-09-07
 Roadmap: M26
 Decision: 0023
@@ -63,10 +63,16 @@ one attachment exists. Control commands leave staged attachments alone. During
 an active run, insertion queues an attachment-bearing draft as a fresh turn;
 queue preserves order and interrupt cancels before sending the replacement.
 
-The transcript shows durable attachment references after reload without
-exposing local paths. Edit-resend restores both text and non-text parts on the
-new branch. Context budgeting counts text once, assigns a conservative image
-cost and estimates files from bounded byte size.
+The transcript renders the same ordered content vector after reload without
+exposing local paths. Text uses the shared Markdown projection. Images render
+inline only when the current display can decode them; other files and image
+fallbacks use compact rows carrying `RET` and mouse-open actions. Inline image
+specs are cached by immutable attachment identity, payload file size and
+modification time, so an unchanged redraw does not reread and decode the image.
+Opening or decoding a cache miss resolves the payload through the size and
+SHA-256 checks. Edit-resend restores both text and non-text parts on the new
+branch. Context budgeting counts text once, assigns a conservative image cost
+and estimates files from bounded byte size.
 
 ## Persistence
 
@@ -104,9 +110,22 @@ those parts beside the result text, verify their exact session/run/tool-call own
 clear them on failure or cancellation, and reconstruct them after restart without
 re-running a completed tool. The reconstructed tool message keeps text and artifact
 parts together in `chat-message.content-parts` while its legacy text accessor remains
-a projection. Provider-native output normalization and transcript/UI rendering are
-the remaining M26 wiring work; this runtime completion alone is not bidirectional
-acceptance.
+a projection.
+
+Provider-native output is normalized at the adapter boundary into one ordered
+transient part vector. OpenAI-compatible, Anthropic and Gemini responses preserve
+interleaved text, image and file order; malformed base64, remote references and
+unsupported provider parts fail explicitly. Before any Agent response is persisted,
+binary parts are materialized into the immutable attachment store with exact
+assistant/session/run provenance. Pending responses persist only durable references,
+validate their ownership and text projection on reload, and never retain raw binary
+response bodies. The transcript now retains binary-only answers and exact mixed-part
+order, renders generated images or actionable file rows after restart and reuses
+verified image decodes across redraws. One composed UI request now carries a
+provider-native artifact through materialization, Assistant persistence, redraw,
+session reload, verified byte resolution and the transcript `RET` action. This
+deterministic workflow closes the product wiring without inventing a second path;
+exact-provider qualification remains the external acceptance gate.
 
 ## Long Paste As A Text Artifact
 
@@ -134,7 +153,8 @@ silently.
 
 - attachments survive save, reload, branch and edit-resend;
 - attachment-only messages are valid;
-- three offline provider fixtures preserve part order and MIME data;
+- offline OpenAI-compatible, Anthropic and Gemini fixtures preserve part order and
+  MIME data, including streaming and binary-only responses;
 - model capability mismatches fail before network dispatch;
 - session files contain no absolute source path or embedded binary body;
 - forged references and changed payload bytes fail closed;

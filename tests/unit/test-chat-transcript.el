@@ -62,7 +62,7 @@
     (should (chat-transcript-final-part-p (car parts)))))
 
 (ert-deftest chat-transcript-shows-durable-user-attachment-references ()
-  "Reloaded user turns identify attachments without exposing local paths."
+  "Reloaded user turns retain ordered attachments without rewriting prose."
   (let* ((digest (make-string 64 ?a))
          (attachment
           (chat-content-part-create
@@ -72,10 +72,45 @@
           (make-chat-message
            :id "with-image" :role :user :content "inspect"
            :content-parts (list (chat-content-text-part "inspect") attachment)))
-         (text (plist-get (car (chat-transcript-message-parts message)) :text)))
-    (should (string-match-p "inspect" text))
-    (should (string-match-p "\\[image\\] screen.png" text))
-    (should-not (string-match-p chat-attachment-directory text))))
+         (part (car (chat-transcript-message-parts message))))
+    (should (equal "inspect" (plist-get part :text)))
+    (should (equal '(text image)
+                   (mapcar #'chat-content-part-type
+                           (plist-get part :content-parts))))
+    (should-not (string-match-p chat-attachment-directory
+                                (plist-get part :text)))))
+
+(ert-deftest chat-transcript-keeps-binary-only-assistant-answers ()
+  "An assistant image is a visible answer even when it has no text projection."
+  (let* ((digest (make-string 64 ?b))
+         (image (chat-content-part-create
+                 :type 'image :attachment-id digest :name "result.png"
+                 :mime-type "image/png" :size 8 :sha256 digest))
+         (message (make-chat-message
+                   :id "binary-answer" :role :assistant :content ""
+                   :content-parts (list image)))
+         (parts (chat-transcript-message-parts message)))
+    (should (= 1 (length parts)))
+    (should (eq 'ai-final (plist-get (car parts) :category)))
+    (should (equal "" (plist-get (car parts) :text)))
+    (should (equal (list image) (plist-get (car parts) :content-parts)))))
+
+(ert-deftest chat-transcript-keeps-mixed-assistant-part-order ()
+  "Text and generated artifacts reach the renderer in provider order."
+  (let* ((digest (make-string 64 ?c))
+         (image (chat-content-part-create
+                 :type 'image :attachment-id digest :name "plot.png"
+                 :mime-type "image/png" :size 8 :sha256 digest))
+         (ordered (list (chat-content-text-part "before") image
+                        (chat-content-text-part "after")))
+         (message (make-chat-message
+                   :id "mixed-answer" :role :assistant
+                   :content "beforeafter" :content-parts ordered))
+         (part (car (chat-transcript-message-parts message))))
+    (should (equal ordered (plist-get part :content-parts)))
+    (should (equal '(text image text)
+                   (mapcar #'chat-content-part-type
+                           (plist-get part :content-parts))))))
 
 (ert-deftest chat-transcript-does-not-decide-final-by-position ()
   "A trailing step stays a step even when nothing follows it.

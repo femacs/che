@@ -114,11 +114,52 @@
       request)))
 (defun chat-llm-gemini--extract-parts-text (parts)
   "Extract concatenated text from Gemini PARTS."
-  (let ((texts nil))
-    (dolist (part (if (vectorp parts) (append parts nil) parts))
-      (when-let ((text (cdr (assoc 'text part))))
-        (push text texts)))
-    (mapconcat #'identity (nreverse texts) "")))
+  (chat-content-provider-parts-text
+   (chat-llm-gemini--parse-parts parts)))
+
+(defun chat-llm-gemini--candidate-parts (json-data)
+  "Return the first Gemini candidate's wire content parts."
+  (let* ((candidates
+          (chat-llm--json-list (chat-llm--field json-data 'candidates)))
+         (content (chat-llm--field (car candidates) 'content)))
+    (chat-llm--json-list (chat-llm--field content 'parts))))
+
+(defun chat-llm-gemini--parse-parts (wire-parts)
+  "Parse ordered transient content parts from Gemini WIRE-PARTS."
+  (let ((index 0)
+        parts)
+    (dolist (wire-part (chat-llm--json-list wire-parts))
+      (setq index (1+ index))
+      (cond
+       ((chat-llm--field wire-part 'text)
+        (let ((text (chat-llm--field wire-part 'text)))
+          (unless (stringp text)
+            (error "Gemini text output is malformed"))
+          (push (chat-content-provider-text-part text) parts)))
+       ((chat-llm--field wire-part 'inlineData)
+        (let* ((inline (chat-llm--field wire-part 'inlineData))
+               (mime-type (chat-llm--field inline 'mimeType))
+               (metadata (chat-llm--field wire-part 'partMetadata))
+               (name (or (chat-llm--field inline 'displayName)
+                         (chat-llm--field metadata 'displayName)
+                         (and mime-type
+                              (chat-llm--generated-artifact-name
+                               index mime-type)))))
+          (push (chat-content-provider-artifact-part
+                 (chat-llm--field inline 'data) name mime-type)
+                parts)))
+       ((chat-llm--field wire-part 'fileData)
+        (error "Gemini output fileData URI is not a durable artifact"))
+       ((or (chat-llm--field wire-part 'functionCall)
+            (chat-llm--field wire-part 'functionResponse))
+        (error "Gemini function output is unsupported by this adapter"))
+       (t (error "Unsupported Gemini output part: %S" wire-part))))
+    (nreverse parts)))
+
+(defun chat-llm-gemini--parse-content-parts (json-data)
+  "Parse ordered Gemini candidate parts from JSON-DATA."
+  (chat-llm-gemini--parse-parts
+   (chat-llm-gemini--candidate-parts json-data)))
 (defun chat-llm-gemini--parse-response (json-data)
   "Parse Gemini response JSON-DATA."
   (when-let ((error-obj (cdr (assoc 'error json-data))))
@@ -131,8 +172,9 @@
                                  candidates)))
          (content (cdr (assoc 'content first-candidate)))
          (parts (cdr (assoc 'parts content)))
-         (text (chat-llm-gemini--extract-parts-text parts)))
-    (unless (> (length text) 0)
+         (parsed (chat-llm-gemini--parse-parts parts))
+         (text (chat-content-provider-parts-text parsed)))
+    (unless parsed
       (error "Unexpected Gemini response format: %s" (json-encode json-data)))
     text))
 (defun chat-llm-gemini--parse-stream-chunk (json-data)
@@ -156,6 +198,7 @@
              '(:input-modalities (text image file))))
  :request-fn #'chat-llm-gemini--build-request
  :response-fn #'chat-llm-gemini--parse-response
+ :content-parts-fn #'chat-llm-gemini--parse-content-parts
  :stream-fn #'chat-llm-gemini--parse-stream-chunk)
 (provide 'chat-llm-gemini)
 ;;; chat-llm-gemini.el ends here

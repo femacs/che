@@ -93,5 +93,94 @@
                                                             ((text . " Gemini"))]))))]))))
     (should (string= (chat-llm-gemini--parse-response json-data)
                      "Hello Gemini"))))
+
+(ert-deftest chat-llm-claude-normalizes-ordered-generated-content ()
+  "Claude text, image and document blocks retain their provider order."
+  (let* ((json-data
+          `((content . [((type . "text") (text . "before"))
+                        ((type . "image")
+                         (source . ((type . "base64")
+                                    (media_type . "image/png")
+                                    (data . ,(base64-encode-string
+                                              "image bytes" t)))))
+                        ((type . "text") (text . "after"))
+                        ((type . "document") (name . "report.pdf")
+                         (source . ((type . "base64")
+                                    (media_type . "application/pdf")
+                                    (data . ,(base64-encode-string
+                                              "pdf bytes" t)))))])))
+         (parts (chat-llm-claude--parse-content-parts json-data)))
+    (should (equal '(text image text file)
+                   (mapcar #'chat-content-provider-part-type parts)))
+    (should (equal "beforeafter"
+                   (chat-content-provider-parts-text parts)))
+    (should (equal "image bytes"
+                   (chat-content-provider-part-bytes (nth 1 parts))))
+    (should (equal "report.pdf"
+                   (chat-content-provider-part-name (nth 3 parts))))))
+
+(ert-deftest chat-llm-claude-normalizes-stream-content-blocks ()
+  "Claude stream starts and deltas use the same transient part contract."
+  (let* ((delta
+         '((type . "content_block_delta")
+            (delta . ((type . "text_delta") (text . "hello")))))
+         (start
+          (list
+           '(type . "content_block_start")
+           (cons
+            'content_block
+            (list
+             '(type . "image")
+             (cons 'source
+                   (list '(type . "base64")
+                         '(media_type . "image/png")
+                         (cons 'data (base64-encode-string "png" t))))))))
+         (parts (append (chat-llm-claude--parse-content-parts delta)
+                        (chat-llm-claude--parse-content-parts start))))
+    (should (equal '(text image)
+                   (mapcar #'chat-content-provider-part-type parts)))
+    (should (equal "hello" (chat-content-provider-parts-text parts)))))
+
+(ert-deftest chat-llm-gemini-normalizes-inline-generated-content ()
+  "Gemini inlineData supports mixed and binary-only candidate responses."
+  (let* ((mixed
+          `((candidates
+             . [((content
+                  . ((parts
+                      . [((text . "before"))
+                         ((inlineData
+                           . ((mimeType . "image/png")
+                              (displayName . "chart.png")
+                              (data . ,(base64-encode-string "png" t)))))
+                         ((text . "after"))]))))])))
+         (binary-only
+          `((candidates
+             . [((content
+                  . ((parts
+                      . [((inlineData
+                           . ((mimeType . "application/pdf")
+                              (data . ,(base64-encode-string "pdf" t)))))]))))])))
+         (mixed-parts (chat-llm-gemini--parse-content-parts mixed))
+         (binary-parts (chat-llm-gemini--parse-content-parts binary-only)))
+    (should (equal '(text image text)
+                   (mapcar #'chat-content-provider-part-type mixed-parts)))
+    (should (equal "beforeafter"
+                   (chat-llm-gemini--parse-response mixed)))
+    (should (equal '(file)
+                   (mapcar #'chat-content-provider-part-type binary-parts)))
+    (should (equal "" (chat-llm-gemini--parse-response binary-only)))
+    (should (equal "generated-1.pdf"
+                   (chat-content-provider-part-name (car binary-parts))))))
+
+(ert-deftest chat-llm-gemini-refuses-undurable-output-uri ()
+  "Gemini fileData output never becomes a session reference to a remote URI."
+  (should-error
+   (chat-llm-gemini--parse-content-parts
+    '((candidates
+       . [((content
+            . ((parts
+                . [((fileData . ((mimeType . "image/png")
+                                 (fileUri . "https://example.invalid/a"))))]))))])))
+   :type 'error))
 (provide 'test-chat-llm-providers)
 ;;; test-chat-llm-providers.el ends here

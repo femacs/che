@@ -66,6 +66,13 @@ The common layer owns all non-negotiable behavior:
 - infrastructure quarantine before an admissible trial exists;
 - immutable evidence, exact identities and strict acceptance thresholds.
 
+The common prompt also enforces response proportionality independently of model
+style. A request for one path, value, status or fact receives that item directly,
+not a diagnostic report, adjacent alternatives or unsolicited next steps. One
+brief qualification is allowed only when omitting it would create a material
+error. Provider or model adaptations may reinforce this rule but may not weaken
+it.
+
 Retries in this layer are bounded and classified. A model-quality retry must
 change at least one relevant condition, such as supplying missing evidence,
 selecting a more precise tool, narrowing verification or correcting a malformed
@@ -76,14 +83,16 @@ classified transient conditions covered by the transport policy.
 The Agent also measures semantic progress independently of model identity. A
 successful project mutation or verification resets its no-progress state.
 Coordination-only mutations such as creating a Plan do not prove task progress.
-After a tool error, six inspection calls without a successful mutation or
-verification append one request-only recovery instruction that requires a
-precise corrective action, a different tool or an explicit blocker. Twelve such
-calls terminate the Run with an explicit stagnation reason instead of consuming
-the outer timeout. Repeated reads of one semantic target receive the same
-warning even when no tool error preceded them. Once either warning has been
-issued, twelve further inspections without observable progress terminate the
-Run. Distinct inspection targets before a warning remain valid bounded research.
+A tool error is explicit evidence about that call, not proof that later successful
+read-only work is stagnant. It does not start or latch a mutation countdown.
+Six consecutive successful inspections with the same bounded semantic identity
+append one request-only recovery instruction that requires a precise corrective
+action, a different inspection target, a mutation or verification tool, or an
+explicit blocker. Twelve consecutive equivalent inspections terminate the Run
+with an explicit stagnation reason instead of consuming the outer timeout.
+Changing to a distinct inspection identity resets that repetition count. Distinct
+successful inspections therefore remain valid bounded research, including after
+an unrelated tool error and for requests whose correct result is read-only.
 
 Direct file writes count as progress only when the checkpoint observes a state
 change relative to that path's immediately preceding captured or owned state. A

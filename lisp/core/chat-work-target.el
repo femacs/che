@@ -256,6 +256,36 @@ registers it or grants write authority."
              payload))
     revision))
 
+(defun chat-work-target-initialize-session (session directory)
+  "Initialize new SESSION at explicit DIRECTORY and return its active target.
+
+This is the directory-first creation transaction.  It accepts only a session
+whose work-target registry has never been initialized, then records the chosen
+session root, working directory, registered target and active target before the
+session is persisted."
+  (when (or (chat-work-target-list session)
+            (chat-session-metadata-get session 'activeWorkTargetId)
+            (> (chat-work-target-registry-revision session) 0))
+    (signal 'chat-work-target-error
+            '("session work-target topology is already initialized")))
+  (let* ((selected-directory
+          (chat-work-target-canonical-directory directory))
+         (target (chat-work-target-detect-directory selected-directory))
+         (target-id (chat-work-target-id target))
+         (auto-save chat-session-auto-save))
+    (let ((chat-session-auto-save nil))
+      (chat-session-set-root-directory session selected-directory)
+      (chat-session-set-working-directory session selected-directory)
+      (chat-work-target--save
+       session (list target) target-id 'work-target-selected
+       `((targetId . ,target-id)
+         (root . ,(chat-work-target-root target))
+         (kind . ,(symbol-name (chat-work-target-kind target)))
+         (source . "session-creation"))))
+    (when auto-save
+      (chat-session-save session))
+    target))
+
 (defun chat-work-target-register (session directory)
   "Detect and register DIRECTORY in SESSION, returning its target.
 Repeated registration of the same canonical root is idempotent."

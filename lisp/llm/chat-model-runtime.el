@@ -118,15 +118,23 @@ logged and the application callback still receives the original event."
     merged))
 
 (defun chat-model-runtime--stream-payload
-    (provider json-string emit record-text record-reasoning record-usage
-              record-error)
+    (provider config json-string emit record-text record-reasoning
+              record-provider-parts record-usage record-error)
   "Normalize one stream JSON-STRING and report through callbacks."
   (condition-case err
       (let* ((data (chat-model-runtime--json json-string))
+             (provider-parts
+              (when-let* ((parser (chat-llm--content-parts-parser config)))
+                (chat-content-provider-parts-normalize
+                 (funcall parser data))))
              (reasoning (chat-stream--extract-reasoning-data data))
-             (text (chat-stream--extract-content json-string provider))
+             (text (if provider-parts
+                       (chat-content-provider-parts-text provider-parts)
+                     (chat-stream--extract-content json-string provider)))
              (usage (chat-model-event-normalize-usage data))
              (provider-error (chat-model-runtime--stream-error data)))
+        (when provider-parts
+          (funcall record-provider-parts provider-parts))
         (when (and (stringp reasoning) (not (string-empty-p reasoning)))
           (funcall record-reasoning reasoning)
           (funcall emit 'reasoning-delta (list :delta reasoning)))
@@ -185,6 +193,7 @@ failure."
          ;; managed to receive.
          (text-parts nil)
          (reasoning-parts nil)
+         (provider-parts nil)
          (payload-error nil)
          (usage nil)
          (emit
@@ -276,9 +285,11 @@ failure."
                      :on-payload
                      (lambda (json-string)
                        (chat-model-runtime--stream-payload
-                        provider json-string emit
+                        provider (plist-get prepared :provider-config)
+                        json-string emit
                         (lambda (text) (push text text-parts))
                         (lambda (reasoning) (push reasoning reasoning-parts))
+                        (lambda (parts) (push parts provider-parts))
                         (lambda (update)
                           (setq usage
                                 (chat-model-runtime--merge-usage usage update)))
@@ -325,6 +336,10 @@ failure."
                                          (append
                                           (list :content content
                                                 :reasoning reasoning
+                                                :provider-parts
+                                                (apply #'append
+                                                       (nreverse
+                                                        provider-parts))
                                                 :usage usage
                                                 :raw-request nil
                                                 :raw-response nil)

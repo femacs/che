@@ -29,7 +29,7 @@
   :group 'chat-run-intervention)
 
 (defconst chat-run-intervention-schema-version 1)
-(defconst chat-run-intervention-response-schema-version 1)
+(defconst chat-run-intervention-response-schema-version 2)
 (defconst chat-run-intervention-tool-batch-schema-version 1)
 (defconst chat-run-intervention-runtime-instance-id
   (format "runtime-%d-%d"
@@ -1751,7 +1751,7 @@ the number of calls changed."
 
 (defun chat-run-intervention--response-records (session)
   "Return validated pending response records from SESSION."
-  (let ((raw (chat-session-metadata-get session 'runPendingResponsesV1)))
+  (let ((raw (chat-session-metadata-get session 'runPendingResponsesV2)))
     (unless (or (null raw) (vectorp raw) (listp raw))
       (signal 'chat-run-intervention-invalid
               '("invalid pending response container")))
@@ -1766,6 +1766,10 @@ the number of calls changed."
               (provider (chat-run-intervention--get record 'provider))
               (model (chat-run-intervention--get record 'model))
               (content (chat-run-intervention--get record 'content))
+              (content-parts
+               (chat-run-intervention--response-content-parts-normalize
+                (chat-run-intervention--get record 'contentParts)
+                content session-id run-id))
               (reasoning (chat-run-intervention--get record 'reasoning))
               (finish-reason
                (chat-run-intervention--get record 'finishReason))
@@ -1779,6 +1783,7 @@ the number of calls changed."
                       (stringp provider) (not (string-empty-p provider))
                       (stringp model) (not (string-empty-p model))
                       (stringp content)
+                      (listp content-parts)
                       (or (null reasoning) (stringp reasoning))
                       (or (null finish-reason) (stringp finish-reason))
                       (stringp digest)
@@ -1791,7 +1796,7 @@ the number of calls changed."
 
 (defun chat-run-intervention--save-responses (session records)
   "Persist pending response RECORDS in SESSION."
-  (chat-session-metadata-set session 'runPendingResponsesV1 (vconcat records))
+  (chat-session-metadata-set session 'runPendingResponsesV2 (vconcat records))
   (setf (chat-session-updated-at session) (current-time))
   (when (and (boundp 'chat-session-auto-save) chat-session-auto-save)
     (chat-session-save session))
@@ -1817,6 +1822,42 @@ the number of calls changed."
                      (plist-get call :arguments)))))
     (or calls nil))))
 
+(defun chat-run-intervention--response-content-parts-normalize
+    (value content session-id run-id)
+  "Return durable assistant VALUE bound to CONTENT, SESSION-ID and RUN-ID."
+  (let ((parts (chat-content-parts-normalize nil value)))
+    (dolist (part parts)
+      (pcase (chat-content-part-type part)
+        ('text nil)
+        ((or 'image 'file)
+         (let* ((metadata (chat-content-part-metadata part))
+                (provenance (and metadata
+                                 (alist-get 'provenance metadata))))
+           (unless (and (equal "assistant"
+                               (alist-get 'producer provenance))
+                        (equal session-id
+                               (alist-get 'sessionId provenance))
+                        (equal run-id (alist-get 'runId provenance))
+                        (null (alist-get 'toolCallId provenance)))
+             (signal 'chat-run-intervention-invalid
+                     '("assistant artifact provenance does not match response")))))
+        (_
+         (signal 'chat-run-intervention-invalid
+                 '("response contains an unsupported content part")))))
+    (when (and parts
+               (not (equal (chat-content-parts-text parts) content)))
+      (signal 'chat-run-intervention-invalid
+              '("response content parts disagree with response text")))
+    parts))
+
+(defun chat-run-intervention--response-content-parts-json
+    (parts content session-id run-id)
+  "Return assistant PARTS as JSON bound to CONTENT, SESSION-ID and RUN-ID."
+  (vconcat
+   (mapcar #'chat-content-part-to-json
+           (chat-run-intervention--response-content-parts-normalize
+            parts content session-id run-id))))
+
 (defun chat-run-intervention-persist-response
     (session run-id step response-ref request-id provider model result)
   "Persist normalized RESULT for RUN-ID at STEP and return RESPONSE-REF."
@@ -1830,6 +1871,11 @@ the number of calls changed."
   (let* ((calls
           (chat-run-intervention--response-tool-calls
            (plist-get result :tool-calls)))
+         (content (or (plist-get result :content) ""))
+         (content-parts
+          (chat-run-intervention--response-content-parts-json
+           (plist-get result :content-parts) content
+           (chat-session-id session) run-id))
          (record
           `((schemaVersion . ,chat-run-intervention-response-schema-version)
             (responseRef . ,response-ref)
@@ -1840,7 +1886,8 @@ the number of calls changed."
             (provider . ,(symbol-name provider))
             (model . ,model)
             (finishReason . ,(plist-get result :finish-reason))
-            (content . ,(or (plist-get result :content) ""))
+            (content . ,content)
+            (contentParts . ,content-parts)
             (reasoning . ,(plist-get result :reasoning))
             (toolCalls . ,calls)
             (createdAt . ,(chat-run-intervention--now))))
@@ -1904,6 +1951,12 @@ the number of calls changed."
                 (chat-run-intervention--response-records session))))
     (list
      :content (chat-run-intervention--get record 'content)
+     :content-parts
+     (chat-run-intervention--response-content-parts-normalize
+      (chat-run-intervention--get record 'contentParts)
+      (chat-run-intervention--get record 'content)
+      (chat-session-id session)
+      (chat-run-intervention--get record 'runId))
      :reasoning (chat-run-intervention--get record 'reasoning)
      :finish-reason (chat-run-intervention--get record 'finishReason)
      :tool-calls

@@ -1230,6 +1230,97 @@ for the historical curl exit codes in saved logs."
          (delay (or (nth attempt delays) (car (last delays)) 0)))
     (float delay)))
 
+(defun chat-agent--materialize-provider-result (run result)
+  "Bind transient provider artifacts in RESULT to RUN and return a safe copy."
+  (let ((parts (plist-get result :provider-parts)))
+    (if (null parts)
+        result
+      (let* ((session (chat-agent-run-state-session run))
+             (session-id (and session (chat-session-id session)))
+             (run-id (chat-agent-run-state-run-id run))
+             (content (or (plist-get result :content) ""))
+             (provider-text (chat-content-provider-parts-text parts)))
+        (unless (and session-id run-id)
+          (error "Provider artifacts require durable session and run identity"))
+        (unless (equal provider-text content)
+          (error "Provider content parts disagree with response text"))
+        (let ((safe (copy-tree result)))
+          (cl-remf safe :provider-parts)
+          (setq safe
+                (plist-put
+                 safe :content-parts
+                 (chat-content-materialize-provider-parts
+                  parts session-id run-id)))
+          ;; Diagnostics already own the raw wire body.  Keeping another copy
+          ;; here would place base64 output in durable run/session metadata.
+          (plist-put safe :raw-response nil))))))
+
+(defun chat-agent--accept-completed-model-result
+    (run stream stream-content stream-reasoning payload request-id)
+  "Persist and continue one completed model PAYLOAD for RUN."
+  (condition-case err
+      (let ((result
+             (chat-agent--materialize-provider-result
+              run (plist-get payload :result))))
+        (chat-context-budget-record-provider-usage
+         (chat-agent-run-state-session run)
+         (chat-agent-run-state-provider run)
+         (chat-agent-run-state-model run)
+         (or (plist-get payload :usage)
+             (plist-get result :usage)))
+        (chat-agent--set-phase run 'result-ready)
+        (when stream
+          (chat-agent--stream-all stream-content)
+          (chat-agent--stream-all stream-reasoning)
+          (chat-agent--emit
+           run 'stream-result
+           :content (plist-get result :content)
+           :reasoning (plist-get result :reasoning)
+           :native result))
+        (setf (chat-agent-run-state-raw-request run)
+              (plist-get result :raw-request)
+              (chat-agent-run-state-raw-response run)
+              (plist-get result :raw-response))
+        (if (chat-agent--durable-intervention-p run)
+            (let* ((response-ref
+                    (format "response-%s-%d"
+                            (chat-agent-run-state-run-id run)
+                            (chat-agent-run-state-step run)))
+                   (_stored
+                    (chat-run-intervention-persist-response
+                     (chat-agent-run-state-session run)
+                     (chat-agent-run-state-run-id run)
+                     (chat-agent-run-state-step run)
+                     response-ref request-id
+                     (chat-agent-run-state-provider run)
+                     (chat-agent-run-state-model run) result)))
+              (setf (chat-agent-run-state-pending-response-ref run)
+                    response-ref)
+              (chat-agent--reach-intervention-boundary
+               run 'response-ready
+               'response-persisted-before-parse 'parse-response
+               (lambda ()
+                 (let ((rebuilt
+                        (chat-run-intervention-response-result
+                         (chat-agent-run-state-session run)
+                         response-ref)))
+                   (unless rebuilt
+                     (error "Pending Agent response is missing: %s"
+                            response-ref))
+                   (setq rebuilt
+                         (plist-put
+                          (plist-put rebuilt :raw-request
+                                     (chat-agent-run-state-raw-request run))
+                          :raw-response
+                          (chat-agent-run-state-raw-response run)))
+                   (chat-agent--handle-result run rebuilt)))
+               :response-ref response-ref))
+          (chat-agent--handle-result run result)))
+    (error
+     (let ((message (error-message-string err)))
+       (chat-agent--emit run 'error :message message)
+       (chat-agent--finish run 'error message)))))
+
 (cl-defun chat-agent--dispatch-model (run stream &optional retry-attempt)
   "Dispatch RUN through the unified model runtime using STREAM when non-nil.
 RETRY-ATTEMPT counts transport retries for this one model turn."
@@ -1295,64 +1386,8 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                (setq received-payload t)
                (chat-agent--emit run 'model-usage :usage payload))
               ('completed
-               (let ((result (plist-get payload :result)))
-                 (chat-context-budget-record-provider-usage
-                  (chat-agent-run-state-session run)
-                  (chat-agent-run-state-provider run)
-                  (chat-agent-run-state-model run)
-                  (or (plist-get payload :usage)
-                      (plist-get result :usage)))
-                 (chat-agent--set-phase run 'result-ready)
-                 (when stream
-                   ;; Flush any tail that did not reach the adaptive publish
-                   ;; threshold before recording the complete provider result.
-                   (chat-agent--stream-all content)
-                   (chat-agent--stream-all reasoning)
-                   (chat-agent--emit
-                    run 'stream-result
-                    :content (plist-get result :content)
-                    :reasoning (plist-get result :reasoning)
-                    :native result))
-                 (setf (chat-agent-run-state-raw-request run)
-                       (plist-get result :raw-request)
-                       (chat-agent-run-state-raw-response run)
-                       (plist-get result :raw-response))
-                 (if (chat-agent--durable-intervention-p run)
-                     (let* ((response-ref
-                             (format "response-%s-%d"
-                                     (chat-agent-run-state-run-id run)
-                                     (chat-agent-run-state-step run)))
-                            (_stored
-                             (chat-run-intervention-persist-response
-                              (chat-agent-run-state-session run)
-                              (chat-agent-run-state-run-id run)
-                              (chat-agent-run-state-step run)
-                              response-ref request-id
-                              (chat-agent-run-state-provider run)
-                              (chat-agent-run-state-model run) result)))
-                       (setf (chat-agent-run-state-pending-response-ref run)
-                             response-ref)
-                       (chat-agent--reach-intervention-boundary
-                        run 'response-ready
-                        'response-persisted-before-parse 'parse-response
-                        (lambda ()
-                          (let ((rebuilt
-                                 (chat-run-intervention-response-result
-                                  (chat-agent-run-state-session run)
-                                  response-ref)))
-                            (unless rebuilt
-                              (error "Pending Agent response is missing: %s"
-                                     response-ref))
-                            (setq rebuilt
-                                  (plist-put
-                                   (plist-put rebuilt :raw-request
-                                              (chat-agent-run-state-raw-request
-                                               run))
-                                   :raw-response
-                                   (chat-agent-run-state-raw-response run)))
-                            (chat-agent--handle-result run rebuilt)))
-                        :response-ref response-ref))
-                   (chat-agent--handle-result run result))))
+               (chat-agent--accept-completed-model-result
+                run stream content reasoning payload request-id))
               ('error
                (let ((message (plist-get payload :message))
                      (class (plist-get payload :class)))
@@ -1459,7 +1494,7 @@ of this turn under the next one."
                 1)))))
 
 (defun chat-agent--make-assistant-message
-    (run content calls raw-request raw-response &optional continues)
+    (run content calls raw-request raw-response &optional continues content-parts)
   "Build the assistant transcript message for RUN.
 
 CONTINUES marks a tool-free reply that cannot settle the run yet.
@@ -1474,6 +1509,9 @@ from roles, which cannot tell an intermediate step from a final answer."
          (format "assistant-step-%d" (chat-agent-run-state-step run)))
     :role :assistant
     :content content
+    :content-parts
+    (when content-parts
+      (chat-content-parts-reconcile-text content-parts content))
     :tool-calls calls
     :raw-request raw-request
     :raw-response raw-response
@@ -2071,7 +2109,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
      (plist-get result :raw-response)
      (and (null (plist-get processed :tool-calls))
           (let ((plan (chat-agent--applicable-open-work-plan run)))
-            (and plan (eq (chat-work-plan-status plan) 'active)))))
+            (and plan (eq (chat-work-plan-status plan) 'active))))
+     (plist-get result :content-parts))
     (plist-get result :reasoning)))
   (let ((calls (plist-get processed :tool-calls))
         (results (plist-get processed :tool-results))

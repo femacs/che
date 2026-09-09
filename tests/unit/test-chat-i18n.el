@@ -370,6 +370,17 @@ by a parser."
     (should (string-prefix-p "Highest-priority task rules:\n- Indulging"
                              (chat-code--compose-system-prompt)))))
 
+(ert-deftest chat-prompt-matches-a-single-value-request-in-each-language ()
+  "Every shipped prompt tells the model not to inflate a narrow answer."
+  (let ((chat-prompt-language 'zh-CN))
+    (let ((prompt (chat-code--compose-system-prompt)))
+      (should (string-match-p "只询问一个路径、数值、状态或事实" prompt))
+      (should (string-match-p "不得扩展成报告" prompt))))
+  (let ((chat-prompt-language 'en))
+    (let ((prompt (chat-code--compose-system-prompt)))
+      (should (string-match-p "asks for one path, value, status, or fact" prompt))
+      (should (string-match-p "do not expand it into a report" prompt)))))
+
 (ert-deftest chat-prompt-customized-rules-win-over-their-translation ()
   "A rule list the user set is not a default to be localized away."
   (let ((chat-prompt-language 'zh-CN)

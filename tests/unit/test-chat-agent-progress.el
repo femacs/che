@@ -8,9 +8,6 @@
 (ert-deftest chat-agent-progress-durable-state-roundtrips ()
   "Stagnation counters and guidance survive executable run attachment."
   (let ((state (chat-agent-progress-state-create
-                :after-error-p t
-                :inspection-after-error 4
-                :inspection-after-warning 2
                 :last-inspection-key "read:src"
                 :same-inspection-count 3
                 :warning-count 1
@@ -22,38 +19,29 @@
              (chat-agent-progress-state-from-alist
               (chat-agent-progress-state-to-alist state)))))))
 
-(ert-deftest chat-agent-progress-warns-then-stops-after-error ()
+(ert-deftest chat-agent-progress-tool-error-does-not-poison-read-only-research ()
   (let ((chat-agent-progress-warning-threshold 3)
         (chat-agent-progress-stop-threshold 5)
         (state (chat-agent-progress-state-create)))
     (should-not (chat-agent-progress-observe state 'error))
-    (should-not (chat-agent-progress-observe state 'inspection "read:a"))
-    (should-not (chat-agent-progress-observe state 'inspection "read:b"))
-    (let ((event (chat-agent-progress-observe state 'inspection "read:c")))
-      (should (eq (plist-get event :event) 'stagnation-detected))
-      (should (= (plist-get event :inspection-count) 3))
-      (should (string-match-p
-               "3 inspection calls followed a tool error"
-               (chat-agent-progress-state-reminder state))))
-    (should-not (chat-agent-progress-observe state 'inspection "read:d"))
-    (let ((event (chat-agent-progress-observe state 'inspection "read:e")))
-      (should (eq (plist-get event :event) 'stagnation-stopped))
-      (should (string-match-p
-               "5 inspection calls"
-               (chat-agent-progress-state-stop-reason state))))))
+    (dotimes (index 12)
+      (should-not
+       (chat-agent-progress-observe
+        state 'inspection (format "read:%d" index))))
+    (should-not (chat-agent-progress-state-reminder state))
+    (should-not (chat-agent-progress-state-stop-reason state))))
 
 (ert-deftest chat-agent-progress-success-recovers-and-resets ()
   (let ((chat-agent-progress-warning-threshold 2)
         (state (chat-agent-progress-state-create)))
     (chat-agent-progress-observe state 'error)
     (chat-agent-progress-observe state 'inspection "read:a")
-    (chat-agent-progress-observe state 'inspection "read:b")
+    (chat-agent-progress-observe state 'inspection "read:a")
     (let ((event (chat-agent-progress-observe state 'progress)))
       (should (eq (plist-get event :event) 'stagnation-recovered)))
-    (should-not (chat-agent-progress-state-after-error-p state))
     (should-not (chat-agent-progress-state-reminder state))
     (should-not (chat-agent-progress-state-stop-reason state))
-    (should (= (chat-agent-progress-state-inspection-after-error state) 0))))
+    (should (= (chat-agent-progress-state-same-inspection-count state) 0))))
 
 (ert-deftest chat-agent-progress-repeated-inspection-warns-then-stops ()
   (let ((chat-agent-progress-warning-threshold 3)
@@ -65,14 +53,12 @@
                    state 'inspection "read:same")))
     (should (eq (plist-get event :event) 'stagnation-detected))
     (should (chat-agent-progress-state-reminder state))
-    (dotimes (index 4)
-      (should-not
-       (chat-agent-progress-observe
-        state 'inspection (format "read:varied:%d" index))))
-    (setq event (chat-agent-progress-observe state 'inspection "read:last"))
+    (dotimes (_ 2)
+      (setq event (chat-agent-progress-observe
+                   state 'inspection "read:same")))
     (should (eq (plist-get event :event) 'stagnation-stopped))
     (should (string-match-p
-             "5 inspection calls"
+             "same inspection target 5 times"
              (chat-agent-progress-state-stop-reason state)))))
 
 (ert-deftest chat-agent-progress-distinct-inspections-remain-valid-research ()
@@ -175,11 +161,11 @@
       (chat-agent--observe-progress
        run
        '((:name "files_read") (:name "files_read")
-         (:name "files_replace") (:name "files_read")
-         (:name "files_read"))
-       '("one" "two" "unchanged" "three" "four")
+         (:name "files_replace") (:name "files_replace")
+         (:name "files_replace"))
+       '("one" "two" "unchanged" "unchanged" "unchanged")
        '(nil nil nil nil nil)
-       '(untracked untracked unchanged untracked untracked))
+       '(untracked untracked unchanged unchanged unchanged))
       (should (memq 'stagnation-detected events))
       (should (memq 'stagnation-stopped events))
       (chat-agent--observe-progress

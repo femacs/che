@@ -218,7 +218,8 @@ CONFIG is a plist with keys:
   :model - Default model name
   :headers - Additional HTTP headers
   :request-fn - Function to build request payload
-  :response-fn - Function to parse response"
+  :response-fn - Function to parse response text
+  :content-parts-fn - Function to parse ordered provider output parts"
   (setq chat-llm-providers
         (cons (cons symbol config)
               (assq-delete-all symbol chat-llm-providers)))
@@ -491,6 +492,10 @@ request field."
   "Return the response parser function from CONFIG."
   (or (plist-get config :response-fn)
       #'chat-llm--default-parse-response))
+
+(defun chat-llm--content-parts-parser (config)
+  "Return the optional provider content-parts parser from CONFIG."
+  (plist-get config :content-parts-fn))
 
 (defun chat-llm--message-shape (messages)
   "Describe MESSAGES by count, size and roles, for a log line."
@@ -1169,6 +1174,11 @@ Anthropic style top level `stop_reason', normalizing
         (error "HTTP error %d: %s" status-code raw-response)
       (let ((json-data (json-read-from-string raw-response)))
         (list :content (funcall parser json-data)
+              :provider-parts
+              (when-let* ((parts-parser
+                           (chat-llm--content-parts-parser config)))
+                (chat-content-provider-parts-normalize
+                 (funcall parts-parser json-data)))
               :reasoning (chat-llm--extract-reasoning json-data)
               :tool-calls (chat-llm--extract-tool-calls json-data)
               :finish-reason (chat-llm--extract-finish-reason json-data)
@@ -1352,6 +1362,90 @@ OPTIONS is an optional plist of request parameters."
    ((stringp content) content)
    (t (error "Unexpected message content: %S" content))))
 
+(defun chat-llm--artifact-extension (mime-type)
+  "Return a stable file extension for MIME-TYPE."
+  (or (cdr (assoc-string
+            mime-type
+            '(("image/png" . "png")
+              ("image/jpeg" . "jpg")
+              ("image/webp" . "webp")
+              ("image/gif" . "gif")
+              ("image/avif" . "avif")
+              ("application/pdf" . "pdf")
+              ("application/json" . "json")
+              ("text/plain" . "txt"))))
+      "bin"))
+
+(defun chat-llm--generated-artifact-name (index mime-type)
+  "Return a deterministic display name for artifact INDEX and MIME-TYPE."
+  (format "generated-%d.%s" index (chat-llm--artifact-extension mime-type)))
+
+(defun chat-llm--provider-part-from-data-url
+    (url index &optional name type)
+  "Return a transient provider part decoded from data URL.
+
+INDEX supplies a deterministic name when NAME is absent.  TYPE may constrain
+the result to `image' or `file'.  Remote URLs fail explicitly."
+  (unless (and (stringp url)
+               (string-match
+                "\\`data:\\([^;,[:space:]]+\\);base64,\\(.+\\)\\'" url))
+    (error "Provider output uses an unsupported remote or malformed data URL"))
+  (let ((mime-type (match-string 1 url))
+        (base64 (match-string 2 url)))
+    (chat-content-provider-artifact-part
+     base64
+     (or name (chat-llm--generated-artifact-name index mime-type))
+     mime-type type)))
+
+(defun chat-llm--openai-response-content (json-data)
+  "Return OpenAI-compatible message or delta content from JSON-DATA."
+  (let* ((choices (chat-llm--json-list (chat-llm--field json-data 'choices)))
+         (first (car choices))
+         (message (and first (chat-llm--field first 'message)))
+         (delta (and first (chat-llm--field first 'delta))))
+    (or (and message (chat-llm--field message 'content))
+        (and delta (chat-llm--field delta 'content)))))
+
+(defun chat-llm-parse-openai-compatible-content-parts (json-data)
+  "Parse ordered OpenAI-compatible content parts from JSON-DATA.
+
+String content stays on the ordinary text path.  Array content accepts text,
+base64 data-URL images and base64 data-URL files."
+  (let ((content (chat-llm--openai-response-content json-data))
+        (index 0)
+        parts)
+    (when (or (vectorp content)
+              (and (listp content) content))
+      (dolist (wire-part (chat-llm--json-list content))
+        (setq index (1+ index))
+        (let ((kind (chat-llm--field wire-part 'type)))
+          (pcase kind
+            ((or "text" "output_text")
+             (let ((text (chat-llm--field wire-part 'text)))
+               (unless (stringp text)
+                 (error "OpenAI-compatible text output is malformed"))
+               (push (chat-content-provider-text-part text) parts)))
+            ((or "image" "image_url")
+             (let* ((image (or (chat-llm--field wire-part 'image_url)
+                               (chat-llm--field wire-part 'image)))
+                    (url (or (chat-llm--field image 'url)
+                             (and (stringp image) image))))
+               (push (chat-llm--provider-part-from-data-url
+                      url index (chat-llm--field wire-part 'name) 'image)
+                     parts)))
+            ("file"
+             (let* ((file (chat-llm--field wire-part 'file))
+                    (url (or (chat-llm--field file 'file_data)
+                             (chat-llm--field file 'url)))
+                    (name (or (chat-llm--field file 'filename)
+                              (chat-llm--field wire-part 'name))))
+               (push (chat-llm--provider-part-from-data-url
+                      url index name 'file)
+                     parts)))
+            (_
+             (error "Unsupported OpenAI-compatible output part: %S" kind)))))
+      (nreverse parts))))
+
 (defun chat-llm--default-parse-response (json-data)
   "Default response parser for JSON-DATA."
   ;; Check for API error response
@@ -1369,7 +1463,11 @@ OPTIONS is an optional plist of request parameters."
     (unless message
       (error "Unexpected response format: %s"
              (json-encode json-data)))
-    (chat-llm--normalize-content (cdr (assoc 'content message)))))
+    (let ((content (cdr (assoc 'content message))))
+      (if (or (vectorp content) (and (listp content) content))
+          (chat-content-provider-parts-text
+           (chat-llm-parse-openai-compatible-content-parts json-data))
+        (chat-llm--normalize-content content)))))
 
 (defun chat-llm-build-openai-compatible-request (provider messages options)
   "Build an OpenAI compatible request for PROVIDER."
@@ -1444,6 +1542,7 @@ OPTIONS are appended to the provider plist."
                          (chat-llm-build-openai-compatible-request
                           symbol messages request-options))
            :response-fn #'chat-llm-parse-openai-compatible-response
+           :content-parts-fn #'chat-llm-parse-openai-compatible-content-parts
            :stream-fn #'chat-llm-parse-openai-compatible-stream
            options)))
 

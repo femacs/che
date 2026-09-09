@@ -101,7 +101,11 @@ Handles OpenAI-compatible response format."
     (unless message
       (error "Unexpected response format: %s"
              (json-encode json-data)))
-    (chat-llm--normalize-content (cdr (assoc 'content message)))))
+    (let ((content (cdr (assoc 'content message))))
+      (if (or (vectorp content) (and (listp content) content))
+          (chat-content-provider-parts-text
+           (chat-llm-parse-openai-compatible-content-parts json-data))
+        (chat-llm--normalize-content content)))))
 
 (defun chat-llm-kimi-code--parse-stream-chunk (json-data)
   "Parse a Kimi Code streaming chunk JSON-DATA.
@@ -174,6 +178,7 @@ generation, the highspeed one gated behind a higher tier.")
  :headers #'chat-llm-kimi-code--headers
  :build-request-fn #'chat-llm-kimi-code--build-request
  :response-fn #'chat-llm-kimi-code--parse-response
+ :content-parts-fn #'chat-llm-parse-openai-compatible-content-parts
  :stream-fn #'chat-llm-kimi-code--parse-stream-chunk)
 
 ;; Kimi Code also speaks the Anthropic Messages protocol on the same

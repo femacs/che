@@ -147,7 +147,11 @@
      (should (equal (file-name-as-directory (file-truename temp-dir))
                     (chat-session-working-directory opened)))
      (should (equal (file-name-as-directory (file-truename temp-dir))
-                    (chat-session-root-directory opened))))))
+                    (chat-session-root-directory opened)))
+     (let ((target (chat-work-target-active opened)))
+       (should target)
+       (should (equal (chat-work-target-root target)
+                      (file-name-as-directory (file-truename temp-dir))))))))
 
 (ert-deftest chat-new-session-accepts-one-shot-pasted-directory-paths ()
   "A quoted absolute path with spaces is accepted without directory traversal."
@@ -164,7 +168,9 @@
      (should (equal (file-name-as-directory (file-truename target))
                     (chat-session-working-directory opened)))
      (should (equal (chat-session-working-directory opened)
-                    (chat-session-root-directory opened))))))
+                    (chat-session-root-directory opened)))
+     (should (= (length (chat-work-target-list opened)) 1))
+     (should (chat-work-target-active opened)))))
 
 (ert-deftest chat-new-session-empty-directory-input-uses-the-current-directory ()
   "Submitting the empty path keeps one-key creation for the current directory."

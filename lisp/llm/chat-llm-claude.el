@@ -178,12 +178,54 @@
     (error "Claude API error: %s"
            (or (cdr (assoc 'message error-obj))
                (json-encode error-obj))))
-  (let ((blocks (cdr (assoc 'content json-data)))
-        (texts nil))
-    (dolist (block (if (vectorp blocks) (append blocks nil) blocks))
-      (when (string= (cdr (assoc 'type block)) "text")
-        (push (cdr (assoc 'text block)) texts)))
-    (mapconcat #'identity (nreverse texts) "")))
+  (chat-content-provider-parts-text
+   (chat-llm-claude--parse-content-parts json-data)))
+
+(defun chat-llm-claude--parse-content-parts (json-data)
+  "Parse ordered Claude content blocks from JSON-DATA."
+  (let* ((content (chat-llm--field json-data 'content))
+         (content-block (chat-llm--field json-data 'content_block))
+         (delta (chat-llm--field json-data 'delta))
+         (delta-type (chat-llm--field delta 'type))
+         (blocks
+          (cond
+           (content (chat-llm--json-list content))
+           (content-block (list content-block))
+           ((equal delta-type "text_delta")
+            (list `((type . "text")
+                    (text . ,(chat-llm--field delta 'text)))))
+           (t nil)))
+         (index 0)
+         parts)
+    (dolist (block blocks)
+      (setq index (1+ index))
+      (pcase (chat-llm--field block 'type)
+        ("text"
+         (let ((text (chat-llm--field block 'text)))
+           (unless (stringp text)
+             (error "Claude text output is malformed"))
+           (push (chat-content-provider-text-part text) parts)))
+        ((or "image" "document")
+         (let* ((source (chat-llm--field block 'source))
+                (source-type (chat-llm--field source 'type))
+                (mime-type (chat-llm--field source 'media_type))
+                (data (chat-llm--field source 'data))
+                (name (or (chat-llm--field block 'name)
+                          (chat-llm--field block 'title)
+                          (and mime-type
+                               (chat-llm--generated-artifact-name
+                                index mime-type)))))
+           (unless (equal source-type "base64")
+             (error "Claude output uses an unsupported artifact source"))
+           (push (chat-content-provider-artifact-part
+                  data name mime-type
+                  (if (equal (chat-llm--field block 'type) "image")
+                      'image
+                    'file))
+                 parts)))
+        ((or "tool_use" "thinking" "reasoning" "redacted_thinking") nil)
+        (kind (error "Unsupported Claude output block: %S" kind))))
+    (nreverse parts)))
 (defun chat-llm-claude--parse-stream-chunk (json-data)
   "Parse Claude stream chunk JSON-DATA."
   (let ((delta (cdr (assoc 'delta json-data))))
@@ -217,6 +259,7 @@ OPTIONS are appended to the provider plist; useful keys include
                          (chat-llm-claude--build-request
                           symbol messages request-options))
            :response-fn #'chat-llm-claude--parse-response
+           :content-parts-fn #'chat-llm-claude--parse-content-parts
            :stream-fn #'chat-llm-claude--parse-stream-chunk
            options)))
 

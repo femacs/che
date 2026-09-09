@@ -410,6 +410,56 @@
      (should (chat-run-intervention-clear-response loaded reference))
      (should-not (chat-run-intervention-response-result loaded reference)))))
 
+(ert-deftest chat-run-intervention-persists-assistant-artifact-references ()
+  "Pending provider artifacts survive reload without embedding their bytes."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments/" temp-dir))
+          (session (chat-run-intervention-test--session))
+          (session-id (chat-session-id session))
+          (run-id "run-provider-artifact")
+          (artifact
+           (chat-content-attach-artifact
+            "provider binary" "chart.png" "image/png"
+            (chat-content-artifact-provenance-create
+             'assistant session-id run-id)))
+          (parts (list (chat-content-text-part "answer") artifact))
+          (reference
+           (chat-run-intervention-persist-response
+            session run-id 1 "response-provider-artifact" "request-provider"
+            'gemini "gemini-fixture"
+            (list :content "answer" :content-parts parts
+                  :raw-response "cHJvdmlkZXIgYmluYXJ5")))
+          (session-file (chat-session--file-name session-id))
+          (wire (with-temp-buffer
+                  (insert-file-contents session-file)
+                  (buffer-string)))
+          (loaded (chat-session-load session-id))
+          (rebuilt (chat-run-intervention-response-result loaded reference))
+          (rebuilt-parts (plist-get rebuilt :content-parts)))
+     (should (equal '(text image)
+                    (mapcar #'chat-content-part-type rebuilt-parts)))
+     (should (equal (chat-content-part-attachment-id artifact)
+                    (chat-content-part-attachment-id (nth 1 rebuilt-parts))))
+     (should-not (string-match-p "provider binary" wire))
+     (should-not (string-match-p "cHJvdmlkZXIgYmluYXJ5" wire)))))
+
+(ert-deftest chat-run-intervention-refuses-wrong-assistant-artifact-owner ()
+  "A pending response cannot claim an artifact owned by a tool call."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments/" temp-dir))
+          (session (chat-run-intervention-test--session))
+          (part
+           (chat-content-attach-artifact
+            "bytes" "report.bin" "application/octet-stream"
+            (chat-content-artifact-provenance-create
+             'tool (chat-session-id session) "run-owner" "call-owner"))))
+     (should-error
+      (chat-run-intervention-persist-response
+       session "run-owner" 1 "response-owner" "request-owner"
+       'gemini "gemini-fixture"
+       (list :content "" :content-parts (list part)))
+      :type 'chat-run-intervention-invalid))))
+
 (ert-deftest chat-run-intervention-enriches-text-parsed-tool-calls-once ()
   "Tool calls parsed after persistence join the response before effects."
   (chat-test-with-temp-dir

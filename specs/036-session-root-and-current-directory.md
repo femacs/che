@@ -36,8 +36,12 @@ shadow, fallback schema or dual write.
 Interactive creation begins with an explicit working-directory choice, not a
 session-name prompt. The selected canonical directory is persisted before the new
 buffer opens and supplies the initial session root until an explicit `/root`
-change. Session naming is independent and may remain anonymous while directory,
-instruction and tool routing are already fully defined.
+change. The same creation transaction registers the detected work target and
+selects it as active, so the first Agent request can read and write within the
+explicitly chosen scope without a later `/target` repair. Session naming is
+independent and may remain anonymous while directory, instruction and tool routing
+are already fully defined. A constructor must reject reinitializing an existing
+target registry instead of silently replacing it.
 
 The creation prompt is a direct path submission surface, not a navigational
 directory picker. It starts empty, accepts a pasted absolute or relative path on
@@ -189,8 +193,9 @@ a successful merge cannot hide a failed return.
 9. instruction fragments retain distinct source, scope and digest identities.
 10. all path discovery is bounded, read-only and covered by nested, symlink and
     multi-repository fixtures.
-11. creating a session selects and restores its working directory before naming,
-    and an anonymous session never loses that directory when its title arrives.
+11. creating a session atomically persists its root and working directory, registers
+    the detected target and selects it as active before naming; an anonymous session
+    never loses that topology when its title arrives or after restart.
 12. a complete path pasted into the creation prompt is accepted by one `RET`,
     including a quoted path containing spaces; empty input selects the canonical
     current directory and a missing path fails without creating a session.

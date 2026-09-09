@@ -252,6 +252,162 @@ buffer region and the record was never read back."
       ;; for copy, persistence, and marker toggling.
       (should (= 8 (cl-count ?* (buffer-string)))))))
 
+(ert-deftest chat-ui-transcript-renders-mixed-artifacts-in-message-order ()
+  "Text and compact attachment rows retain their exact message order."
+  (let* ((image-id (make-string 64 ?a))
+         (file-id (make-string 64 ?b))
+         (parts
+          (list
+           (chat-content-text-part "before")
+           (chat-content-part-create
+            :type 'image :attachment-id image-id :name "plot.png"
+            :mime-type "image/png" :size 8 :sha256 image-id)
+           (chat-content-text-part "between")
+           (chat-content-part-create
+            :type 'file :attachment-id file-id :name "report.txt"
+            :mime-type "text/plain" :size 6 :sha256 file-id)
+           (chat-content-text-part "after"))))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) nil)))
+        (chat-ui--insert-part
+         (list :category 'ai-final :text "beforebetweenafter"
+               :content-parts parts)))
+      (let* ((visible (buffer-string))
+             (before (string-match "before" visible))
+             (image (string-match "\\[image\\] plot.png" visible))
+             (between (string-match "between" visible))
+             (file (string-match "\\[file\\] report.txt" visible))
+             (after (string-match "after" visible)))
+        (should (< before image between file after))
+        (let ((label (string-match "Assistant:" visible)))
+          (should label)
+          (should-not (string-match "Assistant:" visible (1+ label))))
+        (should-not (string-match-p chat-attachment-directory visible))
+        (goto-char (1+ image))
+        (should (eq (get-text-property (point) 'keymap)
+                    chat-ui-attachment-map))
+        (let ((attached (get-text-property (point) 'chat-ui-attachment))
+              opened)
+          (should (chat-content-part-p attached))
+          (cl-letf (((symbol-function 'chat-ui--open-attachment-part)
+                     (lambda (part) (setq opened part))))
+            (chat-ui-open-attachment-at-point))
+          (should (eq opened attached)))))))
+
+(ert-deftest chat-ui-transcript-caches-verified-inline-images ()
+  "A redraw reuses one verified decode for an unchanged image payload."
+  (chat-test-with-temp-dir
+   (let* ((chat-attachment-directory (expand-file-name "attachments/" temp-dir))
+          (part (chat-content-attach-artifact
+                 "image bytes" "plot.png" "image/png"
+                 (chat-content-artifact-provenance-create
+                  'assistant "session-cache" "run-cache")))
+          (original-file (symbol-function 'chat-content-part-file))
+          (file-reads 0)
+          (decodes 0))
+     (with-temp-buffer
+       (setq-local chat-ui--attachment-image-cache nil)
+       (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+                 ((symbol-function 'chat-content-part-file)
+                  (lambda (value)
+                    (setq file-reads (1+ file-reads))
+                    (funcall original-file value)))
+                 ((symbol-function 'create-image)
+                  (lambda (&rest _)
+                    (setq decodes (1+ decodes))
+                    'verified-image)))
+         (chat-ui--insert-attachment-part part)
+         (chat-ui--insert-attachment-part part))
+       (should (= 1 file-reads))
+       (should (= 1 decodes))
+       (goto-char (point-min))
+       (should (eq 'verified-image (get-text-property (point) 'display)))))))
+
+(ert-deftest chat-ui-transcript-artifacts-survive-session-reload ()
+  "A saved mixed answer redraws identically from durable session state."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+          (chat-attachment-directory (expand-file-name "attachments/" temp-dir))
+          (session (chat-session-create "Artifact Session" 'kimi))
+          (artifact (chat-content-attach-artifact
+                     "payload" "result.bin" "application/octet-stream"
+                     (chat-content-artifact-provenance-create
+                      'assistant (chat-session-id session) "run-reload")))
+          (parts (list (chat-content-text-part "before") artifact
+                       (chat-content-text-part "after"))))
+     (chat-session-add-message
+      session
+      (make-chat-message
+       :id "answer-with-file" :role :assistant :content "beforeafter"
+       :content-parts parts :timestamp (current-time)))
+     (let (live)
+       (with-temp-buffer
+         (setq-local chat--current-session session)
+         (cl-letf (((symbol-function 'display-graphic-p)
+                    (lambda (&optional _) nil)))
+           (chat-ui-setup-buffer session))
+         (setq live (chat-ui-transcript-test--visible)))
+       (chat-session-save session)
+       (with-temp-buffer
+         (let ((reloaded (chat-session-load (chat-session-id session))))
+           (should reloaded)
+           (setq-local chat--current-session reloaded)
+           (cl-letf (((symbol-function 'display-graphic-p)
+                      (lambda (&optional _) nil)))
+             (chat-ui-setup-buffer reloaded))
+           (should (equal live (chat-ui-transcript-test--visible)))
+           (should (string-match-p "\\[file\\] result.bin" live))))))))
+
+(ert-deftest chat-ui-transcript-provider-artifact-completes-the-user-workflow ()
+  "One UI request persists, redraws, reloads and opens a provider artifact."
+  (chat-ui-transcript-test--with-run
+      ((chat-attachment-directory
+        (expand-file-name "attachments/" temp-dir))
+       (responses
+        (list
+         (list
+          :content "Artifact ready."
+          :provider-parts
+          (list
+           (chat-content-provider-text-part "Artifact ready.")
+           (chat-content-provider-artifact-part
+            (base64-encode-string "generated payload" t)
+            "generated.txt" "text/plain"))))))
+    (let* ((answer
+            (seq-find
+             (lambda (message)
+               (eq 'ai-final (chat-transcript-category message)))
+             (reverse (chat-session-messages session))))
+           (parts (and answer (chat-message-content-parts answer)))
+           (artifact (cadr parts))
+           (visible (chat-ui-transcript-test--visible)))
+      (should answer)
+      (should (equal '(text file)
+                     (mapcar #'chat-content-part-type parts)))
+      (should (equal "generated payload"
+                     (with-temp-buffer
+                       (insert-file-contents-literally
+                        (chat-content-part-file artifact))
+                       (buffer-string))))
+      (should (string-match-p "Artifact ready\\." visible))
+      (should (string-match-p "\\[file\\] generated\\.txt" visible))
+      (should-not (string-match-p chat-attachment-directory visible))
+      (goto-char chat-ui--conversation-start)
+      (should (search-forward "[file] generated.txt" chat-ui--messages-end t))
+      (let (opened)
+        (cl-letf (((symbol-function 'chat-ui--open-attachment-part)
+                   (lambda (part) (setq opened part))))
+          (chat-ui-open-attachment-at-point))
+        (should (eq artifact opened)))
+      (let ((before-reload visible))
+        (chat-session-save session)
+        (let ((reloaded (chat-session-load (chat-session-id session))))
+          (should reloaded)
+          (setq-local chat--current-session reloaded)
+          (chat-ui-setup-buffer reloaded)
+          (should (equal before-reload
+                         (chat-ui-transcript-test--visible))))))))
+
 (ert-deftest chat-ui-transcript-live-answer-has-a-transient-identity ()
   "Partial stream text cannot look like committed assistant history."
   (chat-test-with-temp-dir

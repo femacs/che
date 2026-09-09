@@ -106,12 +106,16 @@ serialized, so the more capable surface was the one that could not resume
 a conversation. Putting it in session metadata is what fixes that."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-code-session-create "Code: demo" "/tmp/proj/" nil)))
+          (project-root (file-name-as-directory (file-truename temp-dir)))
+          (session (chat-code-session-create "Code: demo" project-root nil)))
      (chat-session-save session)
      (let ((loaded (chat-session-load (chat-session-id session))))
        (should loaded)
        (should (chat-code-session-p loaded))
-       (should (equal (chat-code-session-project-root loaded) "/tmp/proj/"))
+       (should (equal (chat-code-session-project-root loaded) project-root))
+       (should (equal (chat-work-target-root
+                       (chat-work-target-active loaded))
+                      project-root))
        (should (eq (chat-code-session-context-strategy loaded)
                    chat-code-default-strategy))))))
 

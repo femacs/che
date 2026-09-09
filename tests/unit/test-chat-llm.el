@@ -963,6 +963,40 @@ second turn's results would pair with the first turn's calls."
                                                (tool_calls . []))))])))
                    "")))
 
+(ert-deftest chat-llm-decodes-openai-generated-content-parts ()
+  "OpenAI-compatible multipart output retains text and embedded artifacts."
+  (let* ((encoded (base64-encode-string "image bytes" t))
+         (raw
+          (format
+           "{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"before\"},{\"type\":\"image_url\",\"name\":\"chart.png\",\"image_url\":{\"url\":\"data:image/png;base64,%s\"}},{\"type\":\"output_text\",\"text\":\"after\"}]}}]}"
+           encoded))
+         (result
+          (chat-llm--decode-response
+           '(:response-fn chat-llm-parse-openai-compatible-response
+             :content-parts-fn
+             chat-llm-parse-openai-compatible-content-parts)
+           "{}" raw 200))
+         (parts (plist-get result :provider-parts)))
+    (should (equal "beforeafter" (plist-get result :content)))
+    (should (equal '(text image text)
+                   (mapcar #'chat-content-provider-part-type parts)))
+    (should (equal "chart.png"
+                   (chat-content-provider-part-name (nth 1 parts))))
+    (should (equal "image bytes"
+                   (chat-content-provider-part-bytes (nth 1 parts))))))
+
+(ert-deftest chat-llm-refuses-openai-remote-output-artifacts ()
+  "Remote provider URLs are not mistaken for durable generated files."
+  (should-error
+   (chat-llm-parse-openai-compatible-content-parts
+    '((choices
+       . [((message
+            . ((content
+                . [((type . "image_url")
+                    (image_url
+                     . ((url . "https://example.invalid/chart.png"))))]))))])))
+   :type 'error))
+
 (ert-deftest chat-llm-openai-compatible-request-includes-tools ()
   "Test OpenAI compatible requests advertise provider tools."
   (chat-llm-register-provider 'tools-test

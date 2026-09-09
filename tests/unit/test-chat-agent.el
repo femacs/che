@@ -1918,7 +1918,9 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-pause-after-model-persists-before-parse ()
   "A completed request pauses durably before response parsing."
   (chat-test-with-temp-dir
-   (let ((session (chat-session-create "Pause response" 'kimi "k3-256k"))
+   (let ((chat-attachment-directory
+          (expand-file-name "attachments/" temp-dir))
+         (session (chat-session-create "Pause response" 'kimi "k3-256k"))
          callback
          run)
      (cl-letf (((symbol-function 'chat-model-request-events)
@@ -1941,21 +1943,37 @@ steps spent on the question left the correction two."
        (funcall callback
                 (chat-model-event-create
                  :type 'completed
-                 :payload '(:result (:content "durable answer"
-                                     :reasoning "reasoning"))))
+                 :payload
+                 (list
+                  :result
+                  (list
+                   :content "durable answer"
+                   :reasoning "reasoning"
+                   :raw-response "ZHVyYWJsZSBieXRlcw=="
+                   :provider-parts
+                   (list
+                    (chat-content-provider-text-part "durable answer")
+                    (chat-content-provider-artifact-part
+                     (base64-encode-string "durable bytes" t)
+                     "answer.bin" "application/octet-stream"))))))
        (let* ((run-id (chat-agent-run-state-run-id run))
               (record (chat-run-intervention-current session run-id))
-              (response-ref (chat-run-intervention-response-ref record)))
+              (response-ref (chat-run-intervention-response-ref record))
+              (loaded (chat-session-load (chat-session-id session)))
+              (rebuilt
+               (chat-run-intervention-response-result loaded response-ref)))
          (should (eq 'paused (chat-run-intervention-state record)))
          (should response-ref)
          (should-not (chat-agent-run-state-done run))
          (should-not (chat-agent-run-state-content run))
-         (should (equal "durable answer"
-                        (plist-get
-                         (chat-run-intervention-response-result
-                          (chat-session-load (chat-session-id session))
-                          response-ref)
-                         :content)))
+         (should (equal "durable answer" (plist-get rebuilt :content)))
+         (should (equal '(text file)
+                        (mapcar #'chat-content-part-type
+                                (plist-get rebuilt :content-parts))))
+         (should (file-regular-p
+                  (chat-content-part-file
+                   (nth 1 (plist-get rebuilt :content-parts)))))
+         (should-not (plist-get rebuilt :raw-response))
          (setq record
                (chat-run-intervention-request
                 session run-id (chat-run-intervention-revision record)
@@ -1964,6 +1982,14 @@ steps spent on the question left the correction two."
          (should (chat-agent-run-state-done run))
          (should (equal "durable answer"
                         (chat-agent-run-state-content run)))
+         (let ((assistant
+                (seq-find
+                 (lambda (message)
+                   (eq :assistant (chat-message-role message)))
+                 (reverse (chat-agent-run-state-messages run)))))
+           (should (equal '(text file)
+                          (mapcar #'chat-content-part-type
+                                  (chat-message-content-parts assistant)))))
          (should-not (chat-run-intervention-response-result
                       session response-ref))
          (setq record (chat-run-intervention-current session run-id))
