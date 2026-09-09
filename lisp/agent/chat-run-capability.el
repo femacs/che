@@ -20,6 +20,7 @@
 (require 'chat-llm)
 (require 'chat-session)
 (require 'chat-work-plan)
+(require 'chat-work-target)
 (require 'chat-workspace)
 
 (defconst chat-run-capability-schema-version 1
@@ -278,6 +279,9 @@ Symbol and string object keys have the same durable identity."
              (executionBackends . ,(chat-execution-backend-capability-snapshot))
              (credential . ,(chat-run-capability--credential-facts provider))
              (workspace . ,(chat-run-capability--workspace-facts state-session))
+             (workTargets . ,(and state-session
+                                  (chat-work-target-registry-facts
+                                   state-session)))
              (plan . ,(chat-run-capability--plan-facts state-session))
              (approvalMode . ,(and execution-session
                                     (symbol-name
@@ -333,6 +337,10 @@ The returned list is a copy so a caller cannot mutate the registry."
      (cons 'protocol (alist-get 'protocol facts))
      (cons 'toolMenuVersion (alist-get 'toolMenuVersion facts))
      (cons 'repositoryIdentity (alist-get 'repositoryIdentity facts))
+     (cons 'workTargetRegistryDigest
+           (alist-get 'digest (alist-get 'workTargets facts)))
+     (cons 'activeWorkTargetId
+           (alist-get 'activeTargetId (alist-get 'workTargets facts)))
      (cons 'workspaceId (alist-get 'id (alist-get 'workspace facts)))
      (cons 'planId (alist-get 'id (alist-get 'plan facts)))
      (cons 'planRevision (alist-get 'revision (alist-get 'plan facts))))))

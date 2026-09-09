@@ -95,9 +95,8 @@
          (operation (alist-get 'operation plan)))
     (unless (equal expected operation)
       (error "Tool %s cannot execute operation %s" expected operation))
-    ;; Execution binds a session boundary.  Scheduler inspection can happen
-    ;; before that binding and remains pure; the same normalized plan is checked
-    ;; again here immediately before authorization.
+    ;; The routed caller validates the frozen path set during inspection.  Keep
+    ;; this direct-session check as a second boundary for non-Agent callers.
     (when (bound-and-true-p chat-tool-caller-current-session)
       (chat-tool-process--validate-boundary plan))
     (let ((derived (copy-chat-forged-tool tool)))
@@ -118,6 +117,16 @@
    (or (chat-tool-process--effect-paths
         (chat-tool-process--normalized-plan call) 'write)
        nil)))
+
+(defun chat-tool-process-call-paths (call)
+  "Return every directory and filesystem path declared by process CALL."
+  (let ((plan (chat-tool-process--normalized-plan call)))
+    (delete-dups
+     (append
+      (mapcar (lambda (stage) (alist-get 'directory stage))
+              (alist-get 'stages plan))
+      (copy-sequence (chat-tool-process--effect-paths plan 'read))
+      (copy-sequence (chat-tool-process--effect-paths plan 'write))))))
 
 (defun chat-tool-process--resources (call)
   "Return scheduler resource accesses for process CALL."

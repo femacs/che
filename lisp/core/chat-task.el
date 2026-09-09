@@ -126,6 +126,23 @@
 Task state has no legacy aliases before the first stable release."
   (if (stringp status) (intern status) status))
 
+(defun chat-task--metadata-value (metadata key)
+  "Return reserved KEY from durable METADATA."
+  (or (cdr (assq key metadata))
+      (cdr (assoc (symbol-name key) metadata))))
+
+(defun chat-task--restart-policy (metadata)
+  "Return the canonical restart policy declared by METADATA."
+  (chat-task--metadata-value metadata 'restartPolicy))
+
+(defun chat-task--metadata-key-p (entry key)
+  "Return non-nil when metadata ENTRY names KEY."
+  (let ((entry-key (and (consp entry) (car entry))))
+    (equal (symbol-name key)
+           (cond
+            ((symbolp entry-key) (symbol-name entry-key))
+            ((stringp entry-key) entry-key)))))
+
 (defun chat-task--validate-resource (resource)
   "Validate and return RESOURCE."
   (let ((key (or (plist-get resource :key)
@@ -165,6 +182,16 @@ Task state has no legacy aliases before the first stable release."
     (error "Task priority must be numeric"))
   (unless (memq (chat-task-child-policy task) '(cancel detach wait))
     (error "Task child policy must be cancel, detach, or wait"))
+  (let* ((metadata (chat-task-metadata task))
+         (restart-policy (chat-task--restart-policy metadata)))
+    (when (> (cl-count-if
+              (lambda (entry)
+                (chat-task--metadata-key-p entry 'restartPolicy))
+              metadata)
+             1)
+      (error "Task restart policy must have one runtime owner"))
+    (unless (member restart-policy '(nil "attach"))
+      (error "Task restart policy must be attach or absent")))
   (mapc #'chat-task--validate-resource (chat-task-resources task))
   task)
 
@@ -304,7 +331,16 @@ with every descendant, while unrelated siblings remain parallel."
 
 (defun chat-task--from-json (data)
   "Return a task parsed from JSON DATA."
-  (let ((status (chat-task-normalize-status (alist-get 'status data))))
+  (let* ((status (chat-task-normalize-status (alist-get 'status data)))
+         (metadata (alist-get 'metadata data))
+         (attachable-p
+          (and (eq status 'running)
+               (equal "attach" (chat-task--restart-policy metadata))))
+         (loaded-status
+          (cond
+           (attachable-p 'needs-attention)
+           ((memq status '(running closing)) 'partial)
+           (t status))))
     (chat-task--validate
      (chat-task-create
       :schema-version (or (alist-get 'schemaVersion data) 0)
@@ -312,13 +348,13 @@ with every descendant, while unrelated siblings remain parallel."
       :parent-id (alist-get 'parentId data)
       :kind (chat-task--json-symbol (alist-get 'kind data) 'unknown)
       :title (alist-get 'title data)
-      :status (if (memq status '(running closing)) 'partial status)
+      :status loaded-status
       :session-id (alist-get 'sessionId data)
       :source (chat-task--json-symbol (alist-get 'source data) nil)
       :created-at (alist-get 'createdAt data)
       :updated-at (alist-get 'updatedAt data)
       :started-at (alist-get 'startedAt data)
-      :ended-at (if (memq status '(running closing))
+      :ended-at (if (eq loaded-status 'partial)
                     (chat-task--timestamp)
                   (alist-get 'endedAt data))
       :attempt (or (alist-get 'attempt data) 0)
@@ -333,19 +369,19 @@ with every descendant, while unrelated siblings remain parallel."
       :result (alist-get 'result data)
       :error
       (or (alist-get 'error data)
+          (and attachable-p
+               "Runtime attachment is required after restart.")
           (and (eq status 'running)
                "Runtime owner was lost before a terminal outcome.")
           (and (eq status 'closing)
                "Runtime owner was lost during composed closeout."))
       :checkpoint (alist-get 'checkpoint data)
-      :metadata (alist-get 'metadata data)
+      :metadata metadata
       :child-policy (chat-task--json-symbol
                      (alist-get 'childPolicy data) 'cancel)
       :cancellation-token
       (chat-cancellation-token-create :id (alist-get 'id data))
-      :terminal-event-p (memq (if (memq status '(running closing))
-                                  'partial status)
-                              chat-task-terminal-statuses)))))
+      :terminal-event-p (memq loaded-status chat-task-terminal-statuses)))))
 
 (defun chat-task-save ()
   "Atomically persist all durable task state."
@@ -390,7 +426,9 @@ with every descendant, while unrelated siblings remain parallel."
    chat-task--registry))
 
 (defun chat-task-load ()
-  "Load durable tasks, marking stale running tasks partial.
+  "Load durable tasks and reconcile stale runtime ownership.
+Attachable running tasks become `needs-attention'; other stale running
+tasks and all stale closing tasks become `partial'.
 Pre-release registries older than the current schema are discarded rather
 than migrated.  Future schemas still fail closed without rewriting data."
   (clrhash chat-task--registry)

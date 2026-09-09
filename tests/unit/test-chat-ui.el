@@ -3388,6 +3388,29 @@ prompt at the window top with every output line above it invisible."
          (should (string= default-directory
                           (file-name-as-directory work))))))))
 
+(ert-deftest chat-ui-command-target-add-use-and-list-share-one-registry ()
+  "The slash surface delegates target mutations to the durable owner."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+          (root (expand-file-name "target with spaces" temp-dir))
+          (session (chat-session-create "Target command" 'kimi))
+          output)
+     (make-directory root t)
+     (with-temp-file (expand-file-name "build.zig" root) (insert "test"))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (cl-letf (((symbol-function 'chat-ui--insert-system-message)
+                  (lambda (text) (push text output))))
+         (chat-ui--command-target (concat "add " root))
+         (chat-ui--command-target "use target with spaces")
+         (chat-ui--command-target "list"))
+       (should (= 1 (length (chat-work-target-list session))))
+       (should (equal "target with spaces"
+                      (chat-work-target-name
+                       (chat-work-target-active session))))
+       (should (string-match-p "Registered work targets"
+                               (car output)))))))
+
 (ert-deftest chat-ui-project-context-names-root-and-current-directory ()
   "The directories fragment names both directories and the AGENTS.md rule."
   (chat-test-with-temp-dir
@@ -3429,6 +3452,35 @@ prompt at the window top with every output line above it invisible."
                                  fragments "\n")))
        (should (string-match-p "root-rules-unique-marker" payloads))
        (should (string-match-p "work-rules-unique-marker" payloads))))))
+
+(ert-deftest chat-ui-project-context-keeps-active-target-in-its-own-scope ()
+  "An active target contributes instructions without replacing root or cwd."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+          (root (expand-file-name "root" temp-dir))
+          (work (expand-file-name "work" temp-dir))
+          (target-root (expand-file-name "target" temp-dir))
+          (session (chat-session-create "Scoped target" 'kimi)))
+     (dolist (directory (list root work target-root))
+       (make-directory directory t))
+     (with-temp-file (expand-file-name "Cargo.toml" target-root)
+       (insert "[package]"))
+     (with-temp-file (expand-file-name "AGENTS.md" target-root)
+       (insert "active-target-rule-marker"))
+     (chat-session-set-root-directory session root)
+     (chat-session-set-working-directory session work)
+     (let ((target (chat-work-target-register session target-root)))
+       (chat-work-target-select session (chat-work-target-id target))
+       (let* ((fragments (chat-ui--project-context session))
+              (directory-fragment (car fragments))
+              (payloads (mapconcat #'chat-context-fragment-payload
+                                   fragments "\n")))
+         (should (string-match-p "active-target-rule-marker" payloads))
+         (should (equal (chat-work-target-id target)
+                        (alist-get
+                         'activeTargetId
+                         (chat-context-fragment-metadata
+                          directory-fragment)))))))))
 
 (provide 'test-chat-ui)
 ;;; test-chat-ui.el ends here

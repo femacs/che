@@ -39,6 +39,7 @@
 (require 'chat-message-stage)
 (require 'chat-checkpoint)
 (require 'chat-workspace)
+(require 'chat-work-target)
 (require 'chat-event)
 (require 'chat-work-plan)
 (require 'chat-goal)
@@ -770,6 +771,7 @@ design was.")
     (:name "cd"       :handler chat-ui--command-cd)
     (:name "pwd"      :handler chat-ui--command-pwd)
     (:name "root"     :handler chat-ui--command-root)
+    (:name "target"   :handler chat-ui--command-target)
     (:name "new"      :handler chat-ui--command-new)
     (:name "rename"   :handler chat-ui--command-rename)
     (:name "list"     :handler chat-ui--command-list)
@@ -1028,13 +1030,18 @@ whoever is reading it."
 (defun chat-ui--path-completion-root ()
   "Return the base directory for relative input path completion.
 
-A code session completes against the project it was rooted in, which is
-not always the directory the buffer sits in."
+An owned workspace wins, then the explicit active work target, then the
+session root.  The working directory is only the fallback: none of these
+identities is inferred from whichever buffer happened to be current."
   (file-name-as-directory
-   (or (and chat--current-session
-            (fboundp 'chat-code-session-p)
-            (chat-code-session-p chat--current-session)
-            (chat-code-session-project-root chat--current-session))
+   (or (when-let* ((workspace (and chat--current-session
+                                   (chat-workspace-get chat--current-session))))
+         (and (memq (chat-workspace-status workspace) '(active dirty))
+              (chat-workspace-path workspace)))
+       (and chat--current-session
+            (chat-work-target-active-root chat--current-session))
+       (and chat--current-session
+            (chat-session-root-directory chat--current-session))
        default-directory)))
 
 (defun chat-ui--path-completion-candidates (token base-directory)
@@ -4398,9 +4405,14 @@ re-rooted the project."
   (let ((session (chat-ui--require-current-session)))
     (if (string-empty-p arg)
         (chat-ui--insert-system-message
-         (format "🗂 Root directory: %s\n📁 Current directory: %s"
+         (format "Root directory: %s\nCurrent directory: %s\nActive target: %s"
                  (or (chat-session-root-directory session) "(none)")
-                 default-directory))
+                 default-directory
+                 (if-let* ((target (chat-work-target-active session)))
+                     (format "%s [%s]"
+                             (chat-work-target-name target)
+                             (chat-work-target-id target))
+                   "(none)")))
       (let ((expanded (expand-file-name
                        (chat-command-fold-path (string-trim arg)))))
         (if (not (file-directory-p expanded))
@@ -4410,6 +4422,79 @@ re-rooted the project."
           (chat-ui--insert-system-message
            (format "🗂 Root directory changed to: %s"
                    (file-name-as-directory expanded))))))))
+
+(defun chat-ui--target-report (session targets heading)
+  "Return HEADING and bounded TARGETS belonging to SESSION."
+  (let ((active-id
+         (when-let* ((active (chat-work-target-active session)))
+           (chat-work-target-id active))))
+    (concat
+     heading
+     (if (null targets)
+         "\n(none)"
+       (concat
+        "\n"
+        (mapconcat
+         (lambda (target)
+           (format "%s %s [%s] %s confidence=%d evidence=%s"
+                   (if (equal active-id (chat-work-target-id target)) "*" "-")
+                   (chat-work-target-name target)
+                   (chat-work-target-id target)
+                   (chat-work-target-root target)
+                   (chat-work-target-confidence target)
+                   (string-join
+                    (chat-work-target-evidence-summary target) ",")))
+         targets "\n"))))))
+
+(defun chat-ui--command-target (arg)
+  "Inspect or mutate this session's explicit work-target registry using ARG."
+  (let* ((session (chat-ui--require-current-session))
+         (trimmed (string-trim arg))
+         (split (or (string-match "[[:space:]]" trimmed) (length trimmed)))
+         (action (downcase (substring trimmed 0 split)))
+         (value (string-trim (substring trimmed split))))
+    (condition-case err
+        (pcase action
+          ((or "" "list")
+           (chat-ui--insert-system-message
+            (chat-ui--target-report
+             session (chat-work-target-list session) "Registered work targets:")))
+          ("detect"
+           (chat-ui--insert-system-message
+            (chat-ui--target-report
+             session (chat-work-target-detect-session session)
+             "Detected work-target candidates:")))
+          ("add"
+           (when (string-empty-p value)
+             (user-error "Usage: /target add DIRECTORY"))
+           (let ((target
+                  (chat-work-target-register
+                   session (chat-command-fold-path value))))
+             (chat-ui--insert-system-message
+              (format "Registered work target %s [%s]: %s"
+                      (chat-work-target-name target)
+                      (chat-work-target-id target)
+                      (chat-work-target-root target)))))
+          ("use"
+           (when (string-empty-p value)
+             (user-error "Usage: /target use ID-OR-NAME"))
+           (let ((target (chat-work-target-select session value)))
+             (chat-ui--insert-system-message
+              (format "Active work target: %s [%s]"
+                      (chat-work-target-name target)
+                      (chat-work-target-id target)))))
+          ("remove"
+           (when (string-empty-p value)
+             (user-error "Usage: /target remove ID"))
+           (let ((target (chat-work-target-remove session value)))
+             (chat-ui--insert-system-message
+              (format "Removed work-target registration: %s [%s]"
+                      (chat-work-target-name target)
+                      (chat-work-target-id target)))))
+          (_ (user-error
+              "Usage: /target list | detect | add DIRECTORY | use ID-OR-NAME | remove ID")))
+      (chat-work-target-error
+       (chat-ui--insert-system-message (error-message-string err))))))
 
 (defun chat-ui--command-new (_arg)
   "Start a new session."
@@ -4770,14 +4855,11 @@ context remain typed fragments until request projection."
              :metadata (list :tool-system-prompt-base prompt))
             messages))))
 
-(defun chat-ui--session-directories-fragment (session root cwd)
-  "Return the fragment naming SESSION's ROOT and CWD to the model.
+(defun chat-ui--session-directories-fragment (session root cwd active-target)
+  "Return SESSION directory and ACTIVE-TARGET identities for the model.
 
-The two directories answer different questions, and a model that cannot
-see them conflates them: a /cd for one shell command quietly re-anchors
-the project.  The fragment also carries the standing rule that AGENTS.md
-in both directories is required reading -- injection covers the files the
-walk finds, and the rule covers the ones it cannot."
+The three scopes answer different questions.  The fragment makes their
+roles explicit and carries the standing AGENTS.md rule for every scope."
   (chat-context-fragment-validate
    (chat-context-fragment-create
     :id (format "session-directories:%s" (chat-session-id session))
@@ -4788,36 +4870,51 @@ walk finds, and the rule covers the ones it cannot."
     :priority 1 :residency 'protected :budget-policy 'preserve
     :payload
     (format
-     (concat "Session directories:\n"
-             "- Root directory (stable anchor): %s\n"
+     (concat "Session work scopes:\n"
+             "- Root directory (stable conversation and instruction anchor): %s\n"
              "- Current working directory (shell commands and relative paths; "
              "moves with /cd): %s\n"
-             "The root directory is this conversation's project home: project "
-             "instructions, goals and file scope anchor there, and it never "
-             "follows cd. The current directory is only where commands run "
-             "right now.\n"
+             "- Active work target (explicit project identity and file scope): %s\n"
+             "The root never follows cd. The current directory only controls "
+             "where relative operations run. The active target is selected "
+             "explicitly; when it is absent, do not infer a write target from "
+             "either directory.\n"
              "Before making changes you MUST read and obey AGENTS.md in the "
-             "root directory and in the current directory. Their contents are "
-             "injected when the discovery walk finds them; if one exists but "
-             "is not in context, read it with the file tool before editing "
-             "anything under that directory.")
-     root cwd)
+             "root directory, current directory, and active target. Their "
+             "contents are injected when discovery finds them; if one exists "
+             "but is not in context, read it before editing within that scope.")
+     root cwd
+     (if active-target
+         (format "%s [%s] at %s"
+                 (chat-work-target-name active-target)
+                 (chat-work-target-id active-target)
+                 (chat-work-target-root active-target))
+       "(none)"))
     :status 'active
-    :metadata `((root . ,root) (cwd . ,cwd)))))
+    :metadata `((root . ,root)
+                (cwd . ,cwd)
+                (activeTargetId
+                 . ,(and active-target
+                         (chat-work-target-id active-target)))))))
 
 (defun chat-ui--project-context (session)
   "Return scoped project context fragments for SESSION.
 
-Instructions are discovered from both of the session's directories: the
-stable root and the current working directory.  Each graph already walks
-upward to the filesystem root, so a cwd inside the root adds nothing new;
-the merge matters when shell work has taken the cwd outside it."
+Instructions are discovered independently from the stable root, current
+working directory and explicit active target, then deduplicated by fragment
+identity."
   (when (fboundp 'chat-project-instruction-graph)
     (let* ((cwd (or (chat-session-working-directory session)
                     default-directory))
            (root (or (chat-session-root-directory session) cwd))
+           (active-target (chat-work-target-active session))
            (starts (delete-dups
-                    (mapcar #'file-truename (list root cwd))))
+                    (mapcar #'file-truename
+                            (delq nil
+                                  (list root cwd
+                                        (and active-target
+                                             (chat-work-target-root
+                                              active-target)))))))
            (seen (make-hash-table :test 'equal))
            (fragments nil)
            (source-count 0)
@@ -4848,7 +4945,8 @@ the merge matters when shell work has taken the cwd outside it."
                  (delete-dups
                   (mapcar (lambda (item) (plist-get item :type))
                           diagnostics))))))))
-      (cons (chat-ui--session-directories-fragment session root cwd)
+      (cons (chat-ui--session-directories-fragment
+             session root cwd active-target)
             (nreverse fragments)))))
 
 (defun chat-ui--format-tool-results (tool-results)
@@ -5481,6 +5579,10 @@ that may be reused by an isolated automatic-title request."
                      (plist-get event :provider)
                      (plist-get event :model)))))
          ((eq type 'model-usage)
+          nil)
+         ((eq type 'settings-context-selected)
+          ;; The session wire retains the bounded selection identities and
+          ;; omissions.  Context selection does not need a transcript row.
           nil)
          ((eq type 'model-switched)
           (when (buffer-live-p ui-buffer)

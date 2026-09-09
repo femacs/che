@@ -13,7 +13,7 @@
 ;;
 ;;   agent-start  profile-resolved  capability-snapshot
 ;;   capability-snapshot-replaced  capability-snapshot-stale
-;;   context-transformed  context-bundle
+;;   context-transformed  context-bundle  settings-context-selected
 ;;   turn-start  turn-ended  turn-failed  model-request-started
 ;;   stream-chunk
 ;;   stream-reasoning  stream-result  model-tool-call-delta  model-usage

@@ -481,8 +481,38 @@ passing badge on it."
 
 (ert-deftest chat-public-session-controls-are-commands ()
   "The public Lisp entrypoints are also reachable through M-x."
-  (dolist (command '(chat-open-session chat-send chat-cmd))
+  (dolist (command '(chat-open-session chat-send chat-cmd
+                     chat-switch-session-root chat-switch-session-workdir
+                     chat-add-session-target chat-switch-session-target))
     (should (commandp command))))
+
+(ert-deftest chat-public-directory-and-target-controls-preserve-ownership ()
+  "Root, cwd and active target change independently through public APIs."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+          (root (expand-file-name "root" temp-dir))
+          (work (expand-file-name "work" temp-dir))
+          (target-root (expand-file-name "target" temp-dir))
+          (session (chat-session-create "Public topology" 'kimi))
+          buffer)
+     (dolist (directory (list root work target-root))
+       (make-directory directory t))
+     (with-temp-file (expand-file-name "Cargo.toml" target-root)
+       (insert "[package]"))
+     (unwind-protect
+         (progn
+           (chat-switch-session-root root session)
+           (chat-switch-session-workdir work session)
+           (let ((target (chat-add-session-target target-root session)))
+             (chat-switch-session-target (chat-work-target-id target) session)
+             (should (equal (file-name-as-directory (file-truename root))
+                            (chat-session-root-directory session)))
+             (should (equal (file-name-as-directory (file-truename work))
+                            (chat-session-working-directory session)))
+             (should (equal (file-name-as-directory (file-truename target-root))
+                            (chat-work-target-active-root session)))))
+       (setq buffer (chat--session-buffer session))
+       (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
 (ert-deftest chat-resolve-session-prefers-id-and-requires-a-unique-name ()
   "Session references never silently choose between duplicate names."

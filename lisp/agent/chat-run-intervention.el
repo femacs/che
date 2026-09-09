@@ -71,9 +71,14 @@
     "toolResults" "pendingResponseRef" "goalProjectionRevision"
     "workPlanProjectionRevision"
     "workPlanFinalizationAttempts" "streamResumeAttempts"
-    "pendingModelSwitch" "capabilitySnapshot" "readSet" "progressState"
-    "failureState" "digest")
+    "pendingModelSwitch" "capabilityRefresh" "capabilitySnapshot" "readSet"
+    "progressState" "failureState" "digest")
   "Exact fields accepted in a durable Agent execution context.")
+
+(defconst chat-run-intervention-capability-refresh-fields
+  '("provider" "model" "protocol" "toolMenuVersion" "toolSchemas"
+    "credential" "workspace" "workingDirectory" "plan" "workTargets")
+  "Capability fields that a durable explicit transition may replace.")
 
 (define-error 'chat-run-intervention-invalid "Invalid run intervention")
 (define-error 'chat-run-intervention-not-found "Run intervention not found")
@@ -1005,6 +1010,30 @@ BOUNDARY-ID makes repeated delivery idempotent."
         (chat-run-intervention--execution-options-valid-p
          (chat-run-intervention--get switch 'requestOptions)))))
 
+(defun chat-run-intervention--capability-refresh-valid-p (refresh)
+  "Return non-nil when REFRESH is one bounded explicit transition."
+  (or
+   (null refresh)
+   (let* ((keys (and (listp refresh) (mapcar #'car refresh)))
+          (reason (chat-run-intervention--get refresh 'reason))
+          (fields (chat-run-intervention--get refresh 'allowedFields))
+          (field-list (and (or (vectorp fields) (listp fields))
+                           (append fields nil))))
+     (and (listp refresh)
+          (= (length keys) (length (delete-dups (copy-sequence keys))))
+          (seq-every-p (lambda (key)
+                         (member key '("reason" "allowedFields")))
+                       keys)
+          (chat-run-intervention--optional-id-p reason)
+          reason
+          field-list
+          (= (length field-list)
+             (length (delete-dups (copy-sequence field-list))))
+          (seq-every-p
+           (lambda (field)
+             (member field chat-run-intervention-capability-refresh-fields))
+           field-list)))))
+
 (defun chat-run-intervention-execution-context-valid-p
     (context session-id run-id task-id)
   "Return non-nil when CONTEXT is sealed and belongs to the given identities."
@@ -1034,7 +1063,9 @@ BOUNDARY-ID makes repeated delivery idempotent."
              (pending-response-ref
               (chat-run-intervention--get normalized 'pendingResponseRef))
              (pending-switch
-              (chat-run-intervention--get normalized 'pendingModelSwitch)))
+              (chat-run-intervention--get normalized 'pendingModelSwitch))
+             (capability-refresh
+              (chat-run-intervention--get normalized 'capabilityRefresh)))
         (and (listp normalized)
              (= (length keys) (length (delete-dups (copy-sequence keys))))
              (seq-every-p
@@ -1087,6 +1118,8 @@ BOUNDARY-ID makes repeated delivery idempotent."
                                            'followupRequestOptions))
              (chat-run-intervention--pending-model-switch-valid-p
               pending-switch)
+             (chat-run-intervention--capability-refresh-valid-p
+              capability-refresh)
              (seq-every-p
               (lambda (value)
                 (or (null value) (and (integerp value) (>= value 0))))

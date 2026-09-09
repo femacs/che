@@ -2,6 +2,7 @@
 
 (require 'ert)
 (require 'test-helper)
+(require 'chat-work-target)
 (require 'chat-workspace)
 
 (defun chat-workspace-test--git (root &rest args)
@@ -216,6 +217,155 @@
        (should-error (chat-workspace-enable-worktree session temp-dir)))
      (should-not (chat-workspace-get session))
      (should (= (length (chat-workspace--registered-paths temp-dir)) 1)))))
+
+(ert-deftest chat-workspace-release-returns-every-session-directory-first ()
+  "Release persists safe session references before removing the workspace."
+  (chat-test-with-temp-dir
+   (chat-workspace-test--repository temp-dir)
+   (let* ((chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (session (chat-session-create "Atomic return" 'test-model))
+          (workspace (chat-workspace-enable-worktree session temp-dir))
+          (path (chat-workspace-path workspace)))
+     (chat-session-set-root-directory session path)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (setq-local default-directory path)
+       (chat-workspace-release session)
+       (should (equal (file-name-as-directory (file-truename temp-dir))
+                      (chat-session-root-directory session)))
+       (should (equal (file-name-as-directory (file-truename temp-dir))
+                      (chat-session-working-directory session)))
+       (should (equal (file-name-as-directory (file-truename temp-dir))
+                      (chat-session-metadata-get session 'project-root)))
+       (should (equal (file-name-as-directory (file-truename temp-dir))
+                      default-directory)))
+     (should-not (file-exists-p path))
+     (should (equal "released"
+                    (alist-get
+                     'status (chat-session-metadata-get session 'workspace)))))))
+
+(ert-deftest chat-workspace-release-failure-keeps-returned-session-retryable ()
+  "A failed remove leaves a releasing record after the session is safe."
+  (chat-test-with-temp-dir
+   (chat-workspace-test--repository temp-dir)
+   (let* ((chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (session (chat-session-create "Failed remove" 'test-model))
+          (workspace (chat-workspace-enable-worktree session temp-dir))
+          (path (chat-workspace-path workspace))
+          (original (symbol-function 'chat-workspace--git)))
+     (chat-session-set-root-directory session path)
+     (cl-letf (((symbol-function 'chat-workspace--git)
+                (lambda (root &rest arguments)
+                  (if (equal (seq-take arguments 2)
+                             '("worktree" "remove"))
+                      (error "simulated remove failure")
+                    (apply original root arguments)))))
+       (should-error (chat-workspace-release session)))
+     (should (file-directory-p path))
+     (should (eq 'releasing (chat-workspace-status workspace)))
+     (should (equal (file-name-as-directory (file-truename temp-dir))
+                    (chat-session-root-directory session)))
+     (should (equal (file-name-as-directory (file-truename temp-dir))
+                    (chat-session-working-directory session)))
+     (chat-workspace-release session t))))
+
+(ert-deftest chat-workspace-release-preserves-directories-outside-workspace ()
+  "Release changes only session references that still point into the workspace."
+  (chat-test-with-temp-dir
+   (chat-workspace-test--repository temp-dir)
+   (let* ((outside (expand-file-name "outside" chat-state-dir))
+          (chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (session (chat-session-create "Preserve explicit cwd" 'test-model))
+          (workspace (chat-workspace-enable-worktree session temp-dir)))
+     (make-directory outside t)
+     (chat-session-set-working-directory session outside)
+     (chat-session-metadata-set session 'project-root
+                                (file-name-as-directory outside))
+     (chat-workspace-release session)
+     (should (equal (file-name-as-directory outside)
+                    (chat-session-working-directory session)))
+     (should (equal (file-name-as-directory outside)
+                    (chat-session-metadata-get session 'project-root)))
+     (should (eq 'released (chat-workspace-status workspace))))))
+
+(ert-deftest chat-workspace-release-does-not-delete-before-session-save ()
+  "A return persistence failure leaves the owned path untouched."
+  (chat-test-with-temp-dir
+   (chat-workspace-test--repository temp-dir)
+   (let* ((chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (session (chat-session-create "Failed return save" 'test-model))
+          (workspace (chat-workspace-enable-worktree session temp-dir))
+          (path (chat-workspace-path workspace)))
+     (chat-session-set-root-directory session path)
+     (cl-letf (((symbol-function 'chat-session-save)
+                (lambda (&rest _args) (error "simulated session save failure"))))
+       (should-error (chat-workspace-release session)))
+     (should (file-directory-p path))
+     (should (eq 'releasing (chat-workspace-status workspace)))
+     (should (equal path (chat-session-root-directory session)))
+     (chat-workspace-release session t))))
+
+(ert-deftest chat-workspace-missing-source-returns-to-root-needing-attention ()
+  "A vanished source reanchors the session without deleting the workspace."
+  (chat-test-with-temp-dir
+   (let* ((source (expand-file-name "source" temp-dir))
+          (fallback (expand-file-name "fallback" temp-dir))
+          (chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal)))
+     (make-directory source)
+     (make-directory fallback)
+     (chat-workspace-test--repository source)
+     (let* ((session (chat-session-create "Missing source" 'test-model))
+            (workspace (chat-workspace-enable-worktree session source))
+            (path (chat-workspace-path workspace)))
+       (chat-session-set-root-directory session fallback)
+       (delete-directory source t)
+       (let ((result (chat-workspace-release session t)))
+         (should (eq 'needs-attention
+                     (chat-workspace-observation-state result))))
+       (should (file-directory-p path))
+       (should (eq 'needs-attention (chat-workspace-status workspace)))
+       (should (equal (file-name-as-directory (file-truename fallback))
+                      (chat-session-working-directory session)))
+       (should (equal (file-name-as-directory (file-truename fallback))
+                      (chat-session-metadata-get session 'project-root)))))))
+
+(ert-deftest chat-workspace-release-refuses-a-target-inside-owned-path ()
+  "Cleanup cannot leave a registered target pointing at a removed workspace."
+  (chat-test-with-temp-dir
+   (chat-workspace-test--repository temp-dir)
+   (let* ((chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal))
+          (session (chat-session-create "Target guard" 'test-model))
+          (workspace (chat-workspace-enable-worktree session temp-dir))
+          (path (chat-workspace-path workspace)))
+     (chat-work-target-register session path)
+     (should-error (chat-workspace-release session)
+                   :type 'chat-workspace-return-invalid)
+     (should (file-directory-p path))
+     (should (eq 'owned-active (chat-workspace-status workspace))))))
 
 (provide 'test-chat-workspace)
 ;;; test-chat-workspace.el ends here

@@ -30,6 +30,8 @@
 (require 'chat-goal)
 (require 'chat-plan-mode)
 
+(defvar chat-tool-caller-current-route)
+
 (defvar chat-capability-mail-drafts nil
   "Local mail draft records.  Sending is intentionally not implemented.")
 
@@ -819,7 +821,9 @@ could manage plans but neither read code nor run a shell."
          (plan
          (chat-work-plan-create
            session objective items
-           :mode (and mode (not (string-empty-p mode)) (intern mode)))))
+           :mode (and mode (not (string-empty-p mode)) (intern mode))
+           :work-target-id
+           (plist-get chat-tool-caller-current-route :target-id))))
     (chat-capability--advertise-tools
      chat-capability-programming-plan-tools)
     ;; The lifecycle group includes create for pre-plan activation.  Once this

@@ -39,9 +39,10 @@ working state, never an instruction merely because an Agent wrote it.
 - typed payload plus bounded metadata;
 - creation/update time and active, superseded or archived status.
 
-`chat-context-bundle` contains the target session, turn, task, project and
-path, the ordered selected fragments, omitted-fragment diagnostics, token
-measurements and a deterministic bundle digest.
+`chat-context-bundle` contains the target session, turn, task, project, path,
+active profile and active work-target identities, the ordered selected
+fragments, omitted-fragment diagnostics, token measurements and a deterministic
+bundle digest.
 
 The runtime keeps standing-context fragments separate. Transcript history and
 the current objective remain typed `chat-message` records; native tool schemas
@@ -60,6 +61,8 @@ Supported scopes are:
 | `project` | one canonical project root |
 | `directory` | canonical path is inside one directory subtree |
 | `path` | one exact canonical path |
+| `profile` | one active Agent profile ID |
+| `work-target` | one active registered work-target ID |
 | `session` | one session ID |
 | `turn` | one session and turn ID |
 | `task` | one task ID |

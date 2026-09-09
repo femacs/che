@@ -147,6 +147,39 @@
            (should (string-match-p "\"status\":\"partial\""
                                    (buffer-string)))))))))
 
+(ert-deftest chat-task-round-trip-parks-attachable-running-work ()
+  "Durable loading parks attachable work until its runtime is rebuilt."
+  (chat-task-test--isolated
+   (let ((task
+          (chat-task-register
+           (chat-task-test--task
+            "attachable"
+            :metadata '((restartPolicy . "attach"))))))
+     (chat-task-transition task 'running)
+     (setq chat-task--registry (make-hash-table :test 'equal)
+           chat-task--loaded-p nil)
+     (chat-task-load)
+     (let ((loaded (chat-task-get "attachable")))
+       (should (eq (chat-task-status loaded) 'needs-attention))
+       (should (string-match-p "attachment is required"
+                               (chat-task-error loaded)))
+       (should-not (chat-task-ended-at loaded))
+       (should-not (chat-task-runner loaded))
+       (with-temp-buffer
+         (insert-file-contents (expand-file-name "tasks.json" temp-dir))
+         (should (string-match-p "\"status\":\"needs-attention\""
+                                 (buffer-string))))))))
+
+(ert-deftest chat-task-rejects-duplicate-restart-policy-owners ()
+  "Symbol and string spellings cannot create two restart-policy owners."
+  (chat-task-test--isolated
+   (should-error
+    (chat-task-register
+     (chat-task-test--task
+      "duplicate-restart-policy"
+      :metadata '((restartPolicy . "attach")
+                  ("restartPolicy" . "attach")))))))
+
 (ert-deftest chat-task-round-trip-marks-interrupted-closeout-partial ()
   "A persisted closing task exposes owner loss without claiming completion."
   (chat-task-test--isolated

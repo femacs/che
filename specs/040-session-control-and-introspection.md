@@ -125,10 +125,13 @@ truncation flag; the complete schemas remain in the provider tool channel. Capab
 snapshot identity uses normalized JSON semantics, so symbol-keyed session decoding
 and string-keyed in-process sealing cannot create two identities for one fact set.
 
-Until Spec 036's work-target registry is implemented, `workTargets.registered` is an
-empty array and `workTargets.active` is null. This is an explicit absence of topology,
-not an inferred project list and not evidence that the remaining M24 target work is
-complete.
+Spec 036's work-target owner supplies the projection from the immutable capability
+snapshot, never from request-time directory scanning. It reports registry revision,
+digest and total count, at most 16 bounded target identity summaries, an explicit
+truncation flag and detailed active-target identity with its scoped instruction digest.
+The complete frozen registry remains in the capability snapshot. A persisted missing
+target path is a typed pre-request failure rather than a fallback to root or cwd; this
+does not claim that effect routing or workspace return is complete.
 
 The transcript and event references are query handles, not an instruction to load
 whole logs. Session inspection filters by message role, event/category, turn,

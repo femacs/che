@@ -28,6 +28,7 @@
 (require 'chat-session)
 (require 'chat-work-context)
 (require 'chat-work-plan)
+(require 'chat-work-target)
 
 (defconst chat-session-runtime-schema-version 1
   "Current session-runtime projection schema version.")
@@ -46,6 +47,12 @@
 
 (defconst chat-session-runtime-max-tool-name-chars 80
   "Maximum characters in one projected frozen tool name.")
+
+(defconst chat-session-runtime-max-work-targets 16
+  "Maximum registered target identities projected into one request.")
+
+(defconst chat-session-runtime-max-target-root-chars 512
+  "Maximum characters in one projected target root.")
 
 (defconst chat-session-runtime-operator-controls
   '("pause" "hold" "resume" "stop" "switch-model")
@@ -155,6 +162,48 @@
        #'string<)
       chat-session-runtime-max-backends))))
 
+(defun chat-session-runtime--work-target-summary-entry (entry)
+  "Return a bounded identity summary of frozen work-target ENTRY."
+  `((id . ,(alist-get 'id entry))
+    (revision . ,(alist-get 'revision entry))
+    (name . ,(chat-session-runtime--bounded-text
+              (alist-get 'name entry)
+              chat-session-runtime-max-display-name-chars))
+    (kind . ,(alist-get 'kind entry))
+    (confidence . ,(alist-get 'confidence entry))))
+
+(defun chat-session-runtime--work-target-active-entry (entry digest)
+  "Return detailed active target ENTRY with instruction DIGEST."
+  (append
+   (chat-session-runtime--work-target-summary-entry entry)
+   `((root . ,(chat-session-runtime--bounded-text
+               (alist-get 'root entry)
+               chat-session-runtime-max-target-root-chars))
+     (vcsId . ,(alist-get 'vcsId entry))
+     (instructionGraphDigest . ,digest))))
+
+(defun chat-session-runtime--work-targets (facts)
+  "Return bounded work-target facts from capability FACTS."
+  (let* ((topology (alist-get 'workTargets facts))
+         (registered (append (alist-get 'registered topology) nil))
+         (visible (seq-take registered chat-session-runtime-max-work-targets))
+         (active-id (alist-get 'activeTargetId topology))
+         (active (seq-find (lambda (entry)
+                             (equal active-id (alist-get 'id entry)))
+                           registered)))
+    `((revision . ,(alist-get 'revision topology))
+      (digest . ,(alist-get 'digest topology))
+      (count . ,(length registered))
+      (registered . ,(vconcat
+                      (mapcar #'chat-session-runtime--work-target-summary-entry
+                              visible)))
+      (truncated . ,(if (> (length registered) (length visible))
+                        t :json-false))
+      (active . ,(and active
+                      (chat-session-runtime--work-target-active-entry
+                       active
+                       (alist-get 'instructionGraphDigest topology)))))))
+
 (defun chat-session-runtime--references (session-id available-tools)
   "Return capability-aware query references for SESSION-ID."
   `((transcript
@@ -225,7 +274,7 @@
       (directories
        . ((root . ,(alist-get 'root facts))
           (workingDirectory . ,(alist-get 'workingDirectory facts))))
-      (workTargets . ((registered . []) (active . nil)))
+      (workTargets . ,(chat-session-runtime--work-targets facts))
       (workspace . ,workspace)
       (executionBackends
        . ,(chat-session-runtime--backend-ids facts))

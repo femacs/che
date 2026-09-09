@@ -51,6 +51,8 @@
   "Worktree ownership could not be verified")
 (define-error 'chat-workspace-stale-observation
   "Workspace state changed after it was inspected")
+(define-error 'chat-workspace-return-invalid
+  "Session cannot return safely from its owned workspace")
 
 (cl-defstruct
     (chat-workspace
@@ -332,6 +334,106 @@
   (chat-session-save session)
   session)
 
+(defun chat-workspace--directory-inside-p (directory root)
+  "Return non-nil when DIRECTORY is ROOT or lies below it."
+  (when (and (stringp directory) (stringp root))
+    (let ((directory (chat-workspace--canonical-directory directory))
+          (root (chat-workspace--canonical-directory root)))
+      (and directory root
+           (or (equal directory root)
+               (string-prefix-p root directory))))))
+
+(defun chat-workspace--target-root-inside-p (session workspace-path)
+  "Return the first registered target root below WORKSPACE-PATH in SESSION."
+  (seq-some
+   (lambda (record)
+     (let ((root (or (alist-get 'root record)
+                     (cdr (assoc "root" record)))))
+       (and (chat-workspace--directory-inside-p root workspace-path)
+            root)))
+   (append (chat-session-metadata-get session 'workTargetsV1) nil)))
+
+(defun chat-workspace--return-plan (session workspace)
+  "Return a safe session return plan for WORKSPACE owned by SESSION."
+  (let* ((workspace-path (chat-workspace-path workspace))
+         (source-root (chat-workspace-source-root workspace))
+         (session-root (chat-session-metadata-get session 'root-directory)))
+    (when-let* ((target-root
+                (chat-workspace--target-root-inside-p
+                 session workspace-path)))
+      (signal 'chat-workspace-return-invalid
+              (list "registered work target is inside the workspace"
+                    target-root)))
+    (cond
+     ((and (file-directory-p source-root)
+           (not (chat-workspace--directory-inside-p
+                 source-root workspace-path)))
+      (list :directory (file-name-as-directory (file-truename source-root))))
+     ((and (file-directory-p session-root)
+           (not (chat-workspace--directory-inside-p
+                 session-root workspace-path)))
+      (list :directory (file-name-as-directory (file-truename session-root))
+            :needs-attention t
+            :reason "workspace source root is unavailable or unsafe"))
+     (t
+      (signal 'chat-workspace-return-invalid
+              (list "workspace source and stable session root are unavailable"
+                    source-root session-root))))))
+
+(defun chat-workspace--update-live-buffer-directory
+    (session workspace-path return-directory)
+  "Move SESSION's live buffer directory out of WORKSPACE-PATH."
+  (dolist (buffer (buffer-list))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (when (and (boundp 'chat--current-session)
+                   (chat-session-p chat--current-session)
+                   (equal (chat-session-id chat--current-session)
+                          (chat-session-id session))
+                   (chat-workspace--directory-inside-p
+                    default-directory workspace-path))
+          (setq-local default-directory return-directory))))))
+
+(defun chat-workspace--persist-session-workspace (session workspace)
+  "Persist WORKSPACE metadata in SESSION with in-memory rollback on failure."
+  (let ((previous (copy-tree (chat-session-metadata session))))
+    (condition-case err
+        (progn
+          (chat-session-metadata-set session 'workspace
+                                     (chat-workspace--metadata workspace))
+          (chat-session-save session))
+      (error
+       (setf (chat-session-metadata session) previous)
+       (signal (car err) (cdr err)))))
+  session)
+
+(defun chat-workspace--return-session (session workspace plan)
+  "Persist SESSION's references away from WORKSPACE according to PLAN."
+  (let* ((workspace-path (chat-workspace-path workspace))
+         (return-directory (plist-get plan :directory))
+         (previous (copy-tree (chat-session-metadata session)))
+         (changed nil))
+    (condition-case err
+        (progn
+          (chat-session-metadata-set session 'workspace
+                                     (chat-workspace--metadata workspace))
+          (dolist (key '(root-directory working-directory project-root))
+            (when (chat-workspace--directory-inside-p
+                   (chat-session-metadata-get session key) workspace-path)
+              (chat-session-metadata-set session key return-directory)
+              (setq changed t)))
+          (chat-session-save session))
+      (error
+       (setf (chat-session-metadata session) previous)
+       (signal (car err) (cdr err))))
+    (chat-workspace--update-live-buffer-directory
+     session workspace-path return-directory)
+    (chat-workspace--event
+     workspace 'workspace-session-returned
+     (or (plist-get plan :reason)
+         (and changed "session references returned before workspace cleanup")))
+    session))
+
 (defun chat-workspace--registered-paths (source-root)
   "Return canonical worktree paths registered under SOURCE-ROOT."
   (let ((output (chat-workspace--git
@@ -429,6 +531,9 @@ without exposing authority to mutate it.  Git registration is sampled once."
      ((not under-owned-root)
       (setq state 'needs-attention
             reason "path is outside the runtime-owned root"))
+     ((eq record-status 'needs-attention)
+      (setq state 'needs-attention
+            reason "workspace requires explicit recovery"))
      ((and path-exists registered (eq record-status 'releasing))
       (setq state 'releasing))
      ((and path-exists registered dirty)
@@ -603,8 +708,8 @@ optional compare-and-swap guard for callers acting on a prior inspection."
         (chat-workspace--update-session session workspace
                                         (chat-workspace-path workspace)))
        ((eq (chat-workspace-observation-state observation) 'released)
-        (chat-workspace--update-session session workspace
-                                        (chat-workspace-source-root workspace)))))
+        (chat-workspace--return-session
+         session workspace (chat-workspace--return-plan session workspace)))))
     (chat-workspace--event
      workspace 'workspace-reconciled
      (chat-workspace-observation-reason observation) observation)
@@ -626,7 +731,8 @@ DISCARD-CHANGES permits removal of a dirty worktree.  WORKSPACE-ID and
 EXPECTED-REVISION bind the mutation to an inspected ownership record."
   (let* ((before (chat-workspace-inspect session workspace-id))
          (state (chat-workspace-observation-state before))
-         (workspace (chat-workspace-get session)))
+         (workspace (chat-workspace-get session))
+         return-plan)
     (chat-workspace--assert-revision before expected-revision)
     (when (memq state '(absent released))
       (cl-return-from chat-workspace-release before))
@@ -644,13 +750,30 @@ EXPECTED-REVISION bind the mutation to an inspected ownership record."
       (signal 'chat-workspace-dirty (list (chat-workspace-path workspace))))
     (unless (or (memq state '(owned-active dirty releasing))
                 (and (eq (chat-workspace-status workspace) 'releasing)
-                     (memq state '(missing-path stale-registration))))
+                     (memq state '(missing-path stale-registration)))
+                (and (eq state 'stale-registration)
+                     (not (file-directory-p
+                           (chat-workspace-source-root workspace)))
+                     (chat-workspace--path-under-owned-root-p
+                      (chat-workspace-path workspace)))
+                (and (eq (chat-workspace-status workspace) 'needs-attention)
+                     (eq state 'needs-attention)
+                     (chat-workspace--path-under-owned-root-p
+                      (chat-workspace-path workspace))))
       (chat-workspace--apply-observation workspace before)
       (chat-workspace--maybe-save)
       (signal 'chat-workspace-ownership-mismatch
               (list (chat-workspace-path workspace) state)))
-    (setf (chat-workspace-status workspace) 'releasing)
+    (setq return-plan (chat-workspace--return-plan session workspace))
+    (setf (chat-workspace-status workspace)
+          (if (plist-get return-plan :needs-attention)
+              'needs-attention
+            'releasing))
     (chat-workspace--maybe-save)
+    (chat-workspace--return-session session workspace return-plan)
+    (when (plist-get return-plan :needs-attention)
+      (cl-return-from chat-workspace-release
+        (chat-workspace-inspect session (chat-workspace-id workspace))))
     (condition-case err
         (if (eq state 'stale-registration)
             (delete-directory (chat-workspace-path workspace) t)
@@ -684,8 +807,7 @@ EXPECTED-REVISION bind the mutation to an inspected ownership record."
             (chat-workspace-reconciled-at workspace) (chat-workspace--timestamp-ms)
             (chat-workspace-dirty workspace) nil)
       (chat-workspace--maybe-save)
-      (chat-workspace--update-session
-       session workspace (chat-workspace-source-root workspace))
+      (chat-workspace--persist-session-workspace session workspace)
       (setq after (chat-workspace-inspect session (chat-workspace-id workspace)))
       (chat-workspace--event workspace 'workspace-released nil after)
       after)))

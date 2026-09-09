@@ -30,15 +30,22 @@
   (chat-test-with-temp-dir
    (let* ((chat-session-auto-save t)
           (session (chat-work-plan-test--session))
+          (_target
+           (chat-session-metadata-set session 'activeWorkTargetId "target-1"))
           (plan (chat-work-plan-create
                  session "Implement reliable plans"
                  (chat-work-plan-test--items))))
      (should (= 1 (chat-work-plan-revision plan)))
      (should (equal "task-1" (chat-work-plan-task-id plan)))
+     (should (equal "target-1"
+                    (chat-work-plan--metadata-value plan 'workTargetId)))
      (let* ((loaded (chat-session-load (chat-session-id session)))
             (restored (chat-work-plan-current loaded nil)))
        (should (equal (chat-work-plan-id plan) (chat-work-plan-id restored)))
        (should (= 2 (length (chat-work-plan-items restored))))
+       (should (equal "target-1"
+                      (chat-work-plan--metadata-value
+                       restored 'workTargetId)))
        (should (equal "inspect"
                       (car (chat-work-plan-item-dependencies
                             (cadr (chat-work-plan-items restored))))))))))

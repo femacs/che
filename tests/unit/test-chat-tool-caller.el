@@ -192,6 +192,243 @@ turn one repeated call into two executions."
       (should (equal (chat-tool-caller-call-resource-accesses call)
                      (plist-get inspection :accesses))))))
 
+(defun chat-test-tool-caller--route-snapshot
+    (working-directory targets &optional active-id active-root workspace)
+  "Return a minimal frozen snapshot for routed tool tests."
+  (chat-run-capability-snapshot-create-record
+   :schema-version chat-run-capability-schema-version
+   :id "snapshot-route-test"
+   :revision 1
+   :run-id "run-route-test"
+   :facts
+   `((root . ,working-directory)
+     (workingDirectory . ,working-directory)
+     (workTargets
+      . ((revision . 1)
+         (digest . "target-registry-test")
+         (registered . ,(vconcat targets))
+         (activeTargetId . ,active-id)
+         (activeTargetRoot . ,active-root)))
+     (workspace . ,workspace))
+   :tool-definitions nil
+   :created-at 1))
+
+(ert-deftest chat-tool-caller-routes-process-preparation-from-frozen-directory ()
+  "Scheduler preparation resolves relative process directories from the run."
+  (chat-test-with-temp-dir
+   (let* ((target (file-name-as-directory (file-truename temp-dir)))
+          (nested (expand-file-name "nested" target))
+          (ambient (make-temp-file "chat-route-ambient-" t))
+          (snapshot
+           (chat-test-tool-caller--route-snapshot
+            nested
+            (list `((id . "target-one") (root . ,target)))
+            "target-one" target))
+          (context (list :capability-snapshot snapshot))
+          (default-directory ambient)
+          inspection)
+     (unwind-protect
+         (progn
+           (make-directory nested)
+           (setq inspection
+                 (chat-tool-caller-inspect-call
+                  '(:id "process-route" :name "process_run"
+                    :arguments
+                    ((grammarVersion . 1) (operation . "process_run")
+                     (executable . "git") (argv . ("status" "--short"))
+                     (directory . ".") (environmentKeys . ("PATH"))
+                     (timeoutMs . 30000) (reads . (".")) (writes . ())))
+                  context))
+           (should-not (plist-get inspection :error))
+           (let* ((call (plist-get inspection :call))
+                  (route (plist-get call :route))
+                  (plan (cdr (assoc "__normalized_plan"
+                                    (plist-get call :arguments))))
+                  (stage (car (alist-get 'stages plan))))
+             (should (equal (plist-get route :target-id) "target-one"))
+             (should (equal (plist-get route :effective-directory)
+                            (file-name-as-directory (file-truename nested))))
+             (should (equal (alist-get 'directory stage)
+                            (file-name-as-directory (file-truename nested))))))
+       (delete-directory ambient t)))))
+
+(ert-deftest chat-tool-caller-refuses-routed-write-without-active-target ()
+  "A frozen but unselected target registry cannot own a file write."
+  (chat-test-with-temp-dir
+   (let* ((root (file-name-as-directory (file-truename temp-dir)))
+          (snapshot
+           (chat-test-tool-caller--route-snapshot
+            root (list `((id . "target-one") (root . ,root)))))
+          (inspection
+           (chat-tool-caller-inspect-call
+            '(:id "write-no-target" :name "files_write"
+              :arguments (("path" . "new.txt") ("content" . "value")))
+            (list :capability-snapshot snapshot))))
+     (should (eq (plist-get inspection :error-type) 'tool-route-invalid))
+     (should (string-match-p "active work target"
+                             (plist-get inspection :error-text)))
+     (should-not (file-exists-p (expand-file-name "new.txt" root))))))
+
+(ert-deftest chat-tool-caller-refuses-write-outside-frozen-active-target ()
+  "Configured roots cannot widen one active target's write boundary."
+  (chat-test-with-temp-dir
+   (let* ((root (file-name-as-directory (file-truename temp-dir)))
+          (outside (make-temp-file "chat-route-outside-" t))
+          (snapshot
+           (chat-test-tool-caller--route-snapshot
+            root (list `((id . "target-one") (root . ,root)))
+            "target-one" root))
+          inspection)
+     (unwind-protect
+         (progn
+           (setq inspection
+                 (chat-tool-caller-inspect-call
+                  `(:id "write-outside" :name "files_write"
+                    :arguments
+                    (("path" . ,(expand-file-name "outside.txt" outside))
+                     ("content" . "value")))
+                  (list :capability-snapshot snapshot)))
+           (should (eq (plist-get inspection :error-type)
+                       'tool-route-invalid))
+           (should (string-match-p "outside the active work target"
+                                   (plist-get inspection :error-text))))
+       (delete-directory outside t)))))
+
+(ert-deftest chat-tool-caller-active-target-excludes-other-read-roots ()
+  "An active route cannot read a sibling target or globally configured root."
+  (chat-test-with-temp-dir
+   (let* ((active (expand-file-name "active" temp-dir))
+          (sibling (expand-file-name "sibling" temp-dir))
+          (global (expand-file-name "global" temp-dir)))
+     (dolist (directory (list active sibling global))
+       (make-directory directory)
+       (with-temp-file (expand-file-name "value.txt" directory)
+         (insert "value")))
+     (let* ((active-root (file-name-as-directory (file-truename active)))
+            (sibling-root (file-name-as-directory (file-truename sibling)))
+            (global-root (file-name-as-directory (file-truename global)))
+            (snapshot
+             (chat-test-tool-caller--route-snapshot
+              active-root
+              (list `((id . "target-active") (root . ,active-root))
+                    `((id . "target-sibling") (root . ,sibling-root)))
+              "target-active" active-root))
+            (chat-files-allowed-directories (list global-root))
+            (context (list :capability-snapshot snapshot)))
+       (dolist (case
+                `(("files_read" (("path" . ,(expand-file-name
+                                             "value.txt" sibling-root))))
+                  ("open_file" (("path" . ,(expand-file-name
+                                             "value.txt" global-root))))
+                  ("files_list" (("directory" . ,sibling-root)))))
+         (let ((inspection
+                (chat-tool-caller-inspect-call
+                 (list :id (concat "outside-" (car case))
+                       :name (car case) :arguments (cadr case))
+                 context)))
+           (should (eq (plist-get inspection :error-type)
+                       'tool-route-invalid))
+           (should (string-match-p "outside allowed directories"
+                                   (plist-get inspection :error-text)))))))))
+
+(ert-deftest chat-tool-caller-active-target-excludes-process-read-roots ()
+  "A typed process cannot declare a read in a sibling target."
+  (chat-test-with-temp-dir
+   (let* ((active (expand-file-name "active" temp-dir))
+          (sibling (expand-file-name "sibling" temp-dir)))
+     (make-directory active)
+     (make-directory sibling)
+     (let* ((active-root (file-name-as-directory (file-truename active)))
+            (sibling-root (file-name-as-directory (file-truename sibling)))
+            (snapshot
+             (chat-test-tool-caller--route-snapshot
+              active-root
+              (list `((id . "target-active") (root . ,active-root))
+                    `((id . "target-sibling") (root . ,sibling-root)))
+              "target-active" active-root))
+            (inspection
+             (chat-tool-caller-inspect-call
+              `(:id "process-read-outside" :name "process_run"
+                :arguments
+                (("grammarVersion" . 1)
+                 ("operation" . "process_run")
+                 ("executable" . "/usr/bin/wc")
+                 ("argv" . ["-c" ,(expand-file-name "value.txt" sibling-root)])
+                 ("directory" . ,active-root)
+                 ("environmentKeys" . ["PATH"])
+                 ("timeoutMs" . 3000)
+                 ("reads" . [,(expand-file-name "value.txt" sibling-root)])
+                 ("writes" . [])))
+              (list :capability-snapshot snapshot))))
+       (should (eq (plist-get inspection :error-type) 'tool-route-invalid))
+       (should (string-match-p "outside allowed directories"
+                               (plist-get inspection :error-text)))))))
+
+(ert-deftest chat-tool-caller-unselected-route-allows-bounded-read-only-scope ()
+  "Registered targets and the frozen cwd remain inspectable before selection."
+  (chat-test-with-temp-dir
+   (let* ((root (file-name-as-directory (file-truename temp-dir)))
+          (path (expand-file-name "value.txt" root))
+          (snapshot
+           (chat-test-tool-caller--route-snapshot
+            root (list `((id . "target-one") (root . ,root)))))
+          inspection)
+     (with-temp-file path (insert "value"))
+     (setq inspection
+           (chat-tool-caller-inspect-call
+            '(:id "read-before-selection" :name "files_read"
+              :arguments (("path" . "value.txt")))
+            (list :capability-snapshot snapshot)))
+     (should-not (plist-get inspection :error))
+     (should-not (plist-get (plist-get inspection :route) :target-id)))))
+
+(ert-deftest chat-tool-caller-routes-active-target-write-into-owned-workspace ()
+  "A matching owned workspace replaces its source target as the effect root."
+  (chat-test-with-temp-dir
+   (let* ((source (file-name-as-directory (file-truename temp-dir)))
+          (workspace (make-temp-file "chat-route-workspace-" t))
+          (workspace-root
+           (file-name-as-directory (file-truename workspace)))
+          (snapshot
+           (chat-test-tool-caller--route-snapshot
+            workspace-root
+            (list `((id . "target-one") (root . ,source)))
+            "target-one" source
+            `((id . "workspace-one") (status . owned-active)
+              (path . ,workspace-root) (sourceRoot . ,source))))
+          inspection)
+     (unwind-protect
+         (progn
+           (setq inspection
+                 (chat-tool-caller-inspect-call
+                  '(:id "write-workspace" :name "files_write"
+                    :arguments
+                    (("path" . "new.txt") ("content" . "value")))
+                  (list :capability-snapshot snapshot)))
+           (should-not (plist-get inspection :error))
+           (let ((route (plist-get (plist-get inspection :call) :route)))
+             (should (equal (plist-get route :target-id) "target-one"))
+             (should (equal (plist-get route :workspace-id) "workspace-one"))
+             (should (equal (plist-get route :effect-root) workspace-root))))
+       (delete-directory workspace t)))))
+
+(ert-deftest chat-tool-caller-reports-corrupt-frozen-route-as-tool-error ()
+  "A dangling active target cannot escape scheduler inspection as a signal."
+  (chat-test-with-temp-dir
+   (let* ((root (file-name-as-directory (file-truename temp-dir)))
+          (snapshot
+           (chat-test-tool-caller--route-snapshot
+            root (list `((id . "target-one") (root . ,root)))
+            "target-missing" root))
+          (inspection
+           (chat-tool-caller-inspect-call
+            '(:id "route-corrupt" :name "files_read"
+              :arguments (("path" . "README.md")))
+            (list :capability-snapshot snapshot))))
+     (should (eq (plist-get inspection :error-type) 'tool-route-invalid))
+     (should (string-match-p "absent from the frozen registry"
+                             (plist-get inspection :error-text))))))
+
 (ert-deftest chat-tool-caller-classifies-restart-idempotency-conservatively ()
   "Explicit contracts win; undeclared effects default to no automatic replay."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
@@ -1151,10 +1388,18 @@ being a thing the reader could do when the two surfaces merged."
   (chat-test-with-temp-dir
    (let* ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (read-set (make-hash-table :test 'equal))
+         (root (file-name-as-directory (file-truename temp-dir)))
+         (snapshot
+          (chat-test-tool-caller--route-snapshot
+           root (list `((id . "target-one") (root . ,root)))
+           "target-one" root))
          (context (list :session-id "session-1" :turn-id 7
-                        :task-id "task-2" :read-set read-set))
+                        :task-id "task-2" :read-set read-set
+                        :capability-snapshot snapshot))
          decision
+         events
          observed
+         observed-route
          observed-read-set
          observed-enforcement
          observed-observation-context
@@ -1169,6 +1414,7 @@ being a thing the reader could do when the two surfaces merged."
        :compiled-function
        (lambda ()
          (setq observed chat-execution-current-context)
+         (setq observed-route chat-tool-caller-current-route)
          (setq observed-read-set chat-files-current-read-set)
          (setq observed-enforcement chat-files-enforce-read-set)
          (setq observed-observation-context
@@ -1176,13 +1422,15 @@ being a thing the reader could do when the two surfaces merged."
          "ok")
        :is-active t
        :usage-count 0))
-     (cl-letf (((symbol-function 'chat-approval-authorize-async)
+     (cl-letf (((symbol-function 'chat-tool-caller--capability-drift)
+                (lambda (&rest _args) nil))
+               ((symbol-function 'chat-approval-authorize-async)
                 (lambda (_tool _call _session _observer callback)
                   (setq decision callback)
                   'pending-approval)))
        (chat-tool-caller-execute-async
         '(:name "context-tool" :arguments nil)
-        nil #'ignore
+        nil (lambda (event) (push event events))
         (lambda (value) (setq result value))
         #'ert-fail
         context))
@@ -1192,6 +1440,13 @@ being a thing the reader could do when the two surfaces merged."
      (should (eq observed-read-set read-set))
      (should observed-enforcement)
      (should (equal observed-observation-context context))
+     (should (equal (plist-get observed-route :target-id) "target-one"))
+     (should (equal (plist-get observed-route :effective-directory) root))
+     (let ((event (seq-find (lambda (item)
+                              (eq (plist-get item :type) 'tool-call))
+                            events)))
+       (should (equal (plist-get event :target-id) "target-one"))
+       (should (equal (plist-get event :effective-directory) root)))
      (should (string= result "ok")))))
 
 (ert-deftest chat-tool-caller-cancellation-ignores-a-late-approval ()

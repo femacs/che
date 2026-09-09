@@ -1,7 +1,7 @@
 # Session Root, Working Directory And Work Targets
 
-Status: active; directory-first creation implemented, remaining topology planned
-Date: 2026-09-07
+Status: active; topology, effect routing, dependency guards and workspace return implemented
+Date: 2026-09-09
 Roadmap: M24
 Decision: —
 
@@ -60,6 +60,52 @@ Registration creates a versioned work-target record with target id, canonical ro
 kind, VCS identity when present, marker evidence, instruction-graph roots and
 timestamps. Removing registration does not delete files or a workspace.
 
+## Implementation Status
+
+The current implementation persists one bounded registry of at most 64 canonical
+targets. Read-only breadth-first discovery inspects at most 256 directories through
+depth two, does not follow directory symlinks and preserves explicit nested marker
+boundaries instead of always lifting them to a containing Git root. Registration,
+selection and removal publish durable revisioned audit records. Removal requires an
+exact target id and refuses the active target or a target with an owned workspace.
+
+The immutable run capability snapshot freezes the complete registry digest, active
+target and instruction-graph digest. The protected runtime projection exposes total
+count, at most 16 bounded identity summaries, a truncation flag and detailed active
+target identity. A registered path that vanished after persistence fails snapshot
+creation with `chat-work-target-path-missing`; it is never silently replaced by root
+or cwd. Root, cwd and active-target instruction graphs remain separately scoped and
+are deduplicated only by fragment identity.
+
+Tool inspection, scheduling, checkpointing, approval and execution now share the immutable
+route reconstructed from the run capability snapshot. Every prepared call carries snapshot,
+target, effective-directory and optional workspace identity. Precise file and process writes
+require an active target and remain inside its canonical root, or inside its matching owned
+workspace when one is active. A missing target, registry mismatch, vanished route directory
+or out-of-target write becomes a typed `tool-route-invalid` result before plugin hooks,
+checkpoint mutation, approval or external effects. Read-only and target-neutral tools remain
+valid for a conversation with no filesystem root; absence of a directory is not itself a
+corrupt route. Before target selection, reads are bounded to registered targets and the frozen
+working directory. After selection, both reads and writes are bounded to the active effect root;
+other registered targets and globally configured roots cannot silently widen that call.
+
+Workspace release now validates a safe return plan before cleanup, persists the
+workspace transition, moves every session-owned directory reference and live buffer
+default directory outside the workspace, and only then permits Git removal. A session
+save failure leaves the workspace present and retryable. A missing source falls back to
+the stable session root, retains the workspace and reports `needs-attention`; a registered
+target rooted inside the workspace blocks cleanup until that topology is repaired. Return
+and cleanup publish distinct facts.
+
+Agent Task creation now freezes the selected target in durable task metadata. Plan creation
+binds the immutable executing route when called as a tool, including an explicit target-free
+route, and otherwise binds the selected session target. Removing a target refuses any same-
+session nonterminal Task or active/blocked Plan carrying that identity. Closed historical work
+does not become a permanent topology lock.
+
+Safe-boundary adoption of in-flight target changes is not implemented by this slice and remains
+required below.
+
 ## Directory And Target Commands
 
 - `/root` reports session root, working directory and active target.
@@ -68,8 +114,8 @@ timestamps. Removing registration does not delete files or a workspace.
 - `/target list` shows bounded registered targets and evidence.
 - `/target add <dir>` detects and registers one target without selecting it.
 - `/target use <id-or-unambiguous-name>` selects an active target.
-- `/target remove <id>` removes registration only when no active task/workspace
-  depends on it.
+- `/target remove <id>` removes registration only when no open Task, open Plan or owned
+  workspace depends on it.
 
 Matching interactive commands include `chat-switch-session-root`,
 `chat-switch-session-workdir`, `chat-add-session-target` and
@@ -80,13 +126,29 @@ input commands.
 
 Each Agent run freezes session root, working directory, registered-target digest,
 active target id, target root, instruction-graph digest and owned workspace id. A
-tool call names its target and effective directory. Relative writes without an
-unambiguous active target fail before side effects.
+prepared tool call records its snapshot, target and effective directory. Filesystem
+writes without an unambiguous active target fail before side effects, and an active
+owned workspace replaces its source target only when workspace identity and source
+root match the frozen route exactly.
 
-Changing root, working directory or active target while work is in flight creates a
-new revision for the next safe boundary. If the current effect depends on the old
-directory, the run pauses with `capability-snapshot-stale`; it never switches a
-process underneath an active call.
+Process normalization runs inside that same route before scheduler resource classification,
+so relative directories and declared effects cannot resolve once for scheduling and again
+against a different directory for approval or execution. Live capability drift is checked
+after lifecycle call transformation but before plugin hooks and checkpoint creation. Route
+or preparation failures are ordered tool results; they cannot escape an asynchronous callback
+and strand a durable batch.
+
+Every explicit work-target registration, selection or removal first records a
+`workTargets`-only capability refresh on the session's active run, then persists the
+topology change. The current model response and its effects retain their original
+snapshot; the revised topology is adopted only at `before-model-request`. The refresh
+is sealed in the executable context, so pause, detach or restart cannot turn a known
+change into unexplained drift. A failed refresh record aborts the topology write.
+
+Changing root or working directory while work is in flight follows the same safe-boundary
+principle. Any unannounced directory, target, tool, approval or credential drift remains
+`capability-snapshot-stale`; an explicit target change never grants permission to absorb
+another field. No path change switches a process underneath an active call.
 
 Instruction graphs are assembled per scope: session root, working directory and
 each relevant work target. Canonical source/scope/digest identities deduplicate
@@ -99,7 +161,8 @@ An owned workspace always belongs to exactly one work target and records its sou
 target root. When a merge or release removes that workspace, any session directory
 inside it is atomically moved back to the source target root and the next run
 snapshot is revised. If the source root no longer exists, the session returns to a
-valid session root and reports `needs-attention`.
+valid session root, retains the workspace and reports `needs-attention` so cleanup is
+never mistaken for recovery.
 
 No released path may remain as working directory, active target root or default
 tool directory. Workspace cleanup and directory return publish independent facts so
@@ -115,7 +178,9 @@ a successful merge cannot hide a failed return.
    identity.
 4. one session can alternate operations across two registered targets while every
    call records the correct target, rules and canonical directory.
-5. a runtime switch during an active effect applies only at a safe revised snapshot.
+5. registering, selecting or removing a target during an active or detached run leaves
+   the current snapshot unchanged, persists one `workTargets` refresh and adopts it only
+   at the next safe revised snapshot; unrelated drift still stops the run.
 6. releasing the active owned worktree returns the session to its source target and
    leaves no reference to the removed path.
 7. restart restores root, working directory, targets, active target and workspace
@@ -129,3 +194,5 @@ a successful merge cannot hide a failed return.
 12. a complete path pasted into the creation prompt is accepted by one `RET`,
     including a quoted path containing spaces; empty input selects the canonical
     current directory and a missing path fails without creating a session.
+13. after switching to another target, the former target cannot be removed while a
+    Task or Plan remains bound to it; closing those owners permits removal.

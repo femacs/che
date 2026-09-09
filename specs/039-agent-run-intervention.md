@@ -251,6 +251,9 @@ remaining operation identity, never as successful termination.
 - restart attachment preserves the original task/run identity, parses a persisted
   response without another request, and dispatches an interrupted in-flight model
   request exactly once;
+- a real Task-registry reload moves the attachable running Task to
+  `needs-attention`; validated attachment returns the same Task to `running`, while
+  failed attachment leaves it recoverable and starts no request or effect;
 - a restarted multi-tool batch retains completed results in order and executes
   only its planned remainder; unresolved effects make attachment unavailable;
 - execution context, capability snapshot, progress breaker, failure breaker and

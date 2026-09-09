@@ -29,6 +29,8 @@
 (require 'chat-transcript)
 (require 'chat-context-budget)
 (require 'chat-work-context)
+(require 'chat-settings)
+(require 'chat-work-target)
 (require 'chat-work-plan)
 (require 'chat-goal)
 (require 'chat-requirement)
@@ -126,6 +128,38 @@
       (requestOptions . ,(chat-agent--durable-request-options
                            (plist-get switch :request-options))))))
 
+(defun chat-agent--merge-capability-refresh (current reason allowed-fields)
+  "Merge CURRENT with one REASON transition across ALLOWED-FIELDS."
+  (when allowed-fields
+    (list :reason reason
+          :allowed-fields
+          (delete-dups
+           (append (copy-sequence (plist-get current :allowed-fields))
+                   (copy-sequence allowed-fields))))))
+
+(defun chat-agent--durable-capability-refresh (refresh)
+  "Return restart-safe facts for pending capability REFRESH."
+  (when refresh
+    `((reason . ,(symbol-name (plist-get refresh :reason)))
+      (allowedFields .
+                     ,(vconcat
+                       (mapcar #'symbol-name
+                               (plist-get refresh :allowed-fields)))))))
+
+(defun chat-agent--restore-capability-refresh (stored)
+  "Rebuild a pending capability refresh from durable STORED data."
+  (when stored
+    (let ((reason
+           (chat-run-intervention-execution-context-get stored 'reason))
+          (fields
+           (chat-run-intervention-execution-context-get stored
+                                                        'allowedFields)))
+      (unless (and (stringp reason) fields)
+        (error "Invalid durable capability refresh"))
+      (list :reason (intern reason)
+            :allowed-fields
+            (mapcar #'intern (append fields nil))))))
+
 (defun chat-agent--execution-context (run)
   "Return RUN's sealed, non-secret executable restart context."
   (chat-run-intervention-seal-execution-context
@@ -177,6 +211,9 @@
      (streamResumeAttempts . ,(chat-agent-run-state-stream-resume-attempts run))
      (pendingModelSwitch . ,(chat-agent--durable-model-switch
                               (chat-agent-run-state-pending-model-switch run)))
+     (capabilityRefresh . ,(chat-agent--durable-capability-refresh
+                             (chat-agent-run-state-capability-snapshot-refresh-required
+                              run)))
      (capabilitySnapshot . ,(chat-run-capability-to-alist
                               (chat-agent-run-state-capability-snapshot run)))
      (readSet . ,(chat-files-read-set-to-alist
@@ -391,14 +428,50 @@ watching a run must not be able to change what the run does.")
 (defun chat-agent--request-capability-refresh (run reason allowed-fields)
   "Let REASON revise RUN's snapshot only across ALLOWED-FIELDS."
   (when allowed-fields
-    (let* ((pending
-            (chat-agent-run-state-capability-snapshot-refresh-required run))
-           (existing (plist-get pending :allowed-fields)))
-      (setf (chat-agent-run-state-capability-snapshot-refresh-required run)
-            (list :reason reason
-                  :allowed-fields
-                  (delete-dups (append (copy-sequence existing)
-                                       (copy-sequence allowed-fields))))))))
+    (setf (chat-agent-run-state-capability-snapshot-refresh-required run)
+          (chat-agent--merge-capability-refresh
+           (chat-agent-run-state-capability-snapshot-refresh-required run)
+           reason allowed-fields))))
+
+(defun chat-agent--replace-durable-capability-refresh (context refresh)
+  "Return sealed CONTEXT with pending capability REFRESH replaced."
+  (chat-run-intervention-seal-execution-context
+   (append
+    (cl-remove-if
+     (lambda (entry)
+       (member (car entry)
+               '(capabilityRefresh "capabilityRefresh" digest "digest")))
+     context)
+    `((capabilityRefresh . ,(chat-agent--durable-capability-refresh refresh))))))
+
+(defun chat-agent--work-target-before-change (session event _payload)
+  "Schedule SESSION's deliberate work-target EVENT at its next safe boundary."
+  (when-let* ((record (chat-run-intervention-active session)))
+    (let* ((run-id (chat-run-intervention-run-id record))
+           (run (chat-run-intervention-runtime-run session run-id)))
+      (if run
+          (progn
+            (chat-agent--request-capability-refresh run event '(workTargets))
+            (chat-agent--persist-execution-context run))
+        (let* ((context (chat-run-intervention-execution-context record))
+               (current
+                (and context
+                     (chat-agent--restore-capability-refresh
+                      (chat-run-intervention-execution-context-get
+                       context 'capabilityRefresh))))
+               (refresh
+                (chat-agent--merge-capability-refresh
+                 current event '(workTargets))))
+          (unless context
+            (signal 'chat-run-intervention-invalid
+                    '("active run has no executable context")))
+          (chat-run-intervention-set-execution-context
+           session run-id (chat-run-intervention-revision record)
+           (chat-agent--replace-durable-capability-refresh
+            context refresh)))))))
+
+(add-hook 'chat-work-target-before-change-functions
+          #'chat-agent--work-target-before-change)
 
 (defun chat-agent-schedule-plan-refresh (run reason)
   "Allow RUN to adopt one deliberate work-plan revision for REASON."
@@ -837,9 +910,16 @@ direction can overwrite a Plan or Goal that the tool just committed."
               (and session (chat-session-working-directory session))
               project-root))
          (turn-id (chat-agent--turn-number run))
+         (profile (chat-agent-run-state-profile run))
+         (profile-id
+          (and profile (symbol-name (chat-agent-profile-id profile))))
+         (active-target (and session (chat-work-target-active session)))
+         (work-target-ids
+          (and active-target (list (chat-work-target-id active-target))))
          (context (list :session-id session-id :turn-id turn-id
                         :task-id task-id :project-root project-root
-                        :target-path target-path))
+                        :target-path target-path :profile-id profile-id
+                        :work-target-ids work-target-ids))
          (notes (and session-id
                      (chat-work-note-fragments session-id context)))
          (goal-fragment
@@ -858,6 +938,7 @@ direction can overwrite a Plan or Goal that the tool just committed."
           (and session
                (chat-agent-run-state-capability-snapshot run)
                (chat-session-runtime-context-fragment run)))
+         (settings-fragments (chat-settings-context-fragments))
          (window (chat-context-window-for-model
                   (chat-agent-run-state-provider run)))
          (max-chars
@@ -866,12 +947,14 @@ direction can overwrite a Plan or Goal that the tool just committed."
          (bundle
           (chat-context-bundle-build
            (append (chat-agent-run-state-context-fragments run)
+                   settings-fragments
                    (and runtime-fragment (list runtime-fragment))
                    (and goal-fragment (list goal-fragment))
                    (and plan-mode-fragment (list plan-mode-fragment)) notes
                    (and plan-fragment (list plan-fragment)))
            :session-id session-id :turn-id turn-id :task-id task-id
            :project-root project-root :target-path target-path
+           :profile-id profile-id :work-target-ids work-target-ids
            :max-chars (min chat-work-context-max-projection-chars max-chars))))
     (setf (chat-agent-run-state-last-context-bundle run) bundle)
     (when goal-fragment
@@ -886,6 +969,14 @@ direction can overwrite a Plan or Goal that the tool just committed."
      run 'context-bundle :digest (chat-context-bundle-digest bundle)
      :selected-count (length (chat-context-bundle-fragments bundle))
      :omitted-count (length (chat-context-bundle-omitted bundle)))
+    (let ((facts (chat-settings-selection-facts bundle)))
+      (chat-agent--emit
+       run 'settings-context-selected
+       :selected (plist-get facts :selected)
+       :omitted (plist-get facts :omitted)
+       :selected-count (plist-get facts :selected-count)
+       :omitted-count (plist-get facts :omitted-count)
+       :truncated (plist-get facts :truncated)))
     bundle))
 
 (defun chat-agent--context-message (fragment)
@@ -902,7 +993,9 @@ direction can overwrite a Plan or Goal that the tool just committed."
          :context-authority (chat-context-fragment-authority fragment)
          :context-scope (chat-context-fragment-scope fragment)
          :context-source-id (chat-context-fragment-source-id fragment)
-         :context-digest (chat-context-fragment-digest fragment))))
+         :context-digest (chat-context-fragment-digest fragment)
+         :context-revision
+         (alist-get 'revision (chat-context-fragment-metadata fragment)))))
 
 (defun chat-agent--insert-context-messages (messages bundle)
   "Insert BUNDLE projections after the leading system MESSAGES."
@@ -1410,6 +1503,37 @@ from roles, which cannot tell an intermediate step from a final answer."
                right))
    left))
 
+(defun chat-agent--tool-execution-context (run)
+  "Return the immutable execution context passed to tools for RUN."
+  (list
+   :session-id
+   (and (chat-agent-run-state-session run)
+        (chat-session-id (chat-agent-run-state-session run)))
+   :turn-id (chat-agent-run-state-turn run)
+   :task-id (chat-agent-run-state-task-id run)
+   :run-id (chat-agent-run-state-run-id run)
+   :run-revision (chat-agent-run-state-step run)
+   :provider (chat-agent-run-state-provider run)
+   :model (chat-agent-run-state-model run)
+   :project-root (chat-agent-run-state-project-root run)
+   :capability-snapshot (chat-agent-run-state-capability-snapshot run)
+   :capability-snapshot-id
+   (when-let* ((snapshot (chat-agent-run-state-capability-snapshot run)))
+     (chat-run-capability-snapshot-id snapshot))
+   :read-set (chat-agent-run-state-read-set run)))
+
+(defun chat-agent--inspect-tool-call (run call &optional preflight)
+  "Inspect CALL in RUN's frozen route.
+When PREFLIGHT is non-nil, reject live capability drift as well."
+  (let ((context (chat-agent--tool-execution-context run))
+        (execution-session (chat-agent-run-execution-session run))
+        (state-session (chat-agent-run-state-session run)))
+    (if preflight
+        (chat-tool-caller-preflight-call
+         call execution-session context state-session)
+      (chat-tool-caller-inspect-call
+       call context execution-session state-session))))
+
 (defun chat-agent--execute-calls-async
     (run calls observer callback &optional continuation)
   "Schedule CALLS for RUN and invoke CALLBACK with ordered results.
@@ -1456,7 +1580,7 @@ need approval carry exclusive accesses and therefore remain serialized."
        (chat-agent-run-state-step run)
        (mapcar
         (lambda (call)
-          (let ((inspection (chat-tool-caller-inspect-call call)))
+          (let ((inspection (chat-agent--inspect-tool-call run call)))
             (list :call call
                   :idempotency
                   (chat-tool-caller-inspection-idempotency inspection))))
@@ -1589,15 +1713,13 @@ need approval carry exclusive accesses and therefore remain serialized."
               (lifecycle-event (car lifecycle))
               (lifecycle-outcome (cdr lifecycle))
               (effective-inspection
-               (chat-tool-caller-inspect-call
-                (chat-event-subject lifecycle-event)))
+               (chat-agent--inspect-tool-call
+                run (chat-event-subject lifecycle-event) t))
               (preparation-error (plist-get effective-inspection :error))
               (prepared-tool (plist-get effective-inspection :tool))
               (call (plist-get effective-inspection :call))
               (accesses (plist-get effective-inspection :accesses))
-              (blocked (chat-agent--hook-until
-                        'chat-plugin-before-tool-call-functions
-                        run call))
+              blocked
               (snapshot (chat-agent-run-state-capability-snapshot run))
               (idempotency
                (chat-tool-caller-inspection-idempotency effective-inspection))
@@ -1613,11 +1735,6 @@ need approval carry exclusive accesses and therefore remain serialized."
                     (or (plist-get lifecycle-outcome :reason)
                         "Tool execution was blocked by runtime policy")
                     t))
-          ((and (listp blocked) (plist-get blocked :block))
-           (funcall complete-fn index call
-                    (or (plist-get blocked :reason)
-                        "Tool execution was blocked")
-                    t))
           (preparation-error
            (let ((text (plist-get effective-inspection :error-text)))
              (funcall observer
@@ -1630,6 +1747,16 @@ need approval carry exclusive accesses and therefore remain serialized."
                             :result-summary
                             (chat-tool-caller--compact-text text)))
              (funcall complete-fn index call text t)))
+          ((and (listp
+                 (setq blocked
+                       (chat-agent--hook-until
+                        'chat-plugin-before-tool-call-functions
+                        run call)))
+                (plist-get blocked :block))
+           (funcall complete-fn index call
+                    (or (plist-get blocked :reason)
+                        "Tool execution was blocked")
+                    t))
           ((setq retry-refusal
                  (chat-agent-failure-check-retry
                   (chat-agent--failure-state run)
@@ -1685,26 +1812,7 @@ need approval carry exclusive accesses and therefore remain serialized."
                          (lambda (result)
                            (unless (chat-agent-run-state-done run)
                              (funcall complete-fn index call result t)))
-                         (list
-                          :session-id
-                          (and (chat-agent-run-state-session run)
-                               (chat-session-id
-                                (chat-agent-run-state-session run)))
-                          :turn-id (chat-agent-run-state-turn run)
-                          :task-id (chat-agent-run-state-task-id run)
-                          :run-id (chat-agent-run-state-run-id run)
-                          :run-revision (chat-agent-run-state-step run)
-                          :provider (chat-agent-run-state-provider run)
-                          :model (chat-agent-run-state-model run)
-                          :project-root (chat-agent-run-state-project-root run)
-                          :capability-snapshot
-                          (chat-agent-run-state-capability-snapshot run)
-                          :capability-snapshot-id
-                          (when-let ((snapshot
-                                      (chat-agent-run-state-capability-snapshot
-                                       run)))
-                            (chat-run-capability-snapshot-id snapshot))
-                          :read-set (chat-agent-run-state-read-set run))
+                         (chat-agent--tool-execution-context run)
                          (chat-agent-run-state-session run))))
                    (when-let* ((job (gethash index running)))
                      (puthash index (plist-put job :handle handle) running))
@@ -1758,8 +1866,8 @@ need approval carry exclusive accesses and therefore remain serialized."
                                 (while (and rest (not launched))
                                   (let* ((entry (car rest))
                                          (inspection
-                                          (chat-tool-caller-inspect-call
-                                           (cdr entry)))
+                                          (chat-agent--inspect-tool-call
+                                           run (cdr entry)))
                                          (accesses
                                           (plist-get inspection :accesses)))
                                     (if (funcall conflict-fn accesses)
@@ -2153,6 +2261,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
      (funcall get 'streamResumeAttempts)
      (chat-agent-run-state-pending-model-switch run)
      (chat-agent--restore-pending-model-switch (funcall get 'pendingModelSwitch))
+     (chat-agent-run-state-capability-snapshot-refresh-required run)
+     (chat-agent--restore-capability-refresh (funcall get 'capabilityRefresh))
      (chat-agent-run-state-capability-snapshot run)
      (chat-run-capability-from-alist (funcall get 'capabilitySnapshot))
      (chat-agent-run-state-read-set run)

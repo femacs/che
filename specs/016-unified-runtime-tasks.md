@@ -56,11 +56,19 @@ status alias is accepted.
 
 The unified registry is atomically replaced at `~/.chat/tasks/tasks.json`.
 Live runners, callbacks, process handles, buffers and cancellation tokens are
-excluded from JSON. A persisted `running` or `closing` task loads as `partial`
-with an explicit lost-runtime-owner reason; later recovery creates new
-adapter-owned work instead of resurrecting the stale execution object. A task
-interrupted in `closing` retains its composed closeout identity and intended
-execution outcome so safe postconditions can be reconciled independently.
+excluded from JSON. `restartPolicy` is a reserved runtime-owned metadata key
+whose only explicit value is `attach`; absence means ordinary owner-loss
+handling. A persisted `running` task with `restartPolicy=attach` loads as
+`needs-attention`, reserves no scheduler capacity and cannot execute until its
+adapter validates and attaches the same durable run. Successful attachment moves
+that same Task back to `running`. Attachment failure restores
+`needs-attention`; it cannot create a replacement Task or duplicate an effect.
+
+Every other persisted `running` Task, and every persisted `closing` Task, loads
+as `partial` with an explicit lost-runtime-owner reason. A Task interrupted in
+`closing` retains its composed closeout identity and intended execution outcome
+so safe postconditions can be reconciled independently; it is never resurrected
+as executable work.
 
 Future schemas fail before mutation. An older pre-release unified registry is
 discarded and atomically rebuilt in the current format; no migration reader or

@@ -124,10 +124,12 @@ Returns the list of files that were loaded."
 (require 'chat-mdp)
   (require 'chat-memory)
   (require 'chat-work-context)
+(require 'chat-settings)
 (require 'chat-work-plan)
 (require 'chat-goal)
 (require 'chat-plan-mode)
 (require 'chat-project)
+(require 'chat-work-target)
 (require 'chat-stream)
 (require 'chat-context)
 (require 'chat-context-budget)
@@ -215,6 +217,7 @@ Returns the list of files that were loaded."
 (require 'chat-mdp-view)
 (require 'chat-task-view)
 (require 'chat-observability-view)
+(require 'chat-settings-view)
 (require 'chat-ui)
 
 ;; Load code capability (optional)
@@ -339,12 +342,17 @@ Quick Shell (Hybrid Mode):
   /cd [dir]             - Change working directory (no dir prompts)
   /pwd                  - Show the working directory
   /root [dir]           - Show or move the session's stable root directory
+  /target list|detect   - Inspect registered or detected work targets
+  /target add <dir>     - Register one detected work target
+  /target use <id|name> - Select the active work target
+  /target remove <id>   - Remove an unused registration only
   \\<text>               - Send text as is, even if it starts with ! or /
 
 The working directory belongs to the session, so it is restored when the
-session is reopened, and the AI tools run there too.  The root directory
-is separate and stable: it anchors project instructions and scope, /cd
-never moves it, and /root is the only way to point it elsewhere.
+session is reopened, and relative AI operations run there too.  The root
+directory is a separate stable conversation and instruction anchor.  A
+registered active work target supplies explicit project identity and file
+scope; neither root nor cwd silently substitutes for it.
   M-x chat-ui-workspace-enable - Move this session into an owned worktree
   M-x chat-ui-workspace-status - Inspect and reconcile workspace ownership
   M-x chat-ui-workspace-release - Return to the source checkout
@@ -671,6 +679,47 @@ same command registry used by typed input."
          (buffer (chat--ensure-session-buffer resolved)))
     (with-current-buffer buffer
       (chat-ui-submit-command command))))
+
+;;;###autoload
+(defun chat-switch-session-root (directory &optional session)
+  "Set SESSION's stable root to DIRECTORY without moving its working directory."
+  (interactive (list (read-directory-name "Session root: " default-directory nil t)))
+  (let ((resolved (chat-resolve-session session)))
+    (chat-session-set-root-directory resolved
+                                     (chat-work-target-canonical-directory directory))))
+
+;;;###autoload
+(defun chat-switch-session-workdir (directory &optional session)
+  "Set SESSION's working directory to DIRECTORY and update its live buffer."
+  (interactive (list (read-directory-name "Working directory: " default-directory nil t)))
+  (let* ((resolved (chat-resolve-session session))
+         (canonical (chat-work-target-canonical-directory directory))
+         (buffer (chat--ensure-session-buffer resolved)))
+    (with-current-buffer buffer
+      (setq-local default-directory canonical)
+      (chat-session-set-working-directory resolved canonical))))
+
+;;;###autoload
+(defun chat-add-session-target (directory &optional session)
+  "Detect and register DIRECTORY as a work target of SESSION."
+  (interactive (list (read-directory-name "Add work target: " default-directory nil t)))
+  (chat-work-target-register (chat-resolve-session session) directory))
+
+;;;###autoload
+(defun chat-switch-session-target (target &optional session)
+  "Select TARGET by exact id or unambiguous name in SESSION."
+  (interactive
+   (let* ((resolved (chat-resolve-session nil))
+          (choices
+           (mapcar (lambda (candidate)
+                     (cons (format "%s [%s]"
+                                   (chat-work-target-name candidate)
+                                   (chat-work-target-id candidate))
+                           (chat-work-target-id candidate)))
+                   (chat-work-target-list resolved)))
+          (choice (completing-read "Work target: " choices nil t)))
+     (list (or (cdr (assoc choice choices)) choice) resolved)))
+  (chat-work-target-select (chat-resolve-session session) target))
 
 ;; ------------------------------------------------------------------
 ;; Internal Functions

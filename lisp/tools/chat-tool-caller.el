@@ -30,6 +30,9 @@
 (require 'seq)
 (require 'subr-x)
 
+(declare-function chat-tool-process-call-paths "chat-tool-process" (call))
+(declare-function chat-tool-process-call-write-paths "chat-tool-process" (call))
+
 (chat-files-register-built-in-tools)
 
 (defcustom chat-tool-caller-enabled t
@@ -53,7 +56,12 @@ model knows content is missing."
 (defvar chat-tool-caller-current-execution-context nil
   "Correlation plist for the tool call currently being executed.")
 
+(defvar chat-tool-caller-current-route nil
+  "Immutable work-target route for the current tool preparation or effect.")
+
 (defvar chat-execution-current-context nil)
+
+(define-error 'chat-tool-route-invalid "Invalid tool work-target route")
 
 (defun chat-tool-caller--condition-error-type (err)
   "Return the stable public error type represented by ERR, or nil."
@@ -61,6 +69,7 @@ model knows content is missing."
     ('chat-files-file-not-read 'file-not-read)
     ('chat-files-stale-file 'stale-file)
     ('chat-files-version-mismatch 'version-mismatch)
+    ('chat-tool-route-invalid 'tool-route-invalid)
     (_ nil)))
 
 ;; Bound buffer-locally by the chat surface, which loads after this.
@@ -940,7 +949,7 @@ enumerated values."
 (defun chat-tool-caller--file-tool-p (tool-id)
   "Return non-nil when TOOL-ID is a file tool."
   (memq tool-id '(files_read files_read_lines files_grep files_find files_list
-                  files_write files_replace files_patch apply_patch)))
+                  open_file files_write files_replace files_patch apply_patch)))
 
 (defun chat-tool-caller--access-denied-hint (tool-id error-message)
   "Return ERROR-MESSAGE with a hint about code capability when useful."
@@ -968,13 +977,134 @@ current."
                (fboundp 'chat-code-session-project-root))
       (chat-code-session-project-root session))))
 
+(defun chat-tool-caller--route-value (object key)
+  "Return KEY from JSON-like OBJECT with symbol or string keys."
+  (or (and (listp object) (alist-get key object))
+      (and (listp object) (cdr (assoc (symbol-name key) object)))))
+
+(defun chat-tool-caller--canonical-route-directory (value field)
+  "Return existing canonical directory VALUE or reject route FIELD."
+  (unless (and (stringp value) (file-directory-p value))
+    (signal 'chat-tool-route-invalid
+            (list (format "%s is not an existing directory" field) value)))
+  (file-name-as-directory (file-truename value)))
+
+(defun chat-tool-caller--route-directory-inside-p (directory root)
+  "Return non-nil when canonical DIRECTORY is ROOT or lies below it."
+  (let ((directory (file-name-as-directory directory))
+        (root (file-name-as-directory root)))
+    (or (equal directory root) (string-prefix-p root directory))))
+
+(defun chat-tool-caller--route-from-snapshot (snapshot)
+  "Return the immutable work-target route frozen in SNAPSHOT.
+
+The route supplies the filesystem authority for this call.  File tools still
+apply their deny patterns, and an active target narrows all filesystem access
+to that target or its matching owned workspace."
+  (when snapshot
+    (let* ((facts (chat-run-capability-snapshot-facts snapshot))
+           (topology (chat-tool-caller--route-value facts 'workTargets))
+           (registered
+            (append (chat-tool-caller--route-value topology 'registered) nil))
+           (active-id
+            (chat-tool-caller--route-value topology 'activeTargetId))
+           (active-root-value
+            (chat-tool-caller--route-value topology 'activeTargetRoot))
+           (active-record
+            (and active-id
+                 (seq-find
+                  (lambda (record)
+                    (equal active-id
+                           (chat-tool-caller--route-value record 'id)))
+                  registered)))
+           (active-root
+            (and active-root-value
+                 (chat-tool-caller--canonical-route-directory
+                  active-root-value "active target root")))
+           (record-root
+            (and active-record
+                 (chat-tool-caller--canonical-route-directory
+                  (chat-tool-caller--route-value active-record 'root)
+                  "registered target root")))
+           (working-directory-value
+            (or (chat-tool-caller--route-value facts 'workingDirectory)
+                (chat-tool-caller--route-value facts 'root)))
+           (working-directory
+            (and working-directory-value
+                 (chat-tool-caller--canonical-route-directory
+                  working-directory-value "effective directory")))
+           (workspace (chat-tool-caller--route-value facts 'workspace))
+           (workspace-status
+            (chat-tool-caller--route-value workspace 'status))
+           (workspace-source-value
+            (chat-tool-caller--route-value workspace 'sourceRoot))
+           (workspace-path-value
+            (chat-tool-caller--route-value workspace 'path))
+           (matching-workspace
+            (and active-root workspace-source-value workspace-path-value
+                 (member workspace-status '("owned-active" "dirty"
+                                            owned-active dirty))
+                 (equal active-root
+                        (chat-tool-caller--canonical-route-directory
+                         workspace-source-value "workspace source root"))))
+           (workspace-root
+            (and matching-workspace
+                 (chat-tool-caller--canonical-route-directory
+                  workspace-path-value "workspace path")))
+           (registered-roots
+            (mapcar
+             (lambda (record)
+               (chat-tool-caller--canonical-route-directory
+                (chat-tool-caller--route-value record 'root)
+                "registered target root"))
+             registered)))
+      (unless (eq (null active-id) (null active-root-value))
+        (signal 'chat-tool-route-invalid
+                '("active target id and root must appear together")))
+      (when active-id
+        (unless (and active-record (equal active-root record-root))
+          (signal 'chat-tool-route-invalid
+                  (list "active target is absent from the frozen registry"
+                        active-id))))
+      (list :snapshot-id (chat-run-capability-snapshot-id snapshot)
+            :target-id active-id
+            :target-root active-root
+            :effective-directory working-directory
+            :effect-root (or workspace-root active-root)
+            :workspace-id
+            (and matching-workspace
+                 (chat-tool-caller--route-value workspace 'id))
+            :registered-roots (delete-dups registered-roots)))))
+
+(defun chat-tool-caller--route-from-context (execution-context)
+  "Return the frozen route carried by EXECUTION-CONTEXT, or nil."
+  (when-let* ((snapshot (plist-get execution-context :capability-snapshot)))
+    (chat-tool-caller--route-from-snapshot snapshot)))
+
+(defun chat-tool-caller--route-public-metadata (route)
+  "Return auditable tool-event metadata for ROUTE."
+  (when route
+    (list :capability-snapshot-id (plist-get route :snapshot-id)
+          :target-id (plist-get route :target-id)
+          :target-root (plist-get route :target-root)
+          :effective-directory (plist-get route :effective-directory)
+          :effect-root (plist-get route :effect-root)
+          :workspace-id (plist-get route :workspace-id))))
+
 (defun chat-tool-caller--allowed-directories ()
   "Return effective file roots for the current tool execution."
-  (let ((project-root (chat-tool-caller--code-project-root)))
+  (let ((project-root (chat-tool-caller--code-project-root))
+        (route chat-tool-caller-current-route))
     (delete-dups
-     (append (when project-root
-               (list project-root))
-             chat-files-allowed-directories))))
+     (if route
+         (if-let* ((effect-root (plist-get route :effect-root)))
+             (list effect-root)
+           (append (plist-get route :registered-roots)
+                   (when-let* ((effective-directory
+                                (plist-get route :effective-directory)))
+                     (list effective-directory))))
+       (append (when project-root (list project-root))
+               chat-files-allowed-directories)))))
 
 (defun chat-tool-caller--execution-directory (&optional session)
   "Return the working directory for the current tool execution.
@@ -987,7 +1117,9 @@ sentinel where the current buffer is not the chat buffer.
 SESSION is passed in rather than read from
 `chat-tool-caller-current-session', which is bound by the same `let' that
 calls this function and so is not yet visible here."
-  (or (chat-session-working-directory
+  (or (and chat-tool-caller-current-route
+           (plist-get chat-tool-caller-current-route :effective-directory))
+      (chat-session-working-directory
        (or session chat-tool-caller-current-session))
       (chat-tool-caller--code-project-root session)
       default-directory))
@@ -1013,8 +1145,11 @@ approved by Guard are exactly the values the runner receives."
 
 (defun chat-tool-caller--preparation-error-text (call err)
   "Return a stable model-visible preparation failure for CALL and ERR."
-  (format "Error: Tool '%s' preparation failed: %s"
+  (format "Error: Tool '%s' %s failed: %s"
           (or (plist-get call :name) "unknown")
+          (if (eq (car-safe err) 'chat-tool-route-invalid)
+              "routing"
+            "preparation")
           (error-message-string err)))
 
 (defun chat-tool-caller--preparation-failure-accesses (call)
@@ -1047,7 +1182,63 @@ approved by Guard are exactly the values the runner receives."
             accesses))
     (nreverse accesses)))
 
-(defun chat-tool-caller-inspect-call (call)
+(defun chat-tool-caller--filesystem-write-paths (tool call)
+  "Return precise filesystem write paths for prepared TOOL and CALL."
+  (let ((tool-id (and tool (chat-forged-tool-id tool))))
+    (cond
+     ((memq tool-id '(files_write files_replace files_patch apply_patch))
+      (chat-files--tool-target-paths tool-id (plist-get call :arguments)))
+     ((memq tool-id '(process_run process_pipeline))
+      (unless (require 'chat-tool-process nil t)
+        (error "Typed process tools are unavailable for target routing"))
+      (chat-tool-process-call-write-paths call)))))
+
+(defun chat-tool-caller--filesystem-access-paths (tool call)
+  "Return every precise filesystem path for prepared TOOL and CALL."
+  (let ((tool-id (and tool (chat-forged-tool-id tool))))
+    (cond
+     ((chat-tool-caller--file-tool-p tool-id)
+      (chat-files--tool-target-paths tool-id (plist-get call :arguments)))
+     ((memq tool-id '(process_run process_pipeline))
+      (unless (require 'chat-tool-process nil t)
+        (error "Typed process tools are unavailable for target routing"))
+      (chat-tool-process-call-paths call)))))
+
+(defun chat-tool-caller--validate-routed-path (path)
+  "Return canonical PATH after validating the current frozen route."
+  (condition-case err
+      (chat-files--safe-path-p path)
+    (error
+     (signal 'chat-tool-route-invalid
+             (list (error-message-string err)
+                   (chat-files--resolved-path path))))))
+
+(defun chat-tool-caller--route-prepared-call (route tool call)
+  "Attach ROUTE to prepared CALL and validate precise filesystem effects."
+  (let* ((access-paths (chat-tool-caller--filesystem-access-paths tool call))
+         (write-paths (chat-tool-caller--filesystem-write-paths tool call))
+         (effect-root (and route (plist-get route :effect-root)))
+         (routed-call (copy-sequence call)))
+    (when (and route write-paths (null effect-root))
+      (signal 'chat-tool-route-invalid
+              '("filesystem writes require an active work target")))
+    (when route
+      (dolist (path write-paths)
+        (let ((resolved (chat-files--resolved-path path)))
+          (unless (chat-tool-caller--route-directory-inside-p
+                   (file-name-directory resolved) effect-root)
+            (signal 'chat-tool-route-invalid
+                    (list "write is outside the active work target" resolved
+                          effect-root))))))
+    (when route
+      (dolist (path access-paths)
+        (chat-tool-caller--validate-routed-path path)))
+    (when route
+      (setq routed-call (plist-put routed-call :route (copy-tree route))))
+    routed-call))
+
+(defun chat-tool-caller-inspect-call
+    (call &optional execution-context session state-session)
   "Prepare CALL once and return execution facts without signaling.
 
 The result always contains `:tool', `:call' and `:accesses'.  A deterministic
@@ -1057,19 +1248,42 @@ returns conservative exclusive accesses and adds `:error', `:error-type' and
 model output becomes a normal tool result instead of escaping an asynchronous
 callback or process sentinel."
   (condition-case err
-      (let* ((prepared (chat-tool-caller-prepare-call call))
-             (tool (plist-get prepared :tool))
-             (prepared-call (plist-get prepared :call)))
-        (append prepared
-                (list :accesses
-                      (chat-tool-caller--prepared-resource-accesses
-                       tool prepared-call))))
+      (let* ((route (or chat-tool-caller-current-route
+                        (chat-tool-caller--route-from-context
+                         execution-context)))
+             (chat-tool-caller-current-route route)
+             (chat-tool-caller-current-session
+              (or session chat-tool-caller-current-session))
+             (chat-tool-caller-current-state-session
+              (or state-session chat-tool-caller-current-state-session
+                  session))
+             (chat-files-allowed-directories
+              (chat-tool-caller--allowed-directories))
+             (default-directory
+              (file-name-as-directory
+               (chat-files--resolved-path
+                (or (and route (plist-get route :effective-directory))
+                    default-directory)))))
+        (let* ((prepared (chat-tool-caller-prepare-call call))
+               (tool (plist-get prepared :tool))
+               (prepared-call
+                (chat-tool-caller--route-prepared-call
+                 route tool (plist-get prepared :call))))
+          (list :tool tool
+                :call prepared-call
+                :accesses
+                (chat-tool-caller--prepared-resource-accesses
+                 tool prepared-call)
+                :route route)))
     (error
      (list :tool (chat-tool-caller-call-tool call)
            :call call
            :accesses (chat-tool-caller--preparation-failure-accesses call)
            :error err
-           :error-type 'tool-preparation-failed
+           :error-type
+           (if (eq (car-safe err) 'chat-tool-route-invalid)
+               'tool-route-invalid
+             'tool-preparation-failed)
            :error-text (chat-tool-caller--preparation-error-text call err)))))
 
 (defun chat-tool-caller-inspection-idempotency (inspection)
@@ -1155,6 +1369,10 @@ the quiet kind -- the tool runs against the global
 boundary the floor relies on is wider than anyone asked for."
   (declare (indent 1))
   `(let* ((chat-tool-caller-current-session ,session)
+          (chat-tool-caller-current-route
+           (or chat-tool-caller-current-route
+               (chat-tool-caller--route-from-context
+                chat-tool-caller-current-execution-context)))
           (chat-execution-current-context
            chat-tool-caller-current-execution-context)
           (chat-files-current-read-set
@@ -1250,6 +1468,48 @@ process before returning."
              :tool-definitions (chat-tool-caller-provider-tools))))
       (chat-run-capability-diff snapshot current))))
 
+(defun chat-tool-caller-preflight-call
+    (call execution-session execution-context state-session)
+  "Return routed inspection for CALL after frozen capability validation.
+
+The result uses the same error shape as `chat-tool-caller-inspect-call', so
+the Agent can refuse before checkpoint mutation, approval or any external
+effect."
+  (condition-case err
+      (let ((changed
+             (chat-tool-caller--capability-drift
+              execution-context execution-session state-session)))
+        (if changed
+            (let* ((snapshot (plist-get execution-context
+                                        :capability-snapshot))
+                   (text
+                    (format
+                     "Error: capability-snapshot-stale; changed fields: %s. Start a new capability revision before retrying."
+                     (mapconcat (lambda (field) (symbol-name field))
+                                changed ", "))))
+              (list :tool (chat-tool-caller-call-tool call)
+                    :call call
+                    :accesses
+                    (chat-tool-caller--preparation-failure-accesses call)
+                    :error 'capability-snapshot-stale
+                    :error-type 'capability-snapshot-stale
+                    :snapshot-id
+                    (and snapshot
+                         (chat-run-capability-snapshot-id snapshot))
+                    :changed-fields changed
+                    :error-text text))
+          (chat-tool-caller-inspect-call
+           call execution-context execution-session state-session)))
+    (error
+     (list :tool (chat-tool-caller-call-tool call)
+           :call call
+           :accesses (chat-tool-caller--preparation-failure-accesses call)
+           :error err
+           :error-type 'capability-snapshot-invalid
+           :error-text
+           (format "Error: capability snapshot validation failed: %s"
+                   (error-message-string err))))))
+
 (defun chat-tool-caller-execute-async
     (call session observer success error-callback
           &optional execution-context state-session)
@@ -1277,7 +1537,6 @@ the call from authorization into asynchronous execution."
          (actual-session (or session
                              (when (boundp 'chat--current-session)
                                chat--current-session)))
-         (stale-fields nil)
          (cancelled nil)
          (active-handle nil)
          (stable-handle
@@ -1297,31 +1556,11 @@ the call from authorization into asynchronous execution."
              (append (list :type 'tool-call
                            :tool name
                            :arguments arguments)
+                     (chat-tool-caller--route-public-metadata
+                      chat-tool-caller-current-route)
                      (when tool
                        (chat-tool-caller--permission-metadata tool))))
-            (setq stale-fields
-                  (chat-tool-caller--capability-drift
-                   execution-context actual-session
-                   (or state-session actual-session)))
             (cond
-             (stale-fields
-              (let* ((snapshot (plist-get execution-context
-                                          :capability-snapshot))
-                     (text
-                      (format
-                       "Error: capability-snapshot-stale; changed fields: %s. Start a new capability revision before retrying."
-                       (mapconcat (lambda (field) (symbol-name field))
-                                  stale-fields ", "))))
-                (chat-tool-caller--notify
-                 observer
-                 (list :type 'tool-error
-                       :tool name
-                       :error-type 'capability-snapshot-stale
-                       :snapshot-id
-                       (chat-run-capability-snapshot-id snapshot)
-                       :changed-fields stale-fields
-                       :result-summary text))
-                (funcall success text)))
              ((null tool)
               (funcall success (format "Error: Tool '%s' not found" name)))
              ((not (chat-session-tool-enabled-p actual-session tool-id))
@@ -1342,7 +1581,10 @@ the call from authorization into asynchronous execution."
                  (list :type 'tool-error :tool name :result-summary text))
                 (funcall success text)))
              (t
-              (let* ((inspection (chat-tool-caller-inspect-call call))
+              (let* ((inspection
+                      (chat-tool-caller-preflight-call
+                       call actual-session execution-context
+                       (or state-session actual-session)))
                      (preparation-error (plist-get inspection :error)))
                 (if preparation-error
                     (let ((text (plist-get inspection :error-text)))
@@ -1352,9 +1594,16 @@ the call from authorization into asynchronous execution."
                              :tool name
                              :error-type
                              (plist-get inspection :error-type)
+                             :snapshot-id
+                             (plist-get inspection :snapshot-id)
+                             :changed-fields
+                             (plist-get inspection :changed-fields)
                              :result-summary
                              (chat-tool-caller--compact-text text)))
-                      (funcall error-callback text))
+                      (if (eq (plist-get inspection :error-type)
+                              'capability-snapshot-stale)
+                          (funcall success text)
+                        (funcall error-callback text)))
                   (let* ((tool (plist-get inspection :tool))
                          (call (plist-get inspection :call))
                          (arguments (plist-get call :arguments))

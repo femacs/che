@@ -307,6 +307,34 @@ answer came back."
     (should (equal 3 (alist-get 'plan_revision payload)))
     (should-not (string-match-p "/Users/" printed))))
 
+(ert-deftest chat-wire-records-bounded-settings-context-selection ()
+  "Settings selection keeps attributable identities without prompt content."
+  (let* ((selected-facts
+          (cl-loop for index below 70
+                   collect (list :id (format "setting:rule-%d" index)
+                                 :revision (1+ index)
+                                 :digest (format "digest-%d" index)
+                                 :content "prompt content")))
+         (payload
+          (chat-agent-wire-payload
+           (list :type 'settings-context-selected
+                 :selected selected-facts
+                 :omitted '((:id "setting:profile-2"
+                             :reason scope-mismatch))
+                 :selected-count 70
+                 :omitted-count 1
+                 :truncated t
+                 :run nil)))
+         (selected (car (alist-get 'selected payload)))
+         (omitted (car (alist-get 'omitted payload)))
+         (printed (prin1-to-string payload)))
+    (should (= 70 (alist-get 'selected_count payload)))
+    (should (= 64 (length (alist-get 'selected payload))))
+    (should (= 1 (alist-get 'revision selected)))
+    (should (equal "digest-0" (alist-get 'digest selected)))
+    (should (equal "scope-mismatch" (alist-get 'reason omitted)))
+    (should-not (string-match-p "prompt content" printed))))
+
 (ert-deftest chat-wire-a-tool-result-is-measured-not-copied ()
   "A tool event records the size of its result, not the result."
   (let* ((summary (make-string 40000 ?y))

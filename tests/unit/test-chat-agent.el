@@ -47,6 +47,12 @@ car collects the messages of every request."
    :content "测试请求"
    :timestamp (current-time)))
 
+(defun chat-agent-test--reload-durable-tasks ()
+  "Discard live Task objects and reload their durable registry."
+  (setq chat-task--registry (make-hash-table :test 'equal)
+        chat-task--loaded-p nil)
+  (chat-task-load))
+
 (ert-deftest chat-agent-completes-simple-answer ()
   "Test a plain answer finishes the run as completed in one step."
   (let ((calls (list nil))
@@ -113,6 +119,46 @@ car collects the messages of every request."
                (plist-get captured-context :capability-snapshot-id)
                (chat-run-capability-snapshot-id
                 (chat-agent-run-state-capability-snapshot run)))))))
+
+(ert-deftest chat-agent-runtime-task-metadata-cannot-be-overridden ()
+  "Caller metadata cannot duplicate or replace runtime-owned identities."
+  (chat-test-with-temp-dir
+   (let* ((chat-task-directory temp-dir)
+          (chat-task--registry (make-hash-table :test 'equal))
+          (chat-task--loaded-p nil)
+          (session (chat-session-create "Owned metadata" 'kimi "k3-256k"))
+          run)
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (chat-agent-test--stub-transport
+                 '((:content "done")) (list nil))))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :track-task t
+                    :task-metadata
+                    '((runId . "caller-run")
+                      ("restartPolicy" . "never")
+                      (callerNote . "retained"))
+                    :messages (list (chat-agent-test--user-message))))))
+     (let* ((task-id (chat-agent-run-state-task-id run))
+            (run-id (chat-agent-run-state-run-id run))
+            (metadata (chat-task-metadata (chat-task-get task-id))))
+       (should (equal run-id (alist-get 'runId metadata)))
+       (should (equal "attach" (alist-get 'restartPolicy metadata)))
+       (should (equal "retained" (alist-get 'callerNote metadata)))
+       (dolist (key '("runId" "restartPolicy"))
+         (should (= 1 (length (seq-filter
+                               (lambda (entry)
+                                 (equal key (format "%s" (car entry))))
+                               metadata)))))
+       (setq chat-task--registry (make-hash-table :test 'equal)
+             chat-task--loaded-p nil)
+       (chat-task-load)
+       (let ((loaded-metadata
+              (chat-task-metadata (chat-task-get task-id))))
+         (should (equal run-id (alist-get 'runId loaded-metadata)))
+         (should (equal "attach"
+                        (alist-get 'restartPolicy loaded-metadata))))))))
 
 (ert-deftest chat-agent-final-answer-appends-current-turn-verification-facts ()
   "A coding verification conclusion is projected from runtime evidence."
@@ -1780,6 +1826,42 @@ steps spent on the question left the correction two."
                (chat-session-wire-read-all (chat-session-id session)))))
          (should wire-error))))))
 
+(ert-deftest chat-agent-preflight-failure-precedes-hooks-and-checkpoints ()
+  "A rejected call performs no plugin or checkpoint side effect."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
+         (transport-calls (list nil))
+         run)
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'invalid-before-effects :name "Invalid Before Effects"
+       :language 'elisp
+       :prepare-function (lambda (_tool _call) (error "invalid call"))
+       :compiled-function #'ert-fail
+       :effects '(write) :is-active t))
+     (let ((session (chat-session-create "Preflight ordering" 'kimi)))
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (chat-agent-test--stub-transport
+                   '((:content "" :tool-calls
+                               ((:id "invalid-1"
+                                 :name "invalid-before-effects"
+                                 :arguments nil)))
+                     (:content "continued"))
+                   transport-calls))
+                 ((symbol-function 'chat-agent--hook-until)
+                  (lambda (&rest _args)
+                    (ert-fail "preflight failure reached plugin hook")))
+                 ((symbol-function 'chat-checkpoint-before-tool)
+                  (lambda (&rest _args)
+                    (ert-fail "preflight failure reached checkpoint"))))
+         (setq run
+               (chat-agent-start
+                (list :provider 'kimi :session session
+                      :messages (list (chat-agent-test--user-message)))))))
+     (should (chat-agent-run-state-done run))
+     (should (equal (chat-agent-run-state-content run) "continued"))
+     (should (= (length (car transport-calls)) 2)))))
+
 (ert-deftest chat-agent-scheduler-serializes-write-effects ()
   "Test async writes never overlap even when their targets differ."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
@@ -2357,6 +2439,9 @@ steps spent on the question left the correction two."
              (task-id (chat-agent-run-state-task-id run)))
          (should (= 1 (length receivers)))
          (chat-run-intervention-unregister-runtime session run-id run)
+         (chat-agent-test--reload-durable-tasks)
+         (should (eq 'needs-attention
+                     (chat-task-status (chat-task-get task-id))))
          (let* ((chat-run-intervention-runtime-instance-id
                  "runtime-restart-model")
                 (loaded (chat-session-load (chat-session-id session)))
@@ -2367,6 +2452,8 @@ steps spent on the question left the correction two."
            (should (eq 'dispatch-model
                        (chat-run-intervention-continuation-action record)))
            (should (equal task-id (chat-agent-run-state-task-id attached)))
+           (should (eq 'running
+                       (chat-task-status (chat-task-get task-id))))
            (should-not (eq run attached))
            (should (eq attached
                        (chat-run-intervention-runtime-run loaded run-id)))
@@ -2410,6 +2497,9 @@ steps spent on the question left the correction two."
                    :payload '(:result (:content "persisted answer"))))
          (should (= 1 request-count))
          (chat-run-intervention-unregister-runtime session run-id run)
+         (chat-agent-test--reload-durable-tasks)
+         (should (eq 'needs-attention
+                     (chat-task-status (chat-task-get task-id))))
          (let* ((chat-run-intervention-runtime-instance-id
                  "runtime-restart-response")
                 (loaded (chat-session-load (chat-session-id session)))
@@ -2423,7 +2513,40 @@ steps spent on the question left the correction two."
                           (chat-agent-run-state-content attached)))
            (should (eq 'closed
                        (chat-run-intervention-state
-                        (chat-run-intervention-current loaded run-id))))))))))
+                       (chat-run-intervention-current loaded run-id))))))))))
+
+(ert-deftest chat-agent-restart-attach-failure-restores-recoverable-task ()
+  "A failed runtime attachment cannot leave its durable Task running."
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Restart attach failure" 'kimi "k3-256k"))
+         (request-count 0)
+         run)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages _receiver _options)
+                  (cl-incf request-count)
+                  'model-handle)))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list (chat-agent-test--user-message))
+                    :track-task t))))
+     (let ((run-id (chat-agent-run-state-run-id run))
+           (task-id (chat-agent-run-state-task-id run)))
+       (chat-run-intervention-unregister-runtime session run-id run)
+       (chat-agent-test--reload-durable-tasks)
+       (let* ((chat-run-intervention-runtime-instance-id
+               "runtime-restart-attach-failure")
+              (loaded (chat-session-load (chat-session-id session))))
+         (cl-letf (((symbol-function 'chat-run-intervention-attach-runtime)
+                    (lambda (&rest _args) (error "attach unavailable"))))
+           (should-error
+            (chat-agent-attach (list :session loaded :run-id run-id))))
+         (let ((task (chat-task-get task-id)))
+           (should (eq 'needs-attention (chat-task-status task)))
+           (should (equal "attach unavailable" (chat-task-error task))))
+         (should (= 1 request-count))
+         (should-not
+          (chat-run-intervention-runtime-run loaded run-id)))))))
 
 (ert-deftest chat-agent-restart-tool-batch-runs-only-planned-remainder ()
   "A completed tool effect is retained and never replayed after restart."
@@ -2468,6 +2591,10 @@ steps spent on the question left the correction two."
        (funcall (cdar callbacks) "first")
        (should (equal '("one") (mapcar #'car callbacks)))
        (chat-run-intervention-unregister-runtime session run-id run)
+       (let ((task-id (chat-agent-run-state-task-id run)))
+         (chat-agent-test--reload-durable-tasks)
+         (should (eq 'needs-attention
+                     (chat-task-status (chat-task-get task-id)))))
        (let* ((chat-run-intervention-runtime-instance-id
                "runtime-restart-tools")
               (loaded (chat-session-load (chat-session-id session)))

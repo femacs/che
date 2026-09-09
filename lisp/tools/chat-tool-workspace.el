@@ -191,7 +191,7 @@
                         (list workspace-id)))
               (chat-workspace-reconcile workspace session revision)))))
       ((chat-workspace-dirty chat-workspace-ownership-mismatch
-        chat-workspace-stale-observation)
+        chat-workspace-stale-observation chat-workspace-return-invalid)
        `((status . "refused")
          (errorType . ,(symbol-name (car err)))
          (message . ,(error-message-string err))

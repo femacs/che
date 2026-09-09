@@ -165,20 +165,31 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
   (chat-test-with-temp-dir
    (let* ((fixture (chat-session-runtime-test--fixture))
           (session (nth 0 fixture))
-          (run (nth 2 fixture))
-          (context (chat-agent--execution-context run))
-          (restored
-           (chat-agent--run-create
-            :provider 'kimi :model "kimi-k2.5"
-            :session session :execution-session session
-            :run-id "runtime-run" :task-id "runtime-task"
-            :transport 'stream)))
-     (should (chat-run-intervention-execution-context-valid-p
-              context "runtime-session" "runtime-run" "runtime-task"))
-     (chat-agent--restore-execution-context restored context)
-     (should (eq 'append (chat-agent-run-state-send-mode restored)))
-     (should (equal (chat-session-runtime-data run)
-                    (chat-session-runtime-data restored))))))
+          (run (nth 2 fixture)))
+     (setf (chat-agent-run-state-capability-snapshot-refresh-required run)
+           '(:reason work-target-selected :allowed-fields (workTargets)))
+     (let* ((context (chat-agent--execution-context run))
+            (restored
+             (chat-agent--run-create
+              :provider 'kimi :model "kimi-k2.5"
+              :session session :execution-session session
+              :run-id "runtime-run" :task-id "runtime-task"
+              :transport 'stream))
+            (invalid
+             (chat-agent--replace-durable-capability-refresh
+              context '(:reason invalid-transition :allowed-fields (root)))))
+       (should (chat-run-intervention-execution-context-valid-p
+                context "runtime-session" "runtime-run" "runtime-task"))
+       (should-not (chat-run-intervention-execution-context-valid-p
+                    invalid "runtime-session" "runtime-run" "runtime-task"))
+       (chat-agent--restore-execution-context restored context)
+       (should (eq 'append (chat-agent-run-state-send-mode restored)))
+       (should
+        (equal '(:reason work-target-selected :allowed-fields (workTargets))
+               (chat-agent-run-state-capability-snapshot-refresh-required
+                restored)))
+       (should (equal (chat-session-runtime-data run)
+                      (chat-session-runtime-data restored)))))))
 
 (provide 'test-chat-session-runtime)
 ;;; test-chat-session-runtime.el ends here

@@ -49,6 +49,9 @@
 Error messages and tool summaries are worth reading in the stream; a
 truncated tool result is not, and the context stream has all of it.")
 
+(defconst chat-agent-wire-item-limit 64
+  "Maximum repeated facts retained from one agent event.")
+
 (defun chat-agent-wire--chars (value)
   "Return the length of VALUE if it is a string, else nil."
   (and (stringp value) (length value)))
@@ -77,6 +80,17 @@ truncated tool result is not, and the context stream has all of it.")
   (cond ((stringp value) value)
         ((and value (symbolp value)) (symbol-name value))
         (t nil)))
+
+(defun chat-agent-wire--bounded-items (value)
+  "Return at most `chat-agent-wire-item-limit' cons cells from VALUE."
+  (let ((rest value)
+        (count 0)
+        items)
+    (while (and (consp rest) (< count chat-agent-wire-item-limit))
+      (push (car rest) items)
+      (setq rest (cdr rest)
+            count (1+ count)))
+    (nreverse items)))
 
 (defun chat-agent-wire--message-facts (message)
   "Return what is worth recording about MESSAGE, without its content."
@@ -199,6 +213,30 @@ a run that worked into a run that failed while being watched."
                             (plist-get event :digest)))
              (cons 'selected_count (plist-get event :selected-count))
              (cons 'omitted_count (plist-get event :omitted-count))))
+      ('settings-context-selected
+       (list
+        (cons 'selected_count (plist-get event :selected-count))
+        (cons 'omitted_count (plist-get event :omitted-count))
+        (cons 'truncated (and (plist-get event :truncated) t))
+        (cons 'selected
+              (mapcar
+               (lambda (item)
+                 (list
+                  (cons 'id (chat-agent-wire--short (plist-get item :id)))
+                  (cons 'revision (plist-get item :revision))
+                  (cons 'digest
+                        (chat-agent-wire--short (plist-get item :digest)))))
+               (chat-agent-wire--bounded-items
+                (plist-get event :selected))))
+        (cons 'omitted
+              (mapcar
+               (lambda (item)
+                 (list
+                  (cons 'id (chat-agent-wire--short (plist-get item :id)))
+                  (cons 'reason
+                        (chat-agent-wire--name (plist-get item :reason)))))
+               (chat-agent-wire--bounded-items
+                (plist-get event :omitted))))))
       ;; The turn's start time, which is what makes the delay before the
       ;; first chunk a subtraction between two records rather than a
       ;; number someone has to remember to measure.

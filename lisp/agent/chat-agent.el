@@ -106,6 +106,22 @@ The result is runtime-authored evidence suitable for requirement admission."
               (assq-delete-all key (copy-tree (chat-task-metadata task)))))
   task)
 
+(defconst chat-agent--runtime-task-metadata-keys
+  '("adapter" "restartPolicy" "runId" "planId" "workTargetId"
+    "workspaceId" "closeoutId")
+  "Task metadata keys owned exclusively by the Agent runtime.")
+
+(defun chat-agent--external-task-metadata (metadata)
+  "Return caller METADATA without Agent runtime-owned keys."
+  (cl-remove-if
+   (lambda (entry)
+     (let ((key (and (consp entry) (car entry))))
+       (member (cond
+                ((symbolp key) (symbol-name key))
+                ((stringp key) key))
+               chat-agent--runtime-task-metadata-keys)))
+   (copy-tree metadata)))
+
 (defun chat-agent--linked-requirement (task)
   "Return TASK's declared requirement intake, or signal when unresolved."
   (when-let* ((intake-id
@@ -340,15 +356,21 @@ function never executes remote, integration, workspace or local cleanup."
          (workspace
           (and session (fboundp 'chat-workspace-get)
                (chat-workspace-get session)))
+         (work-target-id
+          (and session
+               (chat-session-metadata-get session 'activeWorkTargetId)))
          (closeout-id (and session (chat-session-new-message-id "closeout")))
          (metadata
           (append
-           '((adapter . "agent"))
+           '((adapter . "agent")
+             (restartPolicy . "attach"))
            `((runId . ,run-id))
            (when plan-id `((planId . ,plan-id)))
+           (when work-target-id `((workTargetId . ,work-target-id)))
            (when workspace `((workspaceId . ,(chat-workspace-id workspace))))
            (when closeout-id `((closeoutId . ,closeout-id)))
-           (copy-tree (plist-get config :task-metadata))))
+           (chat-agent--external-task-metadata
+            (plist-get config :task-metadata))))
          (task
           (chat-task-adopt
            :id task-id
@@ -568,8 +590,9 @@ Events are delivered synchronously through :on-event.  The final
                                 (plist-get config :native-tools)
                               chat-agent-native-tools))))
     (when attach-record
-      (unless (and task (not (chat-task-terminal-p task)))
-        (error "Agent restart task is missing or terminal: %s"
+      (unless (and task
+                   (memq (chat-task-status task) '(running needs-attention)))
+        (error "Agent restart task is missing or not attachable: %s"
                (chat-run-intervention-task-id attach-record)))
       (chat-agent--restore-execution-context
        run (chat-run-intervention-execution-context attach-record)))
@@ -586,6 +609,8 @@ Events are delivered synchronously through :on-event.  The final
         (progn
           (if attach-record
               (progn
+                (when (eq (chat-task-status task) 'needs-attention)
+                  (chat-task-transition task 'running :error nil))
                 (chat-run-intervention-attach-runtime
                  session run-id (chat-run-intervention-revision attach-record)
                  run)
@@ -609,8 +634,11 @@ Events are delivered synchronously through :on-event.  The final
        (when session
          (chat-run-intervention-unregister-runtime session run-id run))
        (when (and task (not (chat-task-terminal-p task)))
-         (chat-task-transition task 'failed
-                               :error (error-message-string err)))
+         (if attach-record
+             (chat-task-transition task 'needs-attention
+                                   :error (error-message-string err))
+           (chat-task-transition task 'failed
+                                 :error (error-message-string err))))
        (chat-agent--set-active-task-id session previous-active-id)
        (signal (car err) (cdr err)))))))
 

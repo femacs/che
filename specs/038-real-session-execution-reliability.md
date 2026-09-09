@@ -524,9 +524,12 @@ item stays explicitly pending.
    `cancelled`. Runtime `agent-end` is enriched with that persisted outcome;
    missing persistence downgrades the visible result to partial. A nonblank
    final answer is required for completion, plan/capability barriers are
-   blocked, and stopped or owner-lost work is partial. Completed and cancelled
-   tasks preflight and settle every owned intake; a terminal conflict prevents
-   partial closeout and downgrades the task visibly.
+   blocked, and stopped work or owner loss without a validated durable attach
+   contract is partial. An attachable running Task loads as non-executing
+   `needs-attention` and returns to `running` only after the same run is
+   validated and attached. Completed and cancelled tasks preflight and settle
+   every owned intake; a terminal conflict prevents partial closeout and
+   downgrades the task visibly.
 3. Implement composed remote/local closure with independent postconditions.
    **Complete.** Every session-backed Agent task opens a revisioned closeout
    before execution and records remote termination, plan termination,

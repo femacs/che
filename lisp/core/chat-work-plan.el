@@ -356,7 +356,10 @@ plan-mode enforcement itself was removed).")
             :evidence nil :metadata (chat-work-plan--get data 'metadata))))
 
 (cl-defun chat-work-plan-create
-    (session objective items &key mode task-id metadata)
+    (session objective items
+             &key mode task-id
+             (work-target-id nil work-target-id-supplied-p)
+             metadata)
   "Create and persist a plan for SESSION.
 
 MODE is retained on the record for schema compatibility only; plan-mode
@@ -371,8 +374,16 @@ enforcement was removed and records are created with `off'."
            :mode (or mode 'off)
            :status 'active :items (chat-work-plan--make-items items)
            :created-at now :updated-at now
-           :metadata (cons (cons 'runtimeId chat-work-plan--runtime-id)
-                           (copy-tree metadata)))))
+           :metadata
+           (append
+            (list (cons 'runtimeId chat-work-plan--runtime-id))
+            (when-let* ((target-id
+                         (if work-target-id-supplied-p
+                             work-target-id
+                           (chat-session-metadata-get
+                            session 'activeWorkTargetId))))
+              (list (cons 'workTargetId target-id)))
+            (copy-tree metadata)))))
     (chat-work-plan-validate plan)
     (when-let ((current (chat-work-plan-current session nil)))
       (when (eq (chat-work-plan-status current) 'active)

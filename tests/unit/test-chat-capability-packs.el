@@ -614,6 +614,37 @@
        (should-not (memq 'programming_compile_task
                          (plist-get config :advertised-tools)))))))
 
+(ert-deftest chat-capability-plan-keeps-the-frozen-route-target ()
+  "Plan creation binds the executing route, not later live target selection."
+  (let* ((session (make-chat-session :id "frozen-plan-target"))
+         (chat-tool-caller-current-session session)
+         (chat-tool-caller-current-state-session session)
+         (chat-tool-caller-current-route '(:target-id "target-frozen")))
+    (chat-session-metadata-set session 'activeWorkTargetId "target-live")
+    (chat-capability-programming-plan-create
+     "Frozen target plan"
+     '(((id . "step") (title . "Implement")
+        (acceptance . "The frozen target is retained."))))
+    (should
+     (equal "target-frozen"
+            (chat-work-plan--metadata-value
+             (chat-work-plan-current session) 'workTargetId)))))
+
+(ert-deftest chat-capability-plan-keeps-a-frozen-empty-route-target ()
+  "An explicit target-free route cannot inherit later live selection."
+  (let* ((session (make-chat-session :id "frozen-empty-plan-target"))
+         (chat-tool-caller-current-session session)
+         (chat-tool-caller-current-state-session session)
+         (chat-tool-caller-current-route '(:target-id nil)))
+    (chat-session-metadata-set session 'activeWorkTargetId "target-live")
+    (chat-capability-programming-plan-create
+     "Target-free plan"
+     '(((id . "step") (title . "Inspect")
+        (acceptance . "No target is invented."))))
+    (should-not
+     (chat-work-plan--metadata-value
+      (chat-work-plan-current session) 'workTargetId))))
+
 (ert-deftest chat-capability-verification-tools-follow-resource-lifecycle ()
   "Provider menus expose plan, run and result tools only after their IDs exist."
   (chat-test-with-temp-dir

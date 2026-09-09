@@ -1,6 +1,6 @@
 # Phase One Conversational Coding Readiness
 
-Status: active; M22 closure gate external, M23 and RS-003 deterministic bridge complete, M24 active
+Status: active; M22 closure gate external, M23-M24 and RS-003 deterministic bridge complete
 Date: 2026-09-07
 Priority: P1
 Roadmap: M22-M26
@@ -29,12 +29,13 @@ has become:
 | M0-M19 | complete | runtime foundation, coding baseline, Goal, work plan/TODO, Plan Mode, isolation, review and product acceptance infrastructure have revision-bound evidence |
 | M20 | active | seven-language qualification is not yet closed; it may continue without displacing the P1 foreground |
 | M21 | complete | the accepted cross-provider adaptive-reliability stage is closed |
-| input work shelf and context-budget | implemented baseline through Context provider | strict request-boundary snapshot, provider usage revision and point-stable bounded projection have deterministic evidence; remaining M24 composition is incomplete |
+| input work shelf and context-budget | implemented | strict request-boundary snapshot, provider usage revision and point-stable bounded projection have deterministic evidence |
 | M22 | active external closure | exact DeepSeek passed; exact Kimi remains readiness-blocked; the sanitized RS-003 deterministic bridge is complete |
 | M23 | complete | persistent state, runtime gates, durable tool reconciliation, controls, executable restart attachment, lazy UI attachment and the clean `append` continuation contract have deterministic evidence |
-| M24-M26 | active or partial | M24 creation and Context slices plus RS-003 transcript/session repair exist; remaining topology, APIs, settings, exact connectivity and accessible artifact/UI closure are not complete stages |
+| M24 | complete | directory-first creation, topology, Context, controls, prompt/buffer invariants, restart-safe target adoption and native settings have deterministic evidence |
+| M25-M26 | planned or partial | exact connectivity and accessible artifact/UI closure are not complete stages |
 | M27 Roadmap | accepted design, runtime planned | shared runtime implementation begins only after P1 acceptance |
-| Specs 044-049 | planned or exploratory | discussion, composite sessions, settings, independent computer control and multi-session transfer are not current product claims |
+| Specs 044-049 | mixed | Spec 047 native settings is implemented; discussion, composite sessions, independent computer control and multi-session transfer remain planned or exploratory |
 
 An old target may contain items from several rows. Completion of one row is
 never inherited by another, and an implemented primitive is not promoted to an
@@ -189,10 +190,10 @@ Add the input-shelf Context summary/detail projection and the native user
 personalization/general-rule settings surface without creating new context or
 profile owners.
 
-The Context projection is complete: it reads one durable request-boundary snapshot,
-labels estimates and provider reports separately, updates on one typed event and
-does no synchronous discovery while rendering. This does not complete M24; session
-topology, public APIs, prompt hardening and Spec 047 settings remain.
+The Context projection reads one durable request-boundary snapshot, labels
+estimates and provider reports separately, updates on one typed event and does no
+synchronous discovery while rendering. Session topology, public APIs, prompt
+hardening, restart-safe target adoption and Spec 047 settings now complete M24.
 
 ### P1.4: Exact Provider And Artifact Path
 

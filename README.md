@@ -176,6 +176,7 @@ Layout rules:
 | `M-x chat-session-tree-open` | Browse saved sessions as a parent/branch tree |
 | `M-x chat-export-session` | Export the current visible transcript as privacy-safe Markdown |
 | `M-x chat-context-compact-current-session` | Summarize compactable history with the session model |
+| `M-x chat-settings` | Manage scoped personalization and general Agent rules |
 | `M-x chat-show-help` | Open the native chat help buffer |
 | `M-x chat-view-raw-message` | Inspect the last raw API exchange |
 | `M-x chat-view-last-raw-exchange` | Open the latest assistant request and response |
@@ -679,6 +680,22 @@ See [docs/context-budget.md](docs/context-budget.md) for the allowance
 table in tokens per model size, and
 [docs/resident-context.md](docs/resident-context.md) for the residency
 syntax.
+
+## User Settings
+
+`M-x chat-settings` opens one native buffer for personalization and general
+Agent rules. Personalization records contain response language, explanation
+density, interaction defaults and workflow preferences. Agent rules contain a
+bounded instruction body. Both can be global or narrowed to their supported
+session, profile or active work-target scope.
+
+Save and Discard are explicit. A validated save advances that record's revision
+and atomically updates the user-private settings file; stale, malformed,
+conflicting or authority-expanding edits leave the active revision unchanged.
+Effective Preview lists the exact identities, revisions, precedence, scope
+omissions and context cost that the next request boundary will use. Settings are
+typed context fragments, not a second prompt builder, and cannot grant tools or
+weaken approval policy.
 
 ## Self-Knowledge and Storage
 

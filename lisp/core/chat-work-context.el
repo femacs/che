@@ -28,7 +28,8 @@
 (defconst chat-context-authorities
   '(system user project runtime agent untrusted))
 (defconst chat-context-scopes
-  '(global project directory path session turn task child-task))
+  '(global project directory path profile work-target session turn task
+           child-task))
 (defconst chat-work-note-kinds
   '(fact decision constraint hypothesis artifact blocker next-step note))
 (defconst chat-work-note-statuses
@@ -78,10 +79,11 @@ bundle records that overflow so it remains visible to diagnostics."
      (:constructor chat-context-bundle-create
                    (&key (schema-version chat-work-context-schema-version)
                          session-id turn-id task-id project-root target-path
+                         profile-id work-target-ids
                          fragments omitted measured-chars digest diagnostics)))
   "One deterministic context selection."
-  schema-version session-id turn-id task-id project-root target-path fragments
-  omitted measured-chars digest diagnostics)
+  schema-version session-id turn-id task-id project-root target-path profile-id
+  work-target-ids fragments omitted measured-chars digest diagnostics)
 
 (cl-defstruct
     (chat-work-note
@@ -135,6 +137,9 @@ bundle records that overflow so it remains visible to diagnostics."
      (when-let* ((path (chat-work-context--canonical-path scope-id)))
        (file-name-as-directory path)))
     ('path (chat-work-context--canonical-path scope-id))
+    ((or 'profile 'work-target)
+     (cond ((symbolp scope-id) (symbol-name scope-id))
+           ((and (stringp scope-id) (not (string-blank-p scope-id))) scope-id)))
     ('task (or scope-id task-id))
     ('child-task (or scope-id task-id))
     ('turn
@@ -169,6 +174,10 @@ CONTEXT is a plist with project, path, session, turn, task and task lineage."
      (equal (chat-work-context--canonical-path scope-id)
             (chat-work-context--canonical-path
              (plist-get context :target-path))))
+    ('profile
+     (equal scope-id (plist-get context :profile-id)))
+    ('work-target
+     (member scope-id (plist-get context :work-target-ids)))
     ('session (equal scope-id (plist-get context :session-id)))
     ('turn (equal scope-id
                   (cons (plist-get context :session-id)
@@ -229,8 +238,9 @@ CONTEXT is a plist with project, path, session, turn, task and task lineage."
 (defun chat-work-context--scope-rank (value)
   "Return descending specificity rank for scope VALUE."
   (or (cdr (assq value '((global . 0) (project . 1) (directory . 2)
-                          (path . 3) (session . 4) (turn . 5)
-                          (task . 6) (child-task . 7))))
+                          (path . 3) (profile . 4) (work-target . 5)
+                          (session . 6) (turn . 7) (task . 8)
+                          (child-task . 9))))
       -1))
 
 (defun chat-work-context--residency-rank (value)
@@ -275,11 +285,12 @@ attributable fragment retained in the bundle."
 
 (cl-defun chat-context-bundle-build
     (fragments &key session-id turn-id task-id task-lineage project-root
-               target-path max-chars)
+               target-path profile-id work-target-ids max-chars)
   "Build a deterministic scoped bundle from FRAGMENTS."
   (let ((context (list :session-id session-id :turn-id turn-id :task-id task-id
                        :task-lineage task-lineage :project-root project-root
-                       :target-path target-path))
+                       :target-path target-path :profile-id profile-id
+                       :work-target-ids work-target-ids))
         selected omitted diagnostics (used 0))
     (dolist (fragment fragments)
       (chat-context-fragment-validate fragment)
@@ -351,6 +362,7 @@ attributable fragment retained in the bundle."
            (chat-context-bundle-create
             :session-id session-id :turn-id turn-id :task-id task-id
             :project-root project-root :target-path target-path
+            :profile-id profile-id :work-target-ids work-target-ids
             :fragments selected :omitted (nreverse omitted)
             :measured-chars used :diagnostics (nreverse diagnostics)
             :digest (secure-hash

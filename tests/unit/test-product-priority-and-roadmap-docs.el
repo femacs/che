@@ -84,9 +84,9 @@
   "The P1 Spec does not collapse foundation, foreground and future work."
   (let ((text (test-product-priority--contents
                "specs/042-phase-one-conversational-coding-readiness.md")))
-    (dolist (required '("M0-M19" "M20" "M21" "implemented baseline"
+    (dolist (required '("M0-M19" "M20" "M21" "implemented"
                         "M22" "active external closure" "M23" "complete"
-                        "M24-M26" "active or partial" "M27 Roadmap"
+                        "M24" "M25-M26" "planned or partial" "M27 Roadmap"
                         "accepted design, runtime planned"))
       (should (string-match-p (regexp-quote required) text)))))
 

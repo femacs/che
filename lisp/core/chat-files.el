@@ -143,6 +143,9 @@ Returns nil when TOOL-ID does not point at specific files."
          'files_write 'files_replace 'files_patch)
      (when-let ((path (cdr (assoc "path" arguments))))
        (list (chat-files--resolved-path path))))
+    ((or 'files_list 'files_find)
+     (when-let* ((directory (cdr (assoc "directory" arguments))))
+       (list (chat-files--resolved-path directory))))
     ('apply_patch
      (when-let ((patch-text (cdr (assoc "patch" arguments))))
        (let (paths)
