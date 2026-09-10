@@ -605,8 +605,8 @@ any other."
              (if (boundp 'chat-default-model)
                  chat-default-model
                'kimi)))
-      (chat-code-enable session root focus-file)
-      (chat-work-target-initialize-session session root))
+      (let ((target (chat-work-target-initialize-session session root)))
+        (chat-code-enable session (chat-work-target-root target) focus-file)))
     (when auto-save
       (chat-session-save session))
     session))
@@ -796,26 +796,45 @@ Returns a chat-edit struct or nil."
           (chat-edit-create-rewrite file original-code new-code
                                     "AI suggested change"))))))
 
+(defun chat-code--preview-edit (edit session chat-buffer)
+  "Preview EDIT with acceptance owned by SESSION and CHAT-BUFFER."
+  (chat-code-preview-for-edit
+   edit
+   (lambda (_)
+     (when (buffer-live-p chat-buffer)
+       (with-current-buffer chat-buffer
+         (chat-code-accept-last-edit session))))))
+
 (defun chat-code--propose-edit (edit)
   "Propose EDIT to user."
-  (setq chat-code--pending-edit edit)
-  (chat-code-preview-for-edit edit)
-  (insert "I've generated a code change.\n\n")
-  (insert (propertize "File: " 'face '(:weight bold)))
-  (insert (format "%s\n" (chat-edit-file edit)))
-  (insert (propertize "Description: " 'face '(:weight bold)))
-  (insert (format "%s\n\n" (chat-edit-description edit)))
-  (insert (propertize "[Apply: C-c C-a]  [Preview: C-c C-v]  [Reject: C-c C-k]\n"
-                      'face '(:weight bold :foreground "blue")))
-  (insert "\n")
-  ;; Auto-apply if small enough
-  (let ((new-lines (length (split-string (chat-edit-new-content edit) "\n")))
-        (orig-lines (length (split-string (chat-edit-original-content edit) "\n"))))
-    (when (and (> chat-code-auto-apply-threshold 0)
-               (<= (abs (- new-lines orig-lines)) chat-code-auto-apply-threshold))
-      (message "Auto-applying small change (%d lines)"
-               (abs (- new-lines orig-lines)))
-      (chat-code-accept-last-edit))))
+  (let ((session (chat-code--session))
+        (chat-buffer (current-buffer)))
+    (setq chat-code--pending-edit edit)
+    (chat-code--preview-edit edit session chat-buffer)
+    (insert "I've generated a code change.\n\n")
+    (insert (propertize "File: " 'face '(:weight bold)))
+    (insert (format "%s\n" (chat-edit-file edit)))
+    (insert (propertize "Description: " 'face '(:weight bold)))
+    (insert (format "%s\n\n" (chat-edit-description edit)))
+    (insert (propertize "[Apply: C-c C-a]  [Preview: C-c C-v]  [Reject: C-c C-k]\n"
+                        'face '(:weight bold :foreground "blue")))
+    (insert "\n")
+    ;; Auto-apply if small enough
+    (let ((new-lines (length (split-string (chat-edit-new-content edit) "\n")))
+          (orig-lines (length (split-string (chat-edit-original-content edit) "\n"))))
+      (when (and (> chat-code-auto-apply-threshold 0)
+                 (<= (abs (- new-lines orig-lines)) chat-code-auto-apply-threshold))
+        (message "Auto-applying small change (%d lines)"
+                 (abs (- new-lines orig-lines)))
+        (chat-code-accept-last-edit session)))))
+
+(defun chat-code--apply-edit (edit session)
+  "Apply EDIT with filesystem authority derived from SESSION."
+  (let ((chat-tool-caller-current-session session)
+        (chat-tool-caller-current-route nil))
+    (let ((chat-files-allowed-directories
+           (chat-tool-caller--allowed-directories)))
+      (chat-edit-apply edit))))
 
 (defun chat-code--note-in-conversation (text face)
   "Append TEXT in FACE below the conversation.
@@ -830,14 +849,16 @@ in the same place as everything else the buffer shows."
         (insert (propertize text 'face face))
         (set-marker chat-ui--messages-end (point))))))
 
-(defun chat-code-accept-last-edit ()
-  "Accept the last proposed edit."
+(defun chat-code-accept-last-edit (&optional session)
+  "Accept the last proposed edit for SESSION."
   (interactive)
   (if chat-code--pending-edit
       (progn
         (message "Applying edit to %s..."
                  (file-name-nondirectory (chat-edit-file chat-code--pending-edit)))
-        (let ((result (chat-edit-apply chat-code--pending-edit)))
+        (let ((result (chat-code--apply-edit
+                       chat-code--pending-edit
+                       (or session (chat-code--session)))))
           (if result
               (progn
                 (message "Edit applied successfully")
@@ -863,7 +884,8 @@ in the same place as everything else the buffer shows."
   "Switch to preview buffer."
   (interactive)
   (when chat-code--pending-edit
-    (chat-code-preview-for-edit chat-code--pending-edit))
+    (chat-code--preview-edit
+     chat-code--pending-edit (chat-code--session) (current-buffer)))
   (let ((preview-buffer (get-buffer chat-code--preview-buffer-name)))
     (if preview-buffer
         (pop-to-buffer preview-buffer)

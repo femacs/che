@@ -383,17 +383,17 @@ that could never run, and report the refusal from the wrong layer."
    (let* ((chat-session-auto-save nil)
           (ambient-root (expand-file-name "ambient" temp-dir))
           (given-root (expand-file-name "given" temp-dir))
-          (ambient (chat-code-session-create "Ambient" ambient-root nil))
-          (given (chat-code-session-create "Given" given-root nil)))
+          ambient
+          given)
      (make-directory ambient-root t)
      (make-directory given-root t)
+     (setq ambient (chat-code-session-create "Ambient" ambient-root nil)
+           given (chat-code-session-create "Given" given-root nil))
      (with-temp-buffer
        (setq-local chat--current-session ambient)
        (let ((env (test-chat-guard-env given)))
-         (should (equal (plist-get env :project-root)
-                        (file-name-as-directory given-root)))
-         (should (equal (plist-get env :directory)
-                        (file-name-as-directory given-root)))
+         (should (file-equal-p (plist-get env :project-root) given-root))
+         (should (file-equal-p (plist-get env :directory) given-root))
          (should (plist-get env :directory-inside-project)))))))
 
 (ert-deftest chat-approval-guard-the-payload-resolves-paths-both-ways ()

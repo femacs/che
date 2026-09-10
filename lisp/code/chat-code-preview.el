@@ -72,11 +72,13 @@ If nil, use unified diff format."
 
 (defun chat-code-preview-get-buffer ()
   "Get or create the preview buffer."
-  (or (get-buffer chat-code-preview-buffer-name)
-      (let ((buffer (get-buffer-create chat-code-preview-buffer-name)))
-        (with-current-buffer buffer
-          (chat-code-preview-mode))
-        buffer)))
+  (let ((buffer (get-buffer-create chat-code-preview-buffer-name)))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'chat-code-preview-mode)
+        (setq buffer-read-only nil)
+        (chat-code-preview-mode))
+      (setq-local diff-mode-read-only nil))
+    buffer))
 
 (defun chat-code-preview-show (file-path original new &optional description)
   "Show preview of editing FILE-PATH from ORIGINAL to NEW.
@@ -103,8 +105,7 @@ Returns the preview buffer."
         (insert diff)
         ;; Finalize
         (goto-char (point-min))
-        (forward-line 3) ;; Skip header lines
-        (diff-mode))
+        (forward-line 3)) ;; Skip header lines
       (message "Preview created. Press 'a' to accept, 'r' to reject, 'q' to quit"))
     buffer))
 
@@ -207,6 +208,7 @@ The preview respects your window layout - you can switch
 back to the code buffer with C-x b or continue browsing here."
   :group 'chat-code-preview
   (setq buffer-read-only t)
+  (setq-local diff-mode-read-only nil)
   (setq truncate-lines nil))
 
 ;; ------------------------------------------------------------------
@@ -315,8 +317,12 @@ Callbacks will be called with the preview data when user accepts or rejects."
 ;; Integration Helpers
 ;; ------------------------------------------------------------------
 
-(defun chat-code-preview-for-edit (edit)
-  "Show preview for EDIT struct (from chat-edit)."
+(defun chat-code-preview-for-edit (edit &optional accept-callback)
+  "Show preview for EDIT struct (from chat-edit).
+
+When ACCEPT-CALLBACK is non-nil, invoke it with EDIT from the preview
+buffer.  This lets a session-owned editing workflow preserve its authority
+and bookkeeping instead of applying the file as an ambient global action."
   (let ((buffer (chat-code-preview-show
                  (chat-edit-file edit)
                  (chat-edit-original-content edit)
@@ -324,8 +330,9 @@ Callbacks will be called with the preview data when user accepts or rejects."
                  (chat-edit-description edit))))
     (with-current-buffer buffer
       (setq-local chat-code-preview--accept-callback
-                  (lambda (_)
-                    (chat-edit-apply edit)))
+                  (or accept-callback
+                      (lambda (_)
+                        (chat-edit-apply edit))))
       (setq-local chat-code-preview--reject-callback
                   (lambda (_)
                     (message "Edit rejected"))))

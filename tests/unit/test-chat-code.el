@@ -270,6 +270,7 @@ forced a second copy of the request and rendering pipeline."
   "An edit block in a reply becomes a proposal, not just text."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
+          (chat-code-auto-apply-threshold 0)
           (target (expand-file-name "demo.el" temp-dir))
           (session (chat-code-session-create "Edit Offer" temp-dir target)))
      (with-temp-file target (insert "(old)\n"))
@@ -281,7 +282,65 @@ forced a second copy of the request and rendering pipeline."
           session "m1" (current-buffer) content-start
           (list :content (chat-code-test--edit-reply "demo.el"))))
        (should chat-code--pending-edit)
-       (should (equal (chat-edit-file chat-code--pending-edit) target))))))
+       (should (file-equal-p (chat-edit-file chat-code--pending-edit) target))))))
+
+(ert-deftest chat-code-auto-apply-uses-the-session-project-root ()
+  "A small edit applies within its session even when the global roots exclude it."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (unrelated-root (expand-file-name "unrelated/" temp-dir))
+          (chat-files-allowed-directories (list unrelated-root))
+          (target (expand-file-name "demo.el" temp-dir))
+          session)
+     (make-directory unrelated-root t)
+     (with-temp-file target (insert "(old)\n"))
+     (setq session (chat-code-session-create "Auto Apply" temp-dir target))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (let ((content-start (copy-marker chat-ui--messages-end)))
+         (chat-ui--finalize-response
+          session "m1" (current-buffer) content-start
+          (list :content (chat-code-test--edit-reply "demo.el"))))
+       (should-not chat-code--pending-edit))
+     (should (equal (with-temp-buffer
+                      (insert-file-contents target)
+                      (buffer-string))
+                    "(new)\n")))))
+
+(ert-deftest chat-code-preview-accept-uses-the-originating-session ()
+  "Accepting a preview retains the session root after switching buffers."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-code-auto-apply-threshold 0)
+          (unrelated-root (expand-file-name "unrelated/" temp-dir))
+          (chat-files-allowed-directories (list unrelated-root))
+          (target (expand-file-name "demo.el" temp-dir))
+          (chat-buffer (generate-new-buffer " *chat-edit-origin*"))
+          session
+          preview-buffer)
+     (unwind-protect
+         (progn
+           (make-directory unrelated-root t)
+           (with-temp-file target (insert "(old)\n"))
+           (setq session (chat-code-session-create "Preview Accept" temp-dir target))
+           (with-current-buffer chat-buffer
+             (setq-local chat--current-session session)
+             (chat-ui-setup-buffer session)
+             (chat-code--propose-edit
+              (chat-edit-create-rewrite target "(old)\n" "(new)\n" "Rewrite")))
+           (setq preview-buffer (get-buffer chat-code--preview-buffer-name))
+           (with-current-buffer preview-buffer
+             (funcall chat-code-preview--accept-callback
+                      chat-code-preview--current-data))
+           (with-current-buffer chat-buffer
+             (should-not chat-code--pending-edit))
+           (should (equal (with-temp-buffer
+                            (insert-file-contents target)
+                            (buffer-string))
+                          "(new)\n")))
+       (when (buffer-live-p chat-buffer) (kill-buffer chat-buffer))
+       (when (buffer-live-p preview-buffer) (kill-buffer preview-buffer))))))
 
 (ert-deftest chat-code-a-plain-session-is-not-offered-an-edit ()
   "The same reply in a plain conversation stays ordinary text.

@@ -797,10 +797,15 @@ You can override this with `chat-files-allowed-directories`.
 (setq chat-llm-enabled-providers
       '(kimi openai deepseek qwen grok claude gemini glm doubao hunyuan minimax mistral))
 (setq chat-ui-use-streaming t)
+(setq chat-ui-stable-transcript nil)
 (setq chat-session-auto-save t)
 (setq chat-files-allowed-directories
       (list default-directory "/tmp/" "/var/tmp/"))
 ```
+
+Set `chat-ui-stable-transcript` to non-nil for screen-reader use.  Committed
+messages then remain textually and structurally unchanged while live output is
+arriving.  The retained per-message boundaries use more memory in long sessions.
 
 ## Two Ways of Asking
 

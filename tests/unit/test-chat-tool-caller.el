@@ -873,10 +873,10 @@ eight minutes."
      (with-temp-buffer
        (setq-local chat--current-session
                    (chat-code-session-create "Code Project" project-root nil))
-       (should (equal (file-truename
-                       (chat-tool-caller--execution-directory
-                        chat--current-session))
-                      (file-truename project-root)))))))
+       (should (file-equal-p
+                (chat-tool-caller--execution-directory
+                 chat--current-session)
+                project-root))))))
 
 (ert-deftest chat-tool-caller-plain-session-grants-no-project-root ()
   "A session without code capability widens nothing.
@@ -902,12 +902,15 @@ in the same variable and the check has to be the capability itself."
      (with-temp-buffer
        (setq-local chat--current-session
                    (chat-code-session-create "Code" project-root nil))
-       (should (equal (chat-tool-caller--code-project-root) project-root))
-       (should (equal (chat-tool-caller--code-project-root
-                       chat--current-session)
-                      project-root))
-       (should (member project-root
-                       (chat-tool-caller--allowed-directories)))))))
+       (should (file-equal-p (chat-tool-caller--code-project-root)
+                             project-root))
+       (should (file-equal-p
+                (chat-tool-caller--code-project-root chat--current-session)
+                project-root))
+       (should (seq-some
+                (lambda (directory)
+                  (file-equal-p directory project-root))
+                (chat-tool-caller--allowed-directories)))))))
 
 (ert-deftest chat-tool-caller-uses-session-working-directory-for-execution ()
   "Execution follows the working directory chosen for the session."

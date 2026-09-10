@@ -1,6 +1,6 @@
 # Phase One Conversational Coding Readiness
 
-Status: active; M22 closure gate external, M23-M24 and RS-003 deterministic bridge complete
+Status: active; M22/P1 paired provider closure external, M23-M26 construction complete
 Date: 2026-09-07
 Priority: P1
 Roadmap: M22-M26
@@ -30,10 +30,11 @@ has become:
 | M20 | active | seven-language qualification is not yet closed; it may continue without displacing the P1 foreground |
 | M21 | complete | the accepted cross-provider adaptive-reliability stage is closed |
 | input work shelf and context-budget | implemented | strict request-boundary snapshot, provider usage revision and point-stable bounded projection have deterministic evidence |
-| M22 | active external closure | exact DeepSeek passed; exact Kimi remains readiness-blocked; the sanitized RS-003 deterministic bridge is complete |
+| M22 | active external closure | deterministic construction and sanitized RS-003 are complete; final same-revision DeepSeek/Kimi 5/5 is pending Kimi readiness |
 | M23 | complete | persistent state, runtime gates, durable tool reconciliation, controls, executable restart attachment, lazy UI attachment and the clean `append` continuation contract have deterministic evidence |
 | M24 | complete | directory-first creation, topology, Context, controls, prompt/buffer invariants, restart-safe target adoption and native settings have deterministic evidence |
-| M25-M26 | planned or partial | exact connectivity and accessible artifact/UI closure are not complete stages |
+| M25 | complete | exact connectivity/model contracts, transport behavior and managed local runtime have deterministic and bounded live evidence |
+| M26 | complete construction | provider-native artifacts, restart-safe preview and stable transcript pass deterministic and real NS graphical gates; P1.5 paired provider acceptance remains |
 | M27 Roadmap | accepted design, runtime planned | shared runtime implementation begins only after P1 acceptance |
 | Specs 044-049 | mixed | Spec 047 native settings is implemented; discussion, composite sessions, independent computer control and multi-session transfer remain planned or exploratory |
 
@@ -244,3 +245,8 @@ failures before spending more model calls.
 
 P1 is not complete because individual APIs work, because a mock scenario passes,
 or because the Agent eventually succeeds after a person transfers the task.
+
+The current requirement-by-requirement evidence audit is
+`.agents/30-records/logs/audit-2026-09-10-p1-completion.md`.  It records M22-M26
+construction separately from the still-missing same-revision exact-provider 5/5
+campaign and final acceptance report.

@@ -106,6 +106,23 @@ indistinguishable from a hung one."
   :type 'boolean
   :group 'chat)
 
+(defcustom chat-ui-stable-transcript nil
+  "Keep committed transcript text immutable during live Agent work.
+
+When non-nil, recorded messages are rendered once and later messages are
+appended at the committed/live boundary.  Stream chunks, Agent events,
+model switches and terminal-state updates may rewrite the live tail and
+the input projection, but never text or properties belonging to an older
+committed message.  This keeps a screen reader's reading position stable.
+
+Explicit display actions such as opening a fold, rebuilding the buffer or
+reopening the Session may reconstruct the transcript from its durable
+record.  The mode retains a boundary property for every rendered message,
+so long conversations use somewhat more memory than the ordinary redraw
+mode."
+  :type 'boolean
+  :group 'chat)
+
 (defvar-local chat-ui--active-stream-process nil
   "Currently active stream process for cancellation.")
 
@@ -292,6 +309,9 @@ been recorded yet, which is what a stream chunk rewrites.
 
 Insertion type nil, so text arriving at the boundary lands after it:
 anything written past the committed history is by definition the tail.")
+
+(defvar-local chat-ui--rendered-message-ids nil
+  "Message IDs already projected into the committed transcript region.")
 
 (defvar-local chat-ui--opened-fold-groups nil
   "Fold group keys the reader opened by hand.
@@ -663,22 +683,24 @@ from the session.  Paths that never redraw draw the row directly with
 
 Only for terminal paths that never redraw the conversation: the row goes
 with the region on the next redraw and the record draws it from then on."
-  (when (and (markerp chat-ui--messages-end)
-             (marker-position chat-ui--messages-end))
-    (let ((inhibit-read-only t)
-          (status (plist-get (chat-message-metadata marker)
-                             :terminal-state)))
-      (save-excursion
-        (goto-char chat-ui--messages-end)
-        (insert (propertize
-                 (concat chat-ui-detail-indent
-                         (chat-message-content marker) "\n")
-                 'face (pcase status
-                         ('completed 'success)
-                         ((or 'failed 'blocked) 'error)
-                         ('partial 'warning)
-                         (_ 'chat-transcript-system))))
-        (set-marker chat-ui--messages-end (point))))))
+  (if chat-ui-stable-transcript
+      (chat-ui--sync-stable-transcript)
+    (when (and (markerp chat-ui--messages-end)
+               (marker-position chat-ui--messages-end))
+      (let ((inhibit-read-only t)
+            (status (plist-get (chat-message-metadata marker)
+                               :terminal-state)))
+        (save-excursion
+          (goto-char chat-ui--messages-end)
+          (insert (propertize
+                   (concat chat-ui-detail-indent
+                           (chat-message-content marker) "\n")
+                   'face (pcase status
+                           ('completed 'success)
+                           ((or 'failed 'blocked) 'error)
+                           ('partial 'warning)
+                           (_ 'chat-transcript-system))))
+          (set-marker chat-ui--messages-end (point)))))))
 
 (defun chat-ui--cleanup-request-state (&optional phase summary)
   "Clear current request state and optionally record PHASE and SUMMARY."
@@ -1444,6 +1466,7 @@ doubles as the answer to why a reply mentioned a file nobody named."
   (setq chat-ui--live-reasoning-content "")
   (setq chat-ui--live-trailers nil)
   (setq chat-ui--last-render nil)
+  (setq chat-ui--rendered-message-ids nil)
   (setq chat-ui--opened-fold-groups nil)
   (setq chat-ui--work-shelf-start nil)
   (setq chat-ui--work-shelf-end nil)
@@ -1463,7 +1486,8 @@ doubles as the answer to why a reply mentioned a file nobody named."
       (insert (propertize capability 'face 'shadow)))
     (insert "\n")
     (setq chat-ui--conversation-start (copy-marker (point) nil))
-    (chat-ui--render-messages (chat-session-messages session))
+    (chat-ui--render-committed-messages
+     (chat-session-messages session))
     (setq chat-ui--live-start (copy-marker (point) nil))
     (setq chat-ui--messages-end (point-marker))
     (chat-ui--setup-input-area)))
@@ -1843,6 +1867,79 @@ it would be counted in a fold row standing for nothing."
   "Insert MESSAGES at point as a folded transcript."
   (chat-ui--render-parts (chat-transcript-parts messages)))
 
+(defun chat-ui--message-ids (messages)
+  "Return the durable IDs of MESSAGES in order."
+  (mapcar #'chat-message-id messages))
+
+(defun chat-ui--render-stable-message (message)
+  "Insert committed MESSAGE with an immutable display boundary."
+  (let ((start (point))
+        (id (chat-message-id message)))
+    ;; A stable transcript freezes each message independently.  A detail
+    ;; channel that later continues therefore receives another fold row
+    ;; instead of changing the count or properties of an older row.
+    (chat-ui--insert-message message)
+    (when (< start (point))
+      (add-text-properties
+       start (point)
+       (list 'chat-ui-committed-message t
+             'chat-ui-message-id id))
+      (add-text-properties (1- (point)) (point) '(rear-nonsticky t)))))
+
+(defun chat-ui--render-committed-messages (messages)
+  "Insert committed MESSAGES according to the active transcript policy."
+  (if chat-ui-stable-transcript
+      (dolist (message messages)
+        (chat-ui--render-stable-message message))
+    (chat-ui--render-messages messages))
+  (setq chat-ui--rendered-message-ids (chat-ui--message-ids messages)))
+
+(defun chat-ui--message-id-prefix-p (prefix whole)
+  "Return non-nil when PREFIX is an exact prefix of WHOLE."
+  (and (<= (length prefix) (length whole))
+       (equal prefix (cl-subseq whole 0 (length prefix)))))
+
+(defun chat-ui--record-stable-transcript-conflict (rendered recorded)
+  "Record preserving RENDERED after a non-append RECORDED change."
+  (chat-log "[UI] Stable transcript refused non-append change: %S -> %S"
+            rendered recorded)
+  (when chat--current-session
+    (chat-event-emit
+     'presentation-invariant-repaired
+     :session-id (chat-session-id chat--current-session)
+     :source 'chat-ui
+     :payload '((projection . "stable-transcript")
+                (condition . "non-append-change")
+                (repair . "preserved-committed-view")))))
+
+(defun chat-ui--sync-stable-transcript ()
+  "Append newly recorded messages without touching committed history.
+
+Return non-nil when the durable record was append-compatible.  A
+destructive record change is left for an explicit rebuild so an automatic
+runtime event can never invalidate text a screen reader is traversing."
+  (let* ((messages (chat-session-messages chat--current-session))
+         (recorded (chat-ui--message-ids messages))
+         (rendered chat-ui--rendered-message-ids))
+    (if (not (chat-ui--message-id-prefix-p rendered recorded))
+        (progn
+          (chat-ui--record-stable-transcript-conflict rendered recorded)
+          nil)
+      (let ((pending (nthcdr (length rendered) messages)))
+        (when pending
+          (let ((inhibit-read-only t))
+            (chat-ui--rewriting-region chat-ui--live-start chat-ui--messages-end
+              (goto-char chat-ui--live-start)
+              (delete-region chat-ui--live-start chat-ui--messages-end)
+              (dolist (message pending)
+                (chat-ui--render-stable-message message))
+              (set-marker chat-ui--live-start (point))
+              (set-marker chat-ui--messages-end (point))))
+          (setq chat-ui--last-render nil))
+        (setq chat-ui--rendered-message-ids recorded)
+        (chat-ui--render-live-region)
+        t))))
+
 (defun chat-ui--insert-live-trailers ()
   "Insert the notes that belong to the turn rather than to any one part."
   (when-let ((line (chat-ui--live-narrative-line
@@ -2020,25 +2117,30 @@ prose, and the fence that would have closed it is never reconsidered."
                        :live-start (marker-position chat-ui--live-start))))
       (chat-ui--repair-presentation-invariants))))
 
-(defun chat-ui--redraw-conversation ()
+(defun chat-ui--redraw-conversation (&optional explicit)
   "Redraw the whole conversation from the session record.
 
 The record is the only source: nothing the display has drawn before is
 consulted, so a message appended, a fold toggled and a session reopened
-all produce the same screen."
+all produce the same screen.  In stable transcript mode an automatic
+redraw appends only; EXPLICIT permits reconstruction for a user display
+action such as toggling a fold."
   (when (and chat--current-session
              chat-ui--conversation-start
              chat-ui--messages-end)
-    (let ((inhibit-read-only t))
-      (chat-ui--rewriting-region chat-ui--conversation-start
-          chat-ui--messages-end
-        (goto-char chat-ui--conversation-start)
-        (delete-region chat-ui--conversation-start chat-ui--messages-end)
-        (chat-ui--render-messages (chat-session-messages chat--current-session))
-        (setq chat-ui--live-start (copy-marker (point) nil))
-        (set-marker chat-ui--messages-end (point))))
-    (setq chat-ui--last-render nil)
-    (chat-ui--render-live-region)))
+    (if (and chat-ui-stable-transcript (not explicit))
+        (chat-ui--sync-stable-transcript)
+      (let ((inhibit-read-only t))
+        (chat-ui--rewriting-region chat-ui--conversation-start
+            chat-ui--messages-end
+          (goto-char chat-ui--conversation-start)
+          (delete-region chat-ui--conversation-start chat-ui--messages-end)
+          (chat-ui--render-committed-messages
+           (chat-session-messages chat--current-session))
+          (setq chat-ui--live-start (copy-marker (point) nil))
+          (set-marker chat-ui--messages-end (point))))
+      (setq chat-ui--last-render nil)
+      (chat-ui--render-live-region))))
 
 (defun chat-ui-toggle-fold ()
   "Expand or fold the group at point."
@@ -2053,7 +2155,7 @@ all produce the same screen."
               (delete group chat-ui--opened-fold-groups)
             (cons group chat-ui--opened-fold-groups)))
     (let ((line (line-number-at-pos)))
-      (chat-ui--redraw-conversation)
+      (chat-ui--redraw-conversation t)
       (goto-char (point-min))
       (forward-line (1- line)))))
 
@@ -2078,7 +2180,7 @@ all produce the same screen."
                         groups)
               nil
             groups))
-    (chat-ui--redraw-conversation)
+    (chat-ui--redraw-conversation t)
     (message "%s" (if chat-ui--opened-fold-groups
                       (chat-i18n 'detail-shown "Showing all detail")
                     (chat-i18n 'detail-folded "Detail folded")))))
@@ -2410,9 +2512,12 @@ the buffer never stays half-usable until it is reopened."
   (let ((inhibit-read-only t))
     (chat-ui--render-input-prompt)
     (when (and (markerp chat-ui--conversation-start)
+               (markerp chat-ui--live-start)
                (markerp chat-ui--messages-end))
       (chat-ui--repair-role-faces
-       (marker-position chat-ui--conversation-start)
+       (marker-position (if chat-ui-stable-transcript
+                            chat-ui--live-start
+                          chat-ui--conversation-start))
        (marker-position chat-ui--messages-end)))))
 
 (defun chat-ui--repair-visible-presentation ()

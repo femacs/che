@@ -97,6 +97,29 @@
        (should (eq (chat-workspace-status loaded) 'missing-path))
        (should-not (file-directory-p path))))))
 
+(ert-deftest chat-workspace-restart-accepts-released-record-with-vanished-source ()
+  "A released record never makes startup depend on its removed source tree."
+  (chat-test-with-temp-dir
+   (let* ((source (expand-file-name "source" temp-dir))
+          (chat-workspace-directory
+           (expand-file-name "workspaces/" chat-state-dir))
+          (chat-worktree-directory
+           (expand-file-name "worktrees/" chat-state-dir))
+          (chat-workspace--registry (make-hash-table :test 'equal)))
+     (make-directory source)
+     (chat-workspace-test--repository source)
+     (let* ((session (chat-session-create "Released restart" 'test-model))
+            (workspace (chat-workspace-enable-worktree session source)))
+       (chat-workspace-release session t)
+       (delete-directory source t)
+       (clrhash chat-workspace--registry)
+       (should (= (chat-workspace-load) 1))
+       (let ((loaded (chat-workspace-get session)))
+         (should (eq 'released (chat-workspace-status loaded)))
+         (should (eq 'released
+                     (chat-workspace-observation-state
+                      (chat-workspace-reconcile loaded session)))))))))
+
 (ert-deftest chat-workspace-observation-revision-guards-mutations ()
   "A mutation must use the exact state revision returned by inspection."
   (chat-test-with-temp-dir

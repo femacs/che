@@ -107,12 +107,14 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
             <h3>Recommended Configuration</h3>
             <pre><code>(setq chat-default-model 'kimi-code)
 (setq chat-ui-use-streaming t)        ; streaming is on by default
+(setq chat-ui-stable-transcript nil)  ; set to t for screen-reader stability
 (setq chat-session-auto-save t)       ; persist the session after every turn
 (setq chat-language 'zh-cn)           ; interface language (default follows
                                       ; the Emacs language environment)
 (setq chat-approval-mode 'guarded)    ; let a guard model rule on tool calls
 (setq chat-files-allowed-directories
       (list default-directory "/tmp/" "/var/tmp/"))</code></pre>
+            <p>When <code>chat-ui-stable-transcript</code> is non-nil, committed messages remain textually and structurally unchanged while live output arrives. This keeps a screen reader's reading position stable, at the cost of retaining per-message boundaries and using more memory in long sessions.</p>
 
             <h2 id="quick-start">Quick Start</h2>
             <p>Start a chat session with:</p>

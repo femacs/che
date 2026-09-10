@@ -120,6 +120,12 @@
      (should runtime)
      (should-not (file-exists-p runtime)))))
 
+(ert-deftest chat-representative-session-refuses-preloaded-product-storage ()
+  "A live runner must not inherit storage paths initialized before isolation."
+  (let ((chat-representative-session--product-features '(subr-x)))
+    (should-error
+     (chat-representative-session--assert-product-unloaded))))
+
 (ert-deftest chat-representative-session-redacts-provider-failure-content ()
   "Persisted failure evidence keeps a class and digest, not raw text."
   (let* ((reason (concat "You've reached your monthly usage limit. "
@@ -129,6 +135,26 @@
     (should (equal "provider-quota-exhausted" (alist-get 'code detail)))
     (should (= 64 (length (alist-get 'digest detail))))
     (should-not (string-match-p "secret provider response" encoded))))
+
+(ert-deftest chat-representative-session-accepts-semantic-file-tool-alternatives ()
+  "Qualification accepts supported read and mutation strategies by effect."
+  (let* ((calls
+          '((:id "read-source" :name "files_read_lines"
+             :arguments (("path" . "/private/source/sample.js")))
+            (:id "read-test" :name "files_read_lines"
+             :arguments (("path" . "/private/source/verify.js")))
+            (:id "edit-source" :name "apply_patch"
+             :arguments (("patch" . "secret-patch-content")))))
+         (analysis
+          (chat-representative-session--file-activity-analysis calls))
+         (encoded (json-encode analysis)))
+    (should (eq t (alist-get 'passed analysis)))
+    (should (= 2 (alist-get 'readCount analysis)))
+    (should (= 1 (alist-get 'mutationCount analysis)))
+    (should (equal ["files_read_lines"] (alist-get 'readTools analysis)))
+    (should (equal ["apply_patch"] (alist-get 'mutationTools analysis)))
+    (should-not (string-match-p "secret-patch-content" encoded))
+    (should-not (string-match-p "/private/source" encoded))))
 
 (ert-deftest chat-representative-session-composes-the-production-workflow ()
   "One deterministic replay closes the representative session contract."

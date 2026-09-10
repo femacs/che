@@ -72,5 +72,31 @@
     (should-not (string-match-p pattern "--- a/file"))
     (should-not (string-match-p pattern " context"))))
 
+(ert-deftest chat-code-preview-show-keeps-its-interactive-keymap ()
+  "Rendering a diff must not replace the advertised preview commands."
+  (let ((chat-code-preview-buffer-name " *chat-preview-keymap-test*"))
+    (unwind-protect
+        (let ((buffer (get-buffer-create chat-code-preview-buffer-name)))
+          (with-current-buffer buffer
+            (diff-mode)
+            (setq buffer-read-only t
+                  diff-mode-read-only t))
+          (setq buffer (chat-code-preview-show
+                        "/tmp/example.el" "(old)\n" "(new)\n" "Rewrite"))
+          (with-current-buffer buffer
+            (should (eq major-mode 'chat-code-preview-mode))
+            (should-not diff-mode-read-only)
+            (should (eq (key-binding (kbd "a")) 'chat-code-preview-accept))
+            (should (eq (key-binding (kbd "r")) 'chat-code-preview-reject))
+            (should (eq (key-binding (kbd "q")) 'chat-code-preview-quit))
+            (setq-local diff-mode-read-only t))
+          (setq buffer (chat-code-preview-show
+                        "/tmp/example.el" "(old)\n" "(new)\n" "Rewrite"))
+          (with-current-buffer buffer
+            (should-not diff-mode-read-only)
+            (should (eq (key-binding (kbd "r")) 'chat-code-preview-reject))))
+      (when-let ((buffer (get-buffer chat-code-preview-buffer-name)))
+        (kill-buffer buffer)))))
+
 (provide 'test-chat-code-preview)
 ;;; test-chat-code-preview.el ends here

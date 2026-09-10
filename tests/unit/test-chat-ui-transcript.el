@@ -737,5 +737,196 @@ the reason the region is bounded in the first place."
        ;; moved with it rather than being left behind in the transcript.
        (should (= (point) (point-max)))))))
 
+(ert-deftest chat-ui-stable-transcript-appends-without-rewriting-history ()
+  "A recorded message joins the display without mutating older text."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-ui-stable-transcript t)
+          (session (chat-session-create "Stable append" 'kimi))
+          (first (make-chat-message
+                  :id "stable-u-1" :role :user :content "Read this first"
+                  :timestamp (current-time))))
+     (chat-session-add-message session first)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (let* ((old-end (marker-position chat-ui--live-start))
+              (snapshot (buffer-substring
+                         (marker-position chat-ui--conversation-start)
+                         old-end)))
+         (goto-char (marker-position chat-ui--conversation-start))
+         (search-forward "Read this first" old-end)
+         (let ((reader-point (point)))
+           (chat-session-add-message
+            session
+            (make-chat-message
+             :id "stable-a-1" :role :assistant :content "Appended answer"
+             :timestamp (current-time)))
+           (chat-ui--redraw-conversation)
+           (should (= reader-point (point)))
+           (should (equal snapshot
+                          (buffer-substring
+                           (marker-position chat-ui--conversation-start)
+                           old-end)))
+           (goto-char old-end)
+           (search-forward "Appended answer" chat-ui--live-start)
+           (should (equal (get-text-property (1- (point))
+                                            'chat-ui-message-id)
+                          "stable-a-1"))))))))
+
+(ert-deftest chat-ui-stable-transcript-survives-one-thousand-live-redraws ()
+  "Live output preserves committed text, properties, point and prompt."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-ui-stable-transcript t)
+          (session (chat-session-create "Stable stress" 'kimi)))
+     (chat-session-add-message
+      session
+      (make-chat-message
+       :id "stable-u" :role :user :content "Historical question"
+       :timestamp (current-time)))
+     (chat-session-add-message
+      session
+      (make-chat-message
+       :id "stable-a" :role :assistant :content "Historical answer"
+       :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "draft remains")
+       (let* ((committed-end (marker-position chat-ui--live-start))
+              (snapshot
+               (buffer-substring
+                (marker-position chat-ui--conversation-start) committed-end)))
+         (goto-char (marker-position chat-ui--conversation-start))
+         (search-forward "Historical question" committed-end)
+         (let ((reader-point (point)))
+           (dotimes (index 1000)
+             (setq chat-ui--live-response-content
+                   (format "## Live update\n\nchunk %d" index))
+             (chat-ui--render-live-region))
+           (should (= reader-point (point)))
+           (should (equal snapshot
+                          (buffer-substring
+                           (marker-position chat-ui--conversation-start)
+                           committed-end)))
+           (should (equal (chat-ui--input-text) "draft remains"))
+           (should (chat-ui--input-prompt-bounds))
+           (goto-char (marker-position chat-ui--conversation-start))
+           (search-forward "Historical answer" committed-end)
+           (should (eq (get-text-property (1- (point))
+                                         'chat-ui-committed-message)
+                       t))))))))
+
+(ert-deftest chat-ui-stable-transcript-permits-explicit-fold-redraw ()
+  "A reader can still change a fold despite automatic redraw immutability."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-ui-stable-transcript t)
+          (session (chat-session-create "Stable fold" 'kimi))
+          (message
+           (make-chat-message
+            :id "stable-tool" :role :assistant :content "working"
+            :timestamp (current-time))))
+     (chat-transcript-stamp message :turn 1 :step 1
+                            :category 'ai-progress :work 'thinking)
+     (chat-session-add-message session message)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (marker-position chat-ui--conversation-start))
+       (should (get-text-property (point) 'chat-ui-fold-group))
+       (chat-ui-toggle-fold)
+       (should (string-match-p "working" (buffer-string)))))))
+
+(ert-deftest chat-ui-stable-transcript-refuses-automatic-non-append-rewrite ()
+  "A replaced durable prefix waits for an explicit transcript rebuild."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-ui-stable-transcript t)
+          (session (chat-session-create "Stable conflict" 'kimi))
+          (first
+           (make-chat-message
+            :id "stable-original" :role :user :content "Original text"
+            :timestamp (current-time)))
+          emitted)
+     (chat-session-add-message session first)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setf (chat-session-messages session)
+             (list
+              (make-chat-message
+               :id "stable-replacement" :role :user
+               :content "Replacement text" :timestamp (current-time))))
+       (cl-letf (((symbol-function 'chat-event-emit)
+                  (lambda (type &rest arguments)
+                    (setq emitted (cons type arguments)))))
+         (should-not (chat-ui--redraw-conversation)))
+       (should (string-match-p "Original text" (buffer-string)))
+       (should-not (string-match-p "Replacement text" (buffer-string)))
+       (should (eq (car emitted) 'presentation-invariant-repaired))
+       (should
+        (equal
+         (alist-get 'repair (plist-get (cdr emitted) :payload))
+         "preserved-committed-view"))))))
+
+(ert-deftest chat-ui-stable-transcript-preserves-one-thousand-message-boundaries ()
+  "A long stable transcript retains every role and message boundary."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-auto-save nil)
+          (chat-ui-stable-transcript t)
+          (session (chat-session-create "Stable boundaries" 'kimi)))
+     (chat-session-add-message
+      session
+      (make-chat-message
+       :id "stable-anchor" :role :user :content "Reader anchor"
+       :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char (marker-position chat-ui--input-overlay))
+       (insert "boundary draft")
+       (goto-char (marker-position chat-ui--conversation-start))
+       (search-forward "Reader anchor")
+       (let ((reader-point (point)))
+         (dotimes (index 1000)
+           (let* ((kind (% index 3))
+                  (message
+                   (make-chat-message
+                    :id (format "stable-boundary-%d" index)
+                    :role (if (= kind 0) :user :assistant)
+                    :content (format "Boundary message %d" index)
+                    :timestamp (current-time))))
+             (unless (= kind 0)
+               (chat-transcript-stamp
+                message :turn (1+ index) :step 1
+                :category (if (= kind 1) 'ai-final 'ai-progress)
+                :work (if (= kind 1) 'answer 'thinking)))
+             (chat-session-add-message session message)
+             (chat-ui--redraw-conversation)))
+         (should (= reader-point (point)))
+         (should (equal (chat-ui--input-text) "boundary draft"))
+         (should (chat-ui--input-prompt-bounds))
+         (let ((position (marker-position chat-ui--conversation-start))
+               (end (marker-position chat-ui--live-start))
+               message-ids
+               user-face
+               assistant-face)
+           (while (< position end)
+             (when-let ((id (get-text-property
+                             position 'chat-ui-message-id)))
+               (push id message-ids))
+             (pcase (get-text-property position 'face)
+               ('chat-ui-role-user (setq user-face t))
+               ('chat-ui-role-assistant (setq assistant-face t)))
+             (setq position
+                   (or (next-property-change position nil end) end)))
+           (should (= (length (delete-dups message-ids)) 1001))
+           (should user-face)
+           (should assistant-face)))))))
+
 (provide 'test-chat-ui-transcript)
 ;;; test-chat-ui-transcript.el ends here

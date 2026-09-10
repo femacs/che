@@ -86,8 +86,9 @@
                "specs/042-phase-one-conversational-coding-readiness.md")))
     (dolist (required '("M0-M19" "M20" "M21" "implemented"
                         "M22" "active external closure" "M23" "complete"
-                        "M24" "M25-M26" "planned or partial" "M27 Roadmap"
-                        "accepted design, runtime planned"))
+                        "M24" "M25" "M26" "complete construction"
+                        "P1.5 paired provider acceptance remains"
+                        "M27 Roadmap" "accepted design, runtime planned"))
       (should (string-match-p (regexp-quote required) text)))))
 
 (ert-deftest test-product-priority-keeps-roadmap-layering-and-recovery ()

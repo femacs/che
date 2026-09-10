@@ -32,7 +32,7 @@
                       "{\"type\":\"rewrite\",\"file\":\"sample.py\",\"description\":\"Rewrite file\",\"new_content\":\"print('new')\\n\"}\n"
                       "```"))))
      (should (chat-edit-p edit))
-     (should (equal (chat-edit-file edit) source-file))
+     (should (file-equal-p (chat-edit-file edit) source-file))
      (should (equal (chat-edit-description edit) "Rewrite file"))
      (should (equal (chat-edit-new-content edit) "print('new')\n")))))
 

@@ -686,7 +686,8 @@ the latest `absent' or `released' observation."
 
 SESSION, when non-nil, must own WORKSPACE.  EXPECTED-REVISION provides an
 optional compare-and-swap guard for callers acting on a prior inspection."
-  (let* ((owner-id (chat-workspace-session-id workspace))
+  (let* ((prior-status (chat-workspace-status workspace))
+         (owner-id (chat-workspace-session-id workspace))
          (session (or session (chat-session-get owner-id)))
          (subject (or session owner-id))
          (observation (chat-workspace-inspect
@@ -707,7 +708,8 @@ optional compare-and-swap guard for callers acting on a prior inspection."
               '(owned-active dirty))
         (chat-workspace--update-session session workspace
                                         (chat-workspace-path workspace)))
-       ((eq (chat-workspace-observation-state observation) 'released)
+       ((and (eq (chat-workspace-observation-state observation) 'released)
+             (not (eq prior-status 'released)))
         (chat-workspace--return-session
          session workspace (chat-workspace--return-plan session workspace)))))
     (chat-workspace--event
