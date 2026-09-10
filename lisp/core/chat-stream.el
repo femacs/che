@@ -362,6 +362,12 @@ Handles format: data: {...} or data:{...} (with or without space)"
          (kill-buffer stderr-buffer))
        (signal (car err) (cdr err))))))
 
+(defun chat-stream--cancel-response-timer (process)
+  "Cancel PROCESS's request deadline timer, if any."
+  (when-let ((timer (process-get process 'chat-stream-response-timer)))
+    (cancel-timer timer)
+    (process-put process 'chat-stream-response-timer nil)))
+
 (defun chat-stream-request (provider messages callback &optional options)
   "Make streaming request to PROVIDER with MESSAGES.
 
@@ -394,6 +400,7 @@ Both paths return structured terminal state on the process."
          (payload-callback (plist-get options :on-payload))
          ;; Build request body
          (opts (plist-put (copy-tree options) :stream t))
+         (timeout (plist-get opts :timeout))
          (_ (chat-log-timing-mark "headers"))
          (body (chat-llm--build-request provider messages opts))
          (_ (chat-log-timing-mark "build"))
@@ -436,13 +443,16 @@ Both paths return structured terminal state on the process."
                     payload-callback config)))
                 (on-terminal
                  (lambda (proc terminal)
-                   (process-put proc 'chat-stream-terminal terminal)
-                   (when (eq (plist-get terminal :status) 'error)
-                     (process-put proc 'chat-stream-http-error
-                                  (plist-get terminal :message)))
-                   (let ((process-buffer (process-buffer proc)))
-                     (when (buffer-live-p process-buffer)
-                       (kill-buffer process-buffer))))))
+                   (unless (process-get proc 'chat-stream-request-settled)
+                     (process-put proc 'chat-stream-request-settled t)
+                     (chat-stream--cancel-response-timer proc)
+                     (process-put proc 'chat-stream-terminal terminal)
+                     (when (eq (plist-get terminal :status) 'error)
+                       (process-put proc 'chat-stream-http-error
+                                    (plist-get terminal :message)))
+                     (let ((process-buffer (process-buffer proc)))
+                       (when (buffer-live-p process-buffer)
+                         (kill-buffer process-buffer)))))))
             (setq process
                   (if use-curl
                       (chat-stream--curl-post
@@ -454,7 +464,28 @@ Both paths return structured terminal state on the process."
                       (chat-llm--connection-profile config)
                       :connect-timeout))))
             (unless use-curl
-              (set-process-buffer process buffer))))
+              (set-process-buffer process buffer))
+            (when (and (numberp timeout) (> timeout 0))
+              (process-put
+               process 'chat-stream-response-timer
+               (run-at-time
+                timeout nil
+                (lambda (proc seconds)
+                  (unless (process-get proc 'chat-stream-request-settled)
+                    (let ((terminal
+                           (list :status 'error :class 'timeout
+                                 :message
+                                 (format "Model request timed out after %s seconds"
+                                         seconds))))
+                      (when-let ((id (process-get proc 'chat-request-id)))
+                        (chat-request-diagnostics-record
+                         id 'error :process proc :timeout seconds
+                         :error (plist-get terminal :message)
+                         :summary "Streaming request timed out"))
+                      (funcall on-terminal proc terminal)
+                      (when (process-live-p proc)
+                        (delete-process proc)))))
+                process timeout)))))
       (error
        (when request-id
          (chat-request-diagnostics-record
@@ -474,6 +505,11 @@ Both paths return structured terminal state on the process."
        :process process
        :transport 'stream
        :summary (format "Started streaming request to %s" provider)))
+    (when (and request-id (numberp timeout) (> timeout 0))
+      (chat-request-diagnostics-record
+       request-id 'timeout-armed
+       :process process :timeout timeout
+       :summary (format "Streaming timeout armed for %s seconds" timeout)))
     (chat-log "[STREAM] Process started: %S" process)
     (chat-log-timing-mark "diagnostics")
     process))

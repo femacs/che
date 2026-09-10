@@ -77,7 +77,8 @@
     (dolist (required '("Priority: P1" "Ordinary Coding Journey"
                         "No silent failure" "No final-thinking stall"
                         "No outside rescue in acceptance" "Failure Corpus"
-                        "P1.1" "P1.5" "five of five times"))
+                        "P1.1" "P1.5" "five of five times"
+                        "non-blocking cross-provider comparison"))
       (should (string-match-p (regexp-quote required) text)))))
 
 (ert-deftest test-product-priority-separates-complete-active-and-planned ()
@@ -85,11 +86,29 @@
   (let ((text (test-product-priority--contents
                "specs/042-phase-one-conversational-coding-readiness.md")))
     (dolist (required '("M0-M19" "M20" "M21" "implemented"
-                        "M22" "active external closure" "M23" "complete"
-                        "M24" "M25" "M26" "complete construction"
-                        "P1.5 paired provider acceptance remains"
+                        "M22" "complete" "M23" "M24" "M25" "M26"
+                        "P1.5 acceptance is closed"
                         "M27 Roadmap" "accepted design, runtime planned"))
       (should (string-match-p (regexp-quote required) text)))))
+
+(ert-deftest test-product-priority-keeps-p1-closure-authorities-consistent ()
+  "Current authorities close P1 without representing deferred Kimi as passed."
+  (dolist (relative
+           '("specs/042-phase-one-conversational-coding-readiness.md"
+             ".agents/00-entry/current.md"
+             ".agents/10-active/focus.md"
+             ".agents/10-active/stage-plan.md"
+             ".agents/10-active/handoff.md"
+             ".agents/30-records/logs/audit-2026-09-10-p1-completion.md"
+             ".agents/30-records/logs/report-2026-09-10-p1-final-acceptance.md"))
+    (let ((text (test-product-priority--contents relative)))
+      (should (string-match-p (regexp-quote "P1") text))
+      (should (string-match-p (regexp-quote "Kimi") text))
+      (should (string-match-p (regexp-quote "0/5") text))
+      (should-not (string-match-p
+                   (regexp-quote "Spec 042 still requires Kimi") text))
+      (should-not (string-match-p
+                   (regexp-quote "P1 remains open") text)))))
 
 (ert-deftest test-product-priority-keeps-roadmap-layering-and-recovery ()
   "Roadmap remains above existing owners and has executable recovery gates."

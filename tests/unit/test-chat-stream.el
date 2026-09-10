@@ -413,6 +413,81 @@ cost that cannot be measured anywhere but the sender's own Emacs."
       (when (process-live-p stand-in)
         (delete-process stand-in)))))
 
+(ert-deftest chat-stream-request-timeout-settles-and-stops-the-transport ()
+  "A configured stream deadline becomes one terminal timeout."
+  (let ((stand-in (make-pipe-process :name "chat-stream-request-timeout"
+                                     :noquery t))
+        diagnostics)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chat-llm--make-headers)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'chat-llm--build-request)
+                   (lambda (&rest _) '(:messages [])))
+                  ((symbol-function 'chat-stream-net-post)
+                   (lambda (_url _headers _body _on-data _on-terminal
+                                 &optional _connect-timeout)
+                     stand-in))
+                  ((symbol-function 'chat-request-diagnostics-record)
+                   (lambda (_id event &rest facts)
+                     (push (cons event facts) diagnostics))))
+          (let ((process
+                 (chat-stream-request
+                  'deepseek nil #'ignore
+                  '(:request-id "stream-timeout"
+                    :timeout 0.01
+                    :provider-config
+                    (:provider deepseek :model "fixture"
+                     :base-url "https://provider.example/v1"
+                     :connection-profile
+                     (:proxy-mode direct :connect-timeout 9))))))
+            (while (process-live-p process)
+              (accept-process-output nil 0.02))
+            (let ((terminal (process-get process 'chat-stream-terminal)))
+              (should (eq 'error (plist-get terminal :status)))
+              (should (eq 'timeout (plist-get terminal :class)))
+              (should (string-match-p "0.01 seconds"
+                                      (plist-get terminal :message))))
+            (should (process-get process 'chat-stream-request-settled))
+            (should-not (process-get process 'chat-stream-response-timer))
+            (should (= 1 (cl-count 'timeout-armed diagnostics :key #'car)))
+            (should (= 1 (cl-count 'error diagnostics :key #'car)))))
+      (when (process-live-p stand-in)
+        (delete-process stand-in)))))
+
+(ert-deftest chat-stream-terminal-cancels-request-timeout ()
+  "A normal terminal callback disarms the stream deadline."
+  (let ((stand-in (make-pipe-process :name "chat-stream-terminal-timeout"
+                                     :noquery t))
+        terminal-callback)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chat-llm--make-headers)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'chat-llm--build-request)
+                   (lambda (&rest _) '(:messages [])))
+                  ((symbol-function 'chat-stream-net-post)
+                   (lambda (_url _headers _body _on-data on-terminal
+                                 &optional _connect-timeout)
+                     (setq terminal-callback on-terminal)
+                     stand-in)))
+          (chat-stream-request
+           'deepseek nil #'ignore
+           '(:timeout 30
+             :provider-config
+             (:provider deepseek :model "fixture"
+              :base-url "https://provider.example/v1"
+              :connection-profile
+              (:proxy-mode direct :connect-timeout 9))))
+          (should (timerp
+                   (process-get stand-in 'chat-stream-response-timer)))
+          (funcall terminal-callback stand-in '(:status ok))
+          (should (process-get stand-in 'chat-stream-request-settled))
+          (should-not (process-get stand-in 'chat-stream-response-timer))
+          (should (eq 'ok
+                      (plist-get (process-get stand-in 'chat-stream-terminal)
+                                 :status))))
+      (when (process-live-p stand-in)
+        (delete-process stand-in)))))
+
 (ert-deftest chat-stream-explicit-proxy-uses-private-curl-transport ()
   "An explicit proxy never enters the direct in-process stream path."
   (let ((stand-in (make-pipe-process :name "chat-stream-explicit-proxy"

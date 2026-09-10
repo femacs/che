@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "scenarioId": "m22-representative-session-v1",
   "timeoutSeconds": 600,
+  "requestTimeoutSeconds": 180,
+  "followupRequestTimeoutSeconds": 300,
   "requiredExecutables": ["git", "node"],
   "sourceFiles": ["sample.js", "verify.js"],
   "allowedPaths": ["sample.js"],

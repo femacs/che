@@ -175,6 +175,42 @@
       (should (equal (mapcar #'chat-model-event-type (nreverse events))
                      '(started error))))))
 
+(ert-deftest chat-model-runtime-stream-timeout-emits-one-terminal-error ()
+  "A stream deadline closes the public request with one typed error."
+  (test-chat-model-runtime--isolated
+    (test-chat-model-runtime--register)
+    (let ((stand-in (make-pipe-process
+                     :name "chat-model-runtime-stream-timeout" :noquery t))
+          events)
+      (unwind-protect
+          (cl-letf (((symbol-function 'chat-llm--make-headers)
+                     (lambda (&rest _) nil))
+                    ((symbol-function 'chat-llm--build-request)
+                     (lambda (&rest _) '(:messages [])))
+                    ((symbol-function 'chat-stream-net-post)
+                     (lambda (_url _headers _body _on-data _on-terminal
+                                   &optional _connect-timeout)
+                       stand-in))
+                    ((symbol-function 'chat-request-diagnostics-record)
+                     #'ignore))
+            (let ((process
+                   (chat-model-request-events
+                    'model-runtime-fixture nil
+                    (lambda (event) (push event events))
+                    '(:stream t :timeout 0.01))))
+              (while (and (process-live-p process)
+                          (< (length events) 2))
+                (accept-process-output nil 0.02)))
+            (setq events (nreverse events))
+            (should (equal (mapcar #'chat-model-event-type events)
+                           '(started error)))
+            (should (eq 'timeout
+                        (plist-get
+                         (chat-model-event-payload (car (last events)))
+                         :class))))
+        (when (process-live-p stand-in)
+          (delete-process stand-in))))))
+
 (ert-deftest chat-model-runtime-preflight-stops-incompatible-dispatch ()
   "Capability rejection happens before the low-level transport is called."
   (test-chat-model-runtime--isolated

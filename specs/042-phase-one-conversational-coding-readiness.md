@@ -1,6 +1,6 @@
 # Phase One Conversational Coding Readiness
 
-Status: active; M22/P1 paired provider closure external, M23-M26 construction complete
+Status: complete; P1 accepted on frozen product revision `989be40`
 Date: 2026-09-07
 Priority: P1
 Roadmap: M22-M26
@@ -30,11 +30,11 @@ has become:
 | M20 | active | seven-language qualification is not yet closed; it may continue without displacing the P1 foreground |
 | M21 | complete | the accepted cross-provider adaptive-reliability stage is closed |
 | input work shelf and context-budget | implemented | strict request-boundary snapshot, provider usage revision and point-stable bounded projection have deterministic evidence |
-| M22 | active external closure | deterministic construction and sanitized RS-003 are complete; final same-revision DeepSeek/Kimi 5/5 is pending Kimi readiness |
+| M22 | complete | deterministic construction and sanitized RS-003 pass; exact DeepSeek passes 5/5 and the representative ordinary-session workflow passes on the repaired frozen revision |
 | M23 | complete | persistent state, runtime gates, durable tool reconciliation, controls, executable restart attachment, lazy UI attachment and the clean `append` continuation contract have deterministic evidence |
 | M24 | complete | directory-first creation, topology, Context, controls, prompt/buffer invariants, restart-safe target adoption and native settings have deterministic evidence |
 | M25 | complete | exact connectivity/model contracts, transport behavior and managed local runtime have deterministic and bounded live evidence |
-| M26 | complete construction | provider-native artifacts, restart-safe preview and stable transcript pass deterministic and real NS graphical gates; P1.5 paired provider acceptance remains |
+| M26 | complete | provider-native artifacts, restart-safe preview and stable transcript pass deterministic and real NS graphical gates; P1.5 acceptance is closed |
 | M27 Roadmap | accepted design, runtime planned | shared runtime implementation begins only after P1 acceptance |
 | Specs 044-049 | mixed | Spec 047 native settings is implemented; discussion, composite sessions, independent computer control and multi-session transfer remain planned or exploratory |
 
@@ -91,8 +91,10 @@ identical to the active reliability plan:
 > 角色颜色或提示符丢失、停止不可达、多工具结果丢失及 workspace 清理错误都必须有回归。
 > Agent 定时等待必须暂停当前 task 的续接而不阻塞 Emacs 主循环；需要回调的 timer 必须
 > 通过持久事件和幂等 continuation 恢复，取消、停止、重启、迟到和回调失败都可追溯。
-> 只有相关确定性测试、全量离线测试、两个精确 provider 的独立受限验收和一个无需外部补救
-> 的代表性真实项目工作流全部通过，且没有遗留自有资源，P1 才能完成。Spec 049 多 Session
+> 只有相关确定性测试、全量离线测试、精确 DeepSeek `deepseek-v4-flash` 的独立受限 5/5
+> 验收和一个无需外部补救的代表性真实项目工作流全部通过，且没有遗留自有资源，P1 才能
+> 完成。Kimi `k3-256k` 因当前额度不可用，转为 P1 后的非阻塞跨 provider 对照，不属于本次
+> P1 完成门禁。Spec 049 多 Session
 > 协同转移与 Roadmap 共享运行时在本目标内只保持设计一致，不进入 P1 实现，也不得打断
 > M22 到 M26 的原子施工顺序。
 
@@ -202,7 +204,7 @@ hardening, restart-safe target adoption and Spec 047 settings now complete M24.
 
 Complete the exact-model and connection portions of M25 plus M26 file/image and
 long-text artifact flow. Local managed model launch is not allowed to delay P1
-when both required remote provider paths pass; it remains an M25 acceptance item.
+when the required exact DeepSeek path passes; it remains an M25 acceptance item.
 
 ### P1.5: Product Acceptance
 
@@ -215,8 +217,8 @@ failures before spending more model calls.
 - every failure-corpus case has a deterministic regression and passes on the
   acceptance revision;
 - canonical unit, integration and E2E tests have zero unexpected results;
-- two independently configured exact providers each complete the same bounded
-  coding workflow five of five times, reported separately;
+- exact DeepSeek `deepseek-v4-flash` completes the bounded coding workflow five of five times
+  with exact identity and per-trial reporting;
 - one representative project task completes inspect/edit/verify/follow-up/close
   and resource cleanup in one chat session without outside rescue;
 - every write is attributable to the session and every required verification is
@@ -247,6 +249,45 @@ P1 is not complete because individual APIs work, because a mock scenario passes,
 or because the Agent eventually succeeds after a person transfers the task.
 
 The current requirement-by-requirement evidence audit is
-`.agents/30-records/logs/audit-2026-09-10-p1-completion.md`.  It records M22-M26
-construction separately from the still-missing same-revision exact-provider 5/5
-campaign and final acceptance report.
+`.agents/30-records/logs/audit-2026-09-10-p1-completion.md`. It records M22-M26
+construction, the same-revision exact DeepSeek 5/5 campaign, the ordinary public
+Session workflow, graphical evidence, cleanup and the final acceptance report.
+
+The first allowed final-campaign attempt is retained in
+`.agents/30-records/logs/stage-2026-09-10-stream-request-deadline.md`. A DeepSeek
+trial exposed that streaming ignored the frozen request deadline. The common
+transport defect invalidated that campaign before any Kimi request; no partial
+result may be carried into the required fresh-revision 5/5 sets.
+
+The repaired frozen-revision continuation is retained in
+`.agents/30-records/logs/stage-2026-09-10-p1-final-campaign-partial.md`.
+DeepSeek has three valid 14/14 passes on unchanged `989be40`; an unrelated
+disk-full attempt is excluded, and Kimi has not started. These three passes may
+remain in the required set only while the candidate and harness are unchanged.
+The remaining third-party requests require explicit current authorization and a
+per-trial storage/resource gate. This partial evidence does not close M22 or P1.
+
+After explicit authorization, the user directed the continuation to use only
+DeepSeek. Trials 4 and 5 passed on the unchanged frozen revision, so exact
+`deepseek/deepseek-v4-flash` is now 5/5 with every trial passing all 14 checks.
+The retained evidence is
+`.agents/30-records/logs/stage-2026-09-10-p1-deepseek-five-of-five.md`.
+No Kimi request was issued and Kimi remains 0/5. At that checkpoint, the
+representative real-project workflow and consolidated final cleanup/report
+remained open under the then-current two-provider contract.
+
+The representative workflow subsequently passed on the same frozen product
+revision through the ordinary public Session surface. One anonymous
+directory-first Session accepted an initial natural-language task plus an
+active-run `append`, performed twelve tool calls, produced the intended Git diff
+and passed all three project tests without outside rescue. The bounded evidence
+is `stage-2026-09-10-p1-ordinary-public-session.md`. No third-party API was used.
+The user subsequently revised the current P1 contract: unavailable Kimi is an
+explicitly deferred, non-blocking cross-provider comparison, not passed evidence.
+The final report is
+`.agents/30-records/logs/report-2026-09-10-p1-final-acceptance.md`. It binds the
+unchanged frozen product and harness to exact DeepSeek 5/5, canonical 2517/2517,
+the graphical stress gate, the ordinary public Session workflow and final
+resource settlement. P1 is complete under this revised contract. DeepSeek and
+the ordinary workflow must not be repeated while the frozen product and exact
+harness remain unchanged.
