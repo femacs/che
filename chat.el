@@ -1135,12 +1135,10 @@ the header and in which commands do anything."
   ;; frozen seconds with ten collections where the same send cost half a
   ;; second with a short undo list.
   (setq-local buffer-undo-list t)
-  ;; A live reply inserts above the input point.  Once that point leaves
-  ;; the window, Emacs normally recenters it; the resulting jump makes a
-  ;; stationary prompt appear halfway up the frame.  Values above 100
-  ;; keep the point visible by the smallest possible scroll instead.
+  ;; Live rendering preserves point and window starts explicitly.  Do not
+  ;; install a per-command transcript repair: mouse-wheel and cursor movement
+  ;; must remain constant-time while a response is arriving.
   (setq-local scroll-conservatively 101)
-  (add-hook 'post-command-hook #'chat-ui--repair-visible-presentation nil t)
   ;; Wrapping at word boundaries, and Markdown markers hidden.  Not
   ;; `visual-line-mode', which would rebind C-a away from
   ;; `chat-ui-beginning-of-input'.
@@ -1152,7 +1150,10 @@ the header and in which commands do anything."
   (setq-local chat-input-hint-providers nil)
   (chat-input-hint-register-provider #'chat-ui--model-argument-hint-model t)
   (chat-input-hint-register-provider #'chat-ui--command-hint-model t)
-  (add-hook 'post-command-hook #'chat-input-hint-refresh t t)
+  (setq-local chat-input-hint--last-command-state
+              (cons (point) (buffer-chars-modified-tick)))
+  (add-hook 'post-command-hook
+            #'chat-input-hint-refresh-after-command t t)
   ;; The prompt is read-only text, so re-running the mode over a buffer
   ;; that already has one has to be allowed to clear it.
   (let ((inhibit-read-only t))

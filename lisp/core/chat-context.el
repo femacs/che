@@ -42,9 +42,10 @@
 
 (defun chat-context-count-tokens (text)
   "Estimate token count for TEXT (rough approximation)."
-  (if (string-blank-p text)
-      0
-    (ceiling (/ (length text) 4.0))))
+  (let ((characters (length (or text ""))))
+    (if (= characters 0)
+        0
+      (ceiling (/ characters 4.0)))))
 
 (defun chat-context--tool-calls-snippet (msg)
   "Return a short snippet of tool calls from MSG."

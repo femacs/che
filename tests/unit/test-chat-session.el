@@ -546,8 +546,8 @@ rebuilt per request, so it is dropped on save and on load."
      (chat-session-save (chat-session-create "atomic" 'kimi))
      (should (null (directory-files temp-dir nil "^\\.session-"))))))
 
-(ert-deftest chat-session-jsonl-atomic-append-keeps-complete-records ()
-  "Test atomic append keeps one complete record per line."
+(ert-deftest chat-session-jsonl-incremental-append-keeps-complete-records ()
+  "Test incremental append keeps one complete record per line."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (session (chat-session-create "Append Session" 'kimi)))

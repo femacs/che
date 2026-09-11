@@ -320,6 +320,13 @@
     (baseRevision . ,(chat-workspace-base-revision workspace))
     (status . ,(symbol-name (chat-workspace-status workspace)))))
 
+(defun chat-workspace--record-session-state (session workspace)
+  "Persist WORKSPACE lifecycle state on SESSION without selecting its path."
+  (chat-session-metadata-set session 'workspace
+                             (chat-workspace--metadata workspace))
+  (chat-session-save session)
+  session)
+
 (defun chat-workspace--update-session (session workspace directory)
   "Update SESSION for WORKSPACE and active DIRECTORY."
   (chat-session-metadata-set session 'workspace
@@ -685,7 +692,11 @@ the latest `absent' or `released' observation."
   "Reconcile durable WORKSPACE from one observation.
 
 SESSION, when non-nil, must own WORKSPACE.  EXPECTED-REVISION provides an
-optional compare-and-swap guard for callers acting on a prior inspection."
+optional compare-and-swap guard for callers acting on a prior inspection.
+
+Reconciliation updates workspace lifecycle state only.  Creating or explicitly
+attaching a workspace selects its directory; a later health check must not
+overwrite a working directory the user selected after that."
   (let* ((prior-status (chat-workspace-status workspace))
          (owner-id (chat-workspace-session-id workspace))
          (session (or session (chat-session-get owner-id)))
@@ -702,16 +713,15 @@ optional compare-and-swap guard for callers acting on a prior inspection."
             (or (chat-workspace-released-at workspace)
                 (chat-workspace--timestamp-ms))))
     (chat-workspace--maybe-save)
-    (when session
-      (cond
-       ((memq (chat-workspace-observation-state observation)
-              '(owned-active dirty))
-        (chat-workspace--update-session session workspace
-                                        (chat-workspace-path workspace)))
-       ((and (eq (chat-workspace-observation-state observation) 'released)
-             (not (eq prior-status 'released)))
-        (chat-workspace--return-session
-         session workspace (chat-workspace--return-plan session workspace)))))
+    (when (and session
+               (memq (chat-workspace-observation-state observation)
+                     '(owned-active dirty)))
+      (chat-workspace--record-session-state session workspace))
+    (when (and session
+               (eq (chat-workspace-observation-state observation) 'released)
+               (not (eq prior-status 'released)))
+      (chat-workspace--return-session
+       session workspace (chat-workspace--return-plan session workspace)))
     (chat-workspace--event
      workspace 'workspace-reconciled
      (chat-workspace-observation-reason observation) observation)

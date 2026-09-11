@@ -429,36 +429,22 @@ Falls back to a full save when the file is missing."
   (let ((filename (chat-session--file-name (chat-session-id session))))
     (if (not (file-exists-p filename))
         (chat-session-save session)
-      (chat-session--atomic-append-jsonl
+      (chat-session--append-jsonl-records
        filename
        (concat (json-encode (chat-session--message-entry message)) "\n"
                (json-encode (chat-session--state-entry session)) "\n"))
       (chat-session--after-save session)
       t)))
 
-(defun chat-session--atomic-append-jsonl (filename records)
-  "Atomically append complete JSONL RECORDS to FILENAME.
-The existing file is copied into a same-directory temporary file and
-renamed only after complete records are written."
-  (let ((temp-file
-         (make-temp-file
-          (expand-file-name ".append-" (file-name-directory filename))
-          nil ".jsonl"))
-        (modes (file-modes filename)))
-    (unwind-protect
-        (progn
-          (with-temp-file temp-file
-            (insert-file-contents-literally filename)
-            (goto-char (point-max))
-            (unless (or (= (point-max) (point-min))
-                        (eq (char-before (point-max)) ?\n))
-              (insert "\n"))
-            (insert records))
-          (when modes
-            (set-file-modes temp-file modes))
-          (rename-file temp-file filename t))
-      (when (file-exists-p temp-file)
-        (delete-file temp-file)))))
+(defun chat-session--append-jsonl-records (filename records)
+  "Append complete JSONL RECORDS to FILENAME without copying its history.
+
+Session files grow for the lifetime of a conversation.  Copying the whole
+file for every message makes persistence linear in transcript size and blocks
+the Emacs UI.  A torn final line is tolerated by the loader, while the boundary
+repair below prevents it from being joined to the next valid record."
+  (chat-session--ensure-jsonl-boundary filename)
+  (write-region records nil filename 'append 'silent))
 
 (defun chat-session--ensure-jsonl-boundary (filename)
   "Ensure FILENAME ends at a JSONL record boundary before appending."

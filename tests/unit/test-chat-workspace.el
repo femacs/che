@@ -97,6 +97,39 @@
        (should (eq (chat-workspace-status loaded) 'missing-path))
        (should-not (file-directory-p path))))))
 
+(ert-deftest chat-workspace-reconcile-preserves-explicit-session-directory ()
+  "Inspecting an owned workspace never reselects it behind the user's back."
+  (chat-test-with-temp-dir
+   (let ((source (expand-file-name "source" temp-dir))
+         (outside (expand-file-name "outside" temp-dir))
+         (chat-workspace-directory
+          (expand-file-name "workspaces/" chat-state-dir))
+         (chat-worktree-directory
+          (expand-file-name "worktrees/" chat-state-dir))
+         (chat-workspace--registry (make-hash-table :test 'equal)))
+     (make-directory source)
+     (make-directory outside)
+     (chat-workspace-test--repository source)
+     (let* ((session (chat-session-create "Workspace selection" 'test-model))
+            (workspace (chat-workspace-enable-worktree session source))
+            (tracked (expand-file-name "tracked.txt"
+                                       (chat-workspace-path workspace))))
+       (chat-session-set-working-directory session outside)
+       (chat-session-metadata-set session 'project-root
+                                  (file-name-as-directory outside))
+       (with-temp-file tracked (insert "workspace dirty"))
+       (should (eq (chat-workspace-observation-state
+                    (chat-workspace-reconcile workspace session))
+                   'dirty))
+       (should (equal (file-name-as-directory outside)
+                      (chat-session-working-directory session)))
+       (should (equal (file-name-as-directory outside)
+                      (chat-session-metadata-get session 'project-root)))
+       (should (equal "dirty"
+                      (alist-get
+                       'status (chat-session-metadata-get session 'workspace))))
+       (chat-workspace-release session t)))))
+
 (ert-deftest chat-workspace-restart-accepts-released-record-with-vanished-source ()
   "A released record never makes startup depend on its removed source tree."
   (chat-test-with-temp-dir

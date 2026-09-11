@@ -117,7 +117,16 @@
                         "Runtime task" "Requirement Admission"
                         "Adaptive Planning" "current horizon"
                         "survives two compactions"
-                        "restarts with identical"))
+                        "restarts with identical"
+                        "No Fast Acceptance Claim"
+                        "Domain Authority And Storage"
+                        "append-only transition journal"
+                        "needs-attention"
+                        "chat-roadmap-ref"
+                        "Observability Contract"
+                        "projection watermark"
+                        "starts zero work"
+                        "Longitudinal evidence"))
       (should (string-match-p (regexp-quote required) text)))
     (should (string-match-p
              "without making one prompt or one Agent run the owner"
@@ -126,6 +135,28 @@
                         "at least 30 requirement additions"
                         "current slice" "source manifest"))
       (should (string-match-p (regexp-quote required) text)))))
+
+(ert-deftest test-product-priority-roadmap-plan-is-staged-and-observable ()
+  "M27 keeps deterministic stages separate from longitudinal qualification."
+  (let ((text
+         (test-product-priority--contents
+          ".agents/10-active/roadmap-mode-plan.md")))
+    (dolist (required '("M27.0: Design And Logging Freeze"
+                        "M27.1: Pure Domain Kernel"
+                        "M27.2: Authoritative Journal And Recovery"
+                        "M27.3: Typed Owner References And Evidence"
+                        "M27.4: Admission, Phase Slices And Next Goals"
+                        "M27.5: Horizon, Budget And Replanning"
+                        "M27.6: Bounded Context And Queries"
+                        "M27.7: Public Operations And Native Views"
+                        "M27.8: Composed Replay And Fault Injection"
+                        "M27.9: Shadow And Longitudinal Use"
+                        "Domain Journal" "Session Wire And Trace"
+                        "Diagnostics" "Stage And Longitudinal Metrics"
+                        "production-ready status is withheld"
+                        "Copy-Ready Goal"))
+      (should (string-match-p (regexp-quote required) text)))
+    (should-not (string-match-p (regexp-quote "/Users/") text))))
 
 (ert-deftest test-product-priority-keeps-new-p1-usability-contracts ()
   "New controls and settings stay with their existing runtime owners."

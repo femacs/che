@@ -509,6 +509,8 @@ watching a run must not be able to change what the run does.")
            state-session))
          (chat-tool-caller-current-session execution-session)
          (tools (chat-tool-caller-provider-tools)))
+    (when state-session
+      (chat-work-target-ensure-active state-session))
     (setf (chat-agent-run-state-connection-profile run) connection)
     (chat-run-capability-capture
      :revision revision

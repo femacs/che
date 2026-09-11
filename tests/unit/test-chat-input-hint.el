@@ -83,4 +83,46 @@
               (should-not chat-input-hint--overlay)))
         (kill-buffer buffer)))))
 
+(ert-deftest chat-input-hint-unchanged-refresh-does-not-remeasure-the-window ()
+  "Scrolling past an unchanged passive hint performs no layout work."
+  (save-window-excursion
+    (let ((buffer (generate-new-buffer " *chat-input-hint-cache-test*"))
+          (measurements 0))
+      (unwind-protect
+          (progn
+            (switch-to-buffer buffer)
+            (insert "/s")
+            (goto-char (point-max))
+            (setq-local
+             chat-input-hint-providers
+             (list
+              (lambda ()
+                (make-chat-input-hint-model
+                 :source 'test :prefix "s"
+                 :anchor-start (point-min) :anchor-end (point-max)
+                 :candidates
+                 (list (chat-input-hint-test--candidate "send"))))))
+            (cl-letf (((symbol-function 'chat-input-hint--window-rows)
+                       (lambda (&rest _)
+                         (setq measurements (1+ measurements))
+                         '(10 . 10))))
+              (chat-input-hint-refresh)
+              (chat-input-hint-refresh))
+            (should (= measurements 1)))
+        (kill-buffer buffer)))))
+
+(ert-deftest chat-input-hint-wheel-only-command-does-not-refresh ()
+  "A command changing only window position does no hint work."
+  (with-temp-buffer
+    (setq-local chat-input-hint--last-command-state
+                (cons (point) (buffer-chars-modified-tick)))
+    (let ((refreshes 0))
+      (cl-letf (((symbol-function 'chat-input-hint-refresh)
+                 (lambda () (setq refreshes (1+ refreshes)))))
+        (chat-input-hint-refresh-after-command)
+        (should (= refreshes 0))
+        (insert "x")
+        (chat-input-hint-refresh-after-command)
+        (should (= refreshes 1))))))
+
 ;;; test-chat-input-hint.el ends here

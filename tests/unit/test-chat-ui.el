@@ -766,6 +766,7 @@ The help text has always advertised this command."
           (target-file (expand-file-name "docs/spec.md" temp-dir))
           (session (chat-session-create "Prompt Session" 'kimi))
           captured-prompt)
+     (chat-work-target-initialize-session session temp-dir)
      (with-temp-buffer
        (setq-local chat--current-session session)
        (chat-ui--session-metadata-set :chat-ui-preferred-target-path target-file)
@@ -776,6 +777,23 @@ The help text has always advertised this command."
          (chat-ui--prepare-messages-with-tools nil))
        (should (string-match-p "Recent file target for follow-up requests" captured-prompt))
        (should (string-match-p (regexp-quote target-file) captured-prompt))))))
+
+(ert-deftest chat-ui-followup-target-note-excludes-an-inactive-work-target ()
+  "A previous target cannot steer a request after the active target changes."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (active-root (expand-file-name "active" temp-dir))
+          (old-root (expand-file-name "old" temp-dir))
+          (old-file (expand-file-name "src/old.el" old-root))
+          (session (chat-session-create "Target switch" 'kimi)))
+     (make-directory active-root t)
+     (make-directory (file-name-directory old-file) t)
+     (with-temp-file old-file (insert "old"))
+     (chat-work-target-initialize-session session active-root)
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui--session-metadata-set :chat-ui-preferred-target-path old-file)
+       (should-not (chat-ui--followup-target-note))))))
 
 (ert-deftest chat-ui-send-message-persists-history-and-keeps-input-open ()
   "Sending records the message and leaves the prompt editable."
@@ -1241,7 +1259,7 @@ gone by the next command."
   (should-not (chat-ui--control-command (chat-command-parse "hello"))))
 
 (ert-deftest chat-ui-dispatch-routes-parsed-commands ()
-  "Each command kind reaches its handler, and an unknown name is text."
+  "Each command kind reaches its handler, and unknown slash names fail."
   (let ((calls nil))
     (cl-letf (((symbol-function 'chat-ui--command-shell)
                (lambda (arg) (push (cons 'shell arg) calls)))
@@ -1258,14 +1276,15 @@ gone by the next command."
       (chat-ui--dispatch-command (chat-command-parse "！！"))
       (chat-ui--dispatch-command (chat-command-parse "？why"))
       (chat-ui--dispatch-command (chat-command-parse "／cd /tmp"))
-      (chat-ui--dispatch-command (chat-command-parse "/wiki-lint now"))
+      (should-error
+       (chat-ui--dispatch-command (chat-command-parse "/wiki-lint now"))
+       :type 'user-error)
       (chat-ui--dispatch-command (chat-command-parse "\\!literal"))
       (chat-ui--dispatch-command (chat-command-parse "plain text"))
       (should (equal '((shell . "ls -l")
                        (repeat)
                        (quick . "why")
                        (cd . "/tmp")
-                       (message . "/wiki-lint now")
                        (message . "!literal")
                        (message . "plain text"))
                      (nreverse calls))))))
@@ -1878,14 +1897,13 @@ at, a reader would have had to remember which."
   (should (eq (chat-ui--command-handler "!")
               (chat-ui--command-handler "cmd"))))
 
-(ert-deftest chat-ui-a-deleted-command-name-is-ordinary-text ()
-  "Removing a name must not turn it into an error.
-
-`/ask look at this' now reaches the model as what it says, which is the
-same thing any unrecognized slash does."
+(ert-deftest chat-ui-a-deleted-command-name-is-an-error ()
+  "Removing a command name must not silently send it to the model."
   (chat-ui-auto-test--with-session
-    (chat-ui--dispatch-command (chat-command-parse "/ask look at this"))
-    (should (equal sent '("/ask look at this")))))
+    (should-error
+     (chat-ui--dispatch-command (chat-command-parse "/ask look at this"))
+     :type 'user-error)
+    (should-not sent)))
 
 (defun chat-ui-auto-test--drawn-prompt ()
   "Return the prompt as it stands in the buffer, without properties."
@@ -2494,6 +2512,38 @@ prompt and no way back short of reopening the session."
       (should (equal "reconstructed" (alist-get 'repair payload)))
       (should-not (alist-get 'draft payload)))))
 
+(ert-deftest chat-ui-a-misplaced-prompt-cannot-submit-the-transcript ()
+  "A stale input marker is repaired before an explicit command is parsed."
+  (chat-ui-auto-test--with-session
+    (chat-session-add-message
+     session
+     (make-chat-message
+      :id "history" :role :assistant :content "durable transcript text"
+      :timestamp (current-time)))
+    (chat-ui--redraw-conversation)
+    (let ((inhibit-read-only t))
+      (goto-char (marker-position chat-ui--conversation-start))
+      (insert (propertize "stale> " 'chat-ui-prompt t 'read-only t))
+      (set-marker chat-ui--input-overlay (point)))
+    (should-not (chat-ui--input-topology-valid-p))
+    (chat-ui--render-input-prompt)
+    (should (chat-ui--input-topology-valid-p))
+    (should (> (marker-position chat-ui--input-overlay)
+               (marker-position chat-ui--messages-end)))
+    (goto-char (point-max))
+    (insert "/cmd pwd")
+    (chat-ui-send-message)
+    (should (equal shell-calls '("pwd")))
+    (should-not sent)))
+
+(ert-deftest chat-ui-unknown-slash-command-never-reaches-the-model ()
+  "Slash syntax is a command namespace, not an implicit model fallback."
+  (chat-ui-auto-test--with-session
+    (goto-char (point-max))
+    (insert "/does-not-exist payload")
+    (should-error (chat-ui-send-message) :type 'user-error)
+    (should-not sent)))
+
 (ert-deftest chat-ui-presentation-repair-preserves-draft-point-and-window-start ()
   "The redraw repair boundary does not disturb writer or reader state."
   (save-window-excursion
@@ -2975,6 +3025,25 @@ as the send having waited for it."
          (should (string-match-p "Assistant (live):\nab\n\n"
                                  (buffer-string))))))))
 
+(ert-deftest chat-ui-live-render-parses-only-the-unstable-markdown-tail ()
+  "Growing output does not repeatedly parse already stable Markdown blocks."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Render Tail" 'kimi)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-ui--render-response-state
+        (current-buffer) nil "done\n\nwriting" nil)
+       (let (parsed)
+         (cl-letf (((symbol-function 'chat-ui--fence-safe-prefix-length)
+                    (lambda (text)
+                      (push text parsed)
+                      0)))
+           (chat-ui--render-response-state
+            (current-buffer) nil "done\n\nwriting more" nil))
+         (should (equal parsed '("writing more"))))))))
+
 (ert-deftest chat-ui-active-response-coalesces-live-paints ()
   "A burst of transport events schedules one paint with the newest state."
   (let (scheduled-callback scheduled-buffer paints)
@@ -3081,30 +3150,12 @@ recorded Markdown."
     (should (eq (get-text-property (point-min) 'face)
                 'chat-ui-role-assistant))))
 
-(ert-deftest chat-ui-visible-presentation-recovers-after-navigation ()
-  "A navigation command repairs both a missing prompt and visible role face."
-  (save-window-excursion
-    (chat-ui-auto-test--with-session
-      ;; The auto fixture exercises the UI primitives without enabling the
-      ;; major mode; this repair is itself gated to real chat buffers.
-      (setq-local major-mode 'chat-mode)
-      (switch-to-buffer (current-buffer))
-      (let ((inhibit-read-only t))
-        (goto-char (marker-position chat-ui--conversation-start))
-        (chat-ui--insert-role-label 'assistant)
-        (set-marker chat-ui--messages-end (point))
-        (let ((role-start (marker-position chat-ui--conversation-start)))
-          (remove-text-properties role-start (+ role-start 9) '(face nil))
-          (goto-char (marker-position chat-ui--input-overlay))
-          (delete-region (line-beginning-position) (point))
-          ;; Model the command that exposed this role label.  The repair is
-          ;; intentionally bounded to the visible transcript rather than
-          ;; rescanning a long conversation after every navigation command.
-          (set-window-start (selected-window) role-start)
-          (chat-ui--repair-visible-presentation)
-          (should (eq (get-text-property role-start 'face)
-                      'chat-ui-role-assistant))
-          (should (chat-ui--input-prompt-bounds)))))))
+(ert-deftest chat-ui-navigation-has-no-presentation-repair-hook ()
+  "Cursor motion and scrolling do not run transcript repair work."
+  (with-temp-buffer
+    (chat-mode)
+    (should-not (memq 'chat-ui--repair-visible-presentation
+                      post-command-hook))))
 
 (ert-deftest chat-ui-request-state-is-buffer-local-per-session ()
   "Test two chat buffers keep independent active run state."
@@ -3270,12 +3321,8 @@ stays where the person left it; it is never moved to the response edge."
         (should (equal moved (point-max)))
         (should started)))))
 
-(ert-deftest chat-ui-live-output-pins-the-prompt-to-the-bottom ()
-  "A window riding the bottom keeps the prompt at its bottom edge.
-
-The captured window start used to land inside the redrawn tail, collapse
-to the tail's start and then advance past the whole reply, leaving the
-prompt at the window top with every output line above it invisible."
+(ert-deftest chat-ui-live-output-keeps-input-window-anchor ()
+  "An input cursor does not authorize the renderer to scroll its window."
   (save-window-excursion
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
@@ -3301,16 +3348,11 @@ prompt at the window top with every output line above it invisible."
         (set-marker chat-ui--messages-end (point))
         (chat-ui--follow-live-output (current-buffer) state))
       (redisplay t)
-      (let ((window (selected-window)))
-        ;; The prompt is on screen at the bottom, not at the top.
-        (should (<= (window-start window)
-                    (marker-position chat-ui--input-overlay)))
-        (should (>= (window-end window t) (point-max)))
-        ;; And a screenful of the new output is visible above it.
-        (should (> (count-lines (window-start window) (point-max)) 5))))))
+      (should (= (window-start (selected-window))
+                 (marker-position chat-ui--live-start))))))
 
-(ert-deftest chat-ui-live-output-keeps-distance-for-a-tail-reading-position ()
-  "A reading position inside the tail keeps its distance from the end."
+(ert-deftest chat-ui-live-output-keeps-offset-for-a-tail-reading-position ()
+  "A reading position inside the tail stays anchored to the same content offset."
   (with-temp-buffer
     (insert (make-string 4000 ?x))
     (setq chat-ui--live-start (copy-marker (- (point-max) 100) nil))
@@ -3331,10 +3373,7 @@ prompt at the window top with every output line above it invisible."
                  (lambda (_w pos &optional _noforce) (setq started pos)))
                 ((symbol-function 'set-window-point)
                  (lambda (_w pos) (setq moved pos))))
-        (let* ((tail-lines
-                (count-lines (marker-position chat-ui--live-start)
-                             (point-max)))
-               (state (chat-ui--capture-live-window-state (current-buffer))))
+        (let ((state (chat-ui--capture-live-window-state (current-buffer))))
           ;; Redraw the tail: delete and reinsert different content.
           (goto-char (marker-position chat-ui--live-start))
           (delete-region (point) chat-ui--messages-end)
@@ -3342,14 +3381,8 @@ prompt at the window top with every output line above it invisible."
             (insert (format "reply line %02d\n" index)))
           (set-marker chat-ui--messages-end (point))
           (chat-ui--follow-live-output (current-buffer) state)
-          (should
-           (equal started
-                  (save-excursion
-                    (goto-char (point-max))
-                    (line-beginning-position)
-                    (forward-line (- (1- tail-lines)))
-                    (line-beginning-position))))
-          (should moved))))))
+          (should (equal started (marker-position chat-ui--live-start)))
+          (should (equal moved (marker-position chat-ui--live-start))))))))
 
 (ert-deftest chat-ui-attachment-draft-is-visible-and-sends-without-text ()
   "A staged file is visible at the prompt and can form a message by itself."

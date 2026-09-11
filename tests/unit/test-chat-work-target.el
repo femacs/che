@@ -60,6 +60,23 @@
    (alist-get 'workTargets
               (chat-run-capability-snapshot-facts snapshot))))
 
+(ert-deftest chat-work-target-capability-capture-establishes-missing-active-target ()
+  "An explicit Session root cannot freeze as an unusable target topology."
+  (chat-work-target-test--with-session
+    (let* ((root (chat-work-target-test--project temp-dir "root" "go.mod"))
+           (session (chat-session-create "Target repair" 'kimi)))
+      (chat-session-set-root-directory session root)
+      (chat-session-set-working-directory session root)
+      (let ((target (chat-work-target-ensure-active session)))
+        (should (equal (chat-work-target-id target)
+                       (chat-session-metadata-get session
+                                                  'activeWorkTargetId)))
+        (should (= 1 (length (chat-work-target-list session))))
+        (should (equal (file-name-as-directory (file-truename root))
+                       (chat-work-target-root target)))
+        (should (equal target (chat-work-target-ensure-active session)))
+        (should (= 1 (chat-work-target-registry-revision session)))))))
+
 (ert-deftest chat-work-target-detection-preserves-explicit-nested-boundary ()
   "A direct marker wins over a containing repository root."
   (chat-work-target-test--with-session

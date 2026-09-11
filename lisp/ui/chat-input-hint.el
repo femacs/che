@@ -67,6 +67,9 @@ provider-supplied usage counts first, then uses the same lexical order."
 (defvar-local chat-input-hint--last-model nil
   "Last rendered hint model, including direction and visible candidates.")
 
+(defvar-local chat-input-hint--last-command-state nil
+  "Point and modification state observed after the last interactive command.")
+
 (defun chat-input-hint-register-provider (provider &optional append)
   "Register buffer-local PROVIDER, placing it first unless APPEND is non-nil.
 
@@ -158,44 +161,76 @@ PROVIDER takes no arguments and returns a `chat-input-hint-model' or nil."
 
 (defun chat-input-hint-refresh ()
   "Refresh the passive hint without changing input, point or window start."
-  (chat-input-hint-clear)
   (unless (minibufferp)
-    (when-let* ((model (chat-input-hint--first-model))
-                (window (get-buffer-window (current-buffer) t))
-                (all (chat-input-hint-visible-candidates model))
-                ((consp all)))
-      (let* ((starts (mapcar (lambda (candidate)
-                               (chat-input-hint-candidate-display candidate))
-                             all))
-             (rows (chat-input-hint--window-rows
-                    window (chat-input-hint-model-anchor-end model)))
-             (placement (chat-input-hint-placement
-                         (length all) (car rows) (cdr rows)))
-             (direction (car placement))
-             (visible (seq-take all (cdr placement))))
-        (when visible
-          (let* ((saved-start (window-start window))
-                 (position (if (eq direction 'above)
-                               (save-excursion
-                                 (goto-char
-                                  (chat-input-hint-model-anchor-start model))
-                                 (line-beginning-position))
-                             (chat-input-hint-model-anchor-end model)))
-                 (overlay (make-overlay position position nil t nil))
-                 (text (chat-input-hint--display-string visible direction)))
-            (overlay-put overlay
-                         (if (eq direction 'above) 'before-string 'after-string)
-                         text)
-            (overlay-put overlay 'evaporate t)
-            (setq chat-input-hint--overlay overlay
-                  chat-input-hint--last-model
-                  (list :source (chat-input-hint-model-source model)
-                        :prefix (chat-input-hint-model-prefix model)
-                        :direction direction
-                        :candidates starts
-                        :visible-candidates
-                        (mapcar #'chat-input-hint-candidate-display visible)))
-            (set-window-start window saved-start t)))))))
+    (let* ((model (chat-input-hint--first-model))
+           (window (get-buffer-window (current-buffer) t))
+           (all (and model
+                     (chat-input-hint-visible-candidates model)))
+           (starts (and all
+                        (mapcar
+                         (lambda (candidate)
+                           (chat-input-hint-candidate-display candidate))
+                         all)))
+           (signature
+            (and model window (consp all)
+                 (list :source (chat-input-hint-model-source model)
+                       :prefix (chat-input-hint-model-prefix model)
+                       :anchor-start
+                       (chat-input-hint-model-anchor-start model)
+                       :anchor-end
+                       (chat-input-hint-model-anchor-end model)
+                       :candidates starts))))
+      ;; `post-command-hook' runs for scrolling and point motion as well as
+      ;; typing.  An unchanged passive hint already moves with its markers;
+      ;; remeasuring screen rows and resetting `window-start' here made every
+      ;; unrelated command pay for input completion and disturbed readers.
+      (unless (and (overlayp chat-input-hint--overlay)
+                   (equal signature
+                          (plist-get chat-input-hint--last-model :signature)))
+        (chat-input-hint-clear)
+        (when signature
+          (let* ((rows (chat-input-hint--window-rows
+                        window (chat-input-hint-model-anchor-end model)))
+                 (placement (chat-input-hint-placement
+                             (length all) (car rows) (cdr rows)))
+                 (direction (car placement))
+                 (visible (seq-take all (cdr placement))))
+            (when visible
+              (let* ((saved-start (window-start window))
+                     (position (if (eq direction 'above)
+                                   (save-excursion
+                                     (goto-char
+                                      (chat-input-hint-model-anchor-start model))
+                                     (line-beginning-position))
+                                 (chat-input-hint-model-anchor-end model)))
+                     (overlay (make-overlay position position nil t nil))
+                     (text (chat-input-hint--display-string visible direction)))
+                (overlay-put
+                 overlay
+                 (if (eq direction 'above) 'before-string 'after-string)
+                 text)
+                (overlay-put overlay 'evaporate t)
+                (setq chat-input-hint--overlay overlay
+                      chat-input-hint--last-model
+                      (list :signature signature
+                            :source (chat-input-hint-model-source model)
+                            :prefix (chat-input-hint-model-prefix model)
+                            :direction direction
+                            :candidates starts
+                            :visible-candidates
+                            (mapcar #'chat-input-hint-candidate-display visible)))
+                (set-window-start window saved-start t)))))))))
+
+(defun chat-input-hint-refresh-after-command ()
+  "Refresh hints only when an interactive command changed point or text.
+
+Mouse-wheel scrolling changes only the window start.  Treating it like input
+made a passive hint provider and its screen-row measurement run after every
+wheel event while a response was already keeping Emacs busy."
+  (let ((state (cons (point) (buffer-chars-modified-tick))))
+    (unless (equal state chat-input-hint--last-command-state)
+      (setq chat-input-hint--last-command-state state)
+      (chat-input-hint-refresh))))
 
 (provide 'chat-input-hint)
 ;;; chat-input-hint.el ends here

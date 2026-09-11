@@ -247,7 +247,7 @@ See `chat-ui-send-modes'.")
 (defvar-local chat-ui--request-refresh-timer nil
   "Timer used to refresh live request surfaces.")
 
-(defcustom chat-ui-live-render-interval 0.1
+(defcustom chat-ui-live-render-interval 0.5
   "Minimum seconds between transcript paints during an active request.
 
 Transport events may arrive far faster than Emacs can render Markdown.
@@ -887,8 +887,8 @@ design was.")
   "What each slash command is, declared rather than listed per property.
 
 `:handler' takes the argument text, which may be empty.  A name absent
-from this table, and not an alias of one, is left as ordinary message
-text.
+from this table, and not an alias of one, is rejected as an unknown
+command.  Slash-prefixed prose uses the explicit literal escape.
 
 `:while-busy' means the command still runs while a response is in flight.
 
@@ -2004,9 +2004,8 @@ Expanded while it is the newest thing happening, and reduced to a single
 summary line once answer text starts arriving -- which is folding rule 2
 of specs/004 applied to the tail, where there is only ever one reasoning
 segment in flight."
-  (let ((reasoning (string-trim (or chat-ui--live-reasoning-content "")))
-        (answering (not (string-empty-p
-                         (string-trim (or chat-ui--live-response-content ""))))))
+  (let ((reasoning (or chat-ui--live-reasoning-content ""))
+        (answering (> (length (or chat-ui--live-response-content "")) 0)))
     (unless (string-empty-p reasoning)
       (let ((label (chat-i18n 'part-thinking "Thinking")))
         (if answering
@@ -2014,10 +2013,8 @@ segment in flight."
                      (format "%s%s (%d chars)\n"
                              chat-ui-detail-indent label (length reasoning))
                      'face 'chat-transcript-fold-row))
-          (let* ((lines (split-string reasoning "\n"))
-                 (shown (if (> (length lines) chat-ui-live-reasoning-lines)
-                            (last lines chat-ui-live-reasoning-lines)
-                          lines)))
+          (let ((shown (chat-ui--last-lines
+                        reasoning chat-ui-live-reasoning-lines)))
             (insert (propertize (format "%s%s\n" chat-ui-detail-indent label)
                                 'face 'chat-transcript-fold-row))
             (dolist (line shown)
@@ -2025,23 +2022,56 @@ segment in flight."
                                   'face 'chat-transcript-thinking)))
             (insert "\n")))))))
 
+(defun chat-ui--last-lines (text count)
+  "Return at most the last COUNT lines of TEXT without splitting all of it."
+  (let ((start (length text))
+        (remaining (max 0 count)))
+    (while (and (> start 0) (> remaining 0))
+      (setq start
+            (or (cl-position ?\n text :from-end t :end (max 0 (1- start)))
+                -1))
+      (setq remaining (1- remaining)))
+    (split-string (substring text (1+ start)) "\n")))
+
 (defmacro chat-ui--rewriting-region (start end &rest body)
   "Run BODY, which deletes the region from START to END and rewrites it.
 
-Point is kept where it was, except when it was inside that region: there
-is nowhere to put it back, because where it was no longer exists.  The
-marker `save-excursion' keeps collapses to the start of the deletion and
-re-insertion leaves it there, so the cursor lands at the top of whatever
-was redrawn -- which is what put it at the first line of the conversation,
-from the bottom of a long reply, every time a step was recorded.  Point
-that was inside follows to the end of the rewrite instead, which is where
-the reader was looking."
+Point outside the rewritten region follows its ordinary marker.  Point
+inside keeps its offset from START, clamped to the new region length.  A
+live redraw may replace the text under point, but that does not grant the
+renderer permission to move the reader to the end of the reply."
   (declare (indent 2))
-  (let ((inside (make-symbol "inside")))
-    `(let ((,inside (and (>= (point) ,start) (<= (point) ,end))))
+  (let ((start-value (make-symbol "start-value"))
+        (end-value (make-symbol "end-value"))
+        (start-position (make-symbol "start-position"))
+        (end-position (make-symbol "end-position"))
+        (at-end (make-symbol "at-end"))
+        (offset (make-symbol "offset")))
+    `(let* ((,start-value ,start)
+            (,end-value ,end)
+            (,start-position (if (markerp ,start-value)
+                                 (marker-position ,start-value)
+                               ,start-value))
+            (,end-position (if (markerp ,end-value)
+                               (marker-position ,end-value)
+                             ,end-value))
+            (,at-end (= (point) ,end-position))
+            (,offset (and (>= (point) ,start-position)
+                          (< (point) ,end-position)
+                          (- (point) ,start-position))))
        (save-excursion ,@body)
-       (when ,inside
-         (goto-char chat-ui--messages-end)))))
+       (when (or ,at-end ,offset)
+         (let ((new-start (if (markerp ,start-value)
+                              (marker-position ,start-value)
+                            ,start-position))
+               (new-end (if (markerp ,end-value)
+                            (marker-position ,end-value)
+                          ,end-position)))
+           (goto-char
+            (if ,at-end
+                new-end
+              (+ new-start
+                 (min ,offset (max 0 (- new-end new-start)))))))))))
 
 (defun chat-ui--insert-pending-model-switch ()
   "Insert the current pending model switch as a transient bottom row."
@@ -2082,7 +2112,7 @@ prose, and the fence that would have closed it is never reconsidered."
                           (= (plist-get last :live-start)
                              (marker-position chat-ui--live-start))
                           (string-prefix-p previous content)))
-           (cut (and append-p (chat-ui--fence-safe-prefix-length previous))))
+           (cut (and append-p (or (plist-get last :stable-prefix) 0))))
       (chat-ui--rewriting-region chat-ui--live-start chat-ui--messages-end
         (if append-p
             (progn
@@ -2111,10 +2141,16 @@ prose, and the fence that would have closed it is never reconsidered."
         (set-marker chat-ui--messages-end (point)))
       (setq chat-ui--last-render
             (and body
-                 (list :content content
-                       :reasoning reasoning
-                       :body-start body
-                       :live-start (marker-position chat-ui--live-start))))
+                 (let* ((known-stable (or cut 0))
+                        (new-stable
+                         (+ known-stable
+                            (chat-ui--fence-safe-prefix-length
+                             (substring content known-stable)))))
+                   (list :content content
+                         :reasoning reasoning
+                         :body-start body
+                         :stable-prefix new-stable
+                         :live-start (marker-position chat-ui--live-start)))))
       (chat-ui--repair-presentation-invariants))))
 
 (defun chat-ui--redraw-conversation (&optional explicit)
@@ -2423,7 +2459,20 @@ shown always is clutter on a line most people never change."
                 (point-min))
             end))))
 
-(defun chat-ui--record-prompt-reconstruction ()
+(defun chat-ui--input-prompt-bounds-after-messages ()
+  "Return prompt bounds in the presentation tail, independent of its marker."
+  (when-let* ((start-boundary
+               (and (markerp chat-ui--messages-end)
+                    (marker-position chat-ui--messages-end)))
+              (start
+               (text-property-any start-boundary (point-max)
+                                  'chat-ui-prompt t)))
+    (cons start
+          (or (next-single-property-change start 'chat-ui-prompt nil
+                                           (point-max))
+              (point-max)))))
+
+(defun chat-ui--record-prompt-reconstruction (&optional condition)
   "Record that this buffer reconstructed its missing input prompt.
 
 The event intentionally contains no prompt or draft text.  Its purpose is
@@ -2434,9 +2483,78 @@ session without turning user input into diagnostic payload."
      'presentation-invariant-repaired
      :session-id (chat-session-id chat--current-session)
      :source 'chat-ui
-     :payload '((projection . "input-prompt")
-                (condition . "missing")
+     :payload `((projection . "input-prompt")
+                (condition . ,(or condition "missing"))
                 (repair . "reconstructed")))))
+
+(defun chat-ui--input-topology-valid-p ()
+  "Return non-nil when the input projection follows the message and shelf regions."
+  (let ((conversation (and (markerp chat-ui--conversation-start)
+                           (marker-position chat-ui--conversation-start)))
+        (live (and (markerp chat-ui--live-start)
+                   (marker-position chat-ui--live-start)))
+        (messages (and (markerp chat-ui--messages-end)
+                       (marker-position chat-ui--messages-end)))
+        (shelf-start (and (markerp chat-ui--work-shelf-start)
+                          (marker-position chat-ui--work-shelf-start)))
+        (shelf-end (and (markerp chat-ui--work-shelf-end)
+                        (marker-position chat-ui--work-shelf-end)))
+        (input (and (markerp chat-ui--input-overlay)
+                    (marker-position chat-ui--input-overlay))))
+    (and conversation live messages shelf-start shelf-end input
+         (<= (point-min) conversation live messages
+             shelf-start shelf-end input (point-max)))))
+
+(defun chat-ui--repair-input-topology ()
+  "Rebuild a misplaced input scaffold after the durable message boundary.
+
+A stale input marker must never be trusted: reading from it to `point-max'
+would submit the rendered transcript as user input.  Prompt text at the stale
+marker is presentation-only and can be discarded; the durable conversation
+and any real reading position are retained."
+  (unless (chat-ui--input-topology-valid-p)
+    (unless (and (markerp chat-ui--messages-end)
+                 (marker-position chat-ui--messages-end))
+      (user-error "Chat input projection has no message boundary"))
+    (let ((inhibit-read-only t)
+          (bounds (chat-ui--input-prompt-bounds))
+          (point-anchor (copy-marker (point) t))
+          (window-anchors
+           (mapcar (lambda (window)
+                     (cons window (copy-marker (window-start window) nil)))
+                   (get-buffer-window-list (current-buffer) nil t))))
+      (unwind-protect
+          (progn
+            (when bounds
+              (delete-region (car bounds) (cdr bounds)))
+            (if-let* ((existing
+                       (chat-ui--input-prompt-bounds-after-messages)))
+                ;; The projection still exists and only its marker drifted.
+                ;; Reuse it instead of duplicating the whole input scaffold.
+                (setq chat-ui--input-overlay
+                      (copy-marker (cdr existing) nil))
+              (let ((message-end (marker-position chat-ui--messages-end)))
+                (setq chat-ui--work-shelf-start (copy-marker message-end nil))
+                (setq chat-ui--work-shelf-end (copy-marker message-end t))
+                (goto-char message-end)
+                (chat-ui--render-work-shelf)
+                (set-marker-insertion-type chat-ui--work-shelf-start nil)
+                (set-marker-insertion-type chat-ui--work-shelf-end nil)
+                (goto-char chat-ui--work-shelf-end)
+                (insert (propertize "───\n" 'face 'shadow))
+                (insert (chat-ui--input-prompt))
+                (setq chat-ui--input-overlay (point-marker))
+                (set-marker-insertion-type chat-ui--work-shelf-start t)
+                (set-marker-insertion-type chat-ui--work-shelf-end t)))
+            (chat-ui--record-prompt-reconstruction "misplaced"))
+        (when (marker-position point-anchor)
+          (goto-char point-anchor))
+        (set-marker point-anchor nil)
+        (dolist (entry window-anchors)
+          (when (and (window-live-p (car entry))
+                     (marker-position (cdr entry)))
+            (set-window-start (car entry) (cdr entry) t))
+          (set-marker (cdr entry) nil))))))
 
 (defun chat-ui--render-input-prompt ()
   "Draw the input prompt, keeping the input marker just after it.
@@ -2449,9 +2567,13 @@ used to stay eaten for the life of the buffer.  Now it costs one RET.
 
 Draws at the marker when no prompt is found rather than declining to, so
 the case where the whole prompt is gone recovers as well as the case
-where some of it is."
-  (when (and (markerp chat-ui--input-overlay)
-             (marker-position chat-ui--input-overlay))
+where some of it is.  Returns without drawing when no UI projection has
+been initialized, as in noninteractive session and command callers."
+  (when (and (markerp chat-ui--messages-end)
+             (marker-position chat-ui--messages-end))
+    (chat-ui--repair-input-topology)
+    (when (and (markerp chat-ui--input-overlay)
+               (marker-position chat-ui--input-overlay))
     (let* ((wanted (chat-ui--input-prompt))
            (bounds (chat-ui--input-prompt-bounds))
            (drawn (and bounds (buffer-substring (car bounds) (cdr bounds)))))
@@ -2499,7 +2621,7 @@ where some of it is."
               (when (and (window-live-p (car entry))
                          (marker-position (cdr entry)))
                 (set-window-start (car entry) (cdr entry) t))
-              (set-marker (cdr entry) nil))))))))
+              (set-marker (cdr entry) nil)))))))))
 
 (defun chat-ui--repair-presentation-invariants ()
   "Restore durable display properties after a live or full redraw.
@@ -2510,35 +2632,7 @@ rewrite may remove that state without removing the underlying input and
 messages.  Repair it from semantic markers after every response redraw so
 the buffer never stays half-usable until it is reopened."
   (let ((inhibit-read-only t))
-    (chat-ui--render-input-prompt)
-    (when (and (markerp chat-ui--conversation-start)
-               (markerp chat-ui--live-start)
-               (markerp chat-ui--messages-end))
-      (chat-ui--repair-role-faces
-       (marker-position (if chat-ui-stable-transcript
-                            chat-ui--live-start
-                          chat-ui--conversation-start))
-       (marker-position chat-ui--messages-end)))))
-
-(defun chat-ui--repair-visible-presentation ()
-  "Repair the prompt and visible role labels after an interactive command.
-
-Scrolling can expose text whose presentation properties were cleared by
-another display pass.  Limit role repair to visible windows so typing in a
-long transcript never scans the whole conversation."
-  (when (derived-mode-p 'chat-mode)
-    (let ((inhibit-read-only t))
-      (with-silent-modifications
-        (chat-ui--render-input-prompt)
-        (when (and (markerp chat-ui--conversation-start)
-                   (markerp chat-ui--messages-end))
-          (dolist (window (get-buffer-window-list (current-buffer) nil t))
-            (when (window-live-p window)
-              (chat-ui--repair-role-faces
-               (max (marker-position chat-ui--conversation-start)
-                    (window-start window))
-               (min (marker-position chat-ui--messages-end)
-                    (or (window-end window t) (point-max)))))))))))
+    (chat-ui--render-input-prompt)))
 
 (defun chat-ui--setup-input-area ()
   "Setup the input area at bottom of buffer."
@@ -2816,6 +2910,8 @@ long transcript never scans the whole conversation."
     ;; for it.  Reading the input afterwards is safe: repairing the prompt
     ;; moves the marker with the typed text, not through it.
     (chat-ui--render-input-prompt)
+    (unless (chat-ui--input-topology-valid-p)
+      (user-error "Chat input projection is not after the conversation"))
     (chat-ui--clock "prompt")
     (let* ((input-start (marker-position chat-ui--input-overlay))
            (input-end (point-max))
@@ -2904,7 +3000,11 @@ long transcript never scans the whole conversation."
 
 (defun chat-ui--clear-input (input-start input-end)
   "Remove the text between INPUT-START and INPUT-END from the input area."
-  (delete-region input-start input-end)
+  ;; INPUT-START is a presentation boundary.  A repaired or externally
+  ;; modified prompt may leave a sticky read-only property on that boundary;
+  ;; clearing the already-admitted draft must still be deterministic.
+  (let ((inhibit-read-only t))
+    (delete-region input-start input-end))
   (goto-char input-start))
 
 ;; ------------------------------------------------------------------
@@ -3352,9 +3452,8 @@ two settings nobody can talk about."
                 (chat-ui--command-canonical-name
                  (plist-get command :name)))
                (chat-ui--note-command-default command))
-           ;; An unknown name is not an error: the model may still make
-           ;; sense of it, and refusing would break slash-prefixed prose.
-           (chat-ui--send-user-message (plist-get command :text)))))
+           (user-error "Unknown chat command: /%s"
+                       (plist-get command :name)))))
       ('literal (chat-ui--send-user-message arg))
       ('note (chat-ui--dispatch-plain-input (plist-get command :text)))
       (_ (chat-ui--send-user-message (plist-get command :text))))))
@@ -5119,8 +5218,16 @@ binding nobody has found yet."
                   topic)))))
 
 (defun chat-ui--followup-target-note ()
-  "Return a system note about the most recent file target."
-  (when-let ((target (chat-ui--session-metadata-get :chat-ui-preferred-target-path)))
+  "Return a system note about the most recent file in the active target."
+  (when-let* ((session chat--current-session)
+              (target
+               (chat-ui--session-metadata-get :chat-ui-preferred-target-path))
+              (active-root
+               (or (chat-work-target-active-root session)
+                   (chat-session-root-directory session)))
+              ((or (equal (file-name-as-directory (expand-file-name target))
+                          (file-name-as-directory (expand-file-name active-root)))
+                   (file-in-directory-p target active-root))))
     (format
      "Recent file target for follow-up requests: %s\nUse it only when the user refers implicitly to the same file or asks to continue the last file task."
      target)))
@@ -5407,19 +5514,19 @@ This must run before output is inserted.  Inferring the state afterwards
 made a manually scrolled window look close enough to the new end and
 yanked it back down.
 
-A window start inside the live tail cannot be kept as a marker: the
-redraw deletes the tail, the marker collapses to the tail's start, and
-its advance-on-insert type then drags it past the whole re-inserted
-reply, so the restore landed the prompt at the window top with every
-output line above it.  That start is anchored by its distance from the
-buffer end instead -- the tail grows, and the same bottom lines stay on
-screen."
+A point or window start inside the live tail is represented by its offset
+from the stable live boundary.  The tail may be deleted during a redraw,
+so markers alone cannot preserve it; anchoring to the buffer end instead
+would make every newly inserted line move a reader who deliberately stayed
+on older output."
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
       (let ((input-start (and (markerp chat-ui--input-overlay)
                               (marker-position chat-ui--input-overlay)))
             (live-start (and (markerp chat-ui--live-start)
-                             (marker-position chat-ui--live-start))))
+                             (marker-position chat-ui--live-start)))
+            (messages-end (and (markerp chat-ui--messages-end)
+                               (marker-position chat-ui--messages-end))))
         (mapcar
          (lambda (window)
            (let ((window-point (window-point window))
@@ -5433,11 +5540,16 @@ screen."
                    (and input-start (>= window-point input-start))
                    :point (copy-marker window-point t)
                    :start (copy-marker window-start t)
-                   :at-bottom (>= (window-end window t) (point-max))
-                   :start-tail-lines
-                   (and live-start
-                        (>= window-start live-start)
-                        (count-lines window-start (point-max))))))
+                   :point-live-offset
+                   (and live-start messages-end
+                        (<= live-start window-point)
+                        (< window-point messages-end)
+                        (- window-point live-start))
+                   :start-live-offset
+                   (and live-start messages-end
+                        (<= live-start window-start)
+                        (< window-start messages-end)
+                        (- window-start live-start)))))
          (seq-filter #'window-live-p
                      (get-buffer-window-list ui-buffer nil t)))))))
 
@@ -5468,47 +5580,27 @@ manual reading position owns the window until the reader returns to it."
                       (when (window-live-p window)
                         (if (plist-get state :follow)
                             (set-window-point window edge)
-                          (let ((tail-lines
-                                 (plist-get state :start-tail-lines)))
-                            (cond
-                             ((plist-get state :at-bottom)
-                              ;; A window showing the buffer end rides the
-                              ;; bottom like a terminal: the tail grows,
-                              ;; the prompt stays at the bottom edge, the
-                              ;; newest output above it, and the cursor is
-                              ;; not moved out of the input to do it.
-                              (set-window-start
-                               window
-                               (save-excursion
-                                 (goto-char (point-max))
-                                 (line-beginning-position)
-                                 (forward-line
-                                  (- (1- (window-body-height window))))
-                                 (max (point-min) (line-beginning-position)))
-                               t))
-                             (tail-lines
-                              ;; A reading position inside the tail: keep
-                              ;; the same distance from the buffer end.
-                              ;; The buffer never ends with a newline (the
-                              ;; prompt trails), so count-lines includes
-                              ;; the partial last line and the walk back
-                              ;; is one line shorter than the count.
-                              (set-window-start
-                               window
-                               (save-excursion
-                                 (goto-char (point-max))
-                                 (line-beginning-position)
-                                 (forward-line (- (1- tail-lines)))
-                                 (line-beginning-position))
-                               t))
-                             (t
-                              (set-window-start
-                               window
-                               (marker-position (plist-get state :start))
-                               t))))
-                          (set-window-point
-                           window (marker-position
-                                   (plist-get state :point)))))))
+                          (let* ((live-start
+                                  (and (markerp chat-ui--live-start)
+                                       (marker-position chat-ui--live-start)))
+                                 (live-length
+                                  (and live-start
+                                       (max 0 (- edge live-start))))
+                                 (start-offset
+                                  (plist-get state :start-live-offset))
+                                 (point-offset
+                                  (plist-get state :point-live-offset)))
+                            (set-window-start
+                             window
+                             (if (and live-start (numberp start-offset))
+                                 (+ live-start (min start-offset live-length))
+                               (marker-position (plist-get state :start)))
+                             t)
+                            (set-window-point
+                             window
+                             (if (and live-start (numberp point-offset))
+                                 (+ live-start (min point-offset live-length))
+                               (marker-position (plist-get state :point)))))))))
                 (chat-ui--release-live-window-state captured-state))
             ;; Compatibility path for callers that only want to follow an
             ;; already drawn edge.  Event rendering always supplies the
@@ -5714,7 +5806,9 @@ step on screen once it has been recorded."
            ui-buffer
            chat-ui--current-request-id
            tool-events))
-        (chat-ui--render-status-line)
+        ;; Runtime events own the status line and already suppress unchanged
+        ;; projections.  Rewriting it for every transport paint needlessly
+        ;; perturbs point/window markers and dominates busy-buffer redisplay.
         (setq chat-ui--live-response-content (or content ""))
         (setq chat-ui--live-trailers
               (list :detail live-detail

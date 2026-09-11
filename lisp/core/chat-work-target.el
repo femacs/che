@@ -286,6 +286,46 @@ session is persisted."
       (chat-session-save session))
     target))
 
+(defun chat-work-target-ensure-active (session)
+  "Return SESSION's active target, establishing its current root when absent.
+
+Capability capture calls this before freezing a run.  A session opened before
+the target topology existed must not produce a permanently unusable snapshot:
+its explicit root is already the user's selected work identity, so register
+and select that root in one durable transition."
+  (or (chat-work-target-active session)
+      (let* ((directory (or (chat-session-root-directory session)
+                            (chat-session-working-directory session)))
+             (candidate
+              (and directory
+                   (chat-work-target-detect-directory directory)))
+             (targets (chat-work-target-list session))
+             (target
+              (and candidate
+                   (or (seq-find
+                        (lambda (existing)
+                          (equal (chat-work-target-root existing)
+                                 (chat-work-target-root candidate)))
+                        targets)
+                       candidate))))
+        (when target
+          (unless (memq target targets)
+            (when (>= (length targets) chat-work-target-max-targets)
+              (signal 'chat-work-target-error '("session target registry is full")))
+            (setq targets
+                  (sort (cons target targets)
+                        (lambda (left right)
+                          (string< (chat-work-target-id left)
+                                   (chat-work-target-id right))))))
+          (chat-work-target--save
+           session targets (chat-work-target-id target)
+           'work-target-selected
+           `((targetId . ,(chat-work-target-id target))
+             (root . ,(chat-work-target-root target))
+             (kind . ,(symbol-name (chat-work-target-kind target)))
+             (source . "capability-capture")))
+          target))))
+
 (defun chat-work-target-register (session directory)
   "Detect and register DIRECTORY in SESSION, returning its target.
 Repeated registration of the same canonical root is idempotent."
