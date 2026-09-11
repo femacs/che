@@ -145,10 +145,10 @@
               `((taskId . "elisp-failing-test")
                 (executor
                  (provider . "deepseek")
-                 (model . "deepseek-v4-flash")
+                 (model . "deepseek-flash")
                  (requestModels
                   . [((provider . "deepseek")
-                      (model . "deepseek-v4-flash")
+                      (model . "deepseek-flash")
                       (requestId . "request-1"))]))
                 (diagnostic . ,(make-string 1000 ?x)))))
             (loaded (chat-eval-load-result
@@ -158,7 +158,7 @@
             (request (car (alist-get 'requestModels executor))))
        (should (equal "elisp-failing-test" (alist-get 'taskId metadata)))
        (should (equal "deepseek" (alist-get 'provider executor)))
-       (should (equal "deepseek-v4-flash" (alist-get 'model request)))
+       (should (equal "deepseek-flash" (alist-get 'model request)))
        (should (eq t (alist-get 'truncated
                                 (alist-get 'diagnostic metadata))))))))
 

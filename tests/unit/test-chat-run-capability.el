@@ -458,6 +458,70 @@
       (should (equal (plist-get options :tools)
                      (chat-run-capability-snapshot-tool-definitions snapshot))))))
 
+(ert-deftest chat-agent-recovers-work-plan-before-capability-freeze ()
+  "Restart recovery cannot make the first ordinary tool call look stale."
+  (chat-test-with-temp-dir
+   (let* ((chat-work-plan--runtime-id "runtime-before-restart")
+          (chat-tool-forge--registry (make-hash-table :test 'eq))
+          (session
+           (make-chat-session
+            :id "restart-plan-session" :model-id 'kimi
+            :model-name "kimi-k2.5"
+            :metadata `((root-directory . ,temp-dir)
+                        (working-directory . ,temp-dir)
+                        (activeTaskId . "old-task"))))
+          (plan
+           (chat-work-plan-create
+            session "Continue after restart"
+            '(((id . "change") (title . "Change")))))
+          (requests 0)
+          (executions 0)
+          events
+          run)
+     (setq plan
+           (chat-work-plan-transition-item
+            session (chat-work-plan-id plan) 1 "change" 'in-progress))
+     (let ((chat-work-plan--runtime-id "runtime-after-restart"))
+       (chat-tool-forge-register
+        (make-chat-forged-tool
+         :id 'snapshot-tool :name "Snapshot Tool" :language 'elisp
+         :parameters nil
+         :compiled-function (lambda () (cl-incf executions) "observed")
+         :is-active t))
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (lambda (_provider _messages success _error _options)
+                    (cl-incf requests)
+                    (funcall
+                     success
+                     (if (= requests 1)
+                         '(:content "" :tool-calls
+                           ((:id "restart-tool-1" :name "snapshot-tool"
+                             :arguments nil)))
+                       '(:content "done")))
+                    'stub-handle)))
+         (setq run
+               (chat-agent-start
+                (list :provider 'kimi :model "kimi-k2.5"
+                      :session session :task-id "new-task"
+                      :messages
+                      (list
+                       (make-chat-message
+                        :id "user-1" :role :user :content "continue"
+                        :timestamp (current-time)))
+                      :on-event (lambda (event) (push event events))))))
+       (should (= 2 requests))
+       (should (= 1 executions))
+       (should-not
+        (seq-find
+         (lambda (event)
+           (eq 'capability-snapshot-stale (plist-get event :error-type)))
+         events))
+       (let* ((snapshot (chat-agent-run-state-capability-snapshot run))
+              (facts (chat-run-capability-snapshot-facts snapshot))
+              (plan-facts (alist-get 'plan facts)))
+         (should (= 3 (alist-get 'revision plan-facts)))
+         (should (equal "blocked" (alist-get 'status plan-facts))))))))
+
 (ert-deftest chat-agent-stops-external-drift-before-the-next-request ()
   "A successful undeclared tool cannot absorb unrelated runtime drift."
   (chat-test-with-temp-dir

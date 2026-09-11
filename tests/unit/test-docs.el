@@ -26,8 +26,17 @@
 (defconst test-docs-files
   '("docs/code-mode-cheatsheet.md"
     "docs/code-mode-usage.md"
+    "docs/books/user-guide.md"
+    "docs/pages/docs.html"
     "README.md")
   "Docs read for command names, relative to the project root.")
+
+(defconst test-docs-page-files
+  '("docs/index.html"
+    "docs/pages/docs.html"
+    "docs/pages/architecture.html"
+    "docs/pages/development.html")
+  "Public HTML pages whose local links and navigation are checked.")
 
 (defconst test-docs-foreign-commands
   '("lsp" "eglot" "package-install" "package-refresh-contents"
@@ -73,6 +82,54 @@ exist.")
     ;; reading anything, so require that it found a real number of names.
     (should (> checked 20))
     (should-not missing)))
+
+(ert-deftest test-docs-root-readme-stays-concise ()
+  "The repository entry point must not grow back into the full manual."
+  (let ((path (expand-file-name "README.md" (test-docs-root))))
+    (with-temp-buffer
+      (insert-file-contents path)
+      (should (<= (line-number-at-pos (point-max)) 240))
+      (should (<= (buffer-size) 20000)))))
+
+(defun test-docs-page-links-in (file)
+  "Return local href targets from HTML FILE."
+  (let ((path (expand-file-name file (test-docs-root)))
+        links)
+    (with-temp-buffer
+      (insert-file-contents path)
+      (goto-char (point-min))
+      (while (re-search-forward "href=[\"']\\([^\"']+\\)" nil t)
+        (let ((href (match-string-no-properties 1)))
+          (unless (or (string-prefix-p "#" href)
+                      (string-match-p "\\`\\(?:https?\\|mailto\\):" href))
+            (push (car (split-string href "[?#]")) links)))))
+    links))
+
+(ert-deftest test-docs-pages-local-links-resolve ()
+  "Every local file linked from a public page must exist."
+  (let (missing)
+    (dolist (file test-docs-page-files)
+      (let ((source (expand-file-name file (test-docs-root))))
+        (should (file-exists-p source))
+        (dolist (href (test-docs-page-links-in file))
+          (let ((target (expand-file-name href (file-name-directory source))))
+            (unless (file-exists-p target)
+              (push (format "%s -> %s" file href) missing))))))
+    (should-not missing)))
+
+(ert-deftest test-docs-pages-share-navigation-and-stable-copy ()
+  "Pages expose one navigation model without volatile marketing claims."
+  (dolist (file test-docs-page-files)
+    (let ((path (expand-file-name file (test-docs-root))))
+      (with-temp-buffer
+        (insert-file-contents path)
+        (dolist (target '("index.html" "docs.html" "architecture.html"
+                          "development.html"))
+          (should (search-forward target nil t)))
+        (goto-char (point-min))
+        (should-not (re-search-forward
+                     "fonts\\.googleapis\\|<script\\|v0\\.1\\.0\\|[0-9,]+ tests"
+                     nil t))))))
 
 (ert-deftest test-docs-do-not-promise-a-separate-code-buffer ()
   "Code capability is a session property, so there is no code buffer.

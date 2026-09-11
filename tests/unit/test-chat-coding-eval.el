@@ -130,11 +130,11 @@
                    (plist-get (plist-get config :request-options)
                               :event-observer)
                    (chat-model-event-make
-                    'started 'deepseek "deepseek-v4-flash"
+                    'started 'deepseek "deepseek-flash"
                     "request-snapshot" 1))
                   (chat-agent--run-create
                    :provider 'deepseek
-                   :model "deepseek-v4-flash"
+                   :model "deepseek-flash"
                    :task-id "agent-task-snapshot"
                    :step 7
                    :tool-calls '((:id "call-1") (:id "call-2"))
@@ -142,7 +142,7 @@
        (setq handle
              (funcall
               (chat-coding-eval-agent-executor
-               'deepseek "deepseek-v4-flash")
+               'deepseek "deepseek-flash")
               task workspace #'ignore)))
      (let* ((snapshot
              (funcall (chat-coding-eval-executor-handle-snapshot handle)))
@@ -612,9 +612,9 @@
 
 (ert-deftest chat-campaign-runner-requires-exact-qualification-models ()
   "Known providers cannot silently run an alias or a costlier model."
-  (should (equal "deepseek-v4-flash"
+  (should (equal "deepseek-flash"
                  (chat-campaign-runner--validate-qualification-model
-                  'deepseek "deepseek-v4-flash")))
+                  'deepseek "deepseek-flash")))
   (should (equal "k3-256k"
                  (chat-campaign-runner--validate-qualification-model
                   'kimi-code "k3-256k")))

@@ -14,6 +14,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'chat-i18n)
 (require 'chat-command)
 (require 'chat-input-history)
@@ -83,6 +84,8 @@
 (declare-function chat-code-lsp-format-context "chat-code-lsp" (context))
 (declare-function chat-context-code-build "chat-context-code" (session))
 (declare-function chat-context-code-to-string "chat-context-code" (context))
+(declare-function chat-session-wire-record
+                  "chat-session-wire" (session-id kind payload &optional context))
 
 ;; ------------------------------------------------------------------
 ;; Chat Buffer Management
@@ -256,14 +259,30 @@ terminal states are still rendered synchronously."
   :type 'number
   :group 'chat)
 
+(defcustom chat-ui-performance-diagnostics t
+  "Record one bounded UI performance summary per request.
+
+High-frequency stream and Agent events are counted in memory.  Nothing is
+written for each event; the terminal summary goes to the diagnostic log and
+the Session wire, so observing a busy request does not create another source
+of editor latency.  No message text, tool result, or local path is recorded."
+  :type 'boolean
+  :group 'chat)
+
 (defvar-local chat-ui--live-render-timer nil
   "One-shot timer for the next coalesced live transcript paint.")
+
+(defvar-local chat-ui--live-render-due-at nil
+  "Float time when the pending live render timer was expected to fire.")
 
 (defvar-local chat-ui--pending-live-render nil
   "Newest arguments waiting for a coalesced live transcript paint.")
 
 (defvar-local chat-ui--last-live-render-at nil
   "Float time when the last coalesced live transcript paint completed.")
+
+(defvar-local chat-ui--performance nil
+  "Bounded counters and timings for the current request.")
 
 (defvar-local chat-ui--request-diagnostics-observer nil
   "Observer callback registered for live diagnostics updates.")
@@ -444,6 +463,241 @@ worst way for this to fail."
       (and chat-ui--active-stream-process
            (process-live-p chat-ui--active-stream-process))))
 
+(defun chat-ui--performance-add (key value)
+  "Add VALUE to performance counter KEY for the current request."
+  (when chat-ui--performance
+    (setq chat-ui--performance
+          (plist-put chat-ui--performance key
+                     (+ (or (plist-get chat-ui--performance key) 0)
+                        value)))))
+
+(defun chat-ui--performance-max (key value)
+  "Raise performance maximum KEY to VALUE for the current request."
+  (when chat-ui--performance
+    (setq chat-ui--performance
+          (plist-put chat-ui--performance key
+                     (max (or (plist-get chat-ui--performance key) 0)
+                          value)))))
+
+(defun chat-ui--performance-start (request-id session-id)
+  "Begin bounded UI diagnostics for REQUEST-ID in SESSION-ID."
+  (when (and chat-ui--performance
+             (not (plist-get chat-ui--performance :reported)))
+    (chat-ui--performance-report 'superseded))
+  (setq chat-ui--performance
+        (and chat-ui-performance-diagnostics
+             (list :request-id request-id
+                   :session-id session-id
+                   :started-at (float-time)
+                   :start-gcs-done gcs-done
+                   :start-gc-elapsed gc-elapsed
+                   :events nil))))
+
+(defun chat-ui--performance-record-event (type)
+  "Count one Agent event of TYPE without writing a per-event log entry."
+  (when chat-ui--performance
+    (let* ((events (plist-get chat-ui--performance :events))
+           (entry (assq type events)))
+      (if entry
+          (setcdr entry (1+ (cdr entry)))
+        (setq chat-ui--performance
+              (plist-put chat-ui--performance :events
+                         (cons (cons type 1) events))))
+      (chat-ui--performance-add :event-count 1))))
+
+(defun chat-ui--performance-record-window-state (states)
+  "Count follow, preserved, and input-window decisions in STATES."
+  (dolist (state states)
+    (chat-ui--performance-add
+     (if (plist-get state :follow)
+         :window-follow-count
+       :window-preserve-count)
+     1)
+    (when (plist-get state :input-point)
+      (chat-ui--performance-add :window-input-count 1))))
+
+(defun chat-ui--performance-record-timer (lateness-ms)
+  "Record one live-render timer firing LATE-NESS-MS after its due time."
+  (let ((lateness (max 0 lateness-ms)))
+    (chat-ui--performance-add :timer-fire-count 1)
+    (chat-ui--performance-add :timer-late-total-ms lateness)
+    (chat-ui--performance-max :timer-late-max-ms lateness)))
+
+(defun chat-ui--performance-record-paint
+    (total-ms capture-ms surface-ms tail-ms follow-ms content tool-events)
+  "Record one live paint and its bounded phase measurements."
+  (chat-ui--performance-add :paint-count 1)
+  (chat-ui--performance-add :paint-total-ms total-ms)
+  (chat-ui--performance-max :paint-max-ms total-ms)
+  (chat-ui--performance-add :capture-total-ms capture-ms)
+  (chat-ui--performance-add :surface-total-ms surface-ms)
+  (chat-ui--performance-add :tail-total-ms tail-ms)
+  (chat-ui--performance-add :follow-total-ms follow-ms)
+  (chat-ui--performance-max :content-max-chars (length (or content "")))
+  (chat-ui--performance-max :tool-event-max-count (length tool-events))
+  (chat-ui--performance-max :buffer-max-chars (buffer-size)))
+
+(defun chat-ui--performance-record-tail (append-p unstable-chars)
+  "Record whether a tail paint appended and how much remained unstable."
+  (chat-ui--performance-add
+   (if append-p :tail-append-count :tail-replace-count) 1)
+  (chat-ui--performance-max :unstable-tail-max-chars unstable-chars))
+
+(defun chat-ui--performance-record-redraw (elapsed-ms explicit)
+  "Record one full transcript redraw lasting ELAPSED-MS.
+EXPLICIT is non-nil when the redraw came from a user display action."
+  (chat-ui--performance-add :redraw-count 1)
+  (chat-ui--performance-add :redraw-total-ms elapsed-ms)
+  (chat-ui--performance-max :redraw-max-ms elapsed-ms)
+  (chat-ui--performance-add
+   (if explicit :redraw-explicit-count :redraw-automatic-count) 1))
+
+(defun chat-ui--performance-average (total-key count-key)
+  "Return average TOTAL-KEY divided by COUNT-KEY, or zero."
+  (let ((count (or (plist-get chat-ui--performance count-key) 0)))
+    (if (> count 0)
+        (/ (float (or (plist-get chat-ui--performance total-key) 0)) count)
+      0.0)))
+
+(defun chat-ui--performance-report (outcome)
+  "Write the current request's bounded UI summary for OUTCOME once."
+  (when (and chat-ui--performance
+             (not (plist-get chat-ui--performance :reported)))
+    (setq chat-ui--performance
+          (plist-put chat-ui--performance :reported t))
+    (let* ((request-id (plist-get chat-ui--performance :request-id))
+           (session-id (plist-get chat-ui--performance :session-id))
+           (elapsed-ms
+            (* 1000 (- (float-time)
+                       (plist-get chat-ui--performance :started-at))))
+           (event-count (or (plist-get chat-ui--performance :event-count) 0))
+           (events
+            (sort (copy-tree (plist-get chat-ui--performance :events))
+                  (lambda (left right)
+                    (string< (symbol-name (car left))
+                             (symbol-name (car right))))))
+           (event-summary
+            (if events
+                (mapconcat (lambda (entry)
+                             (format "%s=%d" (car entry) (cdr entry)))
+                           events ",")
+              "none"))
+           (render-requests
+            (or (plist-get chat-ui--performance :render-request-count) 0))
+           (paint-count (or (plist-get chat-ui--performance :paint-count) 0))
+           (scheduled (or (plist-get chat-ui--performance :render-scheduled-count) 0))
+           (coalesced (or (plist-get chat-ui--performance :render-coalesced-count) 0))
+           (immediate (or (plist-get chat-ui--performance :render-immediate-count) 0))
+           (timer-count (or (plist-get chat-ui--performance :timer-fire-count) 0))
+           (timer-late-average
+            (chat-ui--performance-average :timer-late-total-ms
+                                          :timer-fire-count))
+           (paint-average
+            (chat-ui--performance-average :paint-total-ms :paint-count))
+           (redraw-count (or (plist-get chat-ui--performance :redraw-count) 0))
+           (gc-count (- gcs-done
+                        (plist-get chat-ui--performance :start-gcs-done)))
+           (gc-ms (* 1000 (- gc-elapsed
+                             (plist-get chat-ui--performance
+                                        :start-gc-elapsed))))
+           (payload
+            (list
+             (cons 'request_id request-id)
+             (cons 'outcome (format "%s" outcome))
+             (cons 'elapsed_ms (round elapsed-ms))
+             (cons 'event_count event-count)
+             (cons 'event_counts event-summary)
+             (cons 'render_requests render-requests)
+             (cons 'render_scheduled scheduled)
+             (cons 'render_coalesced coalesced)
+             (cons 'render_immediate immediate)
+             (cons 'paint_count paint-count)
+             (cons 'paint_avg_ms (round paint-average))
+             (cons 'paint_max_ms
+                   (round (or (plist-get chat-ui--performance :paint-max-ms) 0)))
+             (cons 'timer_fire_count timer-count)
+             (cons 'timer_late_avg_ms (round timer-late-average))
+             (cons 'timer_late_max_ms
+                   (round (or (plist-get chat-ui--performance
+                                         :timer-late-max-ms) 0)))
+             (cons 'capture_ms
+                   (round (or (plist-get chat-ui--performance
+                                         :capture-total-ms) 0)))
+             (cons 'surface_ms
+                   (round (or (plist-get chat-ui--performance
+                                         :surface-total-ms) 0)))
+             (cons 'tail_ms
+                   (round (or (plist-get chat-ui--performance :tail-total-ms) 0)))
+             (cons 'follow_ms
+                   (round (or (plist-get chat-ui--performance
+                                         :follow-total-ms) 0)))
+             (cons 'stream_normalize_ms
+                   (round (or (plist-get chat-ui--performance
+                                         :stream-normalize-total-ms) 0)))
+             (cons 'tail_appends
+                   (or (plist-get chat-ui--performance :tail-append-count) 0))
+             (cons 'tail_replacements
+                   (or (plist-get chat-ui--performance :tail-replace-count) 0))
+             (cons 'redraw_count redraw-count)
+             (cons 'redraw_ms
+                   (round (or (plist-get chat-ui--performance
+                                         :redraw-total-ms) 0)))
+             (cons 'redraw_max_ms
+                   (round (or (plist-get chat-ui--performance :redraw-max-ms) 0)))
+             (cons 'window_follow
+                   (or (plist-get chat-ui--performance :window-follow-count) 0))
+             (cons 'window_preserve
+                   (or (plist-get chat-ui--performance :window-preserve-count) 0))
+             (cons 'window_input
+                   (or (plist-get chat-ui--performance :window-input-count) 0))
+             (cons 'content_max_chars
+                   (or (plist-get chat-ui--performance :content-max-chars) 0))
+             (cons 'unstable_tail_max_chars
+                   (or (plist-get chat-ui--performance
+                                  :unstable-tail-max-chars) 0))
+             (cons 'tool_event_max_count
+                   (or (plist-get chat-ui--performance
+                                  :tool-event-max-count) 0))
+             (cons 'buffer_max_chars
+                   (or (plist-get chat-ui--performance :buffer-max-chars) 0))
+             (cons 'gc_count gc-count)
+             (cons 'gc_ms (round gc-ms)))))
+      (condition-case err
+          (progn
+            (chat-log
+             (concat "[UI-PERF] request=%s outcome=%s elapsed=%.0fms "
+                     "events=%d{%s} renders=%d scheduled=%d coalesced=%d "
+                     "immediate=%d paints=%d avg/max=%.1f/%.1fms "
+                     "timer-late avg/max=%.1f/%.1fms redraws=%d avg/max=%.1f/%.1fms "
+                     "phases capture/surface/tail/follow/normalize=%.1f/%.1f/%.1f/%.1f/%.1fms "
+                     "windows follow/preserve/input=%d/%d/%d content/tail/buffer=%d/%d/%d "
+                     "gc=%d/%.1fms")
+             request-id outcome elapsed-ms event-count event-summary
+             render-requests scheduled coalesced immediate paint-count paint-average
+             (or (plist-get chat-ui--performance :paint-max-ms) 0)
+             timer-late-average
+             (or (plist-get chat-ui--performance :timer-late-max-ms) 0)
+             redraw-count
+             (chat-ui--performance-average :redraw-total-ms :redraw-count)
+             (or (plist-get chat-ui--performance :redraw-max-ms) 0)
+             (or (plist-get chat-ui--performance :capture-total-ms) 0)
+             (or (plist-get chat-ui--performance :surface-total-ms) 0)
+             (or (plist-get chat-ui--performance :tail-total-ms) 0)
+             (or (plist-get chat-ui--performance :follow-total-ms) 0)
+             (or (plist-get chat-ui--performance :stream-normalize-total-ms) 0)
+             (or (plist-get chat-ui--performance :window-follow-count) 0)
+             (or (plist-get chat-ui--performance :window-preserve-count) 0)
+             (or (plist-get chat-ui--performance :window-input-count) 0)
+             (or (plist-get chat-ui--performance :content-max-chars) 0)
+             (or (plist-get chat-ui--performance :unstable-tail-max-chars) 0)
+             (or (plist-get chat-ui--performance :buffer-max-chars) 0)
+             gc-count gc-ms)
+            (when (and session-id (fboundp 'chat-session-wire-record))
+              (chat-session-wire-record session-id 'ui-performance payload)))
+        (error
+         (message "UI performance diagnostics failed: %s"
+                  (error-message-string err)))))))
+
 (defun chat-ui--clear-request-hint-timer ()
   "Cancel and clear the stalled request hint timer."
   (when (timerp chat-ui--request-hint-timer)
@@ -461,6 +715,7 @@ worst way for this to fail."
   (when (timerp chat-ui--live-render-timer)
     (cancel-timer chat-ui--live-render-timer))
   (setq chat-ui--live-render-timer nil)
+  (setq chat-ui--live-render-due-at nil)
   (setq chat-ui--pending-live-render nil))
 
 (defun chat-ui--unsubscribe-request-diagnostics ()
@@ -788,6 +1043,7 @@ improvement."
           (list :session-id (chat-session-id session)
                 :session-name (chat-session-name session)))))
     (setq chat-ui--current-request-id request-id)
+    (chat-ui--performance-start request-id (chat-session-id session))
     ;; A new request replaces the last outcome: while it runs, the status
     ;; line belongs to the phase in flight, not to what finished before.
     (setq chat-ui--last-outcome nil)
@@ -2113,6 +2369,11 @@ prose, and the fence that would have closed it is never reconsidered."
                              (marker-position chat-ui--live-start))
                           (string-prefix-p previous content)))
            (cut (and append-p (or (plist-get last :stable-prefix) 0))))
+      (chat-ui--performance-record-tail
+       append-p
+       (if append-p
+           (max 0 (- (length content) cut))
+         (length content)))
       (chat-ui--rewriting-region chat-ui--live-start chat-ui--messages-end
         (if append-p
             (progn
@@ -2161,22 +2422,28 @@ consulted, so a message appended, a fold toggled and a session reopened
 all produce the same screen.  In stable transcript mode an automatic
 redraw appends only; EXPLICIT permits reconstruction for a user display
 action such as toggling a fold."
-  (when (and chat--current-session
-             chat-ui--conversation-start
-             chat-ui--messages-end)
-    (if (and chat-ui-stable-transcript (not explicit))
-        (chat-ui--sync-stable-transcript)
-      (let ((inhibit-read-only t))
-        (chat-ui--rewriting-region chat-ui--conversation-start
-            chat-ui--messages-end
-          (goto-char chat-ui--conversation-start)
-          (delete-region chat-ui--conversation-start chat-ui--messages-end)
-          (chat-ui--render-committed-messages
-           (chat-session-messages chat--current-session))
-          (setq chat-ui--live-start (copy-marker (point) nil))
-          (set-marker chat-ui--messages-end (point))))
-      (setq chat-ui--last-render nil)
-      (chat-ui--render-live-region))))
+  (let ((started-at (and chat-ui--performance (float-time)))
+        (redrawn nil))
+    (when (and chat--current-session
+               chat-ui--conversation-start
+               chat-ui--messages-end)
+      (setq redrawn t)
+      (if (and chat-ui-stable-transcript (not explicit))
+          (chat-ui--sync-stable-transcript)
+        (let ((inhibit-read-only t))
+          (chat-ui--rewriting-region chat-ui--conversation-start
+              chat-ui--messages-end
+            (goto-char chat-ui--conversation-start)
+            (delete-region chat-ui--conversation-start chat-ui--messages-end)
+            (chat-ui--render-committed-messages
+             (chat-session-messages chat--current-session))
+            (setq chat-ui--live-start (copy-marker (point) nil))
+            (set-marker chat-ui--messages-end (point))))
+        (setq chat-ui--last-render nil)
+        (chat-ui--render-live-region)))
+    (when (and redrawn started-at)
+      (chat-ui--performance-record-redraw
+       (* 1000 (- (float-time) started-at)) explicit))))
 
 (defun chat-ui-toggle-fold ()
   "Expand or fold the group at point."
@@ -3517,7 +3784,7 @@ Queued work deliberately receives no current-run ownership."
              (chat-agent-active-p chat-ui--active-agent-run))
     (when-let ((task-id
                 (chat-agent-run-state-task-id chat-ui--active-agent-run)))
-      (let ((plan (chat-work-plan-current session nil)))
+      (let ((plan (chat-work-plan-current session)))
         (list
          task-id
          (and plan
@@ -5527,31 +5794,34 @@ on older output."
                              (marker-position chat-ui--live-start)))
             (messages-end (and (markerp chat-ui--messages-end)
                                (marker-position chat-ui--messages-end))))
-        (mapcar
-         (lambda (window)
-           (let ((window-point (window-point window))
-                 (window-start (window-start window)))
-             (list :window window
-                   :follow
-                   (chat-ui-window-follows-p
-                    window-point (window-end window t) input-start
-                    (point-min) (point-max))
-                   :input-point
-                   (and input-start (>= window-point input-start))
-                   :point (copy-marker window-point t)
-                   :start (copy-marker window-start t)
-                   :point-live-offset
-                   (and live-start messages-end
-                        (<= live-start window-point)
-                        (< window-point messages-end)
-                        (- window-point live-start))
-                   :start-live-offset
-                   (and live-start messages-end
-                        (<= live-start window-start)
-                        (< window-start messages-end)
-                        (- window-start live-start)))))
-         (seq-filter #'window-live-p
-                     (get-buffer-window-list ui-buffer nil t)))))))
+        (let ((states
+               (mapcar
+                (lambda (window)
+                  (let ((window-point (window-point window))
+                        (window-start (window-start window)))
+                    (list :window window
+                          :follow
+                          (chat-ui-window-follows-p
+                           window-point (window-end window t) input-start
+                           (point-min) (point-max))
+                          :input-point
+                          (and input-start (>= window-point input-start))
+                          :point (copy-marker window-point t)
+                          :start (copy-marker window-start t)
+                          :point-live-offset
+                          (and live-start messages-end
+                               (<= live-start window-point)
+                               (< window-point messages-end)
+                               (- window-point live-start))
+                          :start-live-offset
+                          (and live-start messages-end
+                               (<= live-start window-start)
+                               (< window-start messages-end)
+                               (- window-start live-start)))))
+                (seq-filter #'window-live-p
+                            (get-buffer-window-list ui-buffer nil t)))))
+          (chat-ui--performance-record-window-state states)
+          states)))))
 
 (defun chat-ui--release-live-window-state (states)
   "Release the markers retained by captured window STATES."
@@ -5794,7 +6064,9 @@ step on screen once it has been recorded."
   (ignore content-start)
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
-      (let ((window-state (chat-ui--capture-live-window-state ui-buffer)))
+      (let* ((paint-start (float-time))
+             (window-state (chat-ui--capture-live-window-state ui-buffer))
+             (capture-end (float-time)))
         (setq chat-ui--request-tool-events tool-events)
         (chat-ui--track-tool-targets tool-events)
         (chat-ui--maybe-announce-approval-shortcuts tool-events)
@@ -5806,24 +6078,40 @@ step on screen once it has been recorded."
            ui-buffer
            chat-ui--current-request-id
            tool-events))
-        ;; Runtime events own the status line and already suppress unchanged
-        ;; projections.  Rewriting it for every transport paint needlessly
-        ;; perturbs point/window markers and dominates busy-buffer redisplay.
-        (setq chat-ui--live-response-content (or content ""))
-        (setq chat-ui--live-trailers
-              (list :detail live-detail
-                    :tool-summary tool-summary
-                    :permission-failure
-                    (chat-ui--latest-permission-failure tool-events)
-                    :limit-reached tool-loop-limit-reached))
-        (chat-ui--render-live-region)
-        (chat-ui--follow-live-output ui-buffer window-state)))))
+        (let ((surface-end (float-time)))
+          ;; Runtime events own the status line and already suppress unchanged
+          ;; projections.  Rewriting it for every transport paint needlessly
+          ;; perturbs point/window markers and dominates busy-buffer redisplay.
+          (setq chat-ui--live-response-content (or content ""))
+          (setq chat-ui--live-trailers
+                (list :detail live-detail
+                      :tool-summary tool-summary
+                      :permission-failure
+                      (chat-ui--latest-permission-failure tool-events)
+                      :limit-reached tool-loop-limit-reached))
+          (chat-ui--render-live-region)
+          (let ((tail-end (float-time)))
+            (chat-ui--follow-live-output ui-buffer window-state)
+            (let ((follow-end (float-time)))
+              (chat-ui--performance-record-paint
+               (* 1000 (- follow-end paint-start))
+               (* 1000 (- capture-end paint-start))
+               (* 1000 (- surface-end capture-end))
+               (* 1000 (- tail-end surface-end))
+               (* 1000 (- follow-end tail-end))
+               content tool-events))))))))
 
 (defun chat-ui--flush-live-render (ui-buffer)
   "Paint the newest coalesced live state for UI-BUFFER."
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
-      (setq chat-ui--live-render-timer nil)
+      (let ((due-at chat-ui--live-render-due-at)
+            (fired-at (float-time)))
+        (setq chat-ui--live-render-timer nil)
+        (setq chat-ui--live-render-due-at nil)
+        (when due-at
+          (chat-ui--performance-record-timer
+           (* 1000 (- fired-at due-at)))))
       (when-let ((state chat-ui--pending-live-render))
         (setq chat-ui--pending-live-render nil)
         (apply #'chat-ui--render-response-state-now state)
@@ -5840,6 +6128,8 @@ Only the newest accumulated state matters.  At most one timer is live,
 which bounds both rendering work and retained intermediate strings."
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
+      (when chat-ui--pending-live-render
+        (chat-ui--performance-add :render-coalesced-count 1))
       (setq chat-ui--pending-live-render
             (list ui-buffer content-start content tool-events live-detail
                   tool-summary tool-loop-limit-reached))
@@ -5850,6 +6140,8 @@ which bounds both rendering work and retained intermediate strings."
                (delay (if elapsed
                           (max 0 (- chat-ui-live-render-interval elapsed))
                         0)))
+          (chat-ui--performance-add :render-scheduled-count 1)
+          (setq chat-ui--live-render-due-at (+ now delay))
           (setq chat-ui--live-render-timer
                 (run-at-time delay nil
                              #'chat-ui--flush-live-render ui-buffer)))))))
@@ -5863,6 +6155,9 @@ An active transport can deliver hundreds of events per second.  Such
 events update one latest-state slot and paint at
 `chat-ui-live-render-interval'.  Once the request is terminal, rendering
 is synchronous so completion cannot leave an undrawn final state."
+  (when (buffer-live-p ui-buffer)
+    (with-current-buffer ui-buffer
+      (chat-ui--performance-add :render-request-count 1)))
   (if (and (buffer-live-p ui-buffer)
            (with-current-buffer ui-buffer
              (chat-ui--response-active-p)))
@@ -5871,7 +6166,8 @@ is synchronous so completion cannot leave an undrawn final state."
        tool-summary tool-loop-limit-reached)
     (when (buffer-live-p ui-buffer)
       (with-current-buffer ui-buffer
-        (chat-ui--clear-live-render-timer))
+        (chat-ui--clear-live-render-timer)
+        (chat-ui--performance-add :render-immediate-count 1))
       (chat-ui--render-response-state-now
        ui-buffer content-start content tool-events live-detail
        tool-summary tool-loop-limit-reached))))
@@ -6046,15 +6342,23 @@ that may be reused by an isolated automatic-title request."
       (let ((type (plist-get event :type)))
         (when (buffer-live-p ui-buffer)
           (with-current-buffer ui-buffer
+            (chat-ui--performance-record-event type)
             (chat-ui--project-runtime-event type event)))
         (cond
          ((eq type 'stream-chunk)
           (when (buffer-live-p ui-buffer)
             (with-current-buffer ui-buffer
-              (setq chat-ui--live-response-content
-                    (string-trim-right
-                     (chat-tool-caller-extract-content
-                      (or (plist-get event :content) ""))))
+              (let ((normalize-start (float-time)))
+                (setq chat-ui--live-response-content
+                      (string-trim-right
+                       (chat-tool-caller-extract-content
+                        (or (plist-get event :content) ""))))
+                ;; This runs for every chunk before paint coalescing.  Its
+                ;; aggregate reveals a quadratic content scan even when the
+                ;; renderer itself looks healthy.
+                (chat-ui--performance-add
+                 :stream-normalize-total-ms
+                 (* 1000 (- (float-time) normalize-start))))
               (chat-ui--render-response-state
                ui-buffer
                content-start
@@ -6273,6 +6577,10 @@ that may be reused by an isolated automatic-title request."
                      (chat-ui--record-terminal-marker marker)
                      (chat-ui--draw-terminal-marker-row marker))))
                (message "Error: %s" (plist-get event :reason)))))
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (chat-ui--performance-report
+               (chat-ui--agent-task-outcome event))))
           (when (and (eq (plist-get event :status) 'stopped)
                      (chat-goal-current session)
                      (eq (chat-goal-status (chat-goal-current session))
@@ -7365,6 +7673,7 @@ This is an ephemeral query - the result is displayed but not persisted."
       (delete-process chat-ui--active-stream-process)
       (setq chat-ui--active-stream-process nil))
     (chat-ui--cleanup-request-state 'cancelled "Cancelled by user")
+    (chat-ui--performance-report 'cancelled)
    (message "Response cancelled"))
    (t
     (message "No response is currently running"))))

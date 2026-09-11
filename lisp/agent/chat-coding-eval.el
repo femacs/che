@@ -276,7 +276,7 @@ acceptance without exposing callback descriptors or timing intent."
 
 (defun chat-coding-eval--work-plan-final-state (session)
   "Return a bounded diagnostic projection of SESSION's selected work plan."
-  (when-let* ((plan (chat-work-plan-current session t)))
+  (when-let* ((plan (chat-work-plan-current session)))
     `((id . ,(chat-work-plan-id plan))
       (revision . ,(chat-work-plan-revision plan))
       (status . ,(symbol-name (chat-work-plan-status plan)))

@@ -173,7 +173,7 @@ tasks deliberately leave their requirement pending for later reconciliation."
   (when session
     (let ((plan-id (chat-agent--task-metadata-id task 'planId)))
       (or (and plan-id (chat-work-plan-find session plan-id))
-          (when-let ((plan (chat-work-plan-current session nil)))
+          (when-let ((plan (chat-work-plan-current session)))
             (and (or (null (chat-work-plan-task-id plan))
                      (equal (chat-task-id task)
                             (chat-work-plan-task-id plan)))
@@ -351,7 +351,7 @@ function never executes remote, integration, workspace or local cleanup."
          (task-id (or (plist-get config :task-id)
                       (chat-session-new-message-id "agent-task")))
          (run-id (plist-get config :run-id))
-         (plan (and session (chat-work-plan-current session nil)))
+         (plan (and session (chat-work-plan-current session)))
          (plan-id (and plan (chat-work-plan-id plan)))
          (workspace
           (and session (fboundp 'chat-workspace-get)

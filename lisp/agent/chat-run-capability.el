@@ -216,7 +216,7 @@ Symbol and string object keys have the same durable identity."
 
 (defun chat-run-capability--plan-facts (session)
   "Return bounded active work-plan identity facts for SESSION."
-  (when-let* ((plan (and session (chat-work-plan-current session nil))))
+  (when-let* ((plan (and session (chat-work-plan-current session))))
     `((id . ,(chat-work-plan-id plan))
       (revision . ,(chat-work-plan-revision plan))
       (status . ,(chat-work-plan-status plan))

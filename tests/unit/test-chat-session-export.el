@@ -26,7 +26,7 @@
    :created-at (encode-time 0 0 12 1 8 2026 t)
    :updated-at (encode-time 30 15 13 2 8 2026 t)
    :model-id 'deepseek
-   :model-name "deepseek-v4-flash"
+   :model-name "deepseek-flash"
    :branch-id "branch-1"
    :metadata '((working-directory . "/private/project"))
    :prompt-stack '("PRIVATE SYSTEM PROMPT")
@@ -56,7 +56,7 @@
   (let ((text (chat-session-export-markdown
                (chat-session-export-test--session))))
     (should (string-match-p "# Export Test" text))
-    (should (string-match-p "Model: deepseek / deepseek\\-v4\\-flash" text))
+    (should (string-match-p "Model: deepseek / deepseek\\-flash" text))
     (should (string-match-p "## User - 2026-08-01T12:01:00Z" text))
     (should (string-match-p (regexp-quote "Keep **this** Markdown.") text))
     (should (string-match-p (regexp-quote "```elisp") text))

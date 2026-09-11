@@ -380,7 +380,7 @@
        (insert "/model deep")
        (cl-letf (((symbol-function 'chat-ui--model-target-candidates)
                   (lambda ()
-                    (list (cons "deepseek/deepseek-v4-flash"
+                    (list (cons "deepseek/deepseek-flash"
                                 (chat-test-model-target 'deepseek))))))
          (let* ((hint (chat-ui--model-argument-hint-model))
                 (capf (chat-ui--model-argument-completion-at-point))
@@ -388,7 +388,7 @@
                                (chat-input-hint-visible-candidates hint))))
            (should hint)
            (should capf)
-           (should (equal '("deepseek/deepseek-v4-flash") names))))))))
+           (should (equal '("deepseek/deepseek-flash") names))))))))
 
 (provide 'test-model-selection)
 ;;; test-model-selection.el ends here

@@ -1,461 +1,161 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>chat.el - AI Chat for Emacs</title>
-    <link rel="icon" type="image/svg+xml" href="pages/assets/images/favicon.svg">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="pages/assets/css/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Documentation for chat.el, an asynchronous AI chat and coding client for Emacs.">
+  <title>chat.el Documentation</title>
+  <link rel="icon" type="image/svg+xml" href="pages/assets/images/favicon.svg">
+  <link rel="stylesheet" href="pages/assets/css/style.css">
 </head>
 <body>
-    <!-- Navigation -->
-    <nav class="navbar" id="navbar">
-        <div class="navbar-container">
-            <a href="index.html" class="navbar-brand">chat.el</a>
-            <button class="mobile-menu-toggle" onclick="toggleMenu()">☰</button>
-            <ul class="navbar-nav" id="navbarNav">
-                <li><a href="index.html">Home</a></li>
-                <li><a href="pages/docs.html">Documentation</a></li>
-                <li><a href="https://github.com/liuchong/chat.el" target="_blank">GitHub</a></li>
-                <li><a href="https://license.pub/1pl/" target="_blank">License</a></li>
-            </ul>
-        </div>
-    </nav>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="index.html">
+        <img src="pages/assets/images/logo.svg" alt="">
+        <span>chat.el</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="index.html" aria-current="page">Overview</a>
+        <a href="pages/docs.html">Guide</a>
+        <a href="pages/architecture.html">Architecture</a>
+        <a href="pages/development.html">Development</a>
+        <a href="https://github.com/liuchong/chat.el">GitHub</a>
+      </nav>
+    </div>
+  </header>
 
-    <!-- Hero Section -->
-    <section class="hero">
-        <div class="hero-bg-logo"></div>
-        <div class="hero-particles" id="particles"></div>
-        <div class="hero-content">
-            <div class="hero-badge">
-                <span class="pulse"></span>
-                <span>Now Available — v0.1.0</span>
-            </div>
-            <h1>AI Chat for Emacs</h1>
-            <p class="hero-description">
-                A pure Emacs AI chat client focused on coding workflows. 
-                Multi-turn conversations, tool calling, file operations, 
-                and session persistence — all without leaving your editor.
-            </p>
-            <div class="hero-cta">
-                <a href="#get-started" class="btn btn-primary">Get Started →</a>
-                <a href="pages/docs.html" class="btn btn-secondary">Documentation</a>
-            </div>
+  <main class="page-shell">
+    <section class="intro">
+      <div>
+        <p class="eyebrow">AI chat and coding in Emacs</p>
+        <h1>Work with an Agent without leaving the editor.</h1>
+        <p class="lede">chat.el keeps conversation, tool activity, approvals,
+          plans, context accounting, and recovery state in one durable Emacs
+          session. It supports ordinary chat and project-aware coding through the
+          same event-driven runtime.</p>
+        <div class="actions">
+          <a class="button primary" href="pages/docs.html">Open the guide</a>
+          <a class="button" href="https://github.com/liuchong/chat.el">View source</a>
         </div>
+      </div>
+      <aside class="status-panel" aria-label="Project status">
+        <p class="status-label">Pre-1.0</p>
+        <h2>Active development</h2>
+        <p>Use chat.el on work you can review and recover. Long-session
+          reliability, restart recovery, and responsive streaming are active
+          validation areas.</p>
+        <p><a href="PROJECT_STATUS.md">Read the capability status</a></p>
+      </aside>
     </section>
 
-    <!-- Features Section -->
+    <section class="section" id="start">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Quick start</p>
+          <h2>Install and open a session</h2>
+        </div>
+        <p>Credentials stay outside the repository. A new session begins with a
+          working directory and can be named after its first successful request.</p>
+      </div>
+      <div class="two-column">
+        <pre><code>(add-to-list 'load-path "/path/to/chat.el")
+(require 'chat)
+
+M-x chat-new-session</code></pre>
+        <ol class="step-list">
+          <li>Configure at least one model provider through a local config file or <code>auth-source</code>.</li>
+          <li>Run <code>M-x chat-new-session</code>.</li>
+          <li>Choose or paste the working directory.</li>
+          <li>Send a message, or use <code>/help</code> for the command index.</li>
+        </ol>
+      </div>
+    </section>
+
     <section class="section">
-        <div class="main-content">
-            <div class="section-header fade-in">
-                <h2>Built for Coders</h2>
-                <p>An event-driven agent kernel with real tool use, inside one big Emacs buffer</p>
-            </div>
-            
-            <div class="features-grid">
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🧠</div>
-                    <h3>Agent Kernel</h3>
-                    <p>A UI-agnostic event loop drives every conversation: tool calls, retries, steering, and cancellation all flow through one observable event stream.</p>
-                </div>
-                
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🔌</div>
-                    <h3>Two Protocol Adapters</h3>
-                    <p>Generic OpenAI-compatible and Anthropic-compatible factories. Seventeen providers ship registered; a new vendor is just a base URL, a key, and a model name.</p>
-                </div>
-                
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🛠️</div>
-                    <h3>Real Tool Calling</h3>
-                    <p>Files, grep, patch, and shell tools with approval gates. Malformed calls get fed back to the model for automatic retry instead of dying silently.</p>
-                </div>
-                
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🩹</div>
-                    <h3>Fuzzy Patch Editing</h3>
-                    <p>A matching cascade that tolerates whitespace drift, Unicode punctuation, and indentation differences, with atomic multi-file patches and real unified diffs.</p>
-                </div>
-                
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">⌨️</div>
-                    <h3>Async Shell Loop</h3>
-                    <p>Commands run as subprocesses with timeouts and output truncation that spills to files. Emacs stays responsive while the shell works.</p>
-                </div>
-                
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🛰️</div>
-                    <h3>In-Process Streaming</h3>
-                    <p>TLS and HTTP/1.1 run inside Emacs — no external process, no temp-file credentials. A failing endpoint cools down and the request moves to the next line; every retry is async and cancellable, and a slow-but-alive stream is noticed, never killed.</p>
-                </div>
-
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🛡️</div>
-                    <h3>Guarded Approvals</h3>
-                    <p>An independent guard model rules on each risky tool call from labeled facts. A denial says "policy refused", so the run changes route; a hard floor on the worst actions stays outside any verdict's reach.</p>
-                </div>
-
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🗺️</div>
-                    <h3>Plans, Goals &amp; Plan Mode</h3>
-                    <p>Durable ordered plans with evidence-gated completion, versioned objectives with a stopping condition, and an independent read-only planning surface: approve before anything mutates.</p>
-                </div>
-
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">💾</div>
-                    <h3>Sessions &amp; Memory</h3>
-                    <p>Append-only JSONL sessions resume instantly, survive crashes, and branch from any message. Curated memory, a knowledge note store, a linked wiki and per-turn checkpoints all ride the same record.</p>
-                </div>
-                
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">📐</div>
-                    <h3>Stacked Project Rules</h3>
-                    <p>AGENTS.md files are discovered from the filesystem root down to your file, merged root-first with a global fallback — just like the best agent CLIs.</p>
-                </div>
-                
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">🌐</div>
-                    <h3>A Localized Surface</h3>
-                    <p>Role labels, fold rows, status, help and command names follow <code>chat-language</code> — <code>/auto</code> and <code>/自动</code> are one command — while the language of the answer and of the instructions stay separate switches.</p>
-                </div>
-
-                <div class="feature-card fade-in">
-                    <div class="feature-icon">⚡</div>
-                    <h3>Differential Streaming</h3>
-                    <p>Responses render incrementally — only the unfinished block is redrawn per chunk. Markdown becomes a document in place: markers hidden, code blocks coloured by their real major mode, tables aligned by display width. Copying gives back the original source.</p>
-                </div>
-            </div>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Choose a path</p>
+          <h2>Documentation by task</h2>
         </div>
+        <p>Short pages cover daily operation. The repository keeps full manuals,
+          specifications, and revision-specific evidence separately.</p>
+      </div>
+      <div class="resource-grid">
+        <article class="resource-card">
+          <h3><a class="title-link" href="pages/docs.html">Use chat.el</a></h3>
+          <p>Installation, sessions, commands, approval modes, controls, storage,
+            and troubleshooting.</p>
+        </article>
+        <article class="resource-card">
+          <h3><a class="title-link" href="pages/architecture.html">Understand the runtime</a></h3>
+          <p>Request lifecycle, durable records, UI projection, providers, tools,
+            and recovery boundaries.</p>
+        </article>
+        <article class="resource-card">
+          <h3><a class="title-link" href="pages/development.html">Change the project</a></h3>
+          <p>Repository layout, documentation authority, validation, and clean
+            contribution workflow.</p>
+        </article>
+        <article class="resource-card">
+          <h3><a class="title-link" href="books/user-guide.md">Read the full manual</a></h3>
+          <p>The long-form guide for detailed commands, configuration, and coding
+            workflows.</p>
+        </article>
+        <article class="resource-card">
+          <h3><a class="title-link" href="troubleshooting-pitfalls.md">Diagnose a failure</a></h3>
+          <p>Recurring symptoms, root causes, corrective actions, and durable
+            lessons from real use.</p>
+        </article>
+        <article class="resource-card">
+          <h3><a class="title-link" href="../specs/">Inspect product contracts</a></h3>
+          <p>Accepted and proposed behavior for sessions, Agent execution,
+            context, tools, goals, and Roadmap mode.</p>
+        </article>
+      </div>
     </section>
 
-    <!-- Demo Buffer Section -->
-    <section class="section" style="background: var(--light);">
-        <div class="main-content">
-            <div class="section-header fade-in">
-                <h2>One Buffer, One Agent</h2>
-                <p>No forced panels, no split layout — just a conversation. Every buffer is its own session, so agents run side by side naturally</p>
-            </div>
-            <div class="demo-window fade-in">
-                <div class="demo-titlebar">
-                    <span class="code-dot red"></span>
-                    <span class="code-dot yellow"></span>
-                    <span class="code-dot green"></span>
-                    <span class="demo-title">*chat:code*</span>
-                    <span class="demo-modeline">ark-code · running</span>
-                </div>
-                <div class="demo-body"><span class="demo-role demo-role-user">You:</span>
-rename tokenize to lex in lib/parser.py
-
-<span class="demo-role demo-role-assistant">Assistant:</span>
-Let me look at the file first.
-<span class="demo-tool">→ files_read  lib/parser.py  <span class="demo-ok">✓ 200 lines</span></span>
-<span class="demo-tool">→ files_replace  tokenize → lex  <span class="demo-ok">✓ 3 replacements</span></span>
-<span class="demo-diff-del">-def tokenize(stream):</span>
-<span class="demo-diff-add">+def lex(stream):</span>
-Done — 3 call sites updated, diff above for review.<span class="demo-cursor"></span></div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Agent Loop Section -->
     <section class="section">
-        <div class="main-content">
-            <div class="section-header fade-in">
-                <h2>The Agent Loop</h2>
-                <p>Every turn is explicit and inspectable — no hidden magic</p>
-            </div>
-            <div class="loop-flow fade-in">
-                <div class="loop-step">
-                    <span class="loop-num">1</span>
-                    <h4>You ask</h4>
-                    <p>Project rules, memory, and context are assembled per request</p>
-                </div>
-                <span class="loop-arrow">→</span>
-                <div class="loop-step">
-                    <span class="loop-num">2</span>
-                    <h4>Model responds</h4>
-                    <p>Streamed incrementally, with truncated tool calls refused before execution</p>
-                </div>
-                <span class="loop-arrow">→</span>
-                <div class="loop-step">
-                    <span class="loop-num">3</span>
-                    <h4>Tools run</h4>
-                    <p>Approval gates for risky actions, a guard model ruling on the call; results feed back into the loop</p>
-                </div>
-                <span class="loop-arrow">→</span>
-                <div class="loop-step">
-                    <span class="loop-num">4</span>
-                    <h4>Answer lands</h4>
-                    <p>Session persisted as append-only JSONL, diff shown for review</p>
-                </div>
-            </div>
-            <p class="loop-return">↺ parse errors and truncated calls loop back to step 2 automatically</p>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">One runtime</p>
+          <h2>Conversation and coding share the same controls</h2>
         </div>
+      </div>
+      <div class="three-column">
+        <div class="resource-card">
+          <h3>Responsive by design</h3>
+          <p>Transport, tools, persistence, and rendering use asynchronous
+            boundaries so the Emacs main loop remains available.</p>
+        </div>
+        <div class="resource-card">
+          <h3>Durable by default</h3>
+          <p>User input, model events, tool results, checkpoints, and session state
+            are recorded independently from the visible buffer.</p>
+        </div>
+        <div class="resource-card">
+          <h3>Effects are governed</h3>
+          <p>Typed tool calls pass through path validation, approval, execution,
+            and evidence capture before the Agent continues.</p>
+        </div>
+      </div>
     </section>
 
-    <!-- Providers Section -->
-    <section class="section" style="background: #f8fafc;">
-        <div class="main-content">
-            <div class="section-header fade-in">
-                <h2>Two Protocols, Every Vendor</h2>
-                <p>Generic adapters for the two API formats the industry converged on</p>
-            </div>
-            <div class="badge-groups fade-in">
-                <div class="badge-group">
-                    <h4>OpenAI compatible</h4>
-                    <p><code>/v1/chat/completions</code> · Bearer auth · SSE deltas</p>
-                    <div class="badge-chips">
-                        <span class="badge-chip">openai</span>
-                        <span class="badge-chip">kimi</span>
-                        <span class="badge-chip">kimi-code</span>
-                        <span class="badge-chip badge-new">ark-code</span>
-                        <span class="badge-chip">deepseek</span>
-                        <span class="badge-chip">qwen</span>
-                        <span class="badge-chip">grok</span>
-                        <span class="badge-chip">mistral</span>
-                        <span class="badge-chip">glm</span>
-                        <span class="badge-chip">doubao</span>
-                        <span class="badge-chip">hunyuan</span>
-                        <span class="badge-chip">minimax</span>
-                    </div>
-                </div>
-                <div class="badge-group">
-                    <h4>Anthropic compatible</h4>
-                    <p><code>/v1/messages</code> · x-api-key · content blocks</p>
-                    <div class="badge-chips">
-                        <span class="badge-chip">claude</span>
-                        <span class="badge-chip badge-new">kimi-code-anthropic</span>
-                        <span class="badge-chip badge-new">ark-code-anthropic</span>
-                        <span class="badge-chip badge-new">deepseek-anthropic</span>
-                        <span class="badge-chip">gemini*</span>
-                    </div>
-                    <p style="margin-top: 1rem; margin-bottom: 0;">*gemini uses its own adapter</p>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Quick Start Section -->
-    <section class="section" id="get-started" style="background: #f8fafc;">
-        <div class="main-content">
-            <div class="section-header fade-in">
-                <h2>Quick Start</h2>
-                <p>Get up and running in under a minute</p>
-            </div>
-            
-            <div class="code-section fade-in">
-                <div class="code-header">
-                    <span class="code-dot red"></span>
-                    <span class="code-dot yellow"></span>
-                    <span class="code-dot green"></span>
-                    <span style="margin-left: 1rem; color: #64748b; font-size: 0.85rem;">emacs-lisp</span>
-                </div>
-                <div class="code-block">
-                    <pre><code><span class="code-comment">;; 1. Add to your load path</span>
-(<span class="code-function">add-to-list</span> <span class="code-string">'load-path</span> <span class="code-string">"/path/to/chat.el"</span>)
-(<span class="code-function">require</span> <span class="code-string">'chat</span>)
-
-<span class="code-comment">;; 2. Configure your provider</span>
-(<span class="code-function">setq</span> <span class="code-variable">chat-default-model</span> <span class="code-string">'kimi-code</span>)
-(<span class="code-function">setq</span> <span class="code-variable">chat-llm-kimi-code-api-key</span> <span class="code-string">"your-api-key"</span>)
-
-<span class="code-comment">;; 3. Or use auth-source for secure storage</span>
-<span class="code-comment">;; machine kimi-code-api user api-key password YOUR_KEY</span>
-
-<span class="code-comment">;; 4. Start chatting</span>
-<span class="code-comment">;; M-x chat</span></code></pre>
-                </div>
-            </div>
-            
-            <div class="cta" style="text-align: center; margin-top: 3rem;">
-                <a href="pages/docs.html" class="btn btn-dark">View Full Documentation →</a>
-            </div>
-        </div>
-    </section>
-
-    <!-- Architecture Section -->
     <section class="section">
-        <div class="main-content">
-            <div class="section-header fade-in">
-                <h2>Modular Architecture</h2>
-                <p>Runtime modules are organized under `lisp/agent`, `lisp/core`, `lisp/llm`, `lisp/tools`, `lisp/plugin`, `lisp/ui`, and `lisp/code`</p>
-            </div>
-            
-            <div class="architecture-grid fade-in">
-                <div class="arch-card">
-                    <h4>chat.el</h4>
-                    <p>Entry point and command wiring</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/agent/chat-agent-loop.el</h4>
-                    <p>The loop: turns, parallel tool batches, steering, budgets, stagnation recovery</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-event.el</h4>
-                    <p>Unified event bus separating synchronous blockers from observers</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/plugin/chat-plugin.el</h4>
-                    <p>Plugin host for Emacs-native agent tools, with owner-tracked rollback</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-session.el</h4>
-                    <p>Append-only JSONL persistence, stable session root, crash recovery, branching</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/llm/chat-model-runtime.el</h4>
-                    <p>One ordered model-event vocabulary; capabilities resolved by provenance, not name</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-stream-net.el</h4>
-                    <p>In-process HTTP/1.1 + TLS transport, failure classes, endpoint health and failover</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/tools/chat-tool-caller.el</h4>
-                    <p>Tool prompt contract, parsing, single-point authorization, and execution</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-approval-guard.el</h4>
-                    <p>A guard model that rules on each risky call, bounded by an unappealable floor</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-files.el</h4>
-                    <p>File tools, patch engine, fuzzy replace, unified diffs, read-bound writes</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-work-plan.el</h4>
-                    <p>Durable ordered plans with dependencies and evidence-gated transitions</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-context-budget.el</h4>
-                    <p>Per-category allowances, ahead-of-fill compaction, resident spans</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/core/chat-transcript.el</h4>
-                    <p>Typed record: turn, step, category, channels, folding plan</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/ui/chat-ui.el</h4>
-                    <p>The one renderer — record-drawn history, appended live tail, command table</p>
-                </div>
-                <div class="arch-card">
-                    <h4>lisp/wiki/chat-wiki.el</h4>
-                    <p>Linked notes behind one /wiki command and three model tools</p>
-                </div>
-            </div>
-        </div>
+      <div class="notice">
+        <strong>Documentation boundary.</strong> Pages and guides explain the
+        product. Specifications define accepted behavior. Exact test totals,
+        campaign results, timings, and revision hashes stay in Agent evidence so
+        public documentation does not become stale after every change.
+      </div>
     </section>
+  </main>
 
-    <!-- Stats Section -->
-    <section class="section" style="padding: 0;">
-        <div class="main-content">
-            <div class="stats-section fade-in">
-                <div class="stats-grid">
-                    <div class="stat-item">
-                        <h3>2,073</h3>
-                        <p>Tests Passing</p>
-                    </div>
-                    <div class="stat-item">
-                        <h3>17</h3>
-                        <p>LLM Providers</p>
-                    </div>
-                    <div class="stat-item">
-                        <h3>2</h3>
-                        <p>Protocol Adapters</p>
-                    </div>
-                    <div class="stat-item">
-                        <h3>114</h3>
-                        <p>Runtime Modules</p>
-                    </div>
-                    <div class="stat-item">
-                        <h3>1PL</h3>
-                        <p>Copyleft License</p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- License Section -->
-    <section class="section">
-        <div class="main-content">
-            <div class="license-banner fade-in">
-                <div class="license-icon">📜</div>
-                <div class="license-content">
-                    <h3>Licensed under 1PL (One Public License)</h3>
-                    <p>A copyleft license that ensures when you distribute this software or derivative works, the complete source code must be made available under the same license terms. Freedom passed on without interruption.</p>
-                    <a href="https://license.pub/1pl/" target="_blank">Read the full license →</a>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Footer -->
-    <footer class="footer">
-        <div class="footer-content">
-            <div class="footer-section">
-                <h4>chat.el</h4>
-                <p style="color: #94a3b8; margin-top: 1rem;">AI Chat Client for Emacs<br>Built with 💜 for the community</p>
-            </div>
-            <div class="footer-section">
-                <h4>Resources</h4>
-                <a href="pages/docs.html">Documentation</a>
-                <a href="https://github.com/liuchong/chat.el">GitHub Repository</a>
-                <a href="pages/docs.html#architecture">Architecture</a>
-                <a href="pages/docs.html#tools">Tool Reference</a>
-            </div>
-            <div class="footer-section">
-                <h4>Community</h4>
-                <a href="https://github.com/liuchong/chat.el/issues">Issue Tracker</a>
-                <a href="https://license.pub/1pl/">1PL License</a>
-            </div>
-        </div>
-        <div class="footer-bottom">
-            <p>© 2026 chat.el contributors · Licensed under <a href="https://license.pub/1pl/" style="color: var(--primary-light);">1PL</a></p>
-        </div>
-    </footer>
-
-    <script>
-        // Navbar scroll effect
-        window.addEventListener('scroll', () => {
-            const navbar = document.getElementById('navbar');
-            if (window.scrollY > 50) {
-                navbar.classList.add('scrolled');
-            } else {
-                navbar.classList.remove('scrolled');
-            }
-        });
-
-        // Mobile menu toggle
-        function toggleMenu() {
-            const nav = document.getElementById('navbarNav');
-            nav.classList.toggle('active');
-        }
-
-        // Create floating particles
-        const particlesContainer = document.getElementById('particles');
-        for (let i = 0; i < 30; i++) {
-            const particle = document.createElement('div');
-            particle.className = 'particle';
-            particle.style.left = Math.random() * 100 + '%';
-            particle.style.animationDelay = Math.random() * 20 + 's';
-            particle.style.animationDuration = (15 + Math.random() * 10) + 's';
-            particlesContainer.appendChild(particle);
-        }
-
-        // Intersection Observer for fade-in animations
-        const observer = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    entry.target.classList.add('visible');
-                }
-            });
-        }, { threshold: 0.1 });
-
-        document.querySelectorAll('.fade-in').forEach(el => observer.observe(el));
-    </script>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>chat.el documentation</p>
+      <p><a href="README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p>
+    </div>
+  </footer>
 </body>
 </html>

@@ -564,7 +564,7 @@
        (should-not (string-match-p "unavailable for this turn" result))
        (should (eq 'blocked
                    (chat-work-plan-status
-                    (chat-work-plan-current session t))))))))
+                    (chat-work-plan-current session))))))))
 
 (ert-deftest chat-capability-plan-mode-create-keeps-items-pending ()
   "Read-only Plan Mode never turns proposal creation into execution."

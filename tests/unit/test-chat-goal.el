@@ -157,7 +157,7 @@
      (clrhash chat-work-context--stores)
      (let* ((loaded (chat-session-load session-id))
             (restored-goal (chat-goal-current loaded))
-            (restored-plan (chat-work-plan-current loaded t))
+            (restored-plan (chat-work-plan-recover-current loaded))
             (note-fragments
              (chat-work-note-fragments
               session-id `(:session-id ,session-id

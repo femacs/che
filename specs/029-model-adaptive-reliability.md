@@ -167,14 +167,14 @@ The initial cross-provider qualification matrix is:
 
 | Provider | Concrete model | Purpose |
 |---|---|---|
-| DeepSeek | `deepseek-v4-flash` | primary core comparison and transport behavior |
+| DeepSeek | `deepseek-flash` | primary core comparison and transport behavior |
 | Kimi Code | `k3-256k` | independent provider/protocol behavior and adaptation comparison |
 
 `k3` is explicitly excluded from this matrix. A campaign request for Kimi must
 record the exact model `k3-256k`; an alias or resolved model mismatch makes the
 campaign invalid. The live qualification runner rejects a known provider/model
 mismatch before readiness or any other provider request. DeepSeek qualification
-likewise requires the exact `deepseek-v4-flash` identity.
+likewise requires the exact `deepseek-flash` identity.
 
 Reasoning continuation is a transport fact in the common layer, not a prompt
 adaptation. Each concrete model declares whether its recorded reasoning is
@@ -263,7 +263,7 @@ session migration or a second Agent implementation.
 - A direct write that leaves every target unchanged cannot reset progress state;
   a subsequent observable mutation can.
 - Language and task-category regressions remain visible independently.
-- DeepSeek `deepseek-v4-flash` and Kimi Code `k3-256k` both pass readiness and a
+- DeepSeek `deepseek-flash` and Kimi Code `k3-256k` both pass readiness and a
   bounded core campaign before the first cross-provider policy is promoted.
 
 ## Runtime Settings Boundary

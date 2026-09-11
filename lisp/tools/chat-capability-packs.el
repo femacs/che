@@ -844,7 +844,7 @@ could manage plans but neither read code nor run a shell."
   (let* ((session (chat-capability--work-plan-session))
          (plan (if (and plan-id (not (string-empty-p plan-id)))
                    (chat-work-plan-find session plan-id)
-                 (chat-work-plan-current session t))))
+                 (chat-work-plan-current session))))
     (if plan (chat-work-plan-to-alist plan)
       (error "Work plan not found"))))
 

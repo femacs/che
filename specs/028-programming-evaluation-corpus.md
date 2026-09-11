@@ -399,7 +399,7 @@ isolation backend. Failure there blocks live campaigns as infrastructure error,
 never as model failure.
 
 Each final extended campaign contains 210 unique trials. DeepSeek
-`deepseek-v4-flash` and Kimi Code `k3-256k` each require a separate baseline
+`deepseek-flash` and Kimi Code `k3-256k` each require a separate baseline
 campaign and current campaign, for four campaigns and 840 final trials. Every
 provider pair keeps one manifest, provider/model identity, capability identity
 and observation budget while using distinct baseline/current implementation
@@ -531,7 +531,7 @@ into a larger collection of unmeasured prompt folklore.
 Language-specific guidance is one input to the model-adaptation policy defined
 by `specs/029-model-adaptive-reliability.md`. Corpus tasks provide evidence; they
 do not embed provider or model branches. The initial portability check runs the
-same core manifest independently with DeepSeek `deepseek-v4-flash` and Kimi Code
+same core manifest independently with DeepSeek `deepseek-flash` and Kimi Code
 `k3-256k`. Results retain separate campaign identities and are never pooled.
 
 The Kimi matrix accepts only the concrete `k3-256k` identity. `k3`, model aliases

@@ -351,6 +351,60 @@ the phase they happened in is what tells those two apart."
     (should-not chat-log--clock)
     (should-not chat-log--marks)))
 
+(ert-deftest chat-ui-performance-events-write-one-bounded-terminal-summary ()
+  "Busy UI events are aggregated, not synchronously logged one by one."
+  (let ((chat-ui-performance-diagnostics t)
+        (chat-log-enabled t)
+        log-lines
+        wire-records)
+    (with-temp-buffer
+      (chat-ui--performance-start "request-1" "session-1")
+      (dotimes (_ 40)
+        (chat-ui--performance-record-event 'stream-chunk))
+      (chat-ui--performance-record-event 'tool-event)
+      (chat-ui--performance-add :render-request-count 41)
+      (chat-ui--performance-add :render-scheduled-count 2)
+      (chat-ui--performance-add :render-coalesced-count 39)
+      (chat-ui--performance-record-timer 25.4)
+      (chat-ui--performance-record-paint
+       12.2 1.0 2.0 8.0 1.2 "not recorded" '(one two))
+      (cl-letf (((symbol-function 'chat-log--write)
+                 (lambda (format-string args)
+                   (push (apply #'format format-string args) log-lines)))
+                ((symbol-function 'chat-session-wire-record)
+                 (lambda (session-id kind payload &optional _context)
+                   (push (list session-id kind payload) wire-records))))
+        (chat-ui--performance-report 'completed)
+        ;; Terminal cleanup and a late callback may both try to finish.  The
+        ;; diagnostic belongs to the request, so it is written exactly once.
+        (chat-ui--performance-report 'completed))
+      (should (= (length log-lines) 1))
+      (should (= (length wire-records) 1))
+      (should (string-match-p "events=41{stream-chunk=40,tool-event=1}"
+                              (car log-lines)))
+      (let ((record (car wire-records)))
+        (should (equal (car record) "session-1"))
+        (should (eq (cadr record) 'ui-performance))
+        (should (= (alist-get 'render_coalesced (caddr record)) 39))
+        (should (= (alist-get 'timer_late_max_ms (caddr record)) 25))
+        (should-not (string-match-p
+                     "not recorded" (format "%S" (caddr record))))))))
+
+(ert-deftest chat-ui-performance-write-failure-cannot-break-request-completion ()
+  "Optional diagnostics fail open when their durable sink is unavailable."
+  (let ((chat-ui-performance-diagnostics t)
+        (chat-log-enabled nil))
+    (with-temp-buffer
+      (chat-ui--performance-start "request-1" "session-1")
+      (cl-letf (((symbol-function 'chat-session-wire-record)
+                 (lambda (&rest _args) (error "wire unavailable")))
+                ((symbol-function 'message) #'ignore))
+        (should
+         (condition-case nil
+             (progn (chat-ui--performance-report 'completed) t)
+           (error nil))))
+      (should (plist-get chat-ui--performance :reported)))))
+
 (ert-deftest chat-ui-the-paint-before-the-request-cannot-be-skipped ()
   "`redisplay' with no argument does nothing while input is pending.
 

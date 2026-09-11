@@ -26,7 +26,7 @@
                   session "  exact\ntext  " :parts (list part)
                   :message-id "msg-1" :action 'send :outcome 'recorded
                   :dispatch-text "exact\ntext"
-                  :model-provider 'deepseek :model-name "deepseek-v4-flash"
+                  :model-provider 'deepseek :model-name "deepseek-flash"
                   :dispatch-metadata '((stagedContentId . "staged-1"))
                   :source-surface "chat"))
           (loaded (chat-user-input-get
@@ -38,7 +38,7 @@
                     (chat-user-input-entry-dispatch-text loaded)))
      (should (eq 'deepseek
                  (chat-user-input-entry-model-provider loaded)))
-     (should (equal "deepseek-v4-flash"
+     (should (equal "deepseek-flash"
                     (chat-user-input-entry-model-name loaded)))
      (should (equal "staged-1"
                     (alist-get 'stagedContentId

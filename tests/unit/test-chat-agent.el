@@ -3156,8 +3156,8 @@ nothing to call."
                         (chat-agent-run-state-status run)
                         (chat-agent-run-state-reason run)
                         (chat-agent-run-state-tool-results run) events))
-       (should (chat-work-plan-current session t))
-       (should (chat-work-plan-current execution t))
+       (should (chat-work-plan-recover-current session))
+       (should (chat-work-plan-recover-current execution))
        (should (eq (chat-agent-run-state-status run) 'stopped))
        (should (eq (chat-agent-run-state-reason run) 'active-plan-unclosed))
        (should
@@ -3549,7 +3549,7 @@ per piece for that to stop being true."
       session "Plan"
       '(((id . "change") (title . "Change")
          (acceptance . "Focused test passes"))))
-     (let ((plan (chat-work-plan-current session nil)))
+     (let ((plan (chat-work-plan-current session)))
        (chat-work-plan-transition-item
         session (chat-work-plan-id plan) (chat-work-plan-revision plan)
         "change" 'in-progress))
@@ -3605,7 +3605,7 @@ per piece for that to stop being true."
       session "Make the requested change"
       '(((id . "change") (title . "Change behavior")
          (acceptance . "Focused test passes"))))
-     (let ((plan (chat-work-plan-current session nil)))
+     (let ((plan (chat-work-plan-current session)))
        (chat-work-plan-transition-item
         session (chat-work-plan-id plan) (chat-work-plan-revision plan)
         "change" 'in-progress))

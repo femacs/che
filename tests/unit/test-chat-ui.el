@@ -143,13 +143,13 @@ The help text has always advertised this command."
        (let ((handler
               (chat-ui--make-agent-event-handler
                session "message" nil nil "request" 'deepseek
-               "deepseek-v4-flash")))
+               "deepseek-flash")))
          (funcall handler '(:type agent-end :status completed :content "partial"))
          (should-not title-requests)
          (setq outcome 'completed)
          (funcall handler '(:type agent-end :status completed :content "done"))
          (should (equal title-requests
-                        '((deepseek "deepseek-v4-flash")))))))))
+                        '((deepseek "deepseek-flash")))))))))
 
 (ert-deftest chat-ui-finalize-response-renders-without-rebundling-tools ()
   "Test finalized responses render without writing bundled tool history."
@@ -396,7 +396,7 @@ The help text has always advertised this command."
          (chat-ui-send-message)
          (let* ((intake (car (chat-requirement-for-task
                               session "task-steering")))
-                (updated (chat-work-plan-current session nil))
+                (updated (chat-work-plan-current session))
                 (appended (car (last (chat-work-plan-items updated))))
                 (refresh
                  (chat-agent-run-state-capability-snapshot-refresh-required
@@ -1958,7 +1958,7 @@ symbol and not its display name."
                (lambda (_session)
                  (make-chat-model-target
                   :provider 'deepseek-anthropic
-                  :model "deepseek-v4-flash")))
+                  :model "deepseek-flash")))
               ((symbol-function 'chat-model-selection-dirty-p)
                (lambda (_session) nil))
               ((symbol-function 'chat-llm-get-provider-config)
@@ -3048,6 +3048,7 @@ as the send having waited for it."
   "A burst of transport events schedules one paint with the newest state."
   (let (scheduled-callback scheduled-buffer paints)
     (with-temp-buffer
+      (chat-ui--performance-start "request" "session")
       (cl-letf (((symbol-function 'chat-ui--response-active-p)
                  (lambda () t))
                 ((symbol-function 'timerp)
@@ -3068,7 +3069,12 @@ as the send having waited for it."
         (funcall scheduled-callback scheduled-buffer)
         (should (equal paints '("99")))
         (should-not chat-ui--live-render-timer)
-        (should-not chat-ui--pending-live-render)))))
+        (should-not chat-ui--pending-live-render)
+        (should (= (plist-get chat-ui--performance :render-request-count) 100))
+        (should (= (plist-get chat-ui--performance :render-scheduled-count) 1))
+        (should (= (plist-get chat-ui--performance :render-coalesced-count)
+                   99))
+        (should (= (plist-get chat-ui--performance :timer-fire-count) 1))))))
 
 (ert-deftest chat-ui-terminal-response-discards-pending-paint ()
   "Terminal rendering is synchronous and cannot be overwritten by a timer."

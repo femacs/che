@@ -276,12 +276,12 @@ answer came back."
          (chat-agent-wire-payload
           '(:type model-switched
             :provider deepseek
-            :model "deepseek-v4-flash"
+            :model "deepseek-flash"
             :operation-id "model-switch-42"
             :source command
             :run nil))))
     (should (equal "deepseek" (alist-get 'provider payload)))
-    (should (equal "deepseek-v4-flash" (alist-get 'model payload)))
+    (should (equal "deepseek-flash" (alist-get 'model payload)))
     (should (equal "model-switch-42" (alist-get 'operation_id payload)))
     (should (equal "command" (alist-get 'source payload)))))
 

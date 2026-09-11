@@ -385,7 +385,7 @@ enforcement was removed and records are created with `off'."
               (list (cons 'workTargetId target-id)))
             (copy-tree metadata)))))
     (chat-work-plan-validate plan)
-    (when-let ((current (chat-work-plan-current session nil)))
+    (when-let ((current (chat-work-plan-current session)))
       (when (eq (chat-work-plan-status current) 'active)
         (signal 'chat-work-plan-invalid '("an active plan already exists"))))
     (chat-work-plan--replace session plan)
@@ -427,11 +427,19 @@ enforcement was removed and records are created with `off'."
       (chat-work-plan--notify-goal session plan 'interrupted)))
   plan)
 
-(defun chat-work-plan-current (session &optional recover)
-  "Return SESSION's selected plan, optionally applying restart RECOVER."
+(defun chat-work-plan-current (session)
+  "Return SESSION's selected plan without changing durable state."
   (when-let* ((id (chat-session-metadata-get session 'activeWorkPlanId))
               (plan (chat-work-plan-find session id)))
-    (if recover (chat-work-plan--recover session plan) plan)))
+    plan))
+
+(defun chat-work-plan-recover-current (session)
+  "Apply restart recovery to SESSION's selected plan and return it.
+
+Recovery is an explicit lifecycle mutation.  Read paths such as context and UI
+projection must never change the plan revision as a side effect."
+  (when-let ((plan (chat-work-plan-current session)))
+    (chat-work-plan--recover session plan)))
 
 (defun chat-work-plan--clone (plan)
   "Return a deep copy of PLAN."
@@ -861,7 +869,7 @@ Started, completed, blocked and skipped items are immutable history."
 (defun chat-work-plan-context-fragment
     (session &optional task-id since-revision)
   "Return SESSION's active plan as one task-scoped context fragment."
-  (when-let* ((plan (chat-work-plan-current session t))
+  (when-let* ((plan (chat-work-plan-current session))
               ((or (null task-id) (null (chat-work-plan-task-id plan))
                    (equal task-id (chat-work-plan-task-id plan))))
               ((memq (chat-work-plan-status plan) '(active blocked)))
@@ -931,7 +939,7 @@ Started, completed, blocked and skipped items are immutable history."
 
 (defun chat-work-plan-ui-projection (session)
   "Return SESSION's selected plan projection for native UI rendering."
-  (when-let ((plan (chat-work-plan-current session t)))
+  (when-let ((plan (chat-work-plan-current session)))
     (append (chat-work-plan-active-slice plan)
             (list :items (chat-work-plan-items plan)
                   :skip (chat-work-plan-skip plan)))))

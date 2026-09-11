@@ -59,31 +59,24 @@ identity shared with another protocol, or the model list it serves."
                              ',api-key-symbol
                              ',api-key-fn-symbol))
               (list ,@options)))))
-;; `deepseek-chat' used to stand here.  It answers, but as an alias: a
-;; request naming it comes back reporting `deepseek-v4-flash', so the
-;; registration could not say which model a session had actually used.
-;; The ids below are what the vendor's own /models returns.
+;; Use the vendor's current public ids.  The retired V4 Flash and vision
+;; experiment names may still be routed by the service, but exposing them as
+;; current choices would pin new Sessions to models that no longer exist.
 (chat-llm-compatible--define-provider
  deepseek
  "DeepSeek"
  "https://api.deepseek.com/v1"
- "deepseek-v4-flash"
+ "deepseek-flash"
  :vendor 'deepseek
- :models '("deepseek-v4-flash"
-           "deepseek-v4-pro"
-           "deepseek-v4-flash-vision-exp")
+ :models '("deepseek-flash"
+           "deepseek-v4-pro")
  :model-capabilities
- '(("deepseek-v4-flash" .
+ '(("deepseek-flash" .
     (:reasoning t :reasoning-replay all-assistant :tool-choice (auto)
      :structured-output (json-object)
      :supported-options (:max-tokens)))
    ("deepseek-v4-pro" .
     (:reasoning t :reasoning-replay all-assistant :tool-choice (auto)
-     :structured-output (json-object)
-     :supported-options (:max-tokens)))
-   ("deepseek-v4-flash-vision-exp" .
-    (:reasoning t :reasoning-replay all-assistant :tool-choice (auto)
-     :input-modalities (text image)
      :structured-output (json-object)
      :supported-options (:max-tokens)))))
 
@@ -96,9 +89,8 @@ identity shared with another protocol, or the model list it serves."
  "https://api.deepseek.com/anthropic"
  chat-llm-deepseek-default-model
  :vendor 'deepseek
- :models '("deepseek-v4-flash"
-           "deepseek-v4-pro"
-           "deepseek-v4-flash-vision-exp")
+ :models '("deepseek-flash"
+           "deepseek-v4-pro")
  :api-key-fn (lambda ()
                (chat-llm-compatible--api-key
                 'deepseek

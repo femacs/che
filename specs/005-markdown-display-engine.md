@@ -91,9 +91,8 @@ spec。
 - **系统提示词一个字都没提格式。** `chat-tool-caller-build-system-prompt`
   （`lisp/tools/chat-tool-caller.el:237`）约束了工具、预算、回答语言、存储，
   没有任何一条关于输出格式。模型用 Markdown 纯属它自己的习惯
-- **文档写超了。** `docs/index.html:104` 宣传"markdown-lite styling for code
-  blocks, headers, and emphasis"随差分流式生效，实际上标题和强调只在 finalize
-  跑一次；`docs/architecture/design.md:711` 列了一个并不存在的
+- **文档写超了。** 当时的 Pages 宣传 Markdown 标题和强调会随差分流式生效，
+  实际上标题和强调只在 finalize 跑一次；当时的架构文档还列了一个并不存在的
   `chat-markdown.el`
 
 ## Goals
@@ -123,8 +122,7 @@ spec。
 
 ### 1.1 纯函数
 
-新模块 `lisp/core/chat-markdown.el`（`docs/architecture/design.md:711` 已经预留了
-这个名字）。
+新模块 `lisp/core/chat-markdown.el`。
 
 放在 core 而不是 ui，依据是仓库自己的先例：`lisp/core/chat-transcript.el` 也定义
 face、也决定排版，它在 core，因为它是纯的——算样式，不碰缓冲区和窗口。
@@ -439,9 +437,8 @@ MUST NOT 在每个已命中构造之后，把全部规则重新搜索一遍整�
 
 ### 文档
 
-- [ ] `docs/index.html:104` 改成与实际一致（当前写超了）
-- [ ] `docs/architecture/design.md:711` 的 `chat-markdown.el` 从"计划"变成
-      "存在"
+- [ ] Pages 对 Markdown 支持范围的说明与实际一致
+- [ ] 当前架构文档准确记录 `chat-markdown.el` 的归属和状态
 
 ## Behavior Boundaries
 
@@ -463,7 +460,7 @@ MUST NOT 在每个已命中构造之后，把全部规则重新搜索一遍整�
 ## Notes
 
 `markdown.el` 这个名字在本仓库落成 `lisp/core/chat-markdown.el`：仓库里所有模块都是
-`chat-` 前缀，而且 `docs/architecture/design.md:711` 早就以这个名字预留了位置。
+`chat-` 前缀。
 放 core 而不是 ui 的两条依据见 Requirement 1.1——它是纯函数（先例是同样定义 face
 的 `lisp/core/chat-transcript.el`），而且 spec 006 的 core 模块要能 require 它。
 

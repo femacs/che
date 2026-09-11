@@ -52,11 +52,11 @@
                   'title-handle)))
        (should (eq 'title-handle
                    (chat-session-title-request
-                    session 'deepseek "deepseek-v4-flash"
+                    session 'deepseek "deepseek-flash"
                     (lambda (title) (setq callback-title title))))))
      (should (eq request-provider 'deepseek))
      (should (equal (plist-get request-options :model)
-                    "deepseek-v4-flash"))
+                    "deepseek-flash"))
      (should (= 2 (length request-messages)))
      (should (equal (chat-message-content (cadr request-messages))
                     "Fix the asynchronous tool preparation boundary"))

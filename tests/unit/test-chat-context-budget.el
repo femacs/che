@@ -427,12 +427,12 @@ only after the window has filled."
      (chat-context-budget-record-snapshot
       session '(:window 2000 :usable 1700 :used 1500 :protected 100
                 :protected-cap 595 :compactable 1400 :should-compact t)
-      'deepseek "deepseek-v4-flash")
+      'deepseek "deepseek-flash")
      (let ((snapshot (chat-context-budget-current-snapshot session)))
        (should (= 2 (chat-context-budget-snapshot-revision snapshot)))
        (should (eq 'deepseek
                    (chat-context-budget-snapshot-provider snapshot)))
-       (should (equal "deepseek-v4-flash"
+       (should (equal "deepseek-flash"
                       (chat-context-budget-snapshot-model snapshot)))
        (should (= 2000 (chat-context-budget-snapshot-window snapshot)))
        (should (eq 'required

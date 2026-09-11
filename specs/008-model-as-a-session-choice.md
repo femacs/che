@@ -23,8 +23,7 @@ Anthropic 那条会一直用旧值。"
 
 - Kimi Code（`api.kimi.com/coding/v1`）：`k3`、`k3-256k`、`kimi-for-coding`、
   `kimi-for-coding-highspeed`
-- DeepSeek（`api.deepseek.com`）：`deepseek-v4-flash`、`deepseek-v4-pro`、
-  `deepseek-v4-flash-vision-exp`
+- DeepSeek（`api.deepseek.com`）：`deepseek-flash`、`deepseek-v4-pro`
 
 **厂商和模型是两个维度，今天只有一个。** provider 符号既表示"哪家"，又表示
 "哪个模型"，还表示"走哪套协议"——三件事挤在一个符号里，所以 `kimi-code` 和
@@ -167,7 +166,7 @@ non-blocking 约束。
 
 ### 真实配置
 
-19. Kimi Code 的四个模型 ID 与 DeepSeek 的三个都能被选中并发出请求
+19. Kimi Code 的四个模型 ID 与 DeepSeek 的两个当前公开 ID 都能被选中并发出请求
 20. `deepseek` 注册项的默认模型是一个真实模型 ID，不是别名
 21. Profile、follow-up options 和子 Agent 均不能覆盖已启动 Run 的具体模型
 22. 每个真实请求均记录实际 provider 与具体模型，缺失或漂移使 live Eval 无效
@@ -177,6 +176,11 @@ non-blocking 约束。
 `deepseek-chat` 是别名。实测打 `api.deepseek.com/v1/chat/completions` 传
 `deepseek-chat`，响应的 `model` 字段回的是 `deepseek-v4-flash`。所以旧注册不算
 坏，但它让"这次用的是哪个模型"这个问题答不出来——注册项应当写真实 ID。
+
+2026-09-11 起，新 Session 使用当前公开名 `deepseek-flash`。旧名
+`deepseek-v4-flash` 与 `deepseek-v4-flash-vision-exp` 已下线；服务端可能继续接受并
+路由它们，但产品不再把已下线名称展示为新选择。`deepseek-v4-pro` 暂时仍是公开
+名称，即使服务端在新版 Pro 上线前可能把请求路由到 Flash。
 
 DeepSeek 的 Anthropic 兼容端点是 `api.deepseek.com/anthropic`，实测
 `/anthropic/v1/messages` 可用，与 Kimi Code 的 `api.kimi.com/coding` 同形，所以

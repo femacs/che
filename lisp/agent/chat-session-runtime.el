@@ -122,7 +122,7 @@
 
 (defun chat-session-runtime--work-plan (session)
   "Return bounded active work-plan identity facts for SESSION."
-  (when-let* ((plan (chat-work-plan-current session nil)))
+  (when-let* ((plan (chat-work-plan-current session)))
     `((id . ,(chat-work-plan-id plan))
       (revision . ,(chat-work-plan-revision plan))
       (status . ,(chat-session-runtime--wire-name

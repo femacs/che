@@ -40,7 +40,7 @@
      (should (equal "target-1"
                     (chat-work-plan--metadata-value plan 'workTargetId)))
      (let* ((loaded (chat-session-load (chat-session-id session)))
-            (restored (chat-work-plan-current loaded nil)))
+            (restored (chat-work-plan-current loaded)))
        (should (equal (chat-work-plan-id plan) (chat-work-plan-id restored)))
        (should (= 2 (length (chat-work-plan-items restored))))
        (should (equal "target-1"
@@ -317,7 +317,7 @@
        session (chat-work-plan-id plan) 1 intake)
       :type 'chat-work-plan-invalid)
      (should (= 1 (chat-work-plan-revision
-                   (chat-work-plan-current session nil)))))))
+                   (chat-work-plan-current session)))))))
 
 (ert-deftest chat-work-plan-list-is-newest-first-and-detached ()
   "History listing cannot mutate the authoritative session projection."
@@ -334,7 +334,7 @@
        (setf (chat-work-plan-objective (car listed)) "Changed copy")
        (should (equal "Second"
                       (chat-work-plan-objective
-                       (chat-work-plan-current session nil))))))))
+                       (chat-work-plan-current session))))))))
 
 (ert-deftest chat-work-plan-restart-blocks-and-explicit-resume-recovers ()
   "An interrupted in-progress item never resumes invisibly."
@@ -347,8 +347,14 @@
      (setq plan (chat-work-plan-transition-item
                  session (chat-work-plan-id plan) 1 "item" 'in-progress))
      (let ((chat-work-plan--runtime-id "runtime-b"))
-       (setq plan (chat-work-plan-current session t))
+       (should (chat-work-plan-context-fragment session "task-1"))
+       (should (chat-work-plan-ui-projection session))
+       (setq plan (chat-work-plan-current session))
+       (should (= 2 (chat-work-plan-revision plan)))
+       (should (eq 'active (chat-work-plan-status plan)))
+       (setq plan (chat-work-plan-recover-current session))
        (should (eq 'blocked (chat-work-plan-status plan)))
+       (should (= 3 (chat-work-plan-revision plan)))
        (should (equal "interrupted"
                       (chat-work-plan-item-blocker-reason
                        (car (chat-work-plan-items plan)))))

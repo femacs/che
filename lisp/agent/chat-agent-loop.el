@@ -379,6 +379,20 @@ watching a run must not be able to change what the run does.")
    :reason (chat-requirement-intake-rationale blocker))
   (chat-agent--finish run 'stopped 'requirement-blocked))
 
+(defun chat-agent--recover-work-plan-before-capability-freeze (run)
+  "Recover RUN's interrupted work plan before freezing executable facts.
+
+The recovery may advance the durable plan revision.  When RUN already owns a
+snapshot, declare that exact transition so restart recovery can replace the
+snapshot instead of being mistaken for external drift."
+  (when-let* ((session (chat-agent-run-state-session run))
+              (before (chat-work-plan-current session)))
+    (let ((before-revision (chat-work-plan-revision before))
+          (plan (chat-work-plan-recover-current session)))
+      (when (/= before-revision (chat-work-plan-revision plan))
+        (chat-agent--request-capability-refresh run 'run-recovery '(plan)))
+      plan)))
+
 (defun chat-agent--turn (run)
   "Run one agent turn for RUN."
   (chat-agent--set-phase run 'preparing)
@@ -397,6 +411,7 @@ watching a run must not be able to change what the run does.")
        run 'next-request 'before-model-request 'dispatch-model
        (lambda ()
          (chat-agent--apply-pending-model-switch run)
+         (chat-agent--recover-work-plan-before-capability-freeze run)
          (when (chat-agent--synchronize-capability-snapshot run)
            (setf (chat-agent-run-state-step run)
                  (1+ (chat-agent-run-state-step run)))
@@ -651,7 +666,7 @@ on screen, where the marker would be noise.  It belongs on the wire only."
 (defun chat-agent--applicable-open-work-plan (run)
   "Return RUN's active or blocked task plan, if one is still open."
   (when-let* ((session (chat-agent-run-state-session run))
-              (plan (chat-work-plan-current session t))
+              (plan (chat-work-plan-current session))
               ((memq (chat-work-plan-status plan) '(active blocked)))
               ((or (null (chat-agent-run-state-task-id run))
                    (null (chat-work-plan-task-id plan))

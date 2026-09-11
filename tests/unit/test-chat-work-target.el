@@ -293,7 +293,7 @@
                          (chat-work-target--metadata-value
                           (chat-work-plan-metadata plan) 'workTargetId)))
           (setq session (chat-session-load (chat-session-id session))
-                plan (chat-work-plan-current session nil))
+                plan (chat-work-plan-current session))
           (should-error
            (chat-work-target-remove session (chat-work-target-id alpha))
            :type 'chat-work-target-in-use)

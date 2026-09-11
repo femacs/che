@@ -88,7 +88,7 @@
            workspace nil nil t)
           (let* ((session
                   (chat-session-create "Request footprint" 'deepseek
-                                       "deepseek-v4-flash"))
+                                       "deepseek-flash"))
                  (prompt
                   (format
                    (concat "%s\n\nWork only inside the current workspace. "
@@ -114,7 +114,7 @@
               (chat-agent-start
                (list
                 :provider 'deepseek
-                :model "deepseek-v4-flash"
+                :model "deepseek-flash"
                 :messages
                 (list (make-chat-message
                        :id "request-footprint-user" :role :user

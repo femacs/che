@@ -773,7 +773,7 @@ the endpoint's exact fixed value."
            :metadata '(:reasoning "verify the open plan before closing")))
          (request (chat-llm--build-request
                    'deepseek (list assistant)
-                   '(:model "deepseek-v4-flash")))
+                   '(:model "deepseek-flash")))
          (wire-message (aref (plist-get request :messages) 0)))
     (should (equal (cdr (assoc 'reasoning_content wire-message))
                    "verify the open plan before closing"))))
@@ -1116,9 +1116,8 @@ The registration used to name one model, snapshotted at load time, which
 is why choosing another meant reaching into the registry by hand."
   (should (equal '("k3" "k3-256k" "kimi-for-coding" "kimi-for-coding-highspeed")
                  (chat-llm-provider-models 'kimi-code)))
-  (should (equal '("deepseek-v4-flash"
-                   "deepseek-v4-pro"
-                   "deepseek-v4-flash-vision-exp")
+  (should (equal '("deepseek-flash"
+                   "deepseek-v4-pro")
                  (chat-llm-provider-models 'deepseek)))
   ;; Both protocols of a vendor serve the same models.
   (should (equal (chat-llm-provider-models 'kimi-code)
@@ -1126,12 +1125,11 @@ is why choosing another meant reaching into the registry by hand."
   (should (equal (chat-llm-provider-models 'deepseek)
                  (chat-llm-provider-models 'deepseek-anthropic))))
 
-(ert-deftest chat-llm-a-registration-names-a-model-not-an-alias ()
-  "`deepseek-chat' answered, but as an alias: the response came back
-reporting `deepseek-v4-flash', so the registration could not say which
-model a session had actually used."
+(ert-deftest chat-llm-a-registration-names-a-current-model-not-an-alias ()
+  "The registration uses a current public model id, not a routed alias."
   (let ((model (plist-get (chat-llm-get-provider-config 'deepseek) :model)))
     (should (member model (chat-llm-provider-models 'deepseek)))
+    (should (equal model "deepseek-flash"))
     (should-not (equal model "deepseek-chat"))))
 
 (ert-deftest chat-llm-building-a-request-does-not-log-the-request ()

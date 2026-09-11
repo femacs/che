@@ -172,6 +172,16 @@ Unsupported future schemas fail before mutation. A task without a historical
 plan remains readable and only encounters the plan gate when it next attempts
 a governed action.
 
+Restart recovery is an explicit lifecycle mutation, never a side effect of a
+read. Context projection, capability facts, diagnostics, tools and native UI
+must return the selected durable revision without changing it. The Agent loop
+applies recovery before freezing the first executable capability snapshot. If a
+restored run already has a snapshot, recovery declares an exact `plan` refresh
+before replacement; unrelated drift remains fail-closed. Recovery records the
+bounded `plan-item-blocked` transition and, when replacing an existing snapshot,
+the `capability-snapshot-replaced` event with reason `run-recovery`. A first tool
+call must not be sacrificed merely to make restart recovery visible.
+
 An admitted normal follow-up owned by the active task appends one new pending
 item after every leaf of the existing plan DAG. The append preserves all prior
 item IDs, statuses, dependencies, evidence and the current item. Its metadata
@@ -226,6 +236,8 @@ maintaining a second plan store.
   evidence-free completion are refused without durable mutation;
 - cancel, restart, compaction, repair and child tasks preserve plan identity,
   current item and evidence;
+- context, UI and diagnostic reads never mutate a plan revision, and restart
+  recovery completes before the first capability snapshot and tool preflight;
 - an appended normal follow-up appends after the existing DAG leaves without
   changing any prior item, while a queued follow-up acquires no active task or
   plan ownership;

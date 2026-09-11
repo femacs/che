@@ -1,84 +1,74 @@
-# chat.el 文档
+# chat.el Documentation
 
-## Code Mode（AI 编程 IDE）
+This directory contains human-facing product documentation. Normative behavior
+belongs in `../specs/`; Agent-only plans, evidence, decisions, and historical
+investigation belong in `../.agents/`.
 
-Code Mode 是 chat.el 的 AI 编程功能，提供代码生成、重构、测试集成等能力。
+## Start Here
 
-### 入门文档
+| Document | Use it for |
+| --- | --- |
+| [Repository overview](../README.md) | Install, start, and understand the project at a glance |
+| [User guide](books/user-guide.md) | Complete commands, interaction modes, approvals, storage, and coding workflows |
+| [Code workflows](code-mode-usage.md) | Project-aware editing, context, verification, and editor commands |
+| [Quick reference](code-mode-cheatsheet.md) | A compact command sheet |
+| [Project status](PROJECT_STATUS.md) | Supported, experimental, and deferred capability areas |
+| [Troubleshooting](troubleshooting-pitfalls.md) | Recurrent failures, causes, and repairs |
 
-| 文档 | 说明 |
-|------|------|
-| [code-mode-usage.md](code-mode-usage.md) | **完整使用指南** - 安装、配置、示例、故障排除 |
-| [code-mode-cheatsheet.md](code-mode-cheatsheet.md) | **快速参考卡** - 一页速查，适合打印 |
-| [../specs/028-programming-evaluation-corpus.md](../specs/028-programming-evaluation-corpus.md) | **编程验收语料** - 语言矩阵、可复用样例、判定和清理合同 |
-| [../specs/029-model-adaptive-reliability.md](../specs/029-model-adaptive-reliability.md) | **模型自适应可靠性** - 通用门禁、定向策略、跨厂商证据与回滚 |
+The public HTML version is available at the
+[GitHub Pages site](https://liuchong.github.io/chat.el/).
 
-### Tips
+## Concepts And Operations
 
-| 文档 | 说明 |
-|------|------|
-| [tips/long-document-workflow.md](tips/long-document-workflow.md) | **长文档工作流** - 如何分段起草、修改和审查较长文档 |
+| Document | Scope |
+| --- | --- |
+| [Architecture](architecture/design.md) | Runtime layers, ownership, data flow, and invariants |
+| [Prompt cache design](architecture/payload-cache-optimization.md) | Planned request-prefix optimization; not implemented |
+| [Context budget](context-budget.md) | Category allowances, overflow policy, and inspection |
+| [Resident context](resident-context.md) | Protected instruction syntax and caps |
+| [Self-knowledge and storage](self-knowledge-and-storage.md) | Session log, scratch space, memory, and knowledge notes |
+| [UI performance diagnostics](ui-performance-diagnostics.md) | Request-level rendering and responsiveness evidence |
+| [Long-document workflow](tips/long-document-workflow.md) | Section-by-section drafting and revision |
 
-### 上下文管理
+## Product Contracts
 
-| 文档 | 说明 |
-|------|------|
-| [context-budget.md](context-budget.md) | **上下文预算** - 各类别额度表、溢出策略、各窗口下的具体 token 数、查看面板 |
-| [resident-context.md](resident-context.md) | **常驻上下文** - 在 AGENTS.md 中声明哪些内容不可被压缩，标记语法、上限与优先级规则 |
+Specifications are the authority for accepted behavior. Guides explain how to
+use that behavior and must not silently redefine it.
 
-### 设计文档
+| Area | Specification entry |
+| --- | --- |
+| Unified chat and coding surface | [Spec 002](../specs/002-code-mode.md) |
+| Reading and source navigation | [Spec 003](../specs/003-reading-workflow-and-navigation.md) |
+| Privacy-safe session export | [Spec 024](../specs/024-privacy-safe-session-export.md) |
+| Programming evaluation | [Spec 028](../specs/028-programming-evaluation-corpus.md) |
+| Model-adaptive reliability | [Spec 029](../specs/029-model-adaptive-reliability.md) |
+| Conversational coding readiness | [Spec 042](../specs/042-phase-one-conversational-coding-readiness.md) |
+| Long-horizon Roadmap mode | [Spec 043](../specs/043-roadmap-mode.md) |
+| Session modes and export | [Spec 044](../specs/044-session-modes-and-discussion-export.md) |
+| Message relations and views | [Spec 045](../specs/045-message-relations-and-composite-session-views.md) |
+| Capability horizon | [Spec 046](../specs/046-product-capability-horizon.md) |
+| Personalization and Agent rules | [Spec 047](../specs/047-user-personalization-and-agent-rule-settings.md) |
+| Independent computer use | [Spec 048](../specs/048-independent-computer-use-app.md) |
+| Multi-session delegation | [Spec 049](../specs/049-multi-session-delegation-and-transfer.md) |
 
-| 文档 | 说明 |
-|------|------|
-| [../specs/002-code-mode.md](../specs/002-code-mode.md) | 主设计 Spec |
-| [../specs/002-code-mode-architecture.md](../specs/002-code-mode-architecture.md) | 架构详细说明 |
-| [../specs/002-code-mode-summary.md](../specs/002-code-mode-summary.md) | 一页总结 |
-| [../specs/002-code-mode-quickstart.md](../specs/002-code-mode-quickstart.md) | 快速入门 |
-| [../specs/003-reading-workflow-and-navigation.md](../specs/003-reading-workflow-and-navigation.md) | 阅读代码、引用提问与 AI 导航文件工作流 Spec |
-| [../specs/024-privacy-safe-session-export.md](../specs/024-privacy-safe-session-export.md) | 会话浏览与隐私安全 Markdown 导出 Spec |
+## Documentation Boundaries
 
-### 实现文档
+- `README.md` is a concise entry point, not a complete manual.
+- `books/` holds long-form guides that are read by section.
+- `articles/` holds focused architecture and practice articles.
+- `tips/` holds short, immediately reusable notes.
+- `pages/` and `index.html` are the static public site.
+- `PROJECT_STATUS.md` describes capability maturity without copying volatile
+  test counts, commit hashes, or campaign results.
+- `troubleshooting-pitfalls.md` uses the fixed `Problem`, `Cause`, `Solution`
+  shape and merges duplicates before adding entries.
 
-| 文档 | 说明 |
-|------|------|
-| [../specs/002-code-mode-implementation.md](../specs/002-code-mode-implementation.md) | Phase 1 - 核心基础设施 |
-| [../specs/002-code-mode-phase2.md](../specs/002-code-mode-phase2.md) | Phase 2 - LLM 集成和内联编辑 |
-| [../specs/002-code-mode-phase3.md](../specs/002-code-mode-phase3.md) | Phase 3 - 代码智能和流式响应 |
-| [../specs/002-code-mode-phase4.md](../specs/002-code-mode-phase4.md) | Phase 4 - 高级功能和优化 |
+## Maintenance
 
-## 快速导航
+When behavior changes, update the owning Spec first when the contract changes,
+then update the user guide, Pages, command help, and focused reference together.
+Keep revision-bound test totals and live-model evidence in `.agents/` records;
+link to durable evidence instead of turning a transient result into product copy.
 
-### 我是新用户
-
-1. 阅读 [快速入门](../specs/002-code-mode-quickstart.md)
-2. 查看 [快速参考卡](code-mode-cheatsheet.md)
-3. 详细阅读 [完整使用指南](code-mode-usage.md)
-
-### 我是开发者
-
-1. 阅读 [主设计 Spec](../specs/002-code-mode.md)
-2. 查看 [架构说明](../specs/002-code-mode-architecture.md)
-3. 参考实现文档（Phase 1-4）
-
-### 我需要快速查阅
-
-直接查看 [快速参考卡](code-mode-cheatsheet.md) 或打印它。
-
-## 模块说明
-
-```
-chat-code.el              - 主入口和 UI
-chat-context-code.el      - 智能上下文构建
-chat-edit.el              - 编辑操作
-chat-code-preview.el      - 预览 buffer
-chat-code-intel.el        - 符号索引和调用图
-chat-code-lsp.el          - LSP 集成
-chat-code-refactor.el     - 多文件重构
-chat-code-test.el         - 测试集成
-chat-code-git.el          - Git 集成
-chat-code-perf.el         - 性能优化
-```
-
----
-
-*Code Mode Documentation Index*
+Local links, documented commands, Pages navigation, and the README size budget are
+checked by `tests/unit/test-docs.el`.

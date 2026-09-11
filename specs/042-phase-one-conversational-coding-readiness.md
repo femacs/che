@@ -91,7 +91,7 @@ identical to the active reliability plan:
 > 角色颜色或提示符丢失、停止不可达、多工具结果丢失及 workspace 清理错误都必须有回归。
 > Agent 定时等待必须暂停当前 task 的续接而不阻塞 Emacs 主循环；需要回调的 timer 必须
 > 通过持久事件和幂等 continuation 恢复，取消、停止、重启、迟到和回调失败都可追溯。
-> 只有相关确定性测试、全量离线测试、精确 DeepSeek `deepseek-v4-flash` 的独立受限 5/5
+> 只有相关确定性测试、全量离线测试、精确 DeepSeek `deepseek-flash` 的独立受限 5/5
 > 验收和一个无需外部补救的代表性真实项目工作流全部通过，且没有遗留自有资源，P1 才能
 > 完成。Kimi `k3-256k` 因当前额度不可用，转为 P1 后的非阻塞跨 provider 对照，不属于本次
 > P1 完成门禁。Spec 049 多 Session
@@ -217,7 +217,7 @@ failures before spending more model calls.
 - every failure-corpus case has a deterministic regression and passes on the
   acceptance revision;
 - canonical unit, integration and E2E tests have zero unexpected results;
-- exact DeepSeek `deepseek-v4-flash` completes the bounded coding workflow five of five times
+- exact DeepSeek `deepseek-flash` completes the bounded coding workflow five of five times
   with exact identity and per-trial reporting;
 - one representative project task completes inspect/edit/verify/follow-up/close
   and resource cleanup in one chat session without outside rescue;

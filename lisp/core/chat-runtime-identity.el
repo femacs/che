@@ -148,7 +148,7 @@
 
 (defun chat-runtime-identity--plan-facts (session)
   "Return immutable active plan facts for SESSION."
-  (when-let* ((plan (chat-work-plan-current session nil)))
+  (when-let* ((plan (chat-work-plan-current session)))
     `((id . ,(chat-work-plan-id plan))
       (sessionId . ,(chat-work-plan-session-id plan))
       (taskId . ,(chat-work-plan-task-id plan))
