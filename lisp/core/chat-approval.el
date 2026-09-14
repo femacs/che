@@ -143,7 +143,7 @@ approval, but it never skipped the command gate, so it cannot express
   :type 'boolean
   :group 'chat-approval)
 (defcustom chat-approval-required-tools
-  '(files_write files_replace files_patch apply_patch shell_execute)
+  '(files_write files_replace apply_patch shell_execute)
   "Tools that require approval before execution."
   :type '(repeat symbol)
   :group 'chat-approval)
@@ -160,7 +160,6 @@ approval, but it never skipped the command gate, so it cannot express
 (defcustom chat-approval-risk-levels
   '((files_write . medium)
     (files_replace . medium)
-    (files_patch . high)
     (apply_patch . high)
     (shell_execute . high))
   "Risk level mapping for tool approvals."
@@ -456,7 +455,7 @@ approvals use the normal host environment only for the command they cover."
 
 (defun chat-approval--write-file-tool-p (tool-id)
   "Return non-nil when TOOL-ID is a file-writing tool."
-  (memq tool-id '(files_write files_replace files_patch apply_patch)))
+  (memq tool-id '(files_write files_replace apply_patch)))
 
 (defun chat-approval--normalize-directory (dir)
   "Return canonical directory path for DIR."

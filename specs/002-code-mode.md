@@ -549,11 +549,6 @@ Project: my-project | File: src/main.py | Context: 3 files, 2400/8000 tokens
    - Document public APIs"
   "System prompt for code mode.")
 
-;; 最大 token 限制
-(defcustom chat-code-max-tokens 16000
-  "Maximum tokens for code mode context."
-  :type 'integer)
-
 ;; 自动应用小修改
 (defcustom chat-code-auto-apply-threshold 10
   "Automatically apply changes smaller than this many lines."

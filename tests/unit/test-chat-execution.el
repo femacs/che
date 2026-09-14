@@ -120,8 +120,7 @@
   (dolist (file '("lisp/tools/chat-tool-shell.el"
                   "lisp/tools/chat-work.el"
                   "lisp/tools/chat-subagent.el"
-                  "lisp/tools/chat-mcp.el"
-                  "lisp/code/chat-code-test.el"))
+                  "lisp/tools/chat-mcp.el"))
     (with-temp-buffer
       (insert-file-contents file)
       (should-not (re-search-forward "(make-process\\_>" nil t)))))

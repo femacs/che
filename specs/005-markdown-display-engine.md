@@ -80,9 +80,8 @@ spec。
   （`lisp/ui/chat-ui.el:2449`）。之后任何一次 `chat-ui--redraw-conversation`
   （折叠、重开、`message-appended`）都不会重跑它，标题和粗体的样式就此消失。
   流式路径和重绘路径产出的样式本来就不一致
-- **两个重复的代码块 face。** `chat-code-block-face`（`lisp/ui/chat-ui.el:1874`）
-  与 `chat-ui-code-block-face`（`lisp/ui/chat-ui.el:2342`）定义相同，插入路径用
-  前者、finalize 路径用后者，把同一个显示面切成了两半
+- **代码块只有一个 face。** 所有插入、流式和 finalize 路径统一使用
+  `chat-code-block-face`
 - **不换词换行。** `chat-mode` 设了 `truncate-lines` 为 `nil`
   （`chat.el:646`），但没设 `word-wrap`，所以长段落在窗口边缘断在词中间，中英混排
   尤其难看
@@ -158,8 +157,8 @@ spec 004 的 `chat-transcript-*` face 决定**频道**（推理、工具、中�
 
 ### 1.3 一份 face 家族
 
-`chat-code-block-face` 与 `chat-ui-code-block-face` MUST 合并为一个。保留
-`chat-code-block-face` 作为别名以免破坏已有的 customize 设置，新代码只用新名字。
+代码块只有 `chat-code-block-face` 一个正式 face。实现、测试和用户配置不得再引入
+第二个同义名称。
 
 ## Requirement 2: Display Rules
 

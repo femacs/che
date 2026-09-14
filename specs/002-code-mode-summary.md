@@ -130,7 +130,7 @@ AI 生成修改
 (setq chat-code-auto-apply-threshold 10)
 
 ;; 流式响应
-(setq chat-code-use-streaming t)
+(setq chat-ui-use-streaming t)
 ```
 
 ## 实现阶段

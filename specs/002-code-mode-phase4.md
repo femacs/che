@@ -178,7 +178,7 @@ M-x chat-code-extract-to-file
 
 ```elisp
 ;; Enable streaming responses
-(setq chat-code-use-streaming t)
+(setq chat-ui-use-streaming t)
 
 ;; Auto-apply threshold
 (setq chat-code-auto-apply-threshold 10)

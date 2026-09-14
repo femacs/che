@@ -78,7 +78,7 @@
                  '(:name "programming_plan_create") nil 'untracked)
                 'neutral))
     (should (eq (chat-agent--progress-tool-kind
-                 '(:name "files_patch") nil 'changed)
+                 '(:name "apply_patch") nil 'changed)
                 'progress))
     (should (eq (chat-agent--progress-tool-kind
                  '(:name "files_replace") nil 'unchanged)
@@ -96,12 +96,12 @@
                            (push (plist-get event :type) events)))))
     (cl-letf (((symbol-function 'chat-tool-caller-call-resource-accesses)
                (lambda (call)
-                 (if (equal (plist-get call :name) "files_patch")
+                 (if (equal (plist-get call :name) "apply_patch")
                      '((:resource "file:a" :mode write))
                    '((:resource "file:a" :mode read))))))
       (chat-agent--observe-progress
        run
-       '((:name "files_patch") (:name "files_read") (:name "files_read"))
+       '((:name "apply_patch") (:name "files_read") (:name "files_read"))
        '("Error: no match" "one" "two")
        '(t nil nil)
        '(untracked untracked untracked))
@@ -109,7 +109,7 @@
       (should (chat-agent-progress-state-reminder
                (chat-agent-run-state-progress-state run)))
       (chat-agent--observe-progress
-       run '((:name "files_patch")) '("updated") '(nil) '(changed))
+       run '((:name "apply_patch")) '("updated") '(nil) '(changed))
       (should (memq 'stagnation-recovered events))
       (should-not (chat-agent-progress-state-reminder
                    (chat-agent-run-state-progress-state run))))))

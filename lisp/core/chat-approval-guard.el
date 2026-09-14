@@ -1376,7 +1376,7 @@ come first."
   (if (memq tool-id '(process_run process_pipeline))
       (and arguments
            (chat-approval-guard--process-effect-paths arguments 'writes))
-    (memq tool-id '(files_write files_replace files_patch apply_patch
+    (memq tool-id '(files_write files_replace apply_patch
                     knowledge_write wiki_write))))
 
 (defun chat-approval-guard-never-allow-p (tool-id arguments env)

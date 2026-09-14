@@ -59,13 +59,9 @@
   "Maximum characters projected from one active plan into a request."
   :type 'integer :group 'chat-work-plan)
 
-(defconst chat-work-plan-schema-version 1)
 (defconst chat-work-plan-statuses '(active completed blocked cancelled))
 (defconst chat-work-plan-item-statuses
   '(pending in-progress completed blocked skipped))
-(defconst chat-work-plan-modes '(auto required off)
-  "Accepted `mode' values on a plan record (schema compatibility only;
-plan-mode enforcement itself was removed).")
 
 (define-error 'chat-work-plan-invalid "Invalid work plan")
 (define-error 'chat-work-plan-stale-revision "Stale work plan revision")
@@ -73,21 +69,19 @@ plan-mode enforcement itself was removed).")
 (cl-defstruct
     (chat-work-plan-item
      (:constructor chat-work-plan-item-create
-                   (&key (schema-version chat-work-plan-schema-version)
-                         id title order (status 'pending) dependencies
+                   (&key id title order (status 'pending) dependencies
                          acceptance evidence started-at completed-at
                          blocker-reason metadata)))
-  schema-version id title order status dependencies acceptance evidence
+  id title order status dependencies acceptance evidence
   started-at completed-at blocker-reason metadata)
 
 (cl-defstruct
     (chat-work-plan
      (:constructor chat-work-plan-create-record
-                   (&key (schema-version chat-work-plan-schema-version)
-                         id (revision 1) session-id task-id objective
-                         (mode 'auto) (status 'active) items created-at
+                   (&key id (revision 1) session-id task-id objective
+                         (status 'active) items created-at
                          updated-at completed-at metadata skip)))
-  schema-version id revision session-id task-id objective mode status items
+  id revision session-id task-id objective status items
   created-at updated-at completed-at metadata skip)
 
 (defvar chat-work-plan-evidence-resolver-functions nil
@@ -126,8 +120,7 @@ plan-mode enforcement itself was removed).")
 
 (defun chat-work-plan--item-to-alist (item)
   "Return JSON-safe representation of ITEM."
-  `((schemaVersion . ,(chat-work-plan-item-schema-version item))
-    (id . ,(chat-work-plan-item-id item))
+  `((id . ,(chat-work-plan-item-id item))
     (title . ,(chat-work-plan-item-title item))
     (order . ,(chat-work-plan-item-order item))
     (status . ,(symbol-name (chat-work-plan-item-status item)))
@@ -141,8 +134,9 @@ plan-mode enforcement itself was removed).")
 
 (defun chat-work-plan--item-from-alist (data)
   "Decode plan item DATA."
+  (when (chat-work-plan--get data 'schemaVersion)
+    (signal 'chat-work-plan-invalid '("versioned plan item is not supported")))
   (chat-work-plan-item-create
-   :schema-version (or (chat-work-plan--get data 'schemaVersion) 1)
    :id (chat-work-plan--get data 'id)
    :title (chat-work-plan--get data 'title)
    :order (chat-work-plan--get data 'order)
@@ -159,13 +153,11 @@ plan-mode enforcement itself was removed).")
 
 (defun chat-work-plan-to-alist (plan)
   "Return JSON-safe representation of PLAN."
-  `((schemaVersion . ,(chat-work-plan-schema-version plan))
-    (id . ,(chat-work-plan-id plan))
+  `((id . ,(chat-work-plan-id plan))
     (revision . ,(chat-work-plan-revision plan))
     (sessionId . ,(chat-work-plan-session-id plan))
     (taskId . ,(chat-work-plan-task-id plan))
     (objective . ,(chat-work-plan-objective plan))
-    (mode . ,(symbol-name (chat-work-plan-mode plan)))
     (status . ,(symbol-name (chat-work-plan-status plan)))
     (items . ,(vconcat (mapcar #'chat-work-plan--item-to-alist
                                (chat-work-plan-items plan))))
@@ -177,15 +169,16 @@ plan-mode enforcement itself was removed).")
 
 (defun chat-work-plan-from-alist (data)
   "Decode and validate plan DATA."
+  (when (or (chat-work-plan--get data 'schemaVersion)
+            (chat-work-plan--get data 'mode))
+    (signal 'chat-work-plan-invalid '("obsolete plan record is not supported")))
   (chat-work-plan-validate
    (chat-work-plan-create-record
-    :schema-version (or (chat-work-plan--get data 'schemaVersion) 1)
     :id (chat-work-plan--get data 'id)
     :revision (or (chat-work-plan--get data 'revision) 1)
     :session-id (chat-work-plan--get data 'sessionId)
     :task-id (chat-work-plan--get data 'taskId)
     :objective (chat-work-plan--get data 'objective)
-    :mode (or (chat-work-plan--symbol (chat-work-plan--get data 'mode)) 'auto)
     :status (or (chat-work-plan--symbol (chat-work-plan--get data 'status)) 'active)
     :items (mapcar #'chat-work-plan--item-from-alist
                    (chat-work-plan--list (chat-work-plan--get data 'items)))
@@ -232,15 +225,12 @@ plan-mode enforcement itself was removed).")
 (defun chat-work-plan-validate (plan)
   "Validate and return PLAN without consulting evidence stores."
   (unless (and (chat-work-plan-p plan)
-               (= (or (chat-work-plan-schema-version plan) 0)
-                  chat-work-plan-schema-version)
                (stringp (chat-work-plan-id plan))
                (stringp (chat-work-plan-session-id plan))
                (integerp (chat-work-plan-revision plan))
                (> (chat-work-plan-revision plan) 0)
                (chat-work-plan--bounded-text-p
                 (chat-work-plan-objective plan) t)
-               (memq (chat-work-plan-mode plan) chat-work-plan-modes)
                (memq (chat-work-plan-status plan) chat-work-plan-statuses))
     (signal 'chat-work-plan-invalid '("invalid plan header")))
   (let ((items (chat-work-plan-items plan)))
@@ -251,9 +241,7 @@ plan-mode enforcement itself was removed).")
                (null items))
       (signal 'chat-work-plan-invalid '("active plan has no items")))
     (dolist (item items)
-      (unless (and (= (or (chat-work-plan-item-schema-version item) 0)
-                          chat-work-plan-schema-version)
-                   (stringp (chat-work-plan-item-id item))
+      (unless (and (stringp (chat-work-plan-item-id item))
                    (chat-work-plan--bounded-text-p
                     (chat-work-plan-item-title item) t)
                    (integerp (chat-work-plan-item-order item))
@@ -357,13 +345,10 @@ plan-mode enforcement itself was removed).")
 
 (cl-defun chat-work-plan-create
     (session objective items
-             &key mode task-id
+             &key task-id
              (work-target-id nil work-target-id-supplied-p)
              metadata)
-  "Create and persist a plan for SESSION.
-
-MODE is retained on the record for schema compatibility only; plan-mode
-enforcement was removed and records are created with `off'."
+  "Create and persist a plan for SESSION."
   (let* ((now (chat-work-plan--now))
          (plan
           (chat-work-plan-create-record
@@ -371,7 +356,6 @@ enforcement was removed and records are created with `off'."
            :session-id (chat-session-id session)
            :task-id (or task-id (chat-work-plan--active-task-id session))
            :objective objective
-           :mode (or mode 'off)
            :status 'active :items (chat-work-plan--make-items items)
            :created-at now :updated-at now
            :metadata

@@ -48,8 +48,7 @@ asked of it."
                       (alist-get 'retention_policy policy)))
        (should (equal "allowlisted-summary-only"
                       (alist-get 'content_policy policy))))
-     (should (equal chat-session-wire-schema-version
-                    (alist-get 'schema_version record)))
+     (should-not (assq 'schema_version record))
      (should (integerp (alist-get 'timestamp_ms record))))))
 
 (ert-deftest chat-wire-sequence-numbers-do-not-repeat-or-skip ()
@@ -141,10 +140,11 @@ event rather than an oversized one."
    (dolist (pair '((10 . 10) (2 . 2) (1 . 1)))
      (with-temp-file (chat-session-wire--archive-file "s.1" (car pair))
        (insert (json-encode
-                `((schema_version . 1)
-                  (seq . ,(cdr pair))
+                `((seq . ,(cdr pair))
+                  (timestamp_ms . 1)
                   (session_id . "s.1")
                   (kind . "turn-start")
+                  (policy . ,chat-session-wire-policy-profile)
                   (payload . nil)))
                "\n")))
    (should (equal '(1 2 10)
@@ -413,7 +413,7 @@ answer it."
      (chat-agent-test--register-demo-tool exec-counter)
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (chat-agent-test--stub-transport
-                 (list (list :content chat-agent-test--tool-call-json)
+                 (list (list :content chat-agent-test--tool-call-mdp)
                        '(:content "done"))
                  calls)))
        (chat-agent-start

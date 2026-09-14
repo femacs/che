@@ -210,8 +210,6 @@
      `((items . ,items)))
    (when-let ((min-items (plist-get param :min-items)))
      `((minItems . ,min-items)))
-   (when-let ((accepted-types (plist-get param :accepted-types)))
-     `((acceptedTypes . ,(vconcat accepted-types))))
    (when-let ((schema (plist-get param :schema)))
      `((schema . ,schema)))))
 
@@ -236,8 +234,6 @@
                    (cdr (assoc 'items param))))
         (min-items (or (cdr (assoc "minItems" param))
                        (cdr (assoc 'minItems param))))
-        (accepted-types (or (cdr (assoc "acceptedTypes" param))
-                            (cdr (assoc 'acceptedTypes param))))
         (schema (or (cdr (assoc "schema" param))
                     (cdr (assoc 'schema param)))))
     (append
@@ -250,11 +246,6 @@
        (list :items items))
      (when min-items
        (list :min-items min-items))
-     (when accepted-types
-       (list :accepted-types
-             (if (vectorp accepted-types)
-                 (append accepted-types nil)
-               accepted-types)))
      (when schema
        (list :schema schema))
      (list :required (and required (not (eq required :json-false)))))))

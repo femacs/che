@@ -8,38 +8,33 @@
 (require 'chat-tool-shell)
 (require 'chat-tool-process)
 
-(ert-deftest chat-tool-caller-parses-raw-json ()
-  "Test parsing a bare JSON tool call."
-  (let* ((response "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}")
+(ert-deftest chat-tool-caller-parses-mdp-call ()
+  "Test parsing the canonical textual tool-call protocol."
+  (let* ((response "- tool_call:\n  - name: demo\n  - arguments:\n    - input: hello")
          (calls (chat-tool-caller-parse response)))
     (should (= (length calls) 1))
     (should (string= (plist-get (car calls) :name) "demo"))
     (should (equal (plist-get (car calls) :arguments)
                    '(("input" . "hello"))))))
 
-(ert-deftest chat-tool-caller-parses-fenced-json ()
-  "Test parsing a fenced JSON tool call."
-  (let* ((response "```json\n{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}\n```")
-         (calls (chat-tool-caller-parse response)))
-    (should (= (length calls) 1))
-    (should (string= (plist-get (car calls) :name) "demo"))))
+(ert-deftest chat-tool-caller-rejects-json-shaped-text ()
+  "JSON inside assistant prose is not a second textual protocol."
+  (should-not
+   (chat-tool-caller-parse
+    "{\"function_call\":{\"name\":\"demo\",\"arguments\":{}}}")))
 
 (ert-deftest chat-tool-caller-a-parsed-call-arrives-with-an-id ()
   "A call read out of the reply text is persisted with its result, so it
 needs the id that will pair the two in the next request.  Without one,
 turns reached disk id-less and the request builder guessed twice."
-  (let* ((response "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}")
+  (let* ((response "- tool_call:\n  - name: demo\n  - arguments:\n    - input: hello")
          (calls (chat-tool-caller-parse response)))
     (should (= (length calls) 1))
     (should (stringp (plist-get (car calls) :id)))))
 
 (ert-deftest chat-tool-caller-two-calls-to-one-tool-get-two-ids ()
   "Ids identify a call, not a tool."
-  (let* ((response (concat
-                    "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"n\":1}}}\n"
-                    "```json\n"
-                    "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"n\":2}}}\n"
-                    "```"))
+  (let* ((response "# tool_calls\n\n- :\n  - name: demo\n  - arguments:\n    - n: 1\n- :\n  - name: demo\n  - arguments:\n    - n: 2")
          (calls (chat-tool-caller-parse response))
          (ids (mapcar (lambda (call) (plist-get call :id)) calls)))
     (should (= (length calls) 2))
@@ -50,32 +45,13 @@ turns reached disk id-less and the request builder guessed twice."
 
 Minting them during extraction would make every call unique and quietly
 turn one repeated call into two executions."
-  (let* ((fragment "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}")
-         (response (concat fragment "\n```json\n" fragment "\n```"))
+  (let* ((response "# tool_calls\n\n- :\n  - name: demo\n  - arguments:\n    - input: hello\n- :\n  - name: demo\n  - arguments:\n    - input: hello")
          (calls (chat-tool-caller-parse response)))
     (should (= (length calls) 1))))
 
 (ert-deftest chat-tool-caller-normalizes-json-false-to-nil ()
   "Test JSON false values are converted to nil for tool arguments."
   (should-not (chat-tool-caller--argument-value '(("recursive" . :json-false)) "recursive")))
-
-(ert-deftest chat-tool-caller-extracts-content-from-raw-json ()
-  "Test that bare tool JSON does not leak into user-facing text."
-  (should (string= (chat-tool-caller-extract-content
-                    "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}")
-                   "")))
-
-(ert-deftest chat-tool-caller-extracts-content-from-fenced-json ()
-  "Test that fenced tool JSON is removed from displayed text."
-  (let ((content (chat-tool-caller-extract-content
-                  "Working...\n```json\n{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}\n```")))
-    (should (string= content "Working..."))))
-
-(ert-deftest chat-tool-caller-extracts-content-from-inline-json ()
-  "Test that inline tool JSON is removed from displayed text."
-  (let ((content (chat-tool-caller-extract-content
-                  "先看一下目录。 {\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}")))
-    (should (string= content "先看一下目录。"))))
 
 (ert-deftest chat-tool-caller-executes-tool-with-declared-parameters ()
   "Test that declared parameter names map to tool argv."
@@ -488,28 +464,6 @@ turn one repeated call into two executions."
       (should (eq (plist-get event :error-type)
                   'tool-preparation-failed)))))
 
-(ert-deftest chat-tool-caller-accepts-declared-legacy-argument-types ()
-  "Provider schemas stay strict while a declared old wire shape still runs."
-  (let* ((tool
-          (make-chat-forged-tool
-           :id 'compatible-tool :name "Compatible" :language 'elisp
-           :parameters
-           '((:name "evidence" :type "array" :required nil
-              :items ((type . "string")) :accepted-types ("string")))
-           :compiled-function #'identity :is-active t))
-         (schema (chat-tool-caller--json-schema tool))
-         (property (cdr (assoc "evidence"
-                               (cdr (assoc 'properties schema))))))
-    (should (equal (cdr (assoc 'type property)) "array"))
-    (should-not (assoc 'acceptedTypes property))
-    (should (equal
-             (chat-tool-caller--arguments-to-argv
-              tool '(("evidence" . "[\"event-one\"]")))
-             '("[\"event-one\"]")))
-    (should-error
-     (chat-tool-caller--validate-arguments
-      tool '(("evidence" . 42))))))
-
 (ert-deftest chat-tool-caller-accepts-required-json-false ()
   "Test required booleans distinguish false from a missing argument."
   (chat-test-with-temp-dir
@@ -645,7 +599,6 @@ turn one repeated call into two executions."
     (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
       (should (string-match-p "files_read" prompt))
       (should (string-match-p "files_find" prompt))
-      (should (string-match-p "files_patch" prompt))
       (should (string-match-p "apply_patch" prompt))
       (should (string-match-p "Use files_find for recursive directory text search" prompt))
       (should (string-match-p "`files_grep` searches one known file path" prompt))
@@ -973,8 +926,8 @@ the loop is gone and this pins that down."
      (cl-letf (((symbol-function 'chat-approval-authorize)
                 (lambda (&rest _args) (setq asked t) 'human)))
        (let ((result (chat-tool-caller-process-response-data
-                      (format "{\"function_call\":{\"name\":\"files_write\",\"arguments\":{\"path\":\"%s\",\"content\":\"ok\"}}}"
-                              target-file)
+                      (format "- tool_call:\n  - name: files_write\n  - arguments:\n    - path: %s\n    - content: ok"
+                              (prin1-to-string target-file))
                       session)))
          (should (= (length (plist-get result :tool-calls)) 1))
          (should (equal (plist-get (car (plist-get result :tool-calls)) :name)
@@ -990,9 +943,9 @@ the loop is gone and this pins that down."
 A text-shaped call carries no id of its own, so one is minted here.  It
 has to survive this function, because the result stored against it is
 matched back by that id on the next request."
-  (let ((result (chat-tool-caller-process-response-data
-                 "Thinking about it.\n{\"function_call\":{\"name\":\"files_read\",\"arguments\":{\"path\":\"/tmp/x\"}}}")))
-    (should (equal (plist-get result :content) "Thinking about it."))
+  (let* ((response "Thinking about it.\n\n- tool_call:\n  - name: files_read\n  - arguments:\n    - path: /tmp/x")
+         (result (chat-tool-caller-process-response-data response)))
+    (should (equal (plist-get result :content) response))
     (let ((call (car (plist-get result :tool-calls))))
       (should (equal (plist-get call :name) "files_read"))
       (should (stringp (plist-get call :id)))
@@ -1022,37 +975,22 @@ being a thing the reader could do when the two surfaces merged."
       (should (commandp 'chat-code-start))
       (should (commandp 'chat-code-from-chat)))))
 
-(ert-deftest chat-tool-caller-unclosed-fence-does-not-hang ()
-  "Test that an unclosed ```json fence terminates instead of looping forever."
-  (let ((response "```json\n{\"function_call\":{\"name\":\"demo\",\"arguments\":{"))
-    (should (null (chat-tool-caller--extract-fenced-json response)))
-    (should (null (chat-tool-caller-parse response)))))
-
-(ert-deftest chat-tool-caller-unclosed-fence-keeps-earlier-blocks ()
-  "Test that complete blocks before an unclosed fence are still extracted."
-  (let* ((response (concat "```json\n{\"function_call\":{\"name\":\"demo\",\"arguments\":{}}}\n```\n"
-                           "```json\n{\"function_call\":{\"name\":\"broken\""))
-         (calls (chat-tool-caller-parse response)))
-    (should (= (length calls) 1))
-    (should (string= (plist-get (car calls) :name) "demo"))))
-
-(ert-deftest chat-tool-caller-detects-failed-tool-call-attempt ()
-  "Test that broken function_call content is flagged as a parse error."
-  (should (chat-tool-caller--attempted-tool-call-p
-           "```json\n{\"function_call\":{\"name\":\"demo\""))
-  (should (chat-tool-caller--attempted-tool-call-p
-           "{\"_call\":{\"name\":\"demo\"}"))
-  (should-not (chat-tool-caller--attempted-tool-call-p "Just a normal answer."))
-  (should-not (chat-tool-caller--attempted-tool-call-p
-               "Example JSON: ```json\n{\"a\":1}\n```")))
+(ert-deftest chat-tool-caller-detects-mdp-tool-call-declarations ()
+  "Only structural MDP fields declare a textual tool call."
+  (should (chat-tool-caller--tool-call-declared-p
+           "- tool_call: not-an-object"))
+  (should-not (chat-tool-caller--tool-call-declared-p
+               "Just a normal answer mentioning tool_call."))
+  (should-not (chat-tool-caller--tool-call-declared-p
+               "```markdown\n- tool_call:\n  - name: demo\n```")))
 
 (ert-deftest chat-tool-caller-process-response-flags-parse-error ()
   "Test that process-response-data reports parse errors for failed attempts."
   (let ((broken (chat-tool-caller-process-response-data
-                 "```json\n{\"function_call\":{\"name\":\"demo\",\"arguments\":{"))
+                 "- tool_call: not-an-object"))
         (plain (chat-tool-caller-process-response-data "All done."))
         (valid (chat-tool-caller-process-response-data
-                "{\"function_call\":{\"name\":\"demo\",\"arguments\":{}}}")))
+                "- tool_call:\n  - name: demo\n  - arguments: {}")))
     (should (plist-get broken :parse-error))
     (should-not (plist-get plain :parse-error))
     (should-not (plist-get valid :parse-error))))
@@ -1090,59 +1028,6 @@ being a thing the reader could do when the two surfaces merged."
         (should (equal (cdr (assoc 'enum property))
                        ["one" "two"]))))))
 
-(ert-deftest chat-tool-caller-files-patch-schema-describes-object-items ()
-  "The provider sees the nested patch contract instead of an untyped array."
-  (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
-    (chat-files-register-built-in-tools)
-    (let* ((tools (chat-tool-caller-provider-tools))
-           (definition
-            (seq-find
-             (lambda (item)
-               (string= (cdr (assoc 'name (cdr (assoc 'function item))))
-                        "files_patch"))
-             (append tools nil)))
-           (schema (cdr (assoc 'parameters
-                               (cdr (assoc 'function definition)))))
-           (patches (cdr (assoc "patches" (cdr (assoc 'properties schema)))))
-           (items (cdr (assoc 'items patches)))
-           (item-properties (cdr (assoc 'properties items))))
-      (should (equal (cdr (assoc 'type items)) "object"))
-      (should (equal (cdr (assoc 'minItems patches)) 1))
-      (should (assoc "search" item-properties))
-      (should (assoc "replace" item-properties))
-      (should (eq (cdr (assoc 'additionalProperties items)) :json-false)))))
-
-(ert-deftest chat-tool-caller-executes-files-patch-with-kimi-json-shape ()
-  "A JSON array of patch objects remains an array through tool execution."
-  (chat-test-with-temp-dir
-   (let* ((path (expand-file-name "target.txt" temp-dir))
-          (chat-files-allowed-directories (list temp-dir))
-          (chat-approval-mode 'manual)
-          (chat-approval-noninteractive-policy 'ask)
-          (chat-approval-decision-function
-           (lambda (&rest _args) 'allow-once))
-          (chat-tool-forge--registry (make-hash-table :test 'eq))
-          (arguments
-           (let ((json-object-type 'alist)
-                 (json-array-type 'list)
-                 (json-key-type 'string))
-             (json-read-from-string
-              (format
-               "{\"path\":%s,\"patches\":[{\"search\":\"alpha\",\"replace\":\"beta\"}]}"
-               (json-encode-string path))))))
-     (with-temp-file path (insert "alpha\n"))
-     (chat-files-register-built-in-tools)
-     (chat-files-read path)
-     (let ((result
-            (chat-tool-caller-execute
-             (list :name "files_patch" :arguments arguments))))
-       (should (equal "success"
-                      (cdr (assoc "status" (chat-mdp-parse result)))))
-       (should (string= (with-temp-buffer
-                          (insert-file-contents path)
-                          (buffer-string))
-                        "beta\n"))))))
-
 (ert-deftest chat-tool-caller-zero-arg-provider-schema-is-empty-object ()
   "Test zero-argument tools use an empty object schema."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
@@ -1176,7 +1061,7 @@ being a thing the reader could do when the two surfaces merged."
        :language 'elisp
        :source-code "(lambda (input) input)"
        :parameters '((:name "input" :type "string"
-                      :enum ("one" "two") :accepted-types ("integer")
+                      :enum ("one" "two")
                       :schema ((type . "string") (minLength . 1))
                       :required t))
        :owner 'persisted-owner
@@ -1190,7 +1075,7 @@ being a thing the reader could do when the two surfaces merged."
        (should
         (equal (chat-forged-tool-parameters tool)
                '((:name "input" :type "string"
-                  :enum ("one" "two") :accepted-types ("integer")
+                  :enum ("one" "two")
                   :schema (("type" . "string") ("minLength" . 1))
                   :required t))))
        (should (eq (chat-forged-tool-owner tool) 'persisted-owner))

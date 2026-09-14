@@ -219,56 +219,5 @@ BUFFER defaults to the current buffer."
    :available #'chat-code-lsp--available-p
    :query #'chat-code-lsp--query))
 
-;; Compatibility helpers for callers that only need current-buffer context.
-(defun chat-code-lsp-get-symbol-at-point ()
-  "Return public syntax information for the symbol at point."
-  (let ((name (thing-at-point 'symbol t))
-        node)
-    (when (and (fboundp 'treesit-parser-list)
-               (treesit-parser-list)
-               (fboundp 'treesit-node-at))
-      (setq node (ignore-errors (treesit-node-at (point) nil t))))
-    (when name
-      (list :name name
-            :kind (and node (treesit-node-type node))
-            :range (and node
-                        (cons (treesit-node-start node)
-                              (treesit-node-end node)))
-            :container-name nil))))
-
-(defun chat-code-lsp-get-diagnostics (_file-path)
-  "Return public Flymake diagnostics for the current file buffer."
-  (when (bound-and-true-p flymake-mode)
-    (plist-get (chat-code-lsp--query-diagnostics (current-buffer)) :items)))
-
-(defun chat-code-lsp-get-context ()
-  "Return public semantic context for the current buffer."
-  (let ((symbol (chat-code-lsp-get-symbol-at-point))
-        (diagnostics (and (buffer-file-name)
-                          (chat-code-lsp-get-diagnostics (buffer-file-name)))))
-    (when (or symbol diagnostics)
-      (list :symbol symbol :diagnostics diagnostics))))
-
-(defun chat-code-lsp-format-context (context)
-  "Format public semantic CONTEXT for an LLM prompt."
-  (with-temp-buffer
-    (when-let* ((symbol (plist-get context :symbol)))
-      (insert (format ";; Current Symbol: %s\n" (plist-get symbol :name))))
-    (when-let* ((diagnostics (plist-get context :diagnostics)))
-      (insert ";; Diagnostics:\n")
-      (dolist (diagnostic (seq-take diagnostics 5))
-        (insert (format ";;   Line %d: %s\n"
-                        (plist-get diagnostic :line)
-                        (plist-get diagnostic :name)))))
-    (buffer-string)))
-
-;;;###autoload
-(defun chat-code-lsp-show-info ()
-  "Show public semantic information at point."
-  (interactive)
-  (if-let* ((info (chat-code-lsp-get-context)))
-      (message "Code information:\n%s" (chat-code-lsp-format-context info))
-    (message "No public semantic information available")))
-
 (provide 'chat-code-lsp)
 ;;; chat-code-lsp.el ends here

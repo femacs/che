@@ -50,7 +50,7 @@
           (chat-e2e--transport
            (list
             '(:content
-              "{\"function_call\":{\"name\":\"mcp_demo_echo\",\"arguments\":{\"text\":\"remote-ok\"}}}")
+              "- tool_call:\n  - name: mcp_demo_echo\n  - arguments:\n    - text: remote-ok")
             '(:content "Remote result received"))
            requests)))
       (chat-agent-start
@@ -87,7 +87,7 @@
           (chat-e2e--transport
            (list
             '(:content
-              "{\"function_call\":{\"name\":\"subagent_run\",\"arguments\":{\"name\":\"Child\",\"prompt\":\"Investigate\",\"budget\":2}}}")
+              "- tool_call:\n  - name: subagent_run\n  - arguments:\n    - name: Child\n    - prompt: Investigate\n    - budget: 2")
             '(:content "Nested result received"))
            requests)))
       (chat-agent-start
@@ -139,11 +139,7 @@
                    success
                    (list
                     :content
-                    (json-encode
-                     '((function_call
-                        (name . "work_task_start")
-                        (arguments
-                         (command . "sleep 0.05; printf e2e-background"))))))))
+                    "- tool_call:\n  - name: work_task_start\n  - arguments:\n    - command: \"sleep 0.05; printf e2e-background\"")))
                  (2
                   (let* ((summary (car (chat-work-task-list)))
                          (id (alist-get 'id summary))
@@ -159,10 +155,8 @@
                      success
                      (list
                       :content
-                      (json-encode
-                       `((function_call
-                          (name . "work_task_output")
-                          (arguments (id . ,id)))))))))
+                      (format "- tool_call:\n  - name: work_task_output\n  - arguments:\n    - id: %s"
+                              id))))
                  (3
                   (setq observed-output
                         (seq-some

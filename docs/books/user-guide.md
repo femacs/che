@@ -1113,11 +1113,10 @@ object, its keys and an array. Everything outside its small whitelist —
 prose, `###` headings, emphasis, fenced blocks — is a comment by
 specification and cannot affect what the program sees.
 
-That is why tool calls may arrive in it. A model asked for JSON produces
-JSON with an explanation in front of it; a model writing MDP can put the
-explanation *in* the payload. Both formats are accepted, and which one
-arrived is counted in `chat-tool-caller-format-counts` — evidence for
-whether the JSON branch can ever be dropped, rather than a guess.
+That is why textual tool calls use it. A provider-native tool call stays in
+the provider's structured API. When no native tool API exists, MDP is the
+only assistant-text protocol: explanations are comments in the same payload,
+while JSON-looking prose is never guessed, repaired, hidden, or executed.
 
 `chat-mdp-parse` and `chat-mdp-encode` are the codec; the round trip is
 lossless in the value, not in the text, since comments are dropped when
@@ -1190,14 +1189,6 @@ These commands exist in the repository but are still being repaired and validate
 | `M-x chat-code-rename-symbol` | Rename symbol across project |
 | `M-x chat-code-extract-to-file` | Extract code to new file |
 | `M-x chat-code-move-function` | Move function between files |
-
-### Test Integration
-
-| Command | Description |
-|---------|-------------|
-| `M-x chat-code-run-tests` | Run tests for current file |
-| `M-x chat-code-test-generate` | Generate tests for function |
-| `M-x chat-code-test-coverage-current` | Show test coverage |
 
 ### Git Integration
 

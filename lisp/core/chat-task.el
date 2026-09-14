@@ -23,9 +23,6 @@
   "Durable runtime tasks."
   :group 'chat)
 
-(defconst chat-task-schema-version 2
-  "Current durable task schema version.")
-
 (defconst chat-task-statuses
   '(queued running closing waiting waiting-approval needs-attention
     completed partial blocked failed cancelled)
@@ -65,7 +62,6 @@
   :type 'integer
   :group 'chat-task)
 
-(define-error 'chat-task-unsupported-schema "Unsupported task schema")
 (define-error 'chat-task-invalid-transition "Invalid task state transition")
 (define-error 'chat-task-terminal-conflict "Task already reached a terminal state")
 (define-error 'chat-task-parent-missing "Task parent does not exist")
@@ -80,14 +76,13 @@
     (chat-task
      (:constructor
       chat-task-create
-      (&key (schema-version chat-task-schema-version)
-            id parent-id kind title (status 'queued) session-id source
+      (&key id parent-id kind title (status 'queued) session-id source
             created-at updated-at started-at ended-at (attempt 0)
             (priority 0) resources payload result error checkpoint metadata
             (child-policy 'cancel) child-ids runner cancel-function
             cancellation-token terminal-event-p)))
   "One durable task plus optional live adapter fields."
-  schema-version id parent-id kind title status session-id source
+  id parent-id kind title status session-id source
   created-at updated-at started-at ended-at attempt priority resources payload
   result error checkpoint metadata child-policy child-ids
   ;; Live fields below this point are never serialized.
@@ -123,7 +118,7 @@
 
 (defun chat-task-normalize-status (status)
   "Return task STATUS as its canonical symbol.
-Task state has no legacy aliases before the first stable release."
+Task state has no aliases before the first stable release."
   (if (stringp status) (intern status) status))
 
 (defun chat-task--metadata-value (metadata key)
@@ -158,11 +153,6 @@ Task state has no legacy aliases before the first stable release."
   "Validate and normalize TASK."
   (unless (chat-task-p task)
     (error "Not a task: %S" task))
-  (let ((version (chat-task-schema-version task)))
-    (when (> version chat-task-schema-version)
-      (signal 'chat-task-unsupported-schema (list version)))
-    (unless (= version chat-task-schema-version)
-      (error "Task schema must be %d" chat-task-schema-version)))
   (unless (and (stringp (chat-task-id task))
                (not (string-empty-p (chat-task-id task))))
     (error "Task id must be non-empty text"))
@@ -299,8 +289,7 @@ with every descendant, while unrelated siblings remain parallel."
 
 (defun chat-task--to-json (task)
   "Return durable JSON-friendly data for TASK."
-  `((schemaVersion . ,(chat-task-schema-version task))
-    (id . ,(chat-task-id task))
+  `((id . ,(chat-task-id task))
     (parentId . ,(chat-task-parent-id task))
     (kind . ,(symbol-name (chat-task-kind task)))
     (title . ,(chat-task-title task))
@@ -331,6 +320,8 @@ with every descendant, while unrelated siblings remain parallel."
 
 (defun chat-task--from-json (data)
   "Return a task parsed from JSON DATA."
+  (when (alist-get 'schemaVersion data)
+    (error "Versioned task records are not supported"))
   (let* ((status (chat-task-normalize-status (alist-get 'status data)))
          (metadata (alist-get 'metadata data))
          (attachable-p
@@ -343,7 +334,6 @@ with every descendant, while unrelated siblings remain parallel."
            (t status))))
     (chat-task--validate
      (chat-task-create
-      :schema-version (or (alist-get 'schemaVersion data) 0)
       :id (alist-get 'id data)
       :parent-id (alist-get 'parentId data)
       :kind (chat-task--json-symbol (alist-get 'kind data) 'unknown)
@@ -400,8 +390,7 @@ with every descendant, while unrelated siblings remain parallel."
           (with-temp-file temp
             (insert
              (json-encode
-              `((schemaVersion . ,chat-task-schema-version)
-                (tasks . ,(vconcat (mapcar #'chat-task--to-json tasks)))))))
+              `((tasks . ,(vconcat (mapcar #'chat-task--to-json tasks)))))))
           (rename-file temp target t))
       (when (file-exists-p temp)
         (delete-file temp))))
@@ -428,24 +417,18 @@ with every descendant, while unrelated siblings remain parallel."
 (defun chat-task-load ()
   "Load durable tasks and reconcile stale runtime ownership.
 Attachable running tasks become `needs-attention'; other stale running
-tasks and all stale closing tasks become `partial'.
-Pre-release registries older than the current schema are discarded rather
-than migrated.  Future schemas still fail closed without rewriting data."
+tasks and all stale closing tasks become `partial'."
   (clrhash chat-task--registry)
   (let ((file (chat-task--state-file))
-        reconciled
-        reset)
+        reconciled)
     (when (file-exists-p file)
       (with-temp-buffer
         (insert-file-contents file)
         (let* ((data (json-parse-buffer
                       :object-type 'alist :array-type 'list
-                      :null-object nil :false-object :json-false))
-               (version (or (alist-get 'schemaVersion data) 0)))
-          (when (> version chat-task-schema-version)
-            (signal 'chat-task-unsupported-schema (list version file)))
-          (if (< version chat-task-schema-version)
-              (setq reset t)
+                      :null-object nil :false-object :json-false)))
+          (if (alist-get 'schemaVersion data)
+              (delete-file file)
             (dolist (entry (alist-get 'tasks data))
               (when (memq (chat-task-normalize-status
                            (alist-get 'status entry))
@@ -455,7 +438,7 @@ than migrated.  Future schemas still fail closed without rewriting data."
                 (puthash (chat-task-id task) task chat-task--registry)))))))
     (chat-task--rebuild-children)
     (setq chat-task--loaded-p t)
-    (when (and (or reconciled reset) chat-task-auto-save)
+    (when (and reconciled chat-task-auto-save)
       (chat-task-save))
     (hash-table-count chat-task--registry)))
 

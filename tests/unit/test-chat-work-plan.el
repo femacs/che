@@ -412,8 +412,8 @@
           (fragment (chat-work-plan-context-fragment session "task-1")))
      (should (<= (length (chat-context-fragment-payload fragment)) 512)))))
 
-(ert-deftest chat-work-plan-refuses-newer-unsupported-schema ()
-  "Unknown durable schemas fail closed instead of being guessed."
+(ert-deftest chat-work-plan-refuses-versioned-records ()
+  "Versioned durable records are outside the sole current contract."
   (should-error
    (chat-work-plan-from-alist
     '((schemaVersion . 99) (id . "future") (revision . 1)

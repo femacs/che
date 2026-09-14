@@ -15,7 +15,7 @@
 ;; of a single conversation, because the clause reporting an unhandled agent
 ;; event printed the event and every event carries the run, and the run
 ;; carries the session.  Nothing about that file could be queried: no
-;; session id, no turn, no schema, no rotation.
+;; session id, no turn, no stable envelope, no rotation.
 ;;
 ;; So this is the third stream.  One file per session, one JSON object per
 ;; line, a fixed envelope around a typed payload.  A reader that meets a
@@ -33,9 +33,6 @@
 (require 'cl-lib)
 (require 'chat-log)
 
-(defconst chat-session-wire-schema-version 2
-  "Version of the wire record envelope.")
-
 (defconst chat-session-wire-policy-profile 1
   "Policy profile declared by every normal session wire record.")
 
@@ -43,7 +40,7 @@
   '((1 . ((data_classification . "session-private-metadata")
           (retention_policy . "bounded-rotating-session-wire")
           (content_policy . "allowlisted-summary-only"))))
-  "Versioned definitions for compact session wire policy declarations.")
+  "Definitions for compact session wire policy declarations.")
 
 (defun chat-session-wire-policy (profile)
   "Return the immutable policy definition for PROFILE, or nil if unknown."
@@ -145,6 +142,17 @@ numbering rather than restarting it and making two records ambiguous."
 (defconst chat-session-wire--tail-bytes 8192
   "Bytes read from the end of a stream to recover its sequence.")
 
+(defun chat-session-wire--current-record-p (record)
+  "Return non-nil when RECORD has the sole current wire envelope."
+  (and (listp record)
+       (not (assq 'schema_version record))
+       (integerp (alist-get 'seq record))
+       (integerp (alist-get 'timestamp_ms record))
+       (stringp (alist-get 'session_id record))
+       (stringp (alist-get 'kind record))
+       (integerp (alist-get 'policy record))
+       (assq 'payload record)))
+
 (defun chat-session-wire--last-sequence (session-id)
   "Return the highest sequence in SESSION-ID's stream, or 0.
 
@@ -175,7 +183,7 @@ megabytes to answer a question the last line already answers."
                                             (json-key-type 'symbol))
                                         (json-read-from-string line))
                                     (error nil)))))
-                (when (and record (alist-get 'seq record))
+                (when (chat-session-wire--current-record-p record)
                   (setq seq (alist-get 'seq record)
                         found t))))
             seq))))))
@@ -199,8 +207,7 @@ that reach the file and a payload's size is not knowable from its shape."
           (lambda (body)
             (json-encode
              (append
-              (list (cons 'schema_version chat-session-wire-schema-version)
-                    (cons 'seq seq)
+              (list (cons 'seq seq)
                     (cons 'timestamp_ms stamp)
                     (cons 'session_id session-id)
                     (cons 'kind (format "%s" kind))
@@ -290,7 +297,7 @@ CONTEXT is envelope-level grouping, as in `chat-session-wire--encode'."
                                       (json-key-type 'symbol))
                                   (json-read-from-string line))
                               (error nil))))
-                (when (and record
+                (when (and (chat-session-wire--current-record-p record)
                            (or (null kind-names)
                                (member (alist-get 'kind record) kind-names)))
                   (push record records)))))

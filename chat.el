@@ -236,7 +236,6 @@ Returns the list of files that were loaded."
   (require 'chat-code-collaboration)
   (require 'chat-coding-acceptance)
   (require 'chat-code-refactor)
-  (require 'chat-code-test)
   (require 'chat-code-git)
   (require 'chat-code-perf)
   (require 'chat-code))

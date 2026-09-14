@@ -1558,7 +1558,7 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
         (setf (chat-agent-run-state-handle run) request-handle)))))
 
 (defun chat-agent--collect-tool-calls (result content)
-  "Return tool calls from native RESULT or JSON-in-text CONTENT."
+  "Return tool calls from native RESULT or MDP CONTENT."
   (let ((native (plist-get result :tool-calls)))
     (chat-agent-ensure-tool-call-ids
      (cond
@@ -2289,8 +2289,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
      (truncated
       (chat-agent--complete-result
        run result
-       (list :content (string-trim-right
-                       (chat-tool-caller-extract-content content))
+       (list :content (string-trim-right content)
              :tool-calls calls
              :tool-results
              (mapcar (lambda (_call) chat-agent-truncated-tool-result-text)
@@ -2319,9 +2318,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
               (t
                (chat-agent--complete-result
                 run result
-                (list :content
-                      (string-trim-right
-                       (chat-tool-caller-extract-content content))
+                (list :content (string-trim-right content)
                       :tool-calls calls
                       :tool-results (plist-get execution :results)
                       :tool-content-parts

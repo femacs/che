@@ -1,4 +1,4 @@
-;;; chat-tool-caller.el --- AI tool calling with JSON format -*- lexical-binding: t -*-
+;;; chat-tool-caller.el --- Native and MDP AI tool calling -*- lexical-binding: t -*-
 
 ;; Copyright (C) 2026 chat.el contributors
 ;; License: 1PL (One Public License) - https://license.pub/1pl/
@@ -10,7 +10,8 @@
 
 ;;; Commentary:
 
-;; This module defines the JSON tool calling contract used by chat.el.
+;; This module defines chat.el tool calling.  Provider-native calls retain
+;; their structured API shape; assistant text uses the sole MDP protocol.
 ;; It builds the system prompt, parses model responses, and executes tools.
 
 ;;; Code:
@@ -222,7 +223,6 @@ The vector is empty when tool calling is disabled."
      "- `files_replace` is for exact or regex search/replace when you can identify the current text precisely."
      "- `files_replace` should usually include `expected_count` or `line_hint` when the target may be ambiguous."
      "- `apply_patch` is for targeted multi-hunk edits to existing files using structured patch text."
-     "- `files_patch` is a legacy structured search/replace tool. Prefer `apply_patch` for complex existing-file edits."
      "- `process_run` executes one direct executable with literal argv; `process_pipeline` connects declared stdout-to-stdin stages. Never encode shell syntax in argv."
      "- After code edits, prefer `programming_verification_plan` followed by `programming_verification_run`; use `programming_compile_task` only for an exact check the resolved profile does not contain."
      "- `programming_compile_task` / `work_task_start` return immediately. Read an immediate snapshot with `programming_task_output` / `work_task_output`; suspend this Agent continuation with `programming_task_await` / `work_task_await`. Never busy-poll or start a background `sleep` to wait."
@@ -405,7 +405,7 @@ will ask again for something it was already told."
          "\n\n"
          "You can call tools when they are necessary.\n"
          "Prefer the provider tool-calling API. Multiple tools may be issued in one response.\n"
-         "If the provider has no tool API, respond with JSON objects of the form below.\n"
+         "If the provider has no tool API, respond with an MDP tool-call payload of the form below.\n"
          "After a tool runs, the system will send the tool result back to you as a tool message.\n"
          "You may then either answer normally or call more tools.\n"
          "Some tools may require user approval before execution.\n"
@@ -422,15 +422,13 @@ will ask again for something it was already told."
              (concat "\n" plan-guidance)
            "")
          "\n"
-         "Use this exact shape:\n"
-         "{\"function_call\": {\"name\": \"TOOL_NAME\", \"arguments\": {\"param\": \"value\"}}}\n"
-         "For `apply_patch`, pass a single string argument named `patch` using this envelope:\n"
-         "*** Begin Patch\n"
-         "*** Update File: path/to/file\n"
-         "@@\n"
-         "-old line\n"
-         "+new line\n"
-         "*** End Patch\n"
+         "Use this exact MDP shape:\n"
+         "- tool_call:\n"
+         "  - name: TOOL_NAME\n"
+         "  - arguments:\n"
+         "    - param: value\n"
+         "For `apply_patch`, pass `patch` as one quoted MDP string. Keep the patch envelope and encode its newlines as `\\n`:\n"
+         "    - patch: \"*** Begin Patch\\n*** Update File: path/to/file\\n@@\\n-old line\\n+new line\\n*** End Patch\"\n"
          "Rules:\n"
          "- Use only tool names from the list below.\n"
          "- You may issue multiple tool calls in one response.\n"
@@ -442,131 +440,12 @@ will ask again for something it was already told."
          "Available tools:\n"
          (mapconcat #'chat-tool-caller--format-tool-line tools "\n")))))))
 
-(defun chat-tool-caller--fix-broken-json (string)
-  "Apply small compatibility fixes to STRING."
-  (let ((result (string-trim string)))
-    (setq result (replace-regexp-in-string "\\`json[ \t\n\r]*" "" result))
-    (when (string-prefix-p "```json" result)
-      (setq result (string-trim-left (string-remove-prefix "```json" result))))
-    (setq result (replace-regexp-in-string "[ \t\n\r]*```\\'" "" result))
-    (setq result (replace-regexp-in-string "\"_call\"" "\"function_call\"" result))
-    result))
-
-(defun chat-tool-caller--decode-json (string)
-  "Decode tool call JSON from STRING."
-  (let ((json-object-type 'alist)
-        (json-array-type 'list)
-        (json-key-type 'string))
-    (json-read-from-string (chat-tool-caller--fix-broken-json string))))
-
-(defun chat-tool-caller--extract-fenced-json (content)
-  "Extract JSON code blocks from CONTENT."
-  (let ((blocks nil)
-        (pos 0))
-    (while (string-match "```json" content pos)
-      (let* ((start (match-end 0))
-             (end (string-match "```" content start)))
-        (if end
-            (progn
-              (push (substring content start end) blocks)
-              (setq pos (+ end 3)))
-          ;; Unclosed fence: skip past the opener so the loop terminates.
-          (setq pos start))))
-    (nreverse blocks)))
-
-(defun chat-tool-caller--extract-inline-json-fragments (content)
-  "Extract balanced inline JSON object fragments from CONTENT."
-  (let ((len (length content))
-        (pos 0)
-        (fragments nil))
-    (while (< pos len)
-      (let ((start (string-match "{" content pos)))
-        (if (null start)
-            (setq pos len)
-          (let ((depth 0)
-                (idx start)
-                (in-string nil)
-                (escaped nil)
-                end)
-            (while (and (< idx len) (null end))
-              (let ((ch (aref content idx)))
-                (cond
-                 (escaped
-                  (setq escaped nil))
-                 ((eq ch ?\\)
-                  (when in-string
-                    (setq escaped t)))
-                 ((eq ch ?\")
-                  (setq in-string (not in-string)))
-                 ((not in-string)
-                  (cond
-                   ((eq ch ?{)
-                    (setq depth (1+ depth)))
-                   ((eq ch ?})
-                    (setq depth (1- depth))
-                    (when (= depth 0)
-                      (setq end (1+ idx))))))))
-              (setq idx (1+ idx)))
-            (if end
-                (progn
-                  (push (substring content start end) fragments)
-                  (setq pos end))
-              (setq pos (1+ start)))))))
-    (nreverse fragments)))
-
-(defun chat-tool-caller--tool-json-fragments (content)
-  "Return parseable tool call JSON fragments found in CONTENT."
-  (let (fragments)
-    (dolist (candidate (append (chat-tool-caller--extract-fenced-json content)
-                               (chat-tool-caller--extract-inline-json-fragments content)))
-      (condition-case nil
-          (when (chat-tool-caller--call-from-data
-                 (chat-tool-caller--decode-json candidate))
-            (push candidate fragments))
-        (error nil)))
-    (nreverse (delete-dups fragments))))
-
-(defun chat-tool-caller--extract-json-candidates (content)
-  "Extract candidate JSON fragments from CONTENT."
-  (let ((candidates nil)
-        (trimmed (string-trim content)))
-    (when (and (string-prefix-p "{" trimmed)
-               (string-suffix-p "}" trimmed))
-      (push trimmed candidates))
-    (dolist (block (chat-tool-caller--extract-fenced-json content))
-      (push block candidates))
-    (dolist (fragment (chat-tool-caller--extract-inline-json-fragments content))
-      (push fragment candidates))
-    (nreverse (delete-dups candidates))))
-
-(defun chat-tool-caller--call-from-data (data)
-  "Extract one tool call plist from decoded JSON DATA.
-
-Deliberately id-free: `chat-tool-caller-parse' drops duplicate calls by
-comparing the plists, so an id minted here would make every call unique
-and defeat that.  Ids are assigned once the list is settled."
-  (let* ((function-call (cdr (assoc "function_call" data)))
-         (name (and (listp function-call)
-                    (cdr (assoc "name" function-call))))
-         (arguments (and (listp function-call)
-                         (cdr (assoc "arguments" function-call)))))
-    (when (and (stringp name) (listp arguments))
-      (list :name name
-            :arguments arguments))))
-
-(defun chat-tool-caller--attempted-tool-call-p (content)
-  "Return non-nil when CONTENT looks like a failed tool call attempt.
-The heuristic keys on explicit function_call markers so ordinary JSON
-examples in prose do not count as attempts."
-  (string-match-p "function_call\\|\"_call\"" content))
-
 (defconst chat-tool-caller-parse-error-followup-text
   (concat
-   "Your previous response looked like a tool call, but the tool call JSON "
-   "could not be parsed.\n"
-   "Respond with exactly one valid JSON object of the form "
-   "{\"function_call\": {\"name\": \"<tool>\", \"arguments\": {...}}}, "
-   "or answer normally without any JSON.")
+   "Your previous response declared an MDP tool call, but it could not be parsed. "
+   "Respond with exactly one valid MDP payload using `- tool_call:` with nested "
+   "`name` and `arguments` fields, or answer normally without a `tool_call` "
+   "or `tool_calls` field.")
   "Follow-up text sent when a tool call attempt fails to parse.")
 
 (defun chat-tool-caller--with-call-ids (calls)
@@ -585,28 +464,6 @@ provider refused the history with `tool_call_id is not found'."
                       call)))
           calls))
 
-;; ------------------------------------------------------------------
-;; Accepting MDP as well as JSON
-;; ------------------------------------------------------------------
-
-;; Both, during the changeover, and not out of compatibility habit: models
-;; differ in how closely they follow a prompt, so switching one way only
-;; would take tool calling away from whichever of them did not comply.
-;;
-;; Which format arrived is counted, because that count is the evidence for
-;; deciding whether the JSON branch can ever be removed.  Removing it on a
-;; feeling would be betting usability on one.
-
-(defvar chat-tool-caller-format-counts nil
-  "How many tool calls arrived in each format, as an alist.")
-
-(defun chat-tool-caller--count-format (format)
-  "Record that a tool call arrived as FORMAT."
-  (let ((entry (assq format chat-tool-caller-format-counts)))
-    (if entry
-        (setcdr entry (1+ (cdr entry)))
-      (push (cons format 1) chat-tool-caller-format-counts))))
-
 (defun chat-tool-caller--mdp-to-json (value)
   "Return MDP VALUE in the shape the tool layer reads.
 
@@ -624,28 +481,31 @@ to be translated rather than assumed to match."
    ((consp value) (mapcar #'chat-tool-caller--mdp-to-json value))
    (t value)))
 
-(defconst chat-tool-caller--mdp-call-keys '("function_call" "tool_call")
-  "Field or section names holding a single call.")
+(defconst chat-tool-caller--mdp-call-key "tool_call"
+  "Field or section name holding a single call.")
 
 (defun chat-tool-caller--calls-from-mdp (content)
   "Return the tool calls MDP CONTENT declares.
 
-Nothing here repairs anything.  What makes MDP worth accepting is that
-prose around the payload is a comment by specification, so the tolerance
-`chat-tool-caller--fix-broken-json' had to be guessed at is already in the
-grammar.  Copying those repairs onto a new format would bring the old
-format's illness along with them."
+Prose around the payload is a comment by specification, so no heuristic
+repair or payload-boundary guessing is needed."
   (let ((value (chat-mdp-parse content)))
     (unless (or (chat-mdp-error-p value) (not (consp value)))
       (let ((calls nil))
-        (dolist (key chat-tool-caller--mdp-call-keys)
-          (when-let ((call (chat-tool-caller--mdp-call
-                            (cdr (assoc key value)))))
-            (push call calls)))
+        (when-let ((call (chat-tool-caller--mdp-call
+                          (cdr (assoc chat-tool-caller--mdp-call-key value)))))
+          (push call calls))
         (dolist (entry (cdr (assoc "tool_calls" value)))
           (when-let ((call (chat-tool-caller--mdp-call entry)))
             (push call calls)))
         (nreverse calls)))))
+
+(defun chat-tool-caller--tool-call-declared-p (content)
+  "Return non-nil when MDP CONTENT declares a tool-call field."
+  (let ((value (chat-mdp-parse content)))
+    (and (consp value)
+         (or (assoc chat-tool-caller--mdp-call-key value)
+             (assoc "tool_calls" value)))))
 
 (defun chat-tool-caller--mdp-call (value)
   "Return the tool call VALUE describes, or nil."
@@ -659,27 +519,11 @@ format's illness along with them."
                            (if (listp converted) converted nil)))))))
 
 (defun chat-tool-caller-parse (content)
-  "Parse tool calls from CONTENT.
-
-MDP first, then JSON, and only when MDP found nothing: a payload that
-declares a call in MDP has said so unambiguously, while a reply that
-merely mentions JSON in prose has not."
-  (let ((calls (chat-tool-caller--calls-from-mdp content)))
-    (if calls
-        (chat-tool-caller--count-format 'mdp)
-      (dolist (candidate (chat-tool-caller--extract-json-candidates content))
-        (condition-case nil
-            (let ((call (chat-tool-caller--call-from-data
-                         (chat-tool-caller--decode-json candidate))))
-              (when call
-                (push call calls)))
-          (error nil)))
-      (setq calls (nreverse calls))
-      (when calls
-        (chat-tool-caller--count-format 'json)))
-    ;; Ids after `delete-dups', which compares whole plists: minted any
-    ;; earlier and no two calls would ever look alike.
-    (chat-tool-caller--with-call-ids (delete-dups calls))))
+  "Parse MDP tool calls from CONTENT."
+  ;; Ids after `delete-dups', which compares whole plists: minted any
+  ;; earlier and no two calls would ever look alike.
+  (chat-tool-caller--with-call-ids
+   (delete-dups (chat-tool-caller--calls-from-mdp content))))
 
 (defconst chat-tool-caller--missing-argument
   (make-symbol "chat-tool-caller-missing-argument")
@@ -735,12 +579,9 @@ merely mentions JSON in prose has not."
     (_ t)))
 
 (defun chat-tool-caller--parameter-type-valid-p (value param)
-  "Return non-nil when VALUE has PARAM's primary or accepted legacy type."
-  (let ((types (cons (or (plist-get param :type) "string")
-                     (plist-get param :accepted-types))))
-    (seq-some (lambda (type)
-                (chat-tool-caller--argument-type-valid-p value type))
-              types)))
+  "Return non-nil when VALUE has PARAM's declared type."
+  (chat-tool-caller--argument-type-valid-p
+   value (or (plist-get param :type) "string")))
 
 (defun chat-tool-caller--schema-entry (schema key)
   "Return the entry for KEY from JSON SCHEMA with symbol or string keys."
@@ -964,7 +805,7 @@ enumerated values."
 (defun chat-tool-caller--file-tool-p (tool-id)
   "Return non-nil when TOOL-ID is a file tool."
   (memq tool-id '(files_read files_read_lines files_grep files_find files_list
-                  open_file files_write files_replace files_patch apply_patch)))
+                  open_file files_write files_replace apply_patch)))
 
 (defun chat-tool-caller--access-denied-hint (tool-id error-message)
   "Return ERROR-MESSAGE with a hint about code capability when useful."
@@ -1201,7 +1042,7 @@ approved by Guard are exactly the values the runner receives."
   "Return precise filesystem write paths for prepared TOOL and CALL."
   (let ((tool-id (and tool (chat-forged-tool-id tool))))
     (cond
-     ((memq tool-id '(files_write files_replace files_patch apply_patch))
+     ((memq tool-id '(files_write files_replace apply_patch))
       (chat-files--tool-target-paths tool-id (plist-get call :arguments)))
      ((memq tool-id '(process_run process_pipeline))
       (unless (require 'chat-tool-process nil t)
@@ -1818,37 +1659,6 @@ a silent downgrade of the mode."
                 :result-summary (chat-tool-caller--compact-text result)))
          result)))))
 
-(defun chat-tool-caller-extract-content (content)
-  "Extract user-facing text from CONTENT."
-  (let* ((trimmed (string-trim content))
-         (fragments (chat-tool-caller--tool-json-fragments content)))
-    (cond
-     ((null fragments)
-      content)
-     ((and (string-prefix-p "{" trimmed)
-           (string-suffix-p "}" trimmed))
-      "")
-     (t
-      (let ((result content)
-            (pos 0))
-        (while (string-match "```json" result pos)
-          (let ((start (match-beginning 0))
-                (after-start (match-end 0))
-                end)
-            (setq end (string-match "```" result after-start))
-            (if end
-                (setq result (concat (substring result 0 start)
-                                     (substring result (+ end 3))))
-              (setq pos (length result)))))
-        (dolist (fragment fragments)
-          (setq result (replace-regexp-in-string
-                        (regexp-quote fragment)
-                        ""
-                        result
-                        t
-                        t)))
-        (string-trim-right result))))))
-
 (defun chat-tool-caller-process-response-data (content &optional _session observer)
   "Process CONTENT and return a result plist.
 
@@ -1864,14 +1674,13 @@ The calls returned here are persisted alongside their results, so they
 have to carry the ids the next request will pair them by."
   (let* ((calls (chat-tool-caller-parse content))
          (parse-error (and (null calls)
-                           (chat-tool-caller--attempted-tool-call-p content))))
+                           (chat-tool-caller--tool-call-declared-p content))))
     (when (and observer
-               (not (string-empty-p (string-trim (chat-tool-caller-extract-content content)))))
+               (not (string-empty-p (string-trim content))))
       (funcall observer
                (list :type 'thinking
-                     :summary (chat-tool-caller--compact-text
-                               (chat-tool-caller-extract-content content)))))
-    (list :content (string-trim-right (chat-tool-caller-extract-content content))
+                     :summary (chat-tool-caller--compact-text content))))
+    (list :content (string-trim-right content)
           :tool-calls calls
           :tool-results nil
           :tool-events nil

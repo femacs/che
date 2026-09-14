@@ -43,7 +43,7 @@
   "Initial tool menu advertised before a programming plan exists.")
 
 (defconst chat-capability-programming-execution-tools
-  '(files_write files_replace files_patch apply_patch
+  '(files_write files_replace apply_patch
     process_run process_pipeline)
   "Mutating tools advertised only after an ordinary work plan starts.")
 
@@ -102,12 +102,7 @@
   '(programming_plan_mode_enter programming_plan_create programming_plan_read
     programming_plan_list programming_plan_update programming_plan_submit
     programming_plan_transition programming_plan_resume programming_plan_cancel)
-  "Programming tools advertised for TODO plans and Plan Mode.
-
-DEPRECATED: `programming_plan_mode' and `programming_plan_skip' were
-removed this release — the enforcement gate could lock a model out of
-every tool call, and skip was its side channel.  The durable plan
-record, its lifecycle tools and read-only Plan Mode UI remain.")
+  "Programming tools advertised for TODO plans and Plan Mode.")
 
 (defconst chat-capability-programming-tool-groups
   `((exploration . ,chat-capability-programming-exploration-tools)
@@ -461,21 +456,6 @@ could manage plans but neither read code nor run a shell."
         (error "%s must be a JSON string array" label))
       items)))
 
-(defun chat-capability--string-list (value label)
-  "Normalize native or legacy JSON string-list VALUE named LABEL."
-  (let ((items
-         (cond
-          ((null value) nil)
-          ((and (stringp value) (string-empty-p value)) nil)
-          ((stringp value)
-           (json-parse-string value :array-type 'list))
-          ((vectorp value) (append value nil))
-          ((proper-list-p value) value)
-          (t (error "%s must be an array of strings" label)))))
-    (unless (cl-every #'stringp items)
-      (error "%s must be an array of strings" label))
-    items))
-
 (defun chat-capability--native-string-list (value label)
   "Validate native string array VALUE named LABEL."
   (let ((items
@@ -488,13 +468,10 @@ could manage plans but neither read code nor run a shell."
       (error "%s must be an array of strings" label))
     items))
 
-(defun chat-capability--work-plan-items (value label)
-  "Normalize native or legacy JSON work-plan item VALUE named LABEL."
+(defun chat-capability--native-work-plan-items (value label)
+  "Validate native work-plan item array VALUE named LABEL."
   (let ((items
          (cond
-          ((stringp value)
-           (json-parse-string value :object-type 'alist :array-type 'list
-                              :null-object nil :false-object :json-false))
           ((vectorp value) (append value nil))
           ((proper-list-p value) value)
           (t (error "%s must be an array of plan item objects" label)))))
@@ -794,7 +771,7 @@ could manage plans but neither read code nor run a shell."
     (goal-id revision &optional checkpoint message criterion-id evidence
              plan-id task-id)
   "Record Goal progress using an observed REVISION."
-  (let ((evidence (chat-capability--string-list evidence "evidence")))
+  (let ((evidence (chat-capability--native-string-list evidence "evidence")))
     (chat-goal-to-alist
      (chat-goal-progress
       (chat-capability--work-plan-session) goal-id revision
@@ -814,14 +791,13 @@ could manage plans but neither read code nor run a shell."
    (chat-goal-complete
     (chat-capability--work-plan-session) goal-id revision)))
 
-(defun chat-capability-programming-plan-create (objective items &optional mode)
+(defun chat-capability-programming-plan-create (objective items)
   "Create a durable plan and, outside Plan Mode, start its first item."
-  (let* ((items (chat-capability--work-plan-items items "items"))
+  (let* ((items (chat-capability--native-work-plan-items items "items"))
          (session (chat-capability--work-plan-session))
          (plan
          (chat-work-plan-create
            session objective items
-           :mode (and mode (not (string-empty-p mode)) (intern mode))
            :work-target-id
            (plist-get chat-tool-caller-current-route :target-id))))
     (chat-capability--advertise-tools
@@ -857,7 +833,7 @@ could manage plans but neither read code nor run a shell."
 (defun chat-capability-programming-plan-update
     (plan-id revision items &optional objective)
   "Replace a plan's unstarted future ITEMS."
-  (let ((items (chat-capability--work-plan-items items "items")))
+  (let ((items (chat-capability--native-work-plan-items items "items")))
     (chat-work-plan-to-alist
      (chat-work-plan-update-future
       (chat-capability--work-plan-session) plan-id revision items
@@ -877,7 +853,7 @@ could manage plans but neither read code nor run a shell."
 (defun chat-capability-programming-plan-transition
     (plan-id revision item-id status &optional evidence blocker-reason)
   "Transition one plan item with optional EVIDENCE ids."
-  (let ((evidence (chat-capability--string-list evidence "evidence")))
+  (let ((evidence (chat-capability--native-string-list evidence "evidence")))
     (chat-work-plan-to-alist
      (chat-work-plan-transition-item
       (chat-capability--work-plan-session) plan-id revision item-id
@@ -1460,7 +1436,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
      (:name "criterion_id" :type "string" :required nil)
      (:name "evidence" :type "array" :required nil
       :description "Exact Evidence IDs returned by successful tools."
-      :items ((type . "string")) :accepted-types ("string"))
+      :items ((type . "string")))
      (:name "plan_id" :type "string" :required nil)
      (:name "task_id" :type "string" :required nil))
    #'chat-capability-programming-goal-progress 'project '(state))
@@ -1496,10 +1472,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
       :description "The bounded outcome this work plan must achieve.")
      (:name "items" :type "array" :required t :min-items 1
       :description "Ordered implementation steps with acceptance evidence."
-      :items ,chat-capability--work-plan-item-schema)
-     (:name "mode" :type "string" :required nil
-      :description "Plan enforcement for this work."
-      :enum ("auto" "required" "off")))
+      :items ,chat-capability--work-plan-item-schema))
    #'chat-capability-programming-plan-create 'project '(state))
   (chat-capability--register-tool
    'programming_plan_read "Programming Plan Read"
@@ -1541,7 +1514,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
       :enum ("in-progress" "completed" "blocked" "skipped"))
      (:name "evidence" :type "array" :required nil
       :description "Exact Evidence IDs returned by successful tools. Required when completing an item."
-      :items ((type . "string")) :accepted-types ("string"))
+      :items ((type . "string")))
      (:name "blocker_reason" :type "string" :required nil))
    #'chat-capability-programming-plan-transition 'project '(state))
   (chat-capability--register-tool

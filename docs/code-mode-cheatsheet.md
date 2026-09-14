@@ -86,15 +86,6 @@ M-x chat-code-extract-to-file        提取到新文件
 M-x chat-code-move-function          移动函数
 ```
 
-## 🧪 测试集成（实验性）
-
-```
-M-x chat-code-run-tests              运行当前文件测试
-M-x chat-code-run-test-at-point      运行光标处测试
-M-x chat-code-test-generate          生成测试
-M-x chat-code-test-coverage-current  查看覆盖率
-```
-
 ## 📦 Git 集成（实验性）
 
 ```
@@ -154,9 +145,6 @@ p         上一个修改
     (local-set-key (kbd "C-c e t") 'chat-edit-tests)))
 ```
 
-`chat-code-use-streaming`、`chat-code-max-output-tokens`、
-`chat-code-request-timeout` 等仍可设置，但已是 `chat-ui-` 变量的过时别名。
-
 ## 🎯 提示词示例
 
 ```
@@ -180,7 +168,7 @@ p         上一个修改
 3.  AI 生成代码
 4.  C-c C-a 接受 / C-c C-v 预览 / C-c C-k 拒绝
 5.  M-x chat-edit-tests 生成测试
-6.  M-x chat-code-run-tests 运行测试
+6.  运行项目自己的测试命令
 7.  如有需要再使用实验性辅助命令
 8.  人工审查后自行处理 git 操作
 ```

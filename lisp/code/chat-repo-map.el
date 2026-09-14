@@ -639,7 +639,7 @@ targets or ROOT has no warm map."
     (when (and map
                (eq (chat-repo-map-state map) 'warm)
                (memq tool-id
-                     '(files_write files_replace files_patch apply_patch))
+                     '(files_write files_replace apply_patch))
                (fboundp 'chat-files--tool-target-paths))
       (let ((default-directory (chat-repo-map-root map))
             (paths

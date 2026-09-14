@@ -30,9 +30,6 @@
   "Checkpointed recovery for runtime-owned changes."
   :group 'chat)
 
-(defconst chat-checkpoint-schema-version 2
-  "Current checkpoint and file entry schema version.")
-
 (defconst chat-checkpoint-git-status-sample-limit 20
   "Maximum number of porcelain entries retained for checkpoint diagnosis.")
 
@@ -56,24 +53,22 @@
 (cl-defstruct
     (chat-checkpoint-file
      (:constructor chat-checkpoint-file-create
-                   (&key (schema-version chat-checkpoint-schema-version)
-                         path status original-kind original-digest
+                   (&key path status original-kind original-digest
                          original-mode original-link snapshot
                          post-kind post-digest captured-at updated-at)))
   "One path captured and optionally owned by a checkpoint."
-  schema-version path status original-kind original-digest original-mode
+  path status original-kind original-digest original-mode
   original-link snapshot post-kind post-digest captured-at updated-at)
 
 (cl-defstruct
     (chat-checkpoint
      (:constructor chat-checkpoint-create-record
-                   (&key (schema-version chat-checkpoint-schema-version)
-                         id session-id turn-id reason (status 'active)
+                   (&key id session-id turn-id reason (status 'active)
                          created-at updated-at conversation-head-id
                          workspace-id workspace-kind workspace-root git-head git-status
                          files boundaries limitations rollbacks metadata)))
   "One durable recovery point."
-  schema-version id session-id turn-id reason status created-at updated-at
+  id session-id turn-id reason status created-at updated-at
   conversation-head-id workspace-id workspace-kind workspace-root git-head git-status
   files boundaries limitations rollbacks metadata)
 
@@ -281,8 +276,7 @@
 
 (defun chat-checkpoint--file-to-json (entry)
   "Return JSON-friendly data for file ENTRY."
-  `((schemaVersion . ,(chat-checkpoint-file-schema-version entry))
-    (path . ,(chat-checkpoint-file-path entry))
+  `((path . ,(chat-checkpoint-file-path entry))
     (status . ,(symbol-name (chat-checkpoint-file-status entry)))
     (originalKind . ,(symbol-name (chat-checkpoint-file-original-kind entry)))
     (originalDigest . ,(chat-checkpoint-file-original-digest entry))
@@ -297,11 +291,10 @@
 
 (defun chat-checkpoint--file-from-json (data)
   "Return a checkpoint file entry decoded from DATA."
-  (let ((version (or (alist-get 'schemaVersion data) 0)))
-    (unless (= version chat-checkpoint-schema-version)
-      (error "Unsupported checkpoint file schema version: %s" version))
-    (chat-checkpoint-file-create
-     :schema-version version
+  (when (alist-get 'schemaVersion data)
+    (signal 'chat-checkpoint-invalid
+            '("versioned checkpoint file records are not supported")))
+  (chat-checkpoint-file-create
      :path (alist-get 'path data)
      :status (chat-checkpoint--symbol (alist-get 'status data) 'captured)
      :original-kind (chat-checkpoint--symbol
@@ -313,12 +306,11 @@
      :post-kind (chat-checkpoint--symbol (alist-get 'postKind data) nil)
      :post-digest (alist-get 'postDigest data)
      :captured-at (alist-get 'capturedAt data)
-     :updated-at (alist-get 'updatedAt data))))
+     :updated-at (alist-get 'updatedAt data)))
 
 (defun chat-checkpoint--to-json (checkpoint)
   "Return JSON-friendly data for CHECKPOINT."
-  `((schemaVersion . ,(chat-checkpoint-schema-version checkpoint))
-    (id . ,(chat-checkpoint-id checkpoint))
+  `((id . ,(chat-checkpoint-id checkpoint))
     (sessionId . ,(chat-checkpoint-session-id checkpoint))
     (turnId . ,(chat-checkpoint-turn-id checkpoint))
     (reason . ,(symbol-name (chat-checkpoint-reason checkpoint)))
@@ -341,11 +333,10 @@
 
 (defun chat-checkpoint--from-json (data)
   "Return a checkpoint decoded from DATA."
-  (let ((version (or (alist-get 'schemaVersion data) 0)))
-    (unless (= version chat-checkpoint-schema-version)
-      (error "Unsupported checkpoint schema version: %s" version))
-    (chat-checkpoint-create-record
-     :schema-version version
+  (when (alist-get 'schemaVersion data)
+    (signal 'chat-checkpoint-invalid
+            '("versioned checkpoint records are not supported")))
+  (chat-checkpoint-create-record
      :id (alist-get 'id data)
      :session-id (alist-get 'sessionId data)
      :turn-id (alist-get 'turnId data)
@@ -365,7 +356,7 @@
      :boundaries (alist-get 'boundaries data)
      :limitations (alist-get 'limitations data)
      :rollbacks (alist-get 'rollbacks data)
-     :metadata (alist-get 'metadata data))))
+     :metadata (alist-get 'metadata data)))
 
 (defun chat-checkpoint-save (checkpoint)
   "Atomically persist CHECKPOINT and return it."
@@ -551,7 +542,7 @@
 
 (defun chat-checkpoint--write-tool-p (tool-id)
   "Return non-nil when TOOL-ID has precise direct file targets."
-  (memq tool-id '(files_write files_replace files_patch apply_patch
+  (memq tool-id '(files_write files_replace apply_patch
                   process_run process_pipeline)))
 
 (defun chat-checkpoint--opaque-tool-p (tool-id)

@@ -341,14 +341,14 @@ English rather than dropping back wholesale."
                    "untranslated"))))
 
 (ert-deftest chat-prompt-language-leaves-the-contracts-alone ()
-  "Tool names and JSON keys are matched literally by a parser.
+  "Tool names and MDP keys are matched literally by a parser.
 
 A translated prompt that renamed them would break tool calling, which is
 why only prose is in the prompt catalog."
   (let ((chat-language 'zh-CN)
         (chat-prompt-language 'zh-CN))
     (let ((prompt (chat-tool-caller-build-system-prompt "Base.")))
-      (should (string-match-p "function_call" prompt))
+      (should (string-match-p "tool_call" prompt))
       (should (string-match-p "apply_patch" prompt))
       (should (string-match-p "\\*\\*\\* Begin Patch" prompt)))))
 

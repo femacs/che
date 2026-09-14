@@ -35,8 +35,8 @@ car collects the messages of every request."
     :is-active t
     :usage-count 0)))
 
-(defconst chat-agent-test--tool-call-json
-  "{\"function_call\":{\"name\":\"demo-tool\",\"arguments\":{\"input\":\"hi\"}}}"
+(defconst chat-agent-test--tool-call-mdp
+  "- tool_call:\n  - name: demo-tool\n  - arguments:\n    - input: hi"
   "A valid demo tool call response.")
 
 (defun chat-agent-test--user-message ()
@@ -976,7 +976,7 @@ car collects the messages of every request."
      (chat-agent-test--register-demo-tool exec-counter)
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (chat-agent-test--stub-transport
-                 (list (list :content chat-agent-test--tool-call-json)
+                 (list (list :content chat-agent-test--tool-call-mdp)
                        '(:content "done"))
                  calls)))
        (setq run
@@ -1009,7 +1009,7 @@ car collects the messages of every request."
     (chat-agent-test--register-demo-tool exec-counter)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                (list (list :content chat-agent-test--tool-call-json)
+                (list (list :content chat-agent-test--tool-call-mdp)
                       '(:content "工具结果已收到"))
                 calls)))
       (chat-agent-start
@@ -1071,7 +1071,7 @@ car collects the messages of every request."
         (events nil))
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                '((:content "```json\n{\"function_call\":{\"name\":\"demo\"")
+                '((:content "- tool_call: not-an-object")
                   (:content "修复后的回答"))
                 calls)))
       (chat-agent-start
@@ -1094,7 +1094,7 @@ car collects the messages of every request."
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
                 (make-list 3 (lambda ()
-                               (list :content chat-agent-test--tool-call-json)))
+                               (list :content chat-agent-test--tool-call-mdp)))
                 calls)))
       (chat-agent-start
        (list :provider 'kimi
@@ -1142,7 +1142,7 @@ car collects the messages of every request."
     (chat-agent-test--register-demo-tool exec-counter)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                (list (list :content chat-agent-test--tool-call-json
+                (list (list :content chat-agent-test--tool-call-mdp
                             :finish-reason "length")
                       '(:content "重新发出的回答"))
                 calls)))
@@ -1259,7 +1259,7 @@ steps spent on the question left the correction two."
     (chat-agent-test--register-demo-tool exec-counter)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                (list (list :content chat-agent-test--tool-call-json))
+                (list (list :content chat-agent-test--tool-call-mdp))
                 calls)))
       (chat-agent-start
        (list :provider 'kimi
@@ -1295,7 +1295,7 @@ steps spent on the question left the correction two."
                (lambda (_model _messages success _error options)
                  (push options seen-options)
                  (funcall success (if (= (length seen-options) 1)
-                                      (list :content chat-agent-test--tool-call-json)
+                                      (list :content chat-agent-test--tool-call-mdp)
                                     '(:content "done")))
                  'stub-handle)))
       (setq run
@@ -1372,7 +1372,7 @@ steps spent on the question left the correction two."
     (chat-agent-test--register-demo-tool exec-counter)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                (list (list :content chat-agent-test--tool-call-json)
+                (list (list :content chat-agent-test--tool-call-mdp)
                       '(:content "done"))
                 calls)))
       (chat-agent-start
@@ -1701,7 +1701,7 @@ steps spent on the question left the correction two."
     (chat-agent-test--register-demo-tool exec-counter)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                (list (list :content chat-agent-test--tool-call-json)
+                (list (list :content chat-agent-test--tool-call-mdp)
                       '(:content "blocked noted"))
                 calls)))
       (chat-agent-start
@@ -2916,7 +2916,7 @@ steps spent on the question left the correction two."
     (chat-agent-test--register-demo-tool exec-counter)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                (list (list :content chat-agent-test--tool-call-json)
+                (list (list :content chat-agent-test--tool-call-mdp)
                       '(:content "used another route"))
                 calls)))
       (setq run
@@ -3522,7 +3522,7 @@ budget chatter in the saved history."
     (chat-agent-test--register-demo-tool exec-counter)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
-                (list (list :content chat-agent-test--tool-call-json
+                (list (list :content chat-agent-test--tool-call-mdp
                             :raw-request "r" :raw-response "s")
                       (list :content "最终回答"
                             :raw-request "r2" :raw-response "s2"))
@@ -3672,7 +3672,7 @@ per piece for that to stop being true."
       (chat-agent-test--register-demo-tool (list 0))
       (cl-letf (((symbol-function 'chat-llm-request-async)
                  (chat-agent-test--stub-transport
-                  (list (list :content chat-agent-test--tool-call-json)
+                  (list (list :content chat-agent-test--tool-call-mdp)
                         '(:content "done"))
                   calls))
                 ((symbol-function 'chat-checkpoint-before-tool)

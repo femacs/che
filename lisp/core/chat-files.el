@@ -140,7 +140,7 @@ Returns nil if path matches deny patterns or is outside allowed directories."
 Returns nil when TOOL-ID does not point at specific files."
   (pcase tool-id
     ((or 'files_read 'files_read_lines 'files_grep 'open_file
-         'files_write 'files_replace 'files_patch)
+         'files_write 'files_replace)
      (when-let ((path (cdr (assoc "path" arguments))))
        (list (chat-files--resolved-path path))))
     ((or 'files_list 'files_find)
@@ -1085,51 +1085,6 @@ POSITION can be :beginning, :end, a line number, or a character position."
               :bytes-inserted (length text)
               :version (chat-file-observation-version version))))))
 
-;;;###autoload
-(defun chat-files-patch (path patches &optional expected-version)
-  "Apply multiple patches to file at PATH.
-PATCHES is a list of plists with:
-  :search - text/pattern to find
-  :replace - replacement text
-  :line - optional line number constraint
-  :count - optional exact replacement count
-  :regexp - optional regular expression flag
-  :all - optional replace-all flag.
-
-All patches are applied atomically."
-  (chat-files--with-edit-errors
-    (let* ((safe-path (chat-files--safe-path-p path))
-           (_ (chat-files--validate-observed-version safe-path expected-version))
-           (original-content (chat-files--read-edit-target-content safe-path))
-           (content original-content))
-      (dolist (patch patches)
-        (let* ((normalized-patch (chat-files--normalize-patch patch))
-               (search (plist-get normalized-patch :search))
-               (replace (or (plist-get normalized-patch :replace) ""))
-               (line (plist-get normalized-patch :line))
-               (count (plist-get normalized-patch :count))
-               (regexp (plist-get normalized-patch :regexp))
-               (all (plist-get normalized-patch :all)))
-          (unless search
-            (error "Patch failed: patch entry is missing search text"))
-          (setq content
-                (plist-get
-                 (chat-files--replace-content
-                  content search replace all count regexp line)
-                 :content))))
-      (when (string= content original-content)
-        (error "Patch failed: patch sequence would not change file content"))
-      (chat-files--validate-observed-version safe-path expected-version)
-      (with-temp-file safe-path
-        (insert content))
-      (let ((version (chat-files--refresh-observation safe-path)))
-        (chat-files--refresh-clean-visiting-buffer safe-path)
-        (append
-         (chat-files--with-diff safe-path original-content content 'patch)
-         (list :patches-applied (length patches)
-               :status 'success
-               :version (chat-file-observation-version version)))))))
-
 (defun chat-files--split-content-lines (content)
   "Return CONTENT as a plist with line data."
   (let* ((ends-with-newline (string-suffix-p "\n" content))
@@ -1807,48 +1762,25 @@ CONSISTENCY-PATHS are revalidated as one set before the first write."
               paths)))
     (delete-dups (nreverse paths))))
 
-(defun chat-files-apply-patch (path-or-patch &optional patches)
-  "Apply PATCHES to PATH-OR-PATCH or parse structured patch text."
-  (if patches
-      (chat-files-patch path-or-patch patches)
-    (chat-files--with-apply-patch-errors
-     (lambda ()
-       (let* ((operations (chat-files--parse-apply-patch path-or-patch))
-              (consistency-paths
-               (chat-files--apply-patch-consistency-paths operations))
-              (states (make-hash-table :test 'equal))
-              results)
-         (chat-files--validate-paths consistency-paths)
-         (dolist (operation operations)
-           (push (chat-files--plan-apply-patch-operation operation states) results))
-         (chat-files--commit-planned-file-states states consistency-paths)
-         (list :operations (nreverse results)
-               :status 'success
-               :diff (mapconcat (lambda (result)
-                                  (plist-get result :diff))
-                                (nreverse results)
-                                "\n")))))))
-
-(defun chat-files--normalize-patch (patch)
-  "Normalize PATCH from plist or JSON alist into a plist."
-  (cond
-   ((and (listp patch) (keywordp (car patch)))
-    patch)
-   ((listp patch)
-    (list :search (or (cdr (assoc 'search patch))
-                      (cdr (assoc "search" patch)))
-          :replace (or (cdr (assoc 'replace patch))
-                       (cdr (assoc "replace" patch)))
-          :line (or (cdr (assoc 'line patch))
-                    (cdr (assoc "line" patch)))
-          :all (or (cdr (assoc 'all patch))
-                   (cdr (assoc "all" patch)))
-          :count (or (cdr (assoc 'count patch))
-                     (cdr (assoc "count" patch)))
-          :regexp (or (cdr (assoc 'regexp patch))
-                      (cdr (assoc "regexp" patch)))))
-   (t
-    (error "Invalid patch data: %S" patch))))
+(defun chat-files-apply-patch (patch)
+  "Apply structured PATCH text atomically."
+  (chat-files--with-apply-patch-errors
+   (lambda ()
+     (let* ((operations (chat-files--parse-apply-patch patch))
+            (consistency-paths
+             (chat-files--apply-patch-consistency-paths operations))
+            (states (make-hash-table :test 'equal))
+            results)
+       (chat-files--validate-paths consistency-paths)
+       (dolist (operation operations)
+         (push (chat-files--plan-apply-patch-operation operation states) results))
+       (chat-files--commit-planned-file-states states consistency-paths)
+       (list :operations (nreverse results)
+             :status 'success
+             :diff (mapconcat (lambda (result)
+                                (plist-get result :diff))
+                              (nreverse results)
+                              "\n"))))))
 
 ;; ------------------------------------------------------------------
 ;; File Concatenation and Assembly
@@ -2080,31 +2012,6 @@ Returns total size, line count, and file type distribution."
    (lambda (path search replace &optional all expected-count regexp line-hint expected-version)
      (chat-files-replace path search replace all expected-count regexp line-hint expected-version)))
   (chat-files--register-built-in-tool
-   'files_patch
-   "Patch File"
-   "Apply legacy atomic search and replace patches to a file"
-   '((:name "path" :type "string" :required t)
-     (:name "patches" :type "array" :required t :min-items 1
-      :items ((type . "object")
-              (properties .
-               (("search" . ((type . "string")
-                              (description . "Exact text or regular expression to find")))
-                ("replace" . ((type . "string")
-                               (description . "Replacement text")))
-                ("line" . ((type . "integer")
-                            (description . "Optional one-based line constraint")))
-                ("count" . ((type . "integer")
-                             (description . "Optional exact replacement count")))
-                ("regexp" . ((type . "boolean")
-                              (description . "Treat search as a regular expression")))
-                ("all" . ((type . "boolean")
-                           (description . "Replace every match")))))
-              (required . ["search" "replace"])
-              (additionalProperties . :json-false)))
-     (:name "expected_version" :type "string"))
-   (lambda (path patches &optional expected-version)
-     (chat-files-patch path patches expected-version)))
-  (chat-files--register-built-in-tool
    'apply_patch
    "Apply Patch"
    "Apply structured-style patch text for targeted file edits"
@@ -2166,21 +2073,6 @@ This describes available file operations to the AI."
                        (:name "expected_count" :type "integer")
                        (:name "regexp" :type "boolean")
                        (:name "line_hint" :type "integer")
-                       (:name "expected_version" :type "string")))
-   (list :name "files_patch"
-         :description "Apply multiple legacy search/replace patches atomically"
-         :parameters '((:name "path" :type "string" :required t)
-                       (:name "patches" :type "array" :required t :min-items 1
-                        :items ((type . "object")
-                                (properties .
-                                 (("search" . ((type . "string")))
-                                  ("replace" . ((type . "string")))
-                                  ("line" . ((type . "integer")))
-                                  ("count" . ((type . "integer")))
-                                  ("regexp" . ((type . "boolean")))
-                                  ("all" . ((type . "boolean")))))
-                                (required . ["search" "replace"])
-                                (additionalProperties . :json-false)))
                        (:name "expected_version" :type "string")))
    (list :name "apply_patch"
          :description "Apply structured-style patch text to one or more files"

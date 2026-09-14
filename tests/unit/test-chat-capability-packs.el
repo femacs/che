@@ -109,8 +109,8 @@
                     (plist-get (chat-session-tool-config execution)
                                :advertised-tools))))))
 
-(ert-deftest chat-capability-batch-edit-follows-the-work-plan-stage ()
-  "Structured batch editing cannot bypass the ordinary Plan gate."
+(ert-deftest chat-capability-apply-patch-follows-the-work-plan-stage ()
+  "Apply patch cannot bypass the ordinary Plan gate."
   (let* ((execution (make-chat-session :id "batch-edit-execution"))
          (chat-tool-caller-current-session execution)
          (chat-tool-caller-current-state-session execution))
@@ -118,13 +118,13 @@
      execution
      (list :enabled-tools chat-capability-programming-tools
            :advertised-tools chat-capability-programming-base-tools))
-    (should (memq 'files_patch chat-capability-programming-execution-tools))
-    (should-not (memq 'files_patch
+    (should (memq 'apply_patch chat-capability-programming-execution-tools))
+    (should-not (memq 'apply_patch
                       (plist-get (chat-session-tool-config execution)
                                  :advertised-tools)))
     (should-error
      (chat-capability-programming-capability-activate "batch-edit"))
-    (should-not (memq 'files_patch
+    (should-not (memq 'apply_patch
                       (plist-get (chat-session-tool-config execution)
                                  :advertised-tools)))
     (chat-capability-programming-plan-create
@@ -138,7 +138,7 @@
     (should (memq 'programming_plan_transition
                   (plist-get (chat-session-tool-config execution)
                              :advertised-tools)))
-    (should (memq 'files_patch
+    (should (memq 'apply_patch
                   (plist-get (chat-session-tool-config execution)
                              :advertised-tools)))))
 
@@ -869,8 +869,6 @@
                                  params)))
         (should evidence)
         (should (equal "array" (plist-get evidence :type)))
-        (should (equal '("string")
-                       (plist-get evidence :accepted-types)))
         (should (equal "string"
                        (cdr (assoc 'type (plist-get evidence :items)))))
         (should-not (seq-find
@@ -878,13 +876,11 @@
                        (equal (plist-get param :name) "evidence_json"))
                      params))))
     (should (equal '("event-one" "verification-two")
-                   (chat-capability--string-list
+                   (chat-capability--native-string-list
                     ["event-one" "verification-two"] "evidence")))
-    (should (equal '("legacy-event")
-                   (chat-capability--string-list
-                    "[\"legacy-event\"]" "evidence")))
     (should-error
-     (chat-capability--string-list '((id . "not-a-string")) "evidence"))))
+     (chat-capability--native-string-list
+      '((id . "not-a-string")) "evidence"))))
 
 (ert-deftest chat-capability-verification-tools-advertise-native-changed-files ()
   "Review and verification take file paths as a native array."

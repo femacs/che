@@ -184,11 +184,11 @@ tool name, argument digest, idempotency, status, execution id, bounded result,
 restart disposition and transition times. Full process output does not enter this
 record.
 
-Pending normalized responses live in strict versioned session metadata until
+Pending normalized responses live in strict session metadata until
 their assistant/tool transcript messages are committed. They contain response
 identity, finish reason, content, reasoning and normalized tool calls, but never
 raw request or response bodies. Native tool calls are stored with the response;
-tool calls parsed from textual JSON are added exactly once after parsing and
+tool calls parsed from textual MDP are added exactly once after parsing and
 before the effects gate. A conflicting parsed list is rejected. The session wire
 remains an audit projection and does not carry message bodies merely to support
 pause.

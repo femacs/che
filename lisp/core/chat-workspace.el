@@ -25,9 +25,6 @@
   "Session workspace ownership and worktree lifecycle."
   :group 'chat)
 
-(defconst chat-workspace-schema-version 2
-  "Current workspace ownership schema version.")
-
 (defcustom chat-workspace-directory
   (expand-file-name "workspaces/" (expand-file-name "~/.chat/"))
   "Directory containing durable workspace ownership records."
@@ -57,12 +54,11 @@
 (cl-defstruct
     (chat-workspace
      (:constructor chat-workspace-create-record
-                   (&key (schema-version chat-workspace-schema-version)
-                         id session-id (kind 'worktree) source-root path
+                   (&key id session-id (kind 'worktree) source-root path
                          base-revision (status 'owned-active) created-at
                          reconciled-at released-at dirty metadata)))
   "One durable session workspace ownership record."
-  schema-version id session-id kind source-root path base-revision status
+  id session-id kind source-root path base-revision status
   created-at reconciled-at released-at dirty metadata)
 
 (cl-defstruct
@@ -152,8 +148,7 @@
 
 (defun chat-workspace--to-json (workspace)
   "Return JSON-friendly data for WORKSPACE."
-  `((schemaVersion . ,(chat-workspace-schema-version workspace))
-    (id . ,(chat-workspace-id workspace))
+  `((id . ,(chat-workspace-id workspace))
     (sessionId . ,(chat-workspace-session-id workspace))
     (kind . ,(symbol-name (chat-workspace-kind workspace)))
     (sourceRoot . ,(chat-workspace-source-root workspace))
@@ -168,11 +163,10 @@
 
 (defun chat-workspace--from-json (data)
   "Return a workspace record decoded from DATA."
-  (let ((version (or (alist-get 'schemaVersion data) 0)))
-    (unless (= version chat-workspace-schema-version)
-      (error "Unsupported workspace schema version: %s" version))
-    (chat-workspace-create-record
-     :schema-version version
+  (when (alist-get 'schemaVersion data)
+    (signal 'chat-workspace-invalid
+            '("versioned workspace records are not supported")))
+  (chat-workspace-create-record
      :id (alist-get 'id data)
      :session-id (alist-get 'sessionId data)
      :kind (chat-workspace--symbol (alist-get 'kind data) 'worktree)
@@ -184,7 +178,7 @@
      :reconciled-at (alist-get 'reconciledAt data)
      :released-at (alist-get 'releasedAt data)
      :dirty (eq (alist-get 'dirty data) t)
-     :metadata (alist-get 'metadata data))))
+     :metadata (alist-get 'metadata data)))
 
 (defun chat-workspace-save ()
   "Atomically persist all workspace records."
@@ -206,8 +200,7 @@
           (with-temp-file temp
             (insert
              (json-encode
-              `((schemaVersion . ,chat-workspace-schema-version)
-                (records . ,(mapcar #'chat-workspace--to-json records))))))
+              `((records . ,(mapcar #'chat-workspace--to-json records))))))
           (set-file-modes temp #o600)
           (rename-file temp target t))
       (when (file-exists-p temp)
@@ -227,14 +220,13 @@
       (let* ((json-array-type 'list)
              (data (with-temp-buffer
                      (insert-file-contents file)
-                     (json-read-from-string (buffer-string))))
-             (version (or (alist-get 'schemaVersion data) 0)))
-        (unless (= version chat-workspace-schema-version)
-          (error "Unsupported workspace state schema version: %s" version))
-        (dolist (entry (alist-get 'records data))
-          (let ((workspace (chat-workspace--from-json entry)))
-            (puthash (chat-workspace-session-id workspace)
-                     workspace chat-workspace--registry))))))
+                     (json-read-from-string (buffer-string)))))
+        (if (alist-get 'schemaVersion data)
+            (delete-file file)
+          (dolist (entry (alist-get 'records data))
+            (let ((workspace (chat-workspace--from-json entry)))
+              (puthash (chat-workspace-session-id workspace)
+                       workspace chat-workspace--registry)))))))
   (hash-table-count chat-workspace--registry))
 
 (defun chat-workspace-get (session-or-id)
@@ -312,8 +304,7 @@
 
 (defun chat-workspace--metadata (workspace)
   "Return session metadata representation for WORKSPACE."
-  `((schemaVersion . ,chat-workspace-schema-version)
-    (id . ,(chat-workspace-id workspace))
+  `((id . ,(chat-workspace-id workspace))
     (kind . ,(symbol-name (chat-workspace-kind workspace)))
     (sourceRoot . ,(chat-workspace-source-root workspace))
     (path . ,(chat-workspace-path workspace))

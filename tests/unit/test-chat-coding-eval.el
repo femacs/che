@@ -1121,8 +1121,6 @@
                        :event-observer)))
        (should (eq 'eval-provider (plist-get config :provider)))
        (should (equal "model" (plist-get config :model)))
-       (should (equal "model"
-                      (plist-get (plist-get config :request-options) :model)))
        (should (functionp model-observer))
        (should (chat-code-session-p session))
        (should (equal (file-name-as-directory temp-dir)
@@ -1222,12 +1220,12 @@
                   :tool-calls ((:name "files_read")
                                (:name "shell_execute")
                                (:name "files_read")
-                               (:name "files_patch"))
+                               (:name "apply_patch"))
                   :tool-results ("read" "ran" "read" "patched"))))
      (should (eq status 'completed))
      (should (= 4 (alist-get 'toolCallCount metadata)))
      (should
-      (equal '(((tool . "files_patch") (count . 1))
+      (equal '(((tool . "apply_patch") (count . 1))
                ((tool . "files_read") (count . 2)))
              (alist-get 'toolCallSummary metadata)))
      (should (= 1 (alist-get 'toolCallSummaryTruncated metadata)))

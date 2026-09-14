@@ -80,8 +80,6 @@
 (declare-function chat-code-session-set-focus-file "chat-code" (session value))
 (declare-function chat-code-session-set-context-files "chat-code" (session value))
 (declare-function chat-code-lsp-available-p "chat-code-lsp" ())
-(declare-function chat-code-lsp-get-context "chat-code-lsp" ())
-(declare-function chat-code-lsp-format-context "chat-code-lsp" (context))
 (declare-function chat-context-code-build "chat-context-code" (session))
 (declare-function chat-context-code-to-string "chat-context-code" (context))
 (declare-function chat-session-wire-record
@@ -2136,20 +2134,12 @@ nothing left in it is not."
   (memq (plist-get part :work) '(nil message)))
 
 (defun chat-ui--display-parts (parts)
-  "Return PARTS with their text prepared for display.
-
-A model that calls a tool puts the call in the content field as well, so
-the step's prose arrives with a JSON blob embedded in it.  Rendered as
-written it reads as the model having answered in JSON.  Stripping it can
-empty the prose out entirely, and an empty part must not reach the plan:
-it would be counted in a fold row standing for nothing."
+  "Return non-empty PARTS with prose trimmed for display."
   (delq nil
         (mapcar
          (lambda (part)
            (let* ((text (if (chat-ui--prose-part-p part)
-                           (string-trim
-                            (chat-tool-caller-extract-content
-                             (or (plist-get part :text) "")))
+                           (string-trim (or (plist-get part :text) ""))
                          (plist-get part :text)))
                   (copy (plist-put (copy-sequence part) :text text))
                   (content-parts (plist-get copy :content-parts)))
@@ -6398,8 +6388,7 @@ that may be reused by an isolated automatic-title request."
               (let ((normalize-start (float-time)))
                 (setq chat-ui--live-response-content
                       (string-trim-right
-                       (chat-tool-caller-extract-content
-                        (or (plist-get event :content) ""))))
+                       (or (plist-get event :content) "")))
                 ;; This runs for every chunk before paint coalescing.  Its
                 ;; aggregate reveals a quadratic content scan even when the
                 ;; renderer itself looks healthy.
@@ -6822,12 +6811,7 @@ not draw it again.  What it adds is what belongs to the turn as a whole
 -- which tools ran, whether the step limit cut the run short -- and the
 edit a coding reply may be proposing."
   (let* ((content (string-trim-right
-                   ;; Stripped here as well as while streaming.  A reply
-                   ;; that arrives in one piece takes this path only, and
-                   ;; a tool call rendered raw reads as the model having
-                   ;; answered with JSON.
-                   (chat-tool-caller-extract-content
-                    (or (plist-get processed :content) ""))))
+                   (or (plist-get processed :content) "")))
          (tool-events (plist-get processed :tool-events))
          (tool-calls (plist-get processed :tool-calls))
          (tool-results (plist-get processed :tool-results))

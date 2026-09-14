@@ -74,11 +74,7 @@
 
 (defface chat-code-block-face
   '((t :inherit fixed-pitch))
-  "A fenced code block.
-
-One face where there were two.  `chat-ui-code-block-face' was identical
-and used by the finalize path while this one was used by the insert path,
-so the same visual surface was split in half and could drift."
+  "A fenced code block."
   :group 'chat-markdown)
 
 (defface chat-markdown-fence
@@ -160,9 +156,6 @@ so the same visual surface was split in half and could drift."
   '((t :inherit link :height 0.8 :raise 0.25))
   "A compact Markdown footnote reference."
   :group 'chat-markdown)
-
-(define-obsolete-face-alias 'chat-ui-code-block-face 'chat-code-block-face
-  "2026-08-27")
 
 ;; ------------------------------------------------------------------
 ;; Hiding, reversibly

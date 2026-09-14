@@ -329,19 +329,6 @@ coarse filesystem clock can produce for two writes in the same second."
                    chat-project--graph-cache)
           graph)))))
 
-(defun chat-project--graph-merged-text (graph)
-  "Return compatibility text rendered from GRAPH fragments."
-  (when graph
-    (string-join
-     (mapcar
-      (lambda (fragment)
-        (format ";; Project instructions from %s:\n%s"
-                (chat-context-fragment-source-path fragment)
-                (string-trim-right
-                 (chat-context-fragment-payload fragment))))
-      (plist-get graph :fragments))
-     "\n\n")))
-
 (defun chat-project--render-fragments (fragments)
   "Render FRAGMENTS with source annotations, preserving source identity."
   (when fragments

@@ -568,8 +568,7 @@ points the wrong way besides."
 
 (ert-deftest chat-mdp-a-tool-call-can-arrive-as-mdp ()
   "With the explanation the model wanted to give, which is a comment."
-  (let* ((chat-tool-caller-format-counts nil)
-         (calls (chat-tool-caller-parse "I will check the directory first.
+  (let ((calls (chat-tool-caller-parse "I will check the directory first.
 
 - tool_call:
   - name: shell_execute
@@ -578,19 +577,7 @@ points the wrong way besides."
     (should (= 1 (length calls)))
     (should (equal "shell_execute" (plist-get (car calls) :name)))
     (should (equal '(("command" . "pwd"))
-                   (plist-get (car calls) :arguments)))
-    (should (equal '((mdp . 1)) chat-tool-caller-format-counts))))
-
-(ert-deftest chat-mdp-a-json-tool-call-still-arrives ()
-  "Both formats during the changeover, and not out of habit: models
-differ in how closely they follow a prompt, so accepting one only would
-take tool calling away from whichever did not comply."
-  (let* ((chat-tool-caller-format-counts nil)
-         (calls (chat-tool-caller-parse
-                 "{\"function_call\": {\"name\": \"shell_execute\", \"arguments\": {\"command\": \"pwd\"}}}")))
-    (should (= 1 (length calls)))
-    (should (equal "shell_execute" (plist-get (car calls) :name)))
-    (should (equal '((json . 1)) chat-tool-caller-format-counts))))
+                   (plist-get (car calls) :arguments)))))
 
 (ert-deftest chat-mdp-a-tool-calls-array-carries-several ()
   (let ((calls (chat-tool-caller-parse "# tool_calls

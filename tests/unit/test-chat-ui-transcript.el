@@ -53,7 +53,7 @@ and a second step that answers."
            (session (chat-session-create "Transcript Session" 'kimi))
            (responses
             (list
-             '(:content "Looking that up now.\n{\"function_call\":{\"name\":\"demo_tool\",\"arguments\":{\"input\":\"hi\"}}}")
+             '(:content "Looking that up now.\n\n- tool_call:\n  - name: demo_tool\n  - arguments:\n    - input: hi")
              '(:content "The answer is 42.")))
            ,@bindings)
       (chat-ui-transcript-test--register-tool)
@@ -131,8 +131,8 @@ arrived at the bottom, and everything the run did in between was gone."
       (should (string-match-p "Looking that up now" visible))
       (should (string-match-p "The answer is 42" visible)))))
 
-(ert-deftest chat-ui-transcript-never-shows-the-tool-call-as-prose ()
-  "A step's prose arrives with the tool call embedded; that is not prose."
+(ert-deftest chat-ui-transcript-never-shows-hidden-json-tool-syntax ()
+  "The current transcript contains no obsolete JSON text-call syntax."
   (chat-ui-transcript-test--with-run ()
     (should-not (string-match-p "function_call"
                                 (chat-ui-transcript-test--visible)))))
@@ -176,9 +176,10 @@ buffer region and the record was never read back."
   (chat-ui-transcript-test--with-run ()
     (let ((visible (chat-ui-transcript-test--visible)))
       (should (string-match-p "Tool work" visible))
-      ;; The call and its result are behind the row, not on screen.
+      ;; The durable tool event and result are behind the row.  The model's
+      ;; readable MDP plan remains ordinary assistant content.
       (should-not (string-match-p "echo:hi" visible))
-      (should-not (string-match-p "demo_tool" visible)))))
+      (should (string-match-p "demo_tool" visible)))))
 
 (ert-deftest chat-ui-transcript-fold-row-carries-a-group-to-toggle ()
   "A fold row is identified, so a toggle has something to name."

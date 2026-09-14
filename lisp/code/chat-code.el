@@ -97,36 +97,6 @@ Set to 0 to never auto-apply."
   :type 'integer
   :group 'chat-code)
 
-;; These settings governed the code surface's own copy of the request and
-;; rendering pipeline.  There is one pipeline now, so they are aliases to
-;; the settings that survived: a configuration that set them keeps
-;; working rather than silently losing effect.
-
-(define-obsolete-variable-alias 'chat-code-max-output-tokens
-  'chat-ui-max-output-tokens "chat.el 2026-08")
-(define-obsolete-variable-alias 'chat-code-request-timeout
-  'chat-ui-request-timeout "chat.el 2026-08")
-(define-obsolete-variable-alias 'chat-code-tool-followup-timeout
-  'chat-ui-tool-followup-timeout "chat.el 2026-08")
-(define-obsolete-variable-alias 'chat-code-tool-result-summary-max-chars
-  'chat-ui-tool-summary-max-chars "chat.el 2026-08")
-(define-obsolete-variable-alias 'chat-code-use-streaming
-  'chat-ui-use-streaming "chat.el 2026-08")
-
-;; These three sized a context calculation that capped history at a flat
-;; 8000 tokens regardless of the model.  The budget module derives the
-;; limit from the model's own window instead, so there is nothing left
-;; for them to point at.
-(make-obsolete-variable 'chat-code-max-tokens
-                        "context is sized from the model's window; see chat-context-budget"
-                        "chat.el 2026-08")
-(make-obsolete-variable 'chat-code-history-max-tokens
-                        "context is sized from the model's window; see chat-context-budget"
-                        "chat.el 2026-08")
-(make-obsolete-variable 'chat-code-request-safety-margin
-                        "context is sized from the model's window; see chat-context-budget"
-                        "chat.el 2026-08")
-
 (defcustom chat-code-highest-priority-rules
   Prioritize clear, accurate, verifiable task execution.
     "Prioritize clear, accurate, verifiable task execution."
@@ -154,7 +124,7 @@ When making changes:
 - Include tests for new functionality
 - Document public APIs with clear docstrings
 - Prefer small, focused changes over large rewrites
-- Use the available tools only through the JSON tool calling protocol
+- Use provider-native tool calls when available; otherwise use the MDP tool-call protocol
 - When generating code, consider the project's existing patterns
 - Treat the active project root as the default working directory
 - Prefer file tools for inspection before shell commands

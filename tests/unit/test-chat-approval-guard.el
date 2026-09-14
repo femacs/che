@@ -168,7 +168,7 @@ log that cannot tune it."
                               (chat-approval-guard-verdict-reason verdict))))))
 
 (ert-deftest chat-approval-guard-a-structured-verdict-is-read ()
-  "The tool-call path and the bare-JSON fallback agree."
+  "Native tool and direct guard-document verdicts share one contract."
   (let ((from-tool
          (chat-approval-guard--parse
           '(:tool-calls ((:name "verdict"

@@ -25,11 +25,11 @@
      (concat
       (json-encode
        (delq nil
-             (list (cons 'schema_version 1)
-                   (cons 'seq seq)
+             (list (cons 'seq seq)
                    (cons 'timestamp_ms stamp)
                    (cons 'session_id session)
                    (cons 'kind kind)
+                   (cons 'policy chat-session-wire-policy-profile)
                    (and turn-id (cons 'turn_id turn-id))
                    (cons 'payload payload))))
       "\n")

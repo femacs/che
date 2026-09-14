@@ -412,15 +412,6 @@ request panel 现在也会把 directory 级审批范围直接显示出来，方�
 | `chat-code-extract-to-file` | 提取代码到新文件 |
 | `chat-code-move-function` | 移动函数到其他文件 |
 
-### 测试命令
-
-| 命令 | 描述 |
-|------|------|
-| `chat-code-run-tests` | 运行当前文件的测试 |
-| `chat-code-run-test-at-point` | 运行光标处的测试 |
-| `chat-code-test-generate` | 为函数生成测试 |
-| `chat-code-test-coverage-current` | 显示测试覆盖率 |
-
 ### Git 命令
 
 | 命令 | 描述 |
@@ -495,7 +486,7 @@ base、路径所有权、父工作区漂移和 patch 检查的结果才可由
 (setq chat-code-auto-apply-threshold 10)
 
 ;; 使用流式响应
-(setq chat-code-use-streaming t)
+(setq chat-ui-use-streaming t)
 ```
 
 ### 快捷键配置
@@ -642,24 +633,6 @@ def divide(a, b):
 5. 人工决定是否采用该信息并自行处理 git 提交
 ```
 
-### 示例 6: 测试驱动修复（实验性）
-
-**操作：**
-```text
-1. M-x chat-code-run-tests
-   显示：2 个测试失败
-   
-2. 在失败测试上按 'f'
-   AI 分析失败原因
-   
-3. AI 生成修复代码
-   
-4. 审查修复，应用
-   
-5. M-x chat-code-run-tests
-   显示：所有测试通过
-```
-
 ### 示例 7: 复杂功能开发
 
 **操作：**
@@ -746,7 +719,7 @@ M-x lsp 或 M-x eglot
 **解决：**
 ```elisp
 ;; 禁用流式响应
-(setq chat-code-use-streaming nil)
+(setq chat-ui-use-streaming nil)
 ```
 
 ## 高级用法

@@ -54,7 +54,7 @@ Streaming support exists in the repository, but code intelligence, LSP integrati
 
 **Configuration:**
 ```elisp
-(setq chat-code-use-streaming t)  ; Enable streaming
+(setq chat-ui-use-streaming t)  ; Enable streaming
 ```
 
 **Key Functions:**
@@ -73,10 +73,7 @@ Streaming support exists in the repository, but code intelligence, LSP integrati
 - Format LSP context for LLM
 
 **Functions:**
-- `chat-code-lsp-get-symbol-at-point` - Symbol under cursor
-- `chat-code-lsp-get-diagnostics` - File diagnostics
-- `chat-code-lsp-get-context` - Complete LSP context
-- `chat-code-lsp-format-context` - Format for LLM prompt
+- `chat-code-intelligence-query` - Query the registered semantic backend
 
 **Integration:**
 - LSP context automatically added to system prompt
@@ -115,7 +112,7 @@ M-x chat-code-start
 
 ```elisp
 ;; Enable streaming (default)
-(setq chat-code-use-streaming t)
+(setq chat-ui-use-streaming t)
 
 ;; In code mode, you'll see response appear character by character
 M-x chat-code-start

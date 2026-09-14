@@ -151,8 +151,8 @@ The help text has always advertised this command."
          (should (equal title-requests
                         '((deepseek "deepseek-flash")))))))))
 
-(ert-deftest chat-ui-finalize-response-renders-without-rebundling-tools ()
-  "Test finalized responses render without writing bundled tool history."
+(ert-deftest chat-ui-finalize-response-replaces-live-tool-payload ()
+  "Finalization replaces a transient tool payload with its summary."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (session (chat-session-create "Test Session" 'kimi))
@@ -164,7 +164,7 @@ The help text has always advertised this command."
        (insert "Assistant:\n")
        (set-marker chat-ui--messages-end (point))
        (let ((content-start (copy-marker (point))))
-         (insert "{\"function_call\":{\"name\":\"demo\",\"arguments\":{\"input\":\"hello\"}}}")
+         (insert "- tool_call:\n  - name: demo\n  - arguments:\n    - input: hello")
          (set-marker chat-ui--messages-end (point))
          (chat-ui--finalize-response
           session
@@ -184,7 +184,7 @@ The help text has always advertised this command."
             :tool-results ("done"))
           "{\"request\":true}"
           "{\"response\":true}")
-         (should-not (search-backward "function_call" nil t))
+         (should-not (search-backward "tool_call" nil t))
          (goto-char (point-min))
          (should-not (search-forward "Steps:" nil t))
          (should-not (chat-session-messages session)))))))
@@ -197,7 +197,7 @@ The help text has always advertised this command."
           (session (chat-session-create "Tool Session" 'kimi))
           (session-id (chat-session-id session))
           (responses (list
-                      '(:content "{\"function_call\":{\"name\":\"demo_tool\",\"arguments\":{\"input\":\"hi\"}}}"
+                      '(:content "- tool_call:\n  - name: demo_tool\n  - arguments:\n    - input: hi"
                         :raw-request "{\"step\":1}"
                         :raw-response "{\"tool\":true}")
                       '(:content "done"
@@ -929,8 +929,8 @@ fence did."
              (length "done\n\n")))
   (should (= (chat-ui--fence-safe-prefix-length "first words") 0)))
 
-(ert-deftest chat-ui-finalize-hides-tool-json-at-loop-limit ()
-  "A stalled tool loop shows why it stopped, not the raw call JSON."
+(ert-deftest chat-ui-finalize-keeps-readable-mdp-at-loop-limit ()
+  "A stalled tool loop keeps its readable payload and explains the stop."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (session (chat-session-create "Loop Limit" 'kimi)))
@@ -940,13 +940,13 @@ fence did."
        (let ((content-start (copy-marker chat-ui--messages-end)))
          (chat-ui--finalize-response
           session "msg-1" (current-buffer) content-start
-          '(:content "{\"function_call\":{\"name\":\"shell_execute\",\"arguments\":{\"command\":\"pwd\"}}}"
+          '(:content "- tool_call:\n  - name: shell_execute\n  - arguments:\n    - command: pwd"
             :tool-calls ((:name "shell_execute"
                           :arguments (("command" . "pwd"))))
             :tool-results ("/tmp/project")
             :tool-loop-limit-reached t)))
        (goto-char (point-min))
-       (should-not (search-forward "{\"function_call\"" nil t))
+       (should (search-forward "tool_call" nil t))
        (goto-char (point-min))
        (should (search-forward "Tool loop stopped after reaching the safety limit."
                                nil t))))))

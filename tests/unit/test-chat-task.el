@@ -202,31 +202,15 @@
      (should (eq (chat-task-status task) 'failed))
      (should (equal (chat-task-error task) "closeout declaration failed")))))
 
-(ert-deftest chat-task-discards-older-pre-release-registry ()
-  "An older pre-release registry is replaced, never migrated or loaded."
+(ert-deftest chat-task-discards-versioned-registry ()
+  "Versioned task registries are discarded instead of migrated."
   (chat-task-test--isolated
    (let ((file (expand-file-name "tasks.json" temp-dir)))
      (with-temp-file file
-       (insert "{\"schemaVersion\":1,\"tasks\":[{\"id\":\"old\"}]}"))
+       (insert "{\"schemaVersion\":2,\"tasks\":[]}"))
      (setq chat-task--loaded-p nil)
      (should (= 0 (chat-task-load)))
-     (should-not (chat-task-get "old"))
-     (with-temp-buffer
-       (insert-file-contents file)
-       (should (string-match-p "\"schemaVersion\":2" (buffer-string)))
-       (should (string-match-p "\"tasks\":\\[\\]" (buffer-string)))))))
-
-(ert-deftest chat-task-refuses-future-registry-without-rewriting-it ()
-  "Future task schemas fail closed and leave their source untouched."
-  (chat-task-test--isolated
-   (let ((file (expand-file-name "tasks.json" temp-dir)))
-     (with-temp-file file
-       (insert "{\"schemaVersion\":999,\"tasks\":[]}"))
-     (setq chat-task--loaded-p nil)
-     (should-error (chat-task-load) :type 'chat-task-unsupported-schema)
-     (with-temp-buffer
-       (insert-file-contents file)
-       (should (string-match-p "999" (buffer-string)))))))
+     (should-not (file-exists-p file)))))
 
 (provide 'test-chat-task)
 ;;; test-chat-task.el ends here
