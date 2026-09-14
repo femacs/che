@@ -30,9 +30,6 @@
 (require 'chat-work-plan)
 (require 'chat-work-target)
 
-(defconst chat-session-runtime-schema-version 1
-  "Current session-runtime projection schema version.")
-
 (defconst chat-session-runtime-max-projection-chars 8192
   "Maximum characters in one session-runtime projection.")
 
@@ -244,8 +241,7 @@
     (unless (and session session-id run-id provider model snapshot)
       (signal 'chat-session-runtime-invalid
               '("run lacks session, model or capability identity")))
-    `((schemaVersion . ,chat-session-runtime-schema-version)
-      (authority . "facts-only")
+    `((authority . "facts-only")
       (session
        . ((id . ,session-id)
           (displayName
@@ -317,8 +313,7 @@
       :priority 110 :residency 'protected :budget-policy 'preserve
       :payload payload :status 'active
       :metadata
-      `((schemaVersion . ,chat-session-runtime-schema-version)
-        (snapshotId . ,(chat-run-capability-snapshot-id snapshot))
+      `((snapshotId . ,(chat-run-capability-snapshot-id snapshot))
         (turn . ,(chat-agent-run-state-turn run)))))))
 
 (provide 'chat-session-runtime)

@@ -23,6 +23,16 @@
   "Return a tool call for ID."
   (list :name (symbol-name id) :arguments nil))
 
+(ert-deftest chat-plan-mode-rejects-unknown-durable-fields ()
+  "Only the current Plan Mode record shape is accepted."
+  (let* ((state (chat-plan-mode-state-create
+                 :revision 1 :enabled t :status 'researching))
+         (record (chat-plan-mode-to-alist state)))
+    (should-error
+     (chat-plan-mode-from-alist
+      (append record '((unexpected . t))))
+     :type 'chat-plan-mode-invalid)))
+
 (ert-deftest chat-plan-mode-persists-read-only-state-across-reload ()
   "An active planning boundary survives session reload without approval."
   (chat-test-with-temp-dir

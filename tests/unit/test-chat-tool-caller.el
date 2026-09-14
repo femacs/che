@@ -172,7 +172,6 @@ turn one repeated call into two executions."
     (working-directory targets &optional active-id active-root workspace)
   "Return a minimal frozen snapshot for routed tool tests."
   (chat-run-capability-snapshot-create-record
-   :schema-version chat-run-capability-schema-version
    :id "snapshot-route-test"
    :revision 1
    :run-id "run-route-test"

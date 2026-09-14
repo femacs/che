@@ -142,7 +142,7 @@ The help text has always advertised this command."
                   (push (list provider model) title-requests))))
        (let ((handler
               (chat-ui--make-agent-event-handler
-               session "message" nil nil "request" 'deepseek
+               session nil nil "request" 'deepseek
                "deepseek-flash")))
          (funcall handler '(:type agent-end :status completed :content "partial"))
          (should-not title-requests)
@@ -168,7 +168,6 @@ The help text has always advertised this command."
          (set-marker chat-ui--messages-end (point))
          (chat-ui--finalize-response
           session
-          "msg-1"
           (current-buffer)
           content-start
           '(:content ""
@@ -181,9 +180,7 @@ The help text has always advertised this command."
                            :tool "demo"
                            :result-summary "done"))
             :tool-calls ((:name "demo" :arguments (("input" . "hello"))))
-            :tool-results ("done"))
-          "{\"request\":true}"
-          "{\"response\":true}")
+            :tool-results ("done")))
          (should-not (search-backward "tool_call" nil t))
          (goto-char (point-min))
          (should-not (search-forward "Steps:" nil t))
@@ -215,11 +212,13 @@ The help text has always advertised this command."
        :usage-count 0))
      (chat-session-add-message
       session
-      (make-chat-message
-       :id "user-1"
-       :role :user
-       :content "Use a tool"
-       :timestamp (current-time)))
+      (chat-transcript-stamp
+       (make-chat-message
+        :id "user-1"
+        :role :user
+        :content "Use a tool"
+        :timestamp (current-time))
+       :turn 1 :step 0 :category 'user))
      (with-temp-buffer
        (setq-local chat--current-session session)
        (chat-ui-setup-buffer session)
@@ -287,11 +286,13 @@ The help text has always advertised this command."
           requested)
      (chat-session-add-message
       session
-      (make-chat-message
-       :id "user-1"
-       :role :user
-       :content "Hello"
-       :timestamp (current-time)))
+      (chat-transcript-stamp
+       (make-chat-message
+        :id "user-1"
+        :role :user
+        :content "Hello"
+        :timestamp (current-time))
+       :turn 1 :step 0 :category 'user))
      (with-temp-buffer
        (setq-local chat--current-session session)
        (chat-ui-setup-buffer session)
@@ -574,11 +575,13 @@ The help text has always advertised this command."
           captured-options)
      (chat-session-add-message
       session
-      (make-chat-message
-       :id "user-1"
-       :role :user
-       :content "Hello"
-       :timestamp (current-time)))
+      (chat-transcript-stamp
+       (make-chat-message
+        :id "user-1"
+        :role :user
+        :content "Hello"
+        :timestamp (current-time))
+       :turn 1 :step 0 :category 'user))
      (with-temp-buffer
        (setq-local chat--current-session session)
        (chat-ui-setup-buffer session)
@@ -939,7 +942,7 @@ fence did."
        (chat-ui-setup-buffer session)
        (let ((content-start (copy-marker chat-ui--messages-end)))
          (chat-ui--finalize-response
-          session "msg-1" (current-buffer) content-start
+          session (current-buffer) content-start
           '(:content "- tool_call:\n  - name: shell_execute\n  - arguments:\n    - command: pwd"
             :tool-calls ((:name "shell_execute"
                           :arguments (("command" . "pwd"))))
@@ -1417,12 +1420,24 @@ is answering a different question."
        (chat-ui--record-command-usage "stage")
        (chat-ui--record-command-usage "send")
        (chat-ui--record-command-usage "send")
+       (should (vectorp (chat-session-metadata-get
+                         session :chat-ui-command-usage)))
        (insert "/s")
        (let* ((chat-input-hint-sort-order 'frequency)
               (model (chat-ui--command-hint-model))
               (names (mapcar #'chat-input-hint-candidate-display
                              (chat-input-hint-visible-candidates model))))
          (should (equal names '("/send" "/stage" "/save" "/stop"))))))))
+
+(ert-deftest chat-ui-command-usage-discards-invalid-rebuildable-state ()
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-auto-save nil)
+          (session (chat-session-create "Hints" 'kimi)))
+     (chat-session-metadata-set
+      session :chat-ui-command-usage
+      '((obsoleteField . t) (counts . [])))
+     (should-not (chat-ui--command-usage-records session)))))
 
 (ert-deftest chat-ui-tab-completes-one-command-without-a-frontend ()
   (with-temp-buffer
@@ -3000,8 +3015,10 @@ as the send having waited for it."
           (drawn-before-preparing nil))
      (chat-session-add-message
       session
-      (make-chat-message :id "user-1" :role :user :content "Hello"
-                         :timestamp (current-time)))
+      (chat-transcript-stamp
+       (make-chat-message :id "user-1" :role :user :content "Hello"
+                          :timestamp (current-time))
+       :turn 1 :step 0 :category 'user))
      (with-temp-buffer
        (setq-local chat--current-session session)
        (chat-ui-setup-buffer session)

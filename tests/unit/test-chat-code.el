@@ -279,7 +279,7 @@ forced a second copy of the request and rendering pipeline."
        (chat-ui-setup-buffer session)
        (let ((content-start (copy-marker chat-ui--messages-end)))
          (chat-ui--finalize-response
-          session "m1" (current-buffer) content-start
+          session (current-buffer) content-start
           (list :content (chat-code-test--edit-reply "demo.el"))))
        (should chat-code--pending-edit)
        (should (file-equal-p (chat-edit-file chat-code--pending-edit) target))))))
@@ -300,7 +300,7 @@ forced a second copy of the request and rendering pipeline."
        (chat-ui-setup-buffer session)
        (let ((content-start (copy-marker chat-ui--messages-end)))
          (chat-ui--finalize-response
-          session "m1" (current-buffer) content-start
+          session (current-buffer) content-start
           (list :content (chat-code-test--edit-reply "demo.el"))))
        (should-not chat-code--pending-edit))
      (should (equal (with-temp-buffer
@@ -357,7 +357,7 @@ write to files, and the reply itself must not disappear."
        (chat-ui-setup-buffer session)
        (let ((content-start (copy-marker chat-ui--messages-end)))
          (chat-ui--finalize-response
-          session "m1" (current-buffer) content-start
+          session (current-buffer) content-start
           (list :content (chat-code-test--edit-reply "demo.el"))))
        (should-not chat-code--pending-edit)
        (goto-char (point-min))

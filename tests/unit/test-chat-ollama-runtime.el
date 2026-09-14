@@ -40,8 +40,7 @@
 (defun chat-ollama-test--state (&rest overrides)
   "Return a valid managed runtime state with OVERRIDES."
   (let ((state
-         (list :schema-version chat-ollama-state-schema-version
-               :runtime-id "runtime-1" :owner-instance "test-instance"
+         (list :runtime-id "runtime-1" :owner-instance "test-instance"
                :mode 'managed :status 'ready
                :executable "/usr/local/bin/ollama" :argv '("serve")
                :environment-keys '("HOME" "OLLAMA_HOST" "PATH")
@@ -89,12 +88,23 @@
                    :type 'chat-ollama-invalid-state)
      (should-not (intern-soft unknown)))))
 
+(ert-deftest chat-ollama-state-rejects-unknown-durable-fields ()
+  "Only the exact current Ollama runtime state shape is accepted."
+  (chat-ollama-test--isolated
+   (let ((data (chat-ollama--state-to-alist
+                (chat-ollama-test--state
+                 :log-file (expand-file-name "logs/runtime-1.log" temp-dir)))))
+     (should-error
+      (chat-ollama--alist-to-state
+       (append data '((unexpected . t))))
+      :type 'chat-ollama-invalid-state))))
+
 (ert-deftest chat-ollama-state-rejects-oversized-files-before-json-parsing ()
   "A damaged state file is bounded before the JSON reader sees it."
   (chat-ollama-test--isolated
    (let ((chat-ollama--state-max-bytes 16))
      (with-temp-file chat-ollama-state-file
-       (insert "{\"schemaVersion\":1}"))
+       (insert "{\"runtimeId\":\"broken\"}"))
      (should-error (chat-ollama--load-state)
                    :type 'chat-ollama-invalid-state))))
 

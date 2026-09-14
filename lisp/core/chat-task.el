@@ -318,10 +318,32 @@ with every descendant, while unrelated siblings remain parallel."
         ((and (stringp value) (not (string-empty-p value))) (intern value))
         (t fallback)))
 
+(defconst chat-task--record-keys
+  '(id parentId kind title status sessionId source createdAt updatedAt startedAt
+    endedAt attempt priority resources payload result error checkpoint metadata
+    childPolicy)
+  "Exact fields in one durable task record.")
+
+(defun chat-task--assert-json-keys (data expected label)
+  "Require DATA to contain exactly EXPECTED keys for LABEL."
+  (unless (and (listp data) (seq-every-p #'consp data))
+    (error "Invalid %s" label))
+  (let ((actual (mapcar #'car data)))
+    (unless (and (= (length actual) (length (delete-dups (copy-sequence actual))))
+                 (equal (sort actual
+                              (lambda (left right)
+                                (string-lessp (format "%s" left)
+                                              (format "%s" right))))
+                        (sort (copy-sequence expected)
+                              (lambda (left right)
+                                (string-lessp (format "%s" left)
+                                              (format "%s" right))))))
+      (error "Invalid %s fields" label)))
+  data)
+
 (defun chat-task--from-json (data)
   "Return a task parsed from JSON DATA."
-  (when (alist-get 'schemaVersion data)
-    (error "Versioned task records are not supported"))
+  (chat-task--assert-json-keys data chat-task--record-keys "task record")
   (let* ((status (chat-task-normalize-status (alist-get 'status data)))
          (metadata (alist-get 'metadata data))
          (attachable-p
@@ -427,15 +449,19 @@ tasks and all stale closing tasks become `partial'."
         (let* ((data (json-parse-buffer
                       :object-type 'alist :array-type 'list
                       :null-object nil :false-object :json-false)))
-          (if (alist-get 'schemaVersion data)
-              (delete-file file)
-            (dolist (entry (alist-get 'tasks data))
-              (when (memq (chat-task-normalize-status
-                           (alist-get 'status entry))
-                          '(running closing))
-                (setq reconciled t))
-              (let ((task (chat-task--from-json entry)))
-                (puthash (chat-task-id task) task chat-task--registry)))))))
+          (if (condition-case nil
+                  (progn
+                    (chat-task--assert-json-keys data '(tasks) "task registry")
+                    t)
+                (error nil))
+              (dolist (entry (alist-get 'tasks data))
+                (when (memq (chat-task-normalize-status
+                             (alist-get 'status entry))
+                            '(running closing))
+                  (setq reconciled t))
+                (let ((task (chat-task--from-json entry)))
+                  (puthash (chat-task-id task) task chat-task--registry)))
+            (delete-file file)))))
     (chat-task--rebuild-children)
     (setq chat-task--loaded-p t)
     (when (and reconciled chat-task-auto-save)

@@ -81,6 +81,11 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
             (controls (alist-get 'controls data))
             (tools (alist-get 'agentTools controls)))
        (should (equal "facts-only" (alist-get 'authority data)))
+       (should
+        (equal '(authority session run goal planMode workPlan intervention
+                           model directories workTargets workspace
+                           executionBackends input references controls)
+               (mapcar #'car data)))
        (should (equal "runtime-session" (alist-get 'id session)))
        (should (equal "runtime-run" (alist-get 'id run-data)))
        (should (equal "runtime-task" (alist-get 'taskId run-data)))

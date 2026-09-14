@@ -161,11 +161,33 @@
     (dirty . ,(and (chat-workspace-dirty workspace) t))
     (metadata . ,(chat-workspace-metadata workspace))))
 
+(defconst chat-workspace--record-keys
+  '(id sessionId kind sourceRoot path baseRevision status createdAt reconciledAt
+    releasedAt dirty metadata)
+  "Exact fields in one durable workspace record.")
+
+(defun chat-workspace--assert-json-keys (data expected label)
+  "Require DATA to contain exactly EXPECTED keys for LABEL."
+  (unless (and (listp data) (seq-every-p #'consp data))
+    (signal 'chat-workspace-invalid (list (format "invalid %s" label))))
+  (let ((actual (mapcar #'car data)))
+    (unless (and (= (length actual) (length (delete-dups (copy-sequence actual))))
+                 (equal (sort actual
+                              (lambda (left right)
+                                (string-lessp (format "%s" left)
+                                              (format "%s" right))))
+                        (sort (copy-sequence expected)
+                              (lambda (left right)
+                                (string-lessp (format "%s" left)
+                                              (format "%s" right))))))
+      (signal 'chat-workspace-invalid
+              (list (format "invalid %s fields" label)))))
+  data)
+
 (defun chat-workspace--from-json (data)
   "Return a workspace record decoded from DATA."
-  (when (alist-get 'schemaVersion data)
-    (signal 'chat-workspace-invalid
-            '("versioned workspace records are not supported")))
+  (chat-workspace--assert-json-keys
+   data chat-workspace--record-keys "workspace record")
   (chat-workspace-create-record
      :id (alist-get 'id data)
      :session-id (alist-get 'sessionId data)
@@ -221,12 +243,17 @@
              (data (with-temp-buffer
                      (insert-file-contents file)
                      (json-read-from-string (buffer-string)))))
-        (if (alist-get 'schemaVersion data)
-            (delete-file file)
-          (dolist (entry (alist-get 'records data))
-            (let ((workspace (chat-workspace--from-json entry)))
-              (puthash (chat-workspace-session-id workspace)
-                       workspace chat-workspace--registry)))))))
+        (if (condition-case nil
+                (progn
+                  (chat-workspace--assert-json-keys
+                   data '(records) "workspace registry")
+                  t)
+              (chat-workspace-invalid nil))
+            (dolist (entry (alist-get 'records data))
+              (let ((workspace (chat-workspace--from-json entry)))
+                (puthash (chat-workspace-session-id workspace)
+                         workspace chat-workspace--registry)))
+          (delete-file file)))))
   (hash-table-count chat-workspace--registry))
 
 (defun chat-workspace-get (session-or-id)

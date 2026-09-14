@@ -6,6 +6,16 @@
 (require 'chat-session-runtime)
 (require 'chat-work-target)
 
+(ert-deftest chat-work-target-rejects-unknown-durable-fields ()
+  "Only the exact current work-target record shape is accepted."
+  (chat-test-with-temp-dir
+   (let* ((target (chat-work-target-detect-directory temp-dir))
+          (record (chat-work-target-to-alist target)))
+     (should-error
+      (chat-work-target-from-alist
+       (append record '((unexpected . t))))
+      :type 'chat-work-target-error))))
+
 (defmacro chat-work-target-test--with-session (&rest body)
   "Run BODY with isolated session, wire and instruction storage."
   (declare (indent 0) (debug t))

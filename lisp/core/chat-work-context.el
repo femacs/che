@@ -21,7 +21,6 @@
   "Structured context and short-lived working notes."
   :group 'chat)
 
-(defconst chat-work-context-schema-version 1)
 (defconst chat-context-fragment-kinds
   '(system instruction objective working-note history code tool-schema
            runtime-fact verification artifact))
@@ -64,37 +63,34 @@ bundle records that overflow so it remains visible to diagnostics."
 (cl-defstruct
     (chat-context-fragment
      (:constructor chat-context-fragment-create
-                   (&key (schema-version chat-work-context-schema-version)
-                         id kind authority source-kind source-id source-path
+                   (&key id kind authority source-kind source-id source-path
                          source-range scope scope-id priority residency
                          budget-policy payload digest created-at updated-at
                          (status 'active) metadata)))
   "One attributable and scoped context region."
-  schema-version id kind authority source-kind source-id source-path
+  id kind authority source-kind source-id source-path
   source-range scope scope-id priority residency budget-policy payload digest
   created-at updated-at status metadata)
 
 (cl-defstruct
     (chat-context-bundle
      (:constructor chat-context-bundle-create
-                   (&key (schema-version chat-work-context-schema-version)
-                         session-id turn-id task-id project-root target-path
+                   (&key session-id turn-id task-id project-root target-path
                          profile-id work-target-ids
                          fragments omitted measured-chars digest diagnostics)))
   "One deterministic context selection."
-  schema-version session-id turn-id task-id project-root target-path profile-id
+  session-id turn-id task-id project-root target-path profile-id
   work-target-ids fragments omitted measured-chars digest diagnostics)
 
 (cl-defstruct
     (chat-work-note
      (:constructor chat-work-note-create-record
-                   (&key (schema-version chat-work-context-schema-version)
-                         id key (revision 1) kind value display tags related-ids
+                   (&key id key (revision 1) kind value display tags related-ids
                          session-id task-id scope scope-id source-kind source-id
                          confidence verification (status 'active) created-at
                          updated-at metadata)))
   "One revisioned item in a session's working memory."
-  schema-version id key revision kind value display tags related-ids session-id
+  id key revision kind value display tags related-ids session-id
   task-id scope scope-id source-kind source-id confidence verification status
   created-at updated-at metadata)
 
@@ -204,9 +200,6 @@ CONTEXT is a plist with project, path, session, turn, task and task lineage."
   "Validate and return FRAGMENT."
   (unless (chat-context-fragment-p fragment)
     (signal 'chat-work-context-invalid '("not a context fragment")))
-  (unless (= (or (chat-context-fragment-schema-version fragment) 0)
-             chat-work-context-schema-version)
-    (signal 'chat-work-context-invalid '("unsupported fragment schema")))
   (unless (memq (chat-context-fragment-kind fragment)
                 chat-context-fragment-kinds)
     (signal 'chat-work-context-invalid '("invalid fragment kind")))
@@ -398,10 +391,31 @@ attributable fragment retained in the bundle."
    (concat (secure-hash 'sha256 (format "%s" session-id)) ".json")
    chat-work-context-directory))
 
+(defconst chat-work-context--note-json-keys
+  '(id key revision kind value display tags relatedIds sessionId taskId scope
+    scopeId sourceKind sourceId confidence verification status createdAt
+    updatedAt metadata)
+  "Exact fields in one durable work note.")
+
+(defconst chat-work-context--state-json-keys '(sessionId notes)
+  "Exact fields in one durable work-context document.")
+
+(defun chat-work-context--assert-json-keys (data expected label)
+  "Require DATA to contain exactly EXPECTED field names for LABEL."
+  (unless (and (proper-list-p data) (seq-every-p #'consp data))
+    (signal 'chat-work-context-invalid (list (format "invalid %s" label))))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (wanted (mapcar (lambda (key) (format "%s" key)) expected)))
+    (unless (and (= (length actual) (length (delete-dups (copy-sequence actual))))
+                 (equal (sort actual #'string-lessp)
+                        (sort wanted #'string-lessp)))
+      (signal 'chat-work-context-invalid
+              (list (format "invalid %s fields" label)))))
+  data)
+
 (defun chat-work-context--note-to-json (note)
   "Return JSON-safe data for NOTE."
-  `((schemaVersion . ,(chat-work-note-schema-version note))
-    (id . ,(chat-work-note-id note)) (key . ,(chat-work-note-key note))
+  `((id . ,(chat-work-note-id note)) (key . ,(chat-work-note-key note))
     (revision . ,(chat-work-note-revision note))
     (kind . ,(symbol-name (chat-work-note-kind note)))
     (value . ,(chat-work-note-value note)) (display . ,(chat-work-note-display note))
@@ -422,9 +436,10 @@ attributable fragment retained in the bundle."
 
 (defun chat-work-context--note-from-json (data)
   "Decode and validate note DATA."
+  (chat-work-context--assert-json-keys
+   data chat-work-context--note-json-keys "work note")
   (chat-work-note-validate
    (chat-work-note-create-record
-    :schema-version (or (alist-get 'schemaVersion data) 0)
     :id (alist-get 'id data) :key (alist-get 'key data)
     :revision (alist-get 'revision data)
     :kind (chat-work-context--symbol (alist-get 'kind data))
@@ -472,10 +487,8 @@ attributable fragment retained in the bundle."
 
 (defun chat-work-note-validate (note)
   "Validate and return NOTE."
-  (unless (and (chat-work-note-p note)
-               (= (or (chat-work-note-schema-version note) 0)
-                  chat-work-context-schema-version))
-    (signal 'chat-work-context-invalid '("unsupported note schema")))
+  (unless (chat-work-note-p note)
+    (signal 'chat-work-context-invalid '("not a work note")))
   (unless (and (stringp (chat-work-note-id note))
                (stringp (chat-work-note-key note))
                (not (string-empty-p (chat-work-note-key note)))
@@ -521,15 +534,16 @@ attributable fragment retained in the bundle."
       (let ((table (make-hash-table :test 'equal))
             (file (chat-work-context--file session-id)))
         (when (file-exists-p file)
-          (let* ((data (json-parse-string
-                        (with-temp-buffer
-                          (insert-file-contents file) (buffer-string))
-                        :object-type 'alist :array-type 'list
-                        :null-object nil :false-object nil))
-                 (schema (alist-get 'schemaVersion data)))
-            (unless (= (or schema 0) chat-work-context-schema-version)
+          (let ((data (json-parse-string
+                       (with-temp-buffer
+                         (insert-file-contents file) (buffer-string))
+                       :object-type 'alist :array-type 'list
+                       :null-object nil :false-object nil)))
+            (chat-work-context--assert-json-keys
+             data chat-work-context--state-json-keys "work-context document")
+            (unless (equal session-id (alist-get 'sessionId data))
               (signal 'chat-work-context-invalid
-                      (list "unsupported work context schema" schema)))
+                      '("work-context session identity mismatch")))
             (dolist (item (alist-get 'notes data))
               (let ((note (chat-work-context--note-from-json item)))
                 (puthash (chat-work-note-id note) note table)))))
@@ -553,8 +567,7 @@ attributable fragment retained in the bundle."
         (progn
           (with-temp-file temp
             (insert (json-encode
-                     `((schemaVersion . ,chat-work-context-schema-version)
-                       (sessionId . ,session-id)
+                     `((sessionId . ,session-id)
                        (notes . ,(vconcat
                                   (mapcar #'chat-work-context--note-to-json
                                           notes)))))))

@@ -9,8 +9,22 @@
   (declare (indent 0))
   `(chat-test-with-temp-dir
     (let ((chat-work-context-directory temp-dir)
-          (chat-work-context--stores (make-hash-table :test 'equal)))
+          (chat-work-context--stores (make-hash-table :test 'equal))
+          (chat-work-context--indexes (make-hash-table :test 'equal)))
       ,@body)))
+
+(ert-deftest chat-work-context-rejects-unknown-durable-fields ()
+  "Work-context persistence accepts only its sole current structure."
+  (chat-work-context-test--isolated
+    (let* ((session-id "session-invalid")
+           (file (chat-work-context--file session-id)))
+      (with-temp-file file
+        (insert
+         (json-encode
+          `((sessionId . ,session-id) (notes . []) (unexpected . t)))))
+      (should-error (chat-work-context--load session-id)
+                    :type 'chat-work-context-invalid)
+      (should (file-exists-p file)))))
 
 (defun chat-work-context-test--fragment (id authority scope scope-id payload)
   "Return a test fragment."

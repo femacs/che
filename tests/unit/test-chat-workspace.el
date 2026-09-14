@@ -22,8 +22,8 @@
   (chat-workspace-test--git root "add" ".")
   (chat-workspace-test--git root "commit" "-qm" "base"))
 
-(ert-deftest chat-workspace-discards-versioned-registry ()
-  "Versioned ownership state is discarded instead of blocking startup."
+(ert-deftest chat-workspace-discards-invalid-rebuildable-registry ()
+  "Invalid workspace registries are discarded without parsing their contents."
   (chat-test-with-temp-dir
    (let* ((chat-workspace-directory
            (expand-file-name "workspaces/" chat-state-dir))
@@ -31,7 +31,7 @@
           (file (chat-workspace--state-file)))
      (make-directory chat-workspace-directory t)
      (with-temp-file file
-       (insert "{\"schemaVersion\":2,\"records\":[]}"))
+       (insert "{\"obsoleteField\":true,\"records\":[]}"))
      (should (= 0 (chat-workspace-load)))
      (should-not (file-exists-p file)))))
 

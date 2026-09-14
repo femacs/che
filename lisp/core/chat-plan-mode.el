@@ -44,6 +44,11 @@
     "programming_plan_read" "programming_plan_list"
     "programming_work_note_query" "programming_context_inspect"))
 
+(defconst chat-plan-mode--durable-fields
+  '("revision" "enabled" "status" "planId" "planRevision" "enteredAt"
+    "updatedAt" "submittedAt" "approvedAt" "feedback" "metadata")
+  "Exact fields accepted by the durable Plan Mode record.")
+
 (define-error 'chat-plan-mode-invalid "Invalid Plan Mode state")
 (define-error 'chat-plan-mode-stale-revision "Stale Plan Mode revision")
 (define-error 'chat-plan-mode-refused "Tool refused by Plan Mode")
@@ -71,6 +76,23 @@
   (cond ((symbolp value) value)
         ((and (stringp value) (not (string-empty-p value))) (intern value))))
 
+(defun chat-plan-mode--current-record-p (data)
+  "Return non-nil when DATA has exactly the current durable fields."
+  (and (proper-list-p data)
+       (seq-every-p
+        (lambda (entry)
+          (and (consp entry)
+               (or (symbolp (car entry)) (stringp (car entry)))))
+        data)
+       (let ((keys (mapcar (lambda (entry)
+                             (if (symbolp (car entry))
+                                 (symbol-name (car entry))
+                               (car entry)))
+                           data)))
+         (equal (sort keys #'string<)
+                (sort (copy-sequence chat-plan-mode--durable-fields)
+                      #'string<)))))
+
 (defun chat-plan-mode-to-alist (state)
   "Return JSON-safe representation of STATE."
   `((revision . ,(chat-plan-mode-state-revision state))
@@ -87,9 +109,9 @@
 
 (defun chat-plan-mode-from-alist (data)
   "Decode and validate planning state DATA."
-  (when (chat-plan-mode--get data 'schemaVersion)
+  (unless (chat-plan-mode--current-record-p data)
     (signal 'chat-plan-mode-invalid
-            '("versioned Plan Mode state is not supported")))
+            '("Plan Mode state does not match the current contract")))
   (chat-plan-mode-validate
    (chat-plan-mode-state-create
     :revision (or (chat-plan-mode--get data 'revision) 1)

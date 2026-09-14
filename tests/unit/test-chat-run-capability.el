@@ -91,6 +91,21 @@
                     (chat-run-capability-snapshot-id restored)))
      (should-not (chat-run-capability-diff snapshot restored)))))
 
+(ert-deftest chat-run-capability-rejects-unknown-durable-fields ()
+  "Only the exact current capability snapshot shape is accepted."
+  (chat-test-with-temp-dir
+   (let* ((session
+           (make-chat-session
+            :id "snapshot-session"
+            :metadata `((root-directory . ,temp-dir)
+                        (working-directory . ,temp-dir))))
+          (snapshot (chat-test-run-capability--capture
+                     session 'kimi "kimi-k2.5" "run-shape" 1))
+          (stored (chat-run-capability-to-alist snapshot)))
+     (should-error
+      (chat-run-capability-from-alist
+       (append stored '((unexpected . t))))))))
+
 (ert-deftest chat-run-capability-preserves-strict-frozen-tool-schemas ()
   "Every frozen tool schema reaches the provider with exact JSON types."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))

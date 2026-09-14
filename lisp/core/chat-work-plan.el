@@ -118,6 +118,29 @@
            (and (stringp value)
                 (<= (length value) chat-work-plan-max-text-chars)))))
 
+(defconst chat-work-plan--item-keys
+  '(id title order status dependencies acceptance evidence startedAt completedAt
+    blockerReason metadata)
+  "Exact fields in one durable work-plan item.")
+
+(defconst chat-work-plan--record-keys
+  '(id revision sessionId taskId objective status items createdAt updatedAt
+    completedAt metadata skip)
+  "Exact fields in one durable work-plan record.")
+
+(defun chat-work-plan--assert-keys (data expected label)
+  "Require DATA to contain exactly EXPECTED field names for LABEL."
+  (unless (and (proper-list-p data) (seq-every-p #'consp data))
+    (signal 'chat-work-plan-invalid (list (format "invalid %s" label))))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (wanted (mapcar (lambda (key) (format "%s" key)) expected)))
+    (unless (and (= (length actual) (length (delete-dups (copy-sequence actual))))
+                 (equal (sort actual #'string-lessp)
+                        (sort wanted #'string-lessp)))
+      (signal 'chat-work-plan-invalid
+              (list (format "invalid %s fields" label)))))
+  data)
+
 (defun chat-work-plan--item-to-alist (item)
   "Return JSON-safe representation of ITEM."
   `((id . ,(chat-work-plan-item-id item))
@@ -134,8 +157,7 @@
 
 (defun chat-work-plan--item-from-alist (data)
   "Decode plan item DATA."
-  (when (chat-work-plan--get data 'schemaVersion)
-    (signal 'chat-work-plan-invalid '("versioned plan item is not supported")))
+  (chat-work-plan--assert-keys data chat-work-plan--item-keys "work-plan item")
   (chat-work-plan-item-create
    :id (chat-work-plan--get data 'id)
    :title (chat-work-plan--get data 'title)
@@ -169,9 +191,7 @@
 
 (defun chat-work-plan-from-alist (data)
   "Decode and validate plan DATA."
-  (when (or (chat-work-plan--get data 'schemaVersion)
-            (chat-work-plan--get data 'mode))
-    (signal 'chat-work-plan-invalid '("obsolete plan record is not supported")))
+  (chat-work-plan--assert-keys data chat-work-plan--record-keys "work-plan record")
   (chat-work-plan-validate
    (chat-work-plan-create-record
     :id (chat-work-plan--get data 'id)

@@ -76,6 +76,34 @@
                      'interrupted))
          (should-not (chat-execution-record-native-handle loaded)))))))
 
+(ert-deftest chat-execution-load-rejects-unknown-durable-fields ()
+  "Execution persistence accepts only its sole current structure."
+  (chat-test-with-temp-dir
+   (let ((chat-execution-directory (expand-file-name "executions/" chat-state-dir))
+         (chat-execution--records (make-hash-table :test 'equal)))
+     (make-directory chat-execution-directory t)
+     (with-temp-file (chat-execution--state-file)
+       (insert "{\"records\":[],\"unexpected\":true}"))
+     (should-error (chat-execution-load)
+                   :type 'chat-execution-invalid-request)
+     (should (file-exists-p (chat-execution--state-file))))))
+
+(ert-deftest chat-execution-decoders-reject-unknown-durable-fields ()
+  "Nested execution structures cannot silently discard unknown data."
+  (let ((request
+         (append
+          (chat-execution--request-to-json
+           (chat-execution-request-create
+            :id "execution-current" :command '("true") :directory "/tmp"))
+          '((unexpected . t))))
+        (attempt
+         '((number . 1) (status . "completed") (startedAt . 1) (endedAt . 2)
+           (exitCode . 0) (reason . nil) (unexpected . t))))
+    (should-error (chat-execution--request-from-json request)
+                  :type 'chat-execution-invalid-request)
+    (should-error (chat-execution--attempt-from-json attempt)
+                  :type 'chat-execution-invalid-request)))
+
 (ert-deftest chat-execution-non-idempotent-retry-needs-renewed-permission ()
   "A completed external effect cannot be repeated by a bare retry."
   (chat-test-with-temp-dir

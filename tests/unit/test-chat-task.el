@@ -202,12 +202,12 @@
      (should (eq (chat-task-status task) 'failed))
      (should (equal (chat-task-error task) "closeout declaration failed")))))
 
-(ert-deftest chat-task-discards-versioned-registry ()
-  "Versioned task registries are discarded instead of migrated."
+(ert-deftest chat-task-discards-invalid-rebuildable-registry ()
+  "Invalid task registries are discarded without parsing their contents."
   (chat-task-test--isolated
    (let ((file (expand-file-name "tasks.json" temp-dir)))
      (with-temp-file file
-       (insert "{\"schemaVersion\":2,\"tasks\":[]}"))
+       (insert "{\"obsoleteField\":true,\"tasks\":[]}"))
      (setq chat-task--loaded-p nil)
      (should (= 0 (chat-task-load)))
      (should-not (file-exists-p file)))))

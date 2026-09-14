@@ -29,9 +29,8 @@
 ;;         └── answer          category `ai-final'
 ;;
 ;; The producer of a message stamps its turn, step, category and work kind,
-;; and those survive a reload.  Inference from role and tool calls is kept
-;; only as a fallback for sessions written before the stamps existed; new
-;; data never depends on it.  Position is never used to pick the answer,
+;; and those survive a reload.  Readers never infer missing structure from
+;; role, position or tool calls.  Position is never used to pick the answer,
 ;; because a last-one-wins rule mislabels a run that stopped at its step
 ;; limit as if it had replied.
 ;;
@@ -181,25 +180,12 @@ name, so a value read back from disk arrives as a string."
   (chat-transcript--number (chat-transcript--field message :step)))
 
 (defun chat-transcript-category (message)
-  "Return the stamped category of MESSAGE, falling back to its role.
-
-The fallback exists for sessions recorded before categories were stored.
-It reads an assistant message carrying tool calls as a step, because that
-is the only reason the loop would have taken another turn."
-  (or (chat-transcript--symbol (chat-transcript--field message :category))
-      (pcase (chat-message-role message)
-        (:user 'user)
-        (:tool 'ai-progress)
-        (:assistant (if (chat-message-tool-calls message) 'ai-progress 'ai-final))
-        (_ 'system-detail))))
+  "Return the explicit structural category of MESSAGE."
+  (chat-transcript--symbol (chat-transcript--field message :category)))
 
 (defun chat-transcript-work (message)
-  "Return the stamped work kind of MESSAGE, falling back to its role."
-  (or (chat-transcript--symbol (chat-transcript--field message :work))
-      (pcase (chat-message-role message)
-        (:tool 'tool-result)
-        (:assistant (and (chat-message-tool-calls message) 'message))
-        (_ nil))))
+  "Return the explicit structural work kind of MESSAGE."
+  (chat-transcript--symbol (chat-transcript--field message :work)))
 
 (defun chat-transcript-stamp (message &rest properties)
   "Record structural PROPERTIES on MESSAGE and return it.
@@ -336,7 +322,7 @@ through; a reader wants to see which file."
                 message
                 (if (eq category 'ai-final) 'ai-final category)
                 (unless (eq category 'ai-final)
-                  (or (chat-transcript-work message) 'message))
+                  (chat-transcript-work message))
                 content
                 (when content-parts (list :content-parts content-parts)))
          parts)))
@@ -398,18 +384,14 @@ where STEPS is an ascending list of (:step N :messages MESSAGES).  This is
 the shape a session actually has -- one question, the run's steps, then
 the answer it arrived at -- and it is what a display groups by.
 
-Messages stamped with a turn are grouped by it.  Messages from before the
-stamps existed fall back to starting a new turn at every user message,
-which is the same boundary the stamps record."
-  (let ((fallback 0)
-        turns)
+Every message must carry its explicit turn.  Missing structural data is a
+producer defect and is rejected instead of reconstructed from position."
+  (let (turns)
     (dolist (message messages)
       (let* ((category (chat-transcript-category message))
              (turn (or (chat-transcript-turn message)
-                       (progn
-                         (when (eq category 'user)
-                           (setq fallback (1+ fallback)))
-                         fallback)))
+                       (error "Transcript message %s has no explicit turn"
+                              (or (chat-message-id message) "<unknown>"))))
              (record (or (assq turn turns)
                          (let ((fresh (cons turn (list :turn turn))))
                            (push fresh turns)
@@ -420,7 +402,10 @@ which is the same boundary the stamps record."
           ('ai-final (setf (cdr record)
                            (plist-put (cdr record) :answer message)))
           (_
-           (let* ((step (or (chat-transcript-step message) 0))
+           (let* ((step (or (chat-transcript-step message)
+                            (error
+                             "Transcript message %s has no explicit step"
+                             (or (chat-message-id message) "<unknown>"))))
                   (steps (plist-get (cdr record) :steps))
                   (entry (assq step steps)))
              (unless entry
@@ -454,10 +439,9 @@ teach the model to imitate the client's own chrome.")
 (defun chat-transcript-model-message-p (message)
   "Return non-nil when MESSAGE belongs in a request context.
 
-Only an explicit stamp excludes a message.  The fallback categories are
-deliberately not consulted here: an unstamped `:system' message is a
-system prompt or a compaction summary, both of which the model must see,
-and reading it as a bookkeeping notice would quietly drop it."
+Only an explicit display-only category excludes a message.  Request-only
+system prompts and compaction summaries do not belong to the transcript
+taxonomy, so they carry no transcript category and remain in context."
   (not (memq (chat-transcript--symbol
               (chat-transcript--field message :category))
              chat-transcript-display-only-categories)))

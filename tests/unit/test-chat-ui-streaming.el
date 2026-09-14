@@ -171,7 +171,7 @@ types reach this clause, several times per turn."
        (chat-request-diagnostics-record request-id 'stream-started)
        (funcall
         (chat-ui--make-agent-event-handler
-         session "assistant-pending" (current-buffer)
+         session (current-buffer)
          chat-ui--live-start request-id 'deepseek "model")
         '(:type agent-end :status error :reason "no chunks received"))
        (let* ((marker (car (last (chat-session-messages session))))

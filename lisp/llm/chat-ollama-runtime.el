@@ -72,7 +72,6 @@
   :type 'integer
   :group 'chat-ollama)
 
-(defconst chat-ollama-state-schema-version 1)
 (defconst chat-ollama-profile-id "ollama-local")
 (defconst chat-ollama--state-max-bytes (* 512 1024))
 (defconst chat-ollama--probe-max-bytes (* 1024 1024))
@@ -81,7 +80,7 @@
 (defconst chat-ollama--readiness-values
   '(pending ready unavailable failed stopped))
 (defconst chat-ollama--state-fields
-  '(schemaVersion runtimeId ownerInstance mode status executable argv
+  '(runtimeId ownerInstance mode status executable argv
                   environmentKeys pid processStart processArgs endpoint profileId
                   logFile readiness models startedAt updatedAt lastError))
 (defconst chat-ollama--environment-allowlist
@@ -242,8 +241,6 @@ Each value is limited to LIMIT characters and the list to COUNT-LIMIT items."
 (defun chat-ollama--validate-state (state)
   "Validate internal runtime STATE and return it."
   (unless (and (listp state)
-               (= (or (plist-get state :schema-version) 0)
-                  chat-ollama-state-schema-version)
                (stringp (plist-get state :runtime-id))
                (chat-ollama--bounded-persisted-string-p
                 (plist-get state :runtime-id) 128)
@@ -297,8 +294,7 @@ Each value is limited to LIMIT characters and the list to COUNT-LIMIT items."
 
 (defun chat-ollama--state-to-alist (state)
   "Return strict JSON-safe representation of STATE."
-  `((schemaVersion . ,(plist-get state :schema-version))
-    (runtimeId . ,(plist-get state :runtime-id))
+  `((runtimeId . ,(plist-get state :runtime-id))
     (ownerInstance . ,(plist-get state :owner-instance))
     (mode . ,(symbol-name (plist-get state :mode)))
     (status . ,(symbol-name (plist-get state :status)))
@@ -321,8 +317,7 @@ Each value is limited to LIMIT characters and the list to COUNT-LIMIT items."
   "Decode strict persisted DATA into internal runtime state."
   (chat-ollama--validate-fields data)
   (chat-ollama--validate-state
-   (list :schema-version (chat-ollama--stored data 'schemaVersion)
-         :runtime-id (chat-ollama--stored data 'runtimeId)
+   (list :runtime-id (chat-ollama--stored data 'runtimeId)
          :owner-instance (chat-ollama--stored data 'ownerInstance)
          :mode (chat-ollama--decode-enum
                 (chat-ollama--stored data 'mode) '(managed) 'mode)
@@ -657,8 +652,7 @@ RESULT is `ready', `reachable', `absent' or `error'."
               '("Ollama process exited before its identity could be recorded")))
     (setq now (chat-ollama--timestamp)
           chat-ollama--state
-          (list :schema-version chat-ollama-state-schema-version
-                :runtime-id runtime-id :owner-instance chat-ollama--instance-id
+          (list :runtime-id runtime-id :owner-instance chat-ollama--instance-id
                 :mode 'managed :status 'launching :executable executable
                 :argv '("serve")
                 :environment-keys
@@ -821,6 +815,7 @@ RESULT is `ready', `reachable', `absent' or `error'."
   "Poll asynchronous managed shutdown and force only the same owned process."
   (cond
    ((not (chat-ollama--owned-process-live-p))
+    (chat-ollama--flush-log chat-ollama--process)
     (chat-ollama--set-state
      :status 'stopped :readiness 'stopped :pid nil
      :process-start nil :process-args nil :last-error nil)

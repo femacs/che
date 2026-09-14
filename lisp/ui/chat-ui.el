@@ -1319,18 +1319,25 @@ whoever is reading it."
                                    "works while busy"))
          ""))))
 
-(defconst chat-ui--command-usage-schema-version 1
-  "Current session-local command usage schema.")
-
 (defun chat-ui--command-usage-records (&optional session)
-  "Return current-schema command usage records for SESSION."
+  "Return command usage records for SESSION."
   (let ((stored (chat-session-metadata-get
                  (or session chat--current-session)
                  :chat-ui-command-usage)))
-    (when (and (listp stored)
-               (= (or (alist-get 'schemaVersion stored) 0)
-                  chat-ui--command-usage-schema-version))
-      (append (alist-get 'counts stored) nil))))
+    (when (or (vectorp stored) (listp stored))
+      (let ((records (append stored nil)))
+        (when (seq-every-p
+               (lambda (record)
+                 (and (proper-list-p record)
+                      (equal (sort (mapcar #'car record)
+                                   (lambda (left right)
+                                     (string-lessp (format "%s" left)
+                                                   (format "%s" right))))
+                             '(count name))
+                      (stringp (alist-get 'name record))
+                      (natnump (alist-get 'count record))))
+               records)
+          records)))))
 
 (defun chat-ui--command-usage-count (name &optional session)
   "Return successful dispatch count for canonical command NAME in SESSION."
@@ -1355,8 +1362,7 @@ whoever is reading it."
                       (list `((name . ,name) (count . 1))))))
       (chat-ui--session-metadata-set
        :chat-ui-command-usage
-       `((schemaVersion . ,chat-ui--command-usage-schema-version)
-         (counts . ,(vconcat records)))))))
+       (vconcat records)))))
 
 (defun chat-ui--command-hint-model ()
   "Return a passive slash-command hint model at point, or nil."
@@ -4398,7 +4404,6 @@ is what lets the display group them instead of guessing from position."
            (transport
             (intern (chat-run-intervention-execution-context-get
                      context 'transport)))
-           (msg-id (chat-session-new-message-id))
            (ui-buffer (current-buffer))
            (assistant-start chat-ui--live-start)
            forward
@@ -4420,7 +4425,7 @@ is what lets the display group them instead of guessing from position."
                   (chat-ui--begin-request session provider model transport))))
         (setq forward
               (chat-ui--make-agent-event-handler
-               session msg-id ui-buffer assistant-start request-id
+               session ui-buffer assistant-start request-id
                provider model)))
       run)))
 
@@ -6365,9 +6370,9 @@ seven event types reach the clause that reports them."
           (chat-ui--redraw-conversation))))))
 
 (defun chat-ui--make-agent-event-handler
-    (session msg-id ui-buffer content-start request-id provider model)
+    (session ui-buffer content-start request-id provider model)
   "Return an agent event handler rendering into UI-BUFFER.
-SESSION, MSG-ID, CONTENT-START, and REQUEST-ID identify the pending
+SESSION, CONTENT-START, and REQUEST-ID identify the pending
 assistant response being filled in.  PROVIDER and MODEL freeze the route
 that may be reused by an isolated automatic-title request."
   (let ((tool-events nil))
@@ -6566,7 +6571,7 @@ that may be reused by an isolated automatic-title request."
                      (chat-ui--cleanup-request-state task-outcome summary)))
                  (message "%s" summary)
                  (chat-ui--finalize-response
-                  session msg-id ui-buffer content-start
+                  session ui-buffer content-start
                   (list :content (plist-get event :content)
                         :tool-events (plist-get event :tool-events)
                         :stop-reason reason
@@ -6672,7 +6677,6 @@ that may be reused by an isolated automatic-title request."
          ;; replies and captured shell output are there for the reader.
          (messages (chat-transcript-model-messages
                     (chat-session-messages session)))
-         (msg-id (chat-session-new-message-id))
          (ui-buffer (current-buffer))
          (request-id
           (chat-ui--begin-request session provider model transport))
@@ -6762,7 +6766,7 @@ that may be reused by an isolated automatic-title request."
                    :followup-fn (chat-ui--goal-followup-function session)
                    :on-event
                    (chat-ui--make-agent-event-handler
-                    session msg-id ui-buffer assistant-start request-id
+                    session ui-buffer assistant-start request-id
                     provider model))))
       ;; A queued message owns the model captured when it was submitted.
       ;; If an explicit switch was requested later, its first legal boundary
@@ -6799,12 +6803,10 @@ this is a question rather than an assumption."
                      wanted)))
        (chat-session-messages session)))))
 
-(defun chat-ui--finalize-response (session msg-id ui-buffer content-start processed
-                                           &optional raw-request raw-response)
+(defun chat-ui--finalize-response (session ui-buffer content-start processed)
   "Settle the finished turn for SESSION from PROCESSED.
 
-MSG-ID, RAW-REQUEST, and RAW-RESPONSE are accepted for compatibility;
-agent messages are persisted incrementally from `message-appended'.
+Agent messages are persisted incrementally from `message-appended'.
 
 The answer is already on the record and already on screen, so this does
 not draw it again.  What it adds is what belongs to the turn as a whole
@@ -6818,7 +6820,6 @@ edit a coding reply may be proposing."
          (tool-summary (chat-ui--tool-display-summary tool-calls tool-results))
          (limit-reached (plist-get processed :tool-loop-limit-reached))
          (recorded (chat-ui--answer-on-record-p session content)))
-    (ignore msg-id raw-request raw-response)
     (if-let ((edit (chat-ui--proposed-edit session content)))
         (when (buffer-live-p ui-buffer)
           (with-current-buffer ui-buffer

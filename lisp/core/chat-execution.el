@@ -452,6 +452,36 @@ consumes that token before any process starts; retries need a new outer call."
                         (car (split-string entry "=" t))))
                  environment))))
 
+(defconst chat-execution--request-json-keys
+  '(id backend command directory suppliedEnvironmentKeys sessionId turnId taskId
+    parentId idempotency timeout policy readRoots writeRoots network
+    environmentKeys requireProcessTreeCleanup metadata)
+  "Exact fields in one durable execution request.")
+
+(defconst chat-execution--attempt-json-keys
+  '(number status startedAt endedAt exitCode reason)
+  "Exact fields in one durable execution attempt.")
+
+(defconst chat-execution--record-json-keys
+  '(id status createdAt updatedAt request attempts)
+  "Exact fields in one durable execution record.")
+
+(defconst chat-execution--state-json-keys '(records)
+  "Exact fields in the durable execution state root.")
+
+(defun chat-execution--assert-json-keys (data expected label)
+  "Require DATA to contain exactly EXPECTED field names for LABEL."
+  (unless (and (proper-list-p data) (seq-every-p #'consp data))
+    (signal 'chat-execution-invalid-request (list (format "invalid %s" label))))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (wanted (mapcar (lambda (key) (format "%s" key)) expected)))
+    (unless (and (= (length actual) (length (delete-dups (copy-sequence actual))))
+                 (equal (sort actual #'string-lessp)
+                        (sort wanted #'string-lessp)))
+      (signal 'chat-execution-invalid-request
+              (list (format "invalid %s fields" label)))))
+  data)
+
 (defun chat-execution--request-to-json (request)
   "Return durable JSON-friendly data for REQUEST."
   `((id . ,(chat-execution-request-id request))
@@ -480,9 +510,8 @@ consumes that token before any process starts; retries need a new outer call."
 
 (defun chat-execution--request-from-json (data)
   "Return an execution request decoded from DATA."
-  (when (assq 'schemaVersion data)
-    (signal 'chat-execution-invalid-request
-            '("versioned execution request is obsolete")))
+  (chat-execution--assert-json-keys
+   data chat-execution--request-json-keys "execution request")
   (chat-execution--validate-request
    (chat-execution-request-create
     :id (alist-get 'id data)
@@ -520,6 +549,8 @@ consumes that token before any process starts; retries need a new outer call."
 
 (defun chat-execution--attempt-from-json (data)
   "Return an attempt plist decoded from DATA."
+  (chat-execution--assert-json-keys
+   data chat-execution--attempt-json-keys "execution attempt")
   (list :number (alist-get 'number data)
         :status (chat-execution--symbol (alist-get 'status data) 'interrupted)
         :started-at (alist-get 'startedAt data)
@@ -540,9 +571,8 @@ consumes that token before any process starts; retries need a new outer call."
 
 (defun chat-execution--record-from-json (data)
   "Return an execution record decoded from DATA."
-  (when (assq 'schemaVersion data)
-    (signal 'chat-execution-invalid-request
-            '("versioned execution record is obsolete")))
+  (chat-execution--assert-json-keys
+   data chat-execution--record-json-keys "execution record")
   (chat-execution-record-create
    :id (alist-get 'id data)
    :request (chat-execution--request-from-json (alist-get 'request data))
@@ -874,10 +904,10 @@ contains the transient start options accepted by `chat-execution-start'."
              (data (with-temp-buffer
                      (insert-file-contents file)
                      (json-read-from-string (buffer-string)))))
-        (if (assq 'schemaVersion data)
-            (delete-file file)
-          (dolist (entry (alist-get 'records data))
-            (let ((record (chat-execution--record-from-json entry)))
+        (chat-execution--assert-json-keys
+         data chat-execution--state-json-keys "execution state")
+        (dolist (entry (alist-get 'records data))
+          (let ((record (chat-execution--record-from-json entry)))
             (when (eq (chat-execution-record-status record) 'running)
               (let ((attempt (copy-sequence
                               (chat-execution--last-attempt record)))
@@ -889,8 +919,8 @@ contains the transient start options accepted by `chat-execution-start'."
                 (setf (chat-execution-record-status record) 'interrupted
                       (chat-execution-record-updated-at record) now)
                 (push (cons record attempt) interrupted)))
-              (puthash (chat-execution-record-id record)
-                       record chat-execution--records))))))
+            (puthash (chat-execution-record-id record)
+                     record chat-execution--records)))))
     (when interrupted
       (chat-execution-save)
       (dolist (entry interrupted)

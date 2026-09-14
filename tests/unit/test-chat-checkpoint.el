@@ -33,6 +33,25 @@
     (chat-session-save session)
     session))
 
+(ert-deftest chat-checkpoint-rejects-unknown-durable-fields ()
+  "Checkpoint and owned-file records require their exact current shapes."
+  (let* ((file (chat-checkpoint-file-create
+                :path "owned.txt" :status 'captured :original-kind 'absent))
+         (checkpoint (chat-checkpoint-create-record
+                      :id "checkpoint-test" :session-id "session-test"
+                      :turn-id 1 :reason 'user-turn :status 'active
+                      :workspace-kind 'checkout :files (list file)))
+         (file-record (chat-checkpoint--file-to-json file))
+         (record (chat-checkpoint--to-json checkpoint)))
+    (should-error
+     (chat-checkpoint--file-from-json
+      (append file-record '((unexpected . t))))
+     :type 'chat-checkpoint-invalid)
+    (should-error
+     (chat-checkpoint--from-json
+      (append record '((unexpected . t))))
+     :type 'chat-checkpoint-invalid)))
+
 (ert-deftest chat-checkpoint-create-normalizes-persisted-id-vectors ()
   "A decoded checkpoint ID array remains appendable on the next Turn."
   (chat-test-with-temp-dir

@@ -44,6 +44,11 @@
 Each function receives SESSION, EVENT and PAYLOAD.  An error aborts the change,
 so runtime owners can persist a matching safe-boundary transition first.")
 
+(defconst chat-work-target--durable-fields
+  '("id" "revision" "name" "root" "kind" "confidence" "vcsId" "vcsRoot"
+    "evidence" "instructionRoots" "detectedAt" "updatedAt")
+  "Exact fields accepted by a durable work-target record.")
+
 (define-error 'chat-work-target-error "Invalid work target")
 (define-error 'chat-work-target-not-found "Work target not found"
   'chat-work-target-error)
@@ -65,6 +70,23 @@ so runtime owners can persist a matching safe-boundary transition first.")
   "Return KEY from durable alist DATA."
   (or (cdr (assq key data))
       (cdr (assoc (symbol-name key) data))))
+
+(defun chat-work-target--current-record-p (data)
+  "Return non-nil when DATA has exactly the current durable fields."
+  (and (proper-list-p data)
+       (seq-every-p
+        (lambda (entry)
+          (and (consp entry)
+               (or (symbolp (car entry)) (stringp (car entry)))))
+        data)
+       (let ((keys (mapcar (lambda (entry)
+                             (if (symbolp (car entry))
+                                 (symbol-name (car entry))
+                               (car entry)))
+                           data)))
+         (equal (sort keys #'string<)
+                (sort (copy-sequence chat-work-target--durable-fields)
+                      #'string<)))))
 
 (defun chat-work-target-canonical-directory (directory)
   "Return DIRECTORY as an existing canonical directory."
@@ -166,6 +188,9 @@ registers it or grants write authority."
 
 (defun chat-work-target-from-alist (data)
   "Rebuild and validate one work target from durable DATA."
+  (unless (chat-work-target--current-record-p data)
+    (signal 'chat-work-target-error
+            '("work-target record does not match the current contract")))
   (let* ((id (chat-work-target--stored-value data 'id))
          (revision (chat-work-target--stored-value data 'revision))
          (name (chat-work-target--stored-value data 'name))
@@ -180,9 +205,6 @@ registers it or grants write authority."
          (detected-at (chat-work-target--stored-value data 'detectedAt))
          (updated-at (chat-work-target--stored-value data 'updatedAt))
          (kind (and (stringp kind-name) (intern kind-name))))
-    (when (chat-work-target--stored-value data 'schemaVersion)
-      (signal 'chat-work-target-error
-              '("versioned work-target records are not supported")))
     (unless (and (stringp id) (not (string-empty-p id))
                  (integerp revision) (> revision 0)
                  (stringp name) (not (string-blank-p name))

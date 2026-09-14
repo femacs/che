@@ -77,6 +77,32 @@
     "progressState" "failureState" "digest")
   "Exact fields accepted in a durable Agent execution context.")
 
+(defconst chat-run-intervention-record-keys
+  '("runId" "runtimeInstanceId" "revision" "sessionId" "turnId" "taskId"
+    "goalId" "planId" "state" "requestedOperation" "operationId"
+    "requestedAt" "reachedPhase" "reachedBoundary" "boundaryId"
+    "responseRef" "effectPlanRef" "toolBatchId" "toolBatch" "nextAction"
+    "continuationAction" "executionContext" "restartClassification"
+    "createdAt" "updatedAt" "terminalOutcome" "terminalAt")
+  "Exact fields in one durable run intervention record.")
+
+(defconst chat-run-intervention-tool-call-keys
+  '("index" "callId" "name" "argumentsDigest" "idempotency" "status"
+    "executionId" "result" "contentParts" "restartDisposition" "startedAt"
+    "completedAt")
+  "Exact fields in one durable tool call.")
+
+(defconst chat-run-intervention-tool-batch-keys
+  '("batchId" "runId" "sessionId" "responseRef" "step" "state" "calls"
+    "createdAt" "updatedAt" "digest")
+  "Exact fields in one durable tool batch.")
+
+(defconst chat-run-intervention-response-keys
+  '("responseRef" "runId" "sessionId" "step" "requestId" "provider"
+    "model" "finishReason" "content" "contentParts" "reasoning" "toolCalls"
+    "createdAt" "digest")
+  "Exact fields in one pending response record.")
+
 (defconst chat-run-intervention-capability-refresh-fields
   '("provider" "model" "protocol" "toolMenuVersion" "toolSchemas"
     "credential" "workspace" "workingDirectory" "plan" "workTargets")
@@ -165,6 +191,18 @@
         ((listp value) value)
         (t nil)))
 
+(defun chat-run-intervention--assert-exact-keys (object expected label)
+  "Require OBJECT to contain exactly EXPECTED field names for LABEL."
+  (unless (and (listp object) (seq-every-p #'consp object))
+    (signal 'chat-run-intervention-invalid (list (format "invalid %s" label))))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) object)))
+    (unless (and (= (length actual) (length (delete-dups (copy-sequence actual))))
+                 (equal (sort actual #'string-lessp)
+                        (sort (copy-sequence expected) #'string-lessp)))
+      (signal 'chat-run-intervention-invalid
+              (list (format "invalid %s fields" label)))))
+  object)
+
 (defun chat-run-intervention--deep-copy (value)
   "Return a detached copy of VALUE, including nested vectors."
   (cond
@@ -245,9 +283,8 @@
 
 (defun chat-run-intervention-from-alist (data)
   "Decode and validate run intervention DATA."
-  (when (chat-run-intervention--get data 'schemaVersion)
-    (signal 'chat-run-intervention-invalid
-            '("versioned intervention records are not supported")))
+  (chat-run-intervention--assert-exact-keys
+   data chat-run-intervention-record-keys "intervention record")
   (chat-run-intervention-validate
    (chat-run-intervention-create-record
     :run-id (chat-run-intervention--get data 'runId)
@@ -1253,6 +1290,8 @@ BOUNDARY-ID makes repeated delivery idempotent."
 (defun chat-run-intervention--validate-tool-call
     (call expected-index seen session-id run-id)
   "Validate batch CALL at EXPECTED-INDEX, recording its id in SEEN."
+  (chat-run-intervention--assert-exact-keys
+   call chat-run-intervention-tool-call-keys "durable tool call")
   (let* ((index (chat-run-intervention--get call 'index))
          (call-id (chat-run-intervention--get call 'callId))
          (name (chat-run-intervention--get call 'name))
@@ -1325,9 +1364,8 @@ BOUNDARY-ID makes repeated delivery idempotent."
          (updated-at (chat-run-intervention--get normalized 'updatedAt))
          (digest (chat-run-intervention--get normalized 'digest))
          (seen (make-hash-table :test #'equal)))
-    (when (chat-run-intervention--get normalized 'schemaVersion)
-      (signal 'chat-run-intervention-invalid
-              '("versioned durable tool batches are not supported")))
+    (chat-run-intervention--assert-exact-keys
+     normalized chat-run-intervention-tool-batch-keys "durable tool batch")
     (unless (and (equal stored-id batch-id)
                  (equal stored-run run-id)
                  (equal stored-session session-id)
@@ -1806,9 +1844,8 @@ the number of calls changed."
               (finish-reason
                (chat-run-intervention--get record 'finishReason))
               (digest (chat-run-intervention--get record 'digest)))
-         (when (chat-run-intervention--get record 'schemaVersion)
-           (signal 'chat-run-intervention-invalid
-                   '("versioned pending responses are not supported")))
+         (chat-run-intervention--assert-exact-keys
+          record chat-run-intervention-response-keys "pending response record")
          (unless (and (chat-run-intervention--optional-id-p reference) reference
                       (chat-run-intervention--optional-id-p run-id) run-id
                       (equal session-id (chat-session-id session))

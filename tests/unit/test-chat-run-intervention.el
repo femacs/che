@@ -250,17 +250,13 @@
                    (chat-run-intervention-current session "run-stable"))))
        (should-not (chat-run-intervention-recover-after-restart session))))))
 
-(ert-deftest chat-run-intervention-refuses-versioned-record-without-rewrite ()
-  "Versioned records fail instead of becoming a compatibility path."
+(ert-deftest chat-run-intervention-refuses-unknown-record-fields ()
+  "Intervention records accept only the current exact structure."
   (chat-test-with-temp-dir
    (let* ((session (chat-run-intervention-test--session))
-          (raw '(((schemaVersion . 3)
-                  (runId . "future")
-                  (revision . 1)
-                  (sessionId . "session")
-                  (state . "running")
-                  (createdAt . 1)
-                  (updatedAt . 1)))))
+          (record (chat-run-intervention-to-alist
+                   (chat-run-intervention-open session "future")))
+          (raw (list (append '((obsoleteField . t)) record))))
      (chat-session-metadata-set session 'runInterventions (vconcat raw))
      (let ((before (copy-tree
                     (chat-session-metadata-get session 'runInterventions))))

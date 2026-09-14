@@ -59,9 +59,11 @@ and a second step that answers."
       (chat-ui-transcript-test--register-tool)
       (chat-session-add-message
        session
-       (make-chat-message :id "user-1" :role :user
-                          :content "Use a tool"
-                          :timestamp (current-time)))
+       (chat-transcript-stamp
+        (make-chat-message :id "user-1" :role :user
+                           :content "Use a tool"
+                           :timestamp (current-time))
+        :turn 1 :step 0 :category 'user))
       (with-temp-buffer
         (setq-local chat--current-session session)
         (chat-ui-setup-buffer session)
@@ -882,9 +884,11 @@ the reason the region is bounded in the first place."
           (session (chat-session-create "Stable boundaries" 'kimi)))
      (chat-session-add-message
       session
-      (make-chat-message
-       :id "stable-anchor" :role :user :content "Reader anchor"
-       :timestamp (current-time)))
+      (chat-transcript-stamp
+       (make-chat-message
+        :id "stable-anchor" :role :user :content "Reader anchor"
+        :timestamp (current-time))
+       :turn 1 :step 0 :category 'user))
      (with-temp-buffer
        (setq-local chat--current-session session)
        (chat-ui-setup-buffer session)
@@ -901,11 +905,13 @@ the reason the region is bounded in the first place."
                     :role (if (= kind 0) :user :assistant)
                     :content (format "Boundary message %d" index)
                     :timestamp (current-time))))
-             (unless (= kind 0)
-               (chat-transcript-stamp
-                message :turn (1+ index) :step 1
-                :category (if (= kind 1) 'ai-final 'ai-progress)
-                :work (if (= kind 1) 'answer 'thinking)))
+             (chat-transcript-stamp
+              message :turn (+ index 2) :step (if (= kind 0) 0 1)
+              :category (pcase kind
+                          (0 'user)
+                          (1 'ai-final)
+                          (_ 'ai-progress))
+              :work (and (= kind 2) 'thinking))
              (chat-session-add-message session message)
              (chat-ui--redraw-conversation)))
          (should (= reader-point (point)))

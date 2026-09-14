@@ -22,12 +22,22 @@
 
 (defun test-chat-transcript--message (role content &optional calls reasoning id)
   "Build a message with ROLE, CONTENT, CALLS, REASONING and ID."
-  (let ((message (make-chat-message
-                  :id (or id (chat-session-new-message-id))
-                  :role role
-                  :content content
-                  :tool-calls calls
-                  :timestamp (current-time))))
+  (let* ((message (make-chat-message
+                   :id (or id (chat-session-new-message-id))
+                   :role role
+                   :content content
+                   :tool-calls calls
+                   :timestamp (current-time)))
+         (category (pcase role
+                     (:user 'user)
+                     (:tool 'ai-progress)
+                     (:assistant (if calls 'ai-progress 'ai-final))
+                     (_ 'system-detail)))
+         (work (pcase role
+                 (:tool 'tool-result)
+                 (:assistant (and calls 'message))
+                 (_ nil))))
+    (chat-transcript-stamp message :category category :work work)
     (when reasoning
       (chat-transcript-set-reasoning message reasoning))
     message))
@@ -86,9 +96,12 @@
          (image (chat-content-part-create
                  :type 'image :attachment-id digest :name "result.png"
                  :mime-type "image/png" :size 8 :sha256 digest))
-         (message (make-chat-message
-                   :id "binary-answer" :role :assistant :content ""
-                   :content-parts (list image)))
+         (message
+          (chat-transcript-stamp
+           (make-chat-message
+            :id "binary-answer" :role :assistant :content ""
+            :content-parts (list image))
+           :category 'ai-final))
          (parts (chat-transcript-message-parts message)))
     (should (= 1 (length parts)))
     (should (eq 'ai-final (plist-get (car parts) :category)))
@@ -248,18 +261,22 @@ numbers, so this pins the coercion on the way back in."
       (should (eq (chat-transcript-category restored) 'ai-progress))
       (should (eq (chat-transcript-work restored) 'message)))))
 
-(ert-deftest chat-transcript-stamped-category-outranks-the-fallback ()
-  "A stamped step stays a step even with no tool calls to infer it from.
-
-The fallback reads a bare assistant message as the answer.  Explicit
-structure has to win, or a step whose tool calls were dropped would be
-promoted to the reply."
+(ert-deftest chat-transcript-category-is-only-explicit-structure ()
+  "A stamped step stays a step even with no tool calls on the message."
   (let ((message (test-chat-transcript--message :assistant "still working")))
     (chat-transcript-stamp message :category 'ai-progress :work 'message)
     (let ((parts (chat-transcript-message-parts message)))
       (should (equal (test-chat-transcript--categories parts)
                      '((ai-progress . message))))
       (should-not (chat-transcript-final-part-p (car parts))))))
+
+(ert-deftest chat-transcript-does-not-infer-structure-from-role ()
+  "An unstamped message has no transcript category or work kind."
+  (let ((message (make-chat-message
+                  :id "unstamped" :role :assistant :content "text"
+                  :tool-calls '((:name "read")))))
+    (should-not (chat-transcript-category message))
+    (should-not (chat-transcript-work message))))
 
 (ert-deftest chat-transcript-parts-carry-their-turn-and-step ()
   "A part knows which turn and step it came from."
@@ -323,21 +340,11 @@ promoted to the reply."
       (should (equal (mapcar (lambda (step) (plist-get step :step)) steps)
                      '(1 2))))))
 
-(ert-deftest chat-transcript-turns-splits-unstamped-history-on-questions ()
-  "History from before the stamps existed still splits into turns."
-  (let* ((messages
-          (list (test-chat-transcript--message :user "one")
-                (test-chat-transcript--message :assistant "answer one")
-                (test-chat-transcript--message :user "two")
-                (test-chat-transcript--message :assistant "answer two")))
-         (turns (chat-transcript-turns messages)))
-    (should (equal (length turns) 2))
-    (should (equal (chat-message-content (plist-get (car turns) :question))
-                   "one"))
-    (should (equal (chat-message-content (plist-get (car turns) :answer))
-                   "answer one"))
-    (should (equal (chat-message-content (plist-get (cadr turns) :answer))
-                   "answer two"))))
+(ert-deftest chat-transcript-turns-rejects-missing-structure ()
+  "Turn grouping never reconstructs missing structure from message order."
+  (let ((message (test-chat-transcript--message :user "one")))
+    (should-error (chat-transcript-turns (list message))
+                  :type 'error)))
 
 ;; ------------------------------------------------------------------
 ;; Request projection
@@ -368,14 +375,14 @@ but sending them back would feed the model the client's own chrome."
          (messages (list step result)))
     (should (equal (chat-transcript-model-messages messages) messages))))
 
-(ert-deftest chat-transcript-model-messages-keeps-unstamped-system-messages ()
-  "An unstamped system message stays in context.
+(ert-deftest chat-transcript-model-messages-keeps-request-system-messages ()
+  "A request-only system message stays in context.
 
-A system prompt and a compaction summary are both stored as plain system
-messages.  Excluding on the fallback category would drop the model's
-instructions and its recovered history along with the chrome."
-  (let* ((prompt (test-chat-transcript--message :system "You are a helper."))
-         (summary (test-chat-transcript--message :system "Earlier: we fixed a."))
+A system prompt and a compaction summary are request records, not transcript
+parts.  They therefore carry no transcript category."
+  (let* ((prompt (make-chat-message :role :system :content "You are a helper."))
+         (summary (make-chat-message :role :system
+                                     :content "Earlier: we fixed a."))
          (messages (list prompt summary)))
     (should (equal (chat-transcript-model-messages messages) messages))))
 

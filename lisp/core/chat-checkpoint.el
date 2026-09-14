@@ -78,6 +78,19 @@
 (defvar chat-checkpoint--id-sequence 0
   "Process-local suffix for checkpoint IDs created in one millisecond.")
 
+(defconst chat-checkpoint--file-fields
+  '("path" "status" "originalKind" "originalDigest" "originalMode"
+    "originalLink" "snapshot" "postKind" "postDigest" "capturedAt"
+    "updatedAt")
+  "Exact fields accepted by a durable checkpoint file record.")
+
+(defconst chat-checkpoint--fields
+  '("id" "sessionId" "turnId" "reason" "status" "createdAt" "updatedAt"
+    "conversationHeadId" "workspaceId" "workspaceKind" "workspaceRoot"
+    "gitHead" "gitStatus" "files" "boundaries" "limitations" "rollbacks"
+    "metadata")
+  "Exact fields accepted by a durable checkpoint record.")
+
 (defun chat-checkpoint--timestamp-ms ()
   "Return the current Unix time in milliseconds."
   (round (* 1000 (float-time))))
@@ -93,6 +106,22 @@
   (cond ((symbolp value) value)
         ((and (stringp value) (not (string-empty-p value))) (intern value))
         (t fallback)))
+
+(defun chat-checkpoint--record-shape-p (data fields)
+  "Return non-nil when DATA contains exactly FIELDS."
+  (and (proper-list-p data)
+       (seq-every-p
+        (lambda (entry)
+          (and (consp entry)
+               (or (symbolp (car entry)) (stringp (car entry)))))
+        data)
+       (let ((keys (mapcar (lambda (entry)
+                             (if (symbolp (car entry))
+                                 (symbol-name (car entry))
+                               (car entry)))
+                           data)))
+         (equal (sort keys #'string<)
+                (sort (copy-sequence fields) #'string<)))))
 
 (defun chat-checkpoint--safe-id-p (value)
   "Return non-nil when VALUE is safe as one directory component."
@@ -291,9 +320,10 @@
 
 (defun chat-checkpoint--file-from-json (data)
   "Return a checkpoint file entry decoded from DATA."
-  (when (alist-get 'schemaVersion data)
+  (unless (chat-checkpoint--record-shape-p
+           data chat-checkpoint--file-fields)
     (signal 'chat-checkpoint-invalid
-            '("versioned checkpoint file records are not supported")))
+            '("checkpoint file record does not match the current contract")))
   (chat-checkpoint-file-create
      :path (alist-get 'path data)
      :status (chat-checkpoint--symbol (alist-get 'status data) 'captured)
@@ -333,9 +363,9 @@
 
 (defun chat-checkpoint--from-json (data)
   "Return a checkpoint decoded from DATA."
-  (when (alist-get 'schemaVersion data)
+  (unless (chat-checkpoint--record-shape-p data chat-checkpoint--fields)
     (signal 'chat-checkpoint-invalid
-            '("versioned checkpoint records are not supported")))
+            '("checkpoint record does not match the current contract")))
   (chat-checkpoint-create-record
      :id (alist-get 'id data)
      :session-id (alist-get 'sessionId data)

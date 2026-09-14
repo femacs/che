@@ -25,9 +25,6 @@
 (require 'chat-work-target)
 (require 'chat-workspace)
 
-(defconst chat-run-capability-schema-version 1
-  "Current immutable run capability snapshot schema version.")
-
 (defconst chat-run-capability-model-switch-fields
   '(provider model protocol connectionProfile modelProfile
              toolMenuVersion toolSchemas credential)
@@ -55,16 +52,37 @@ Tools absent from this registry cannot revise a run capability snapshot.
 Adding a stateful built-in tool therefore requires an explicit declaration
 instead of granting every successful tool authority to absorb runtime drift.")
 
+(defconst chat-run-capability--durable-fields
+  '("id" "revision" "runId" "facts" "toolDefinitions" "createdAt")
+  "Exact fields accepted by a durable capability snapshot.")
+
 (cl-defstruct
     (chat-run-capability-snapshot
      (:constructor chat-run-capability-snapshot-create-record))
   "One immutable capability revision used by a model turn and its effects."
-  schema-version id revision run-id facts tool-definitions created-at)
+  id revision run-id facts tool-definitions created-at)
 
 (defun chat-run-capability--stored-value (data key)
   "Return KEY from durable alist DATA."
   (or (cdr (assq key data))
       (cdr (assoc (symbol-name key) data))))
+
+(defun chat-run-capability--current-record-p (data)
+  "Return non-nil when DATA has exactly the current durable fields."
+  (and (proper-list-p data)
+       (seq-every-p
+        (lambda (entry)
+          (and (consp entry)
+               (or (symbolp (car entry)) (stringp (car entry)))))
+        data)
+       (let ((keys (mapcar (lambda (entry)
+                             (if (symbolp (car entry))
+                                 (symbol-name (car entry))
+                               (car entry)))
+                           data)))
+         (equal (sort keys #'string<)
+                (sort (copy-sequence chat-run-capability--durable-fields)
+                      #'string<)))))
 
 (defun chat-run-capability--canonical (value)
   "Return VALUE in a deterministic, printable shape."
@@ -238,9 +256,7 @@ Symbol and string object keys have the same durable identity."
 (defun chat-run-capability-to-alist (snapshot)
   "Return a JSON-safe durable representation of SNAPSHOT."
   (when snapshot
-    `((schemaVersion .
-                     ,(chat-run-capability-snapshot-schema-version snapshot))
-      (id . ,(chat-run-capability-snapshot-id snapshot))
+    `((id . ,(chat-run-capability-snapshot-id snapshot))
       (revision . ,(chat-run-capability-snapshot-revision snapshot))
       (runId . ,(chat-run-capability-snapshot-run-id snapshot))
       (facts . ,(copy-tree (chat-run-capability-snapshot-facts snapshot)))
@@ -253,8 +269,9 @@ Symbol and string object keys have the same durable identity."
 (defun chat-run-capability-from-alist (data)
   "Rebuild and verify one immutable capability snapshot from DATA."
   (when data
-    (let* ((schema (chat-run-capability--stored-value data 'schemaVersion))
-           (id (chat-run-capability--stored-value data 'id))
+    (unless (chat-run-capability--current-record-p data)
+      (error "Capability snapshot does not match the current contract"))
+    (let* ((id (chat-run-capability--stored-value data 'id))
            (revision (chat-run-capability--stored-value data 'revision))
            (run-id (chat-run-capability--stored-value data 'runId))
            (facts (chat-run-capability--stored-value data 'facts))
@@ -262,15 +279,12 @@ Symbol and string object keys have the same durable identity."
             (chat-run-capability--stored-value data 'toolDefinitions))
            (created-at (chat-run-capability--stored-value data 'createdAt))
            (expected
-            (and (integerp schema) (stringp run-id) (integerp revision)
+            (and (stringp run-id) (integerp revision)
                  (chat-run-capability--digest
-                  `((schemaVersion . ,schema)
-                    (runId . ,run-id)
+                  `((runId . ,run-id)
                     (revision . ,revision)
                     (facts . ,facts))))))
-      (unless (and (integerp schema)
-                   (= schema chat-run-capability-schema-version)
-                   (stringp id) (equal id expected)
+      (unless (and (stringp id) (equal id expected)
                    (> revision 0)
                    (listp facts)
                    (or (null definitions) (vectorp definitions)
@@ -278,7 +292,7 @@ Symbol and string object keys have the same durable identity."
                    (integerp created-at) (>= created-at 0))
         (error "Invalid durable Agent capability snapshot"))
       (chat-run-capability-snapshot-create-record
-       :schema-version schema :id id :revision revision :run-id run-id
+       :id id :revision revision :run-id run-id
        :facts (chat-run-capability--json-stable facts)
        :tool-definitions
        (chat-run-capability--copy-tool-definitions definitions)
@@ -342,15 +356,13 @@ Symbol and string object keys have the same durable identity."
                              ,(chat-run-capability--authorization-facts
                                execution-session))))))
     (chat-run-capability-snapshot-create-record
-     :schema-version chat-run-capability-schema-version
      :revision revision
      :run-id run-id
      :facts facts
      :tool-definitions
      (chat-run-capability--copy-tool-definitions tool-definitions)
      :id (chat-run-capability--digest
-          `((schemaVersion . ,chat-run-capability-schema-version)
-            (runId . ,run-id)
+          `((runId . ,run-id)
             (revision . ,revision)
             (facts . ,facts)))
      :created-at (round (* 1000 (float-time))))))
@@ -376,7 +388,6 @@ The returned list is a copy so a caller cannot mutate the registry."
   "Return bounded, non-secret facts suitable for events from SNAPSHOT."
   (let ((facts (chat-run-capability-snapshot-facts snapshot)))
     (list
-     (cons 'schemaVersion (chat-run-capability-snapshot-schema-version snapshot))
      (cons 'snapshotId (chat-run-capability-snapshot-id snapshot))
      (cons 'revision (chat-run-capability-snapshot-revision snapshot))
      (cons 'provider (alist-get 'provider facts))

@@ -412,16 +412,18 @@
           (fragment (chat-work-plan-context-fragment session "task-1")))
      (should (<= (length (chat-context-fragment-payload fragment)) 512)))))
 
-(ert-deftest chat-work-plan-refuses-versioned-records ()
-  "Versioned durable records are outside the sole current contract."
-  (should-error
-   (chat-work-plan-from-alist
-    '((schemaVersion . 99) (id . "future") (revision . 1)
-      (sessionId . "session") (objective . "Future")
-      (mode . "auto") (status . "active")
-      (items . [((schemaVersion . 99) (id . "item")
-                 (title . "Item") (order . 0) (status . "pending"))])))
-   :type 'chat-work-plan-invalid))
+(ert-deftest chat-work-plan-refuses-unknown-record-fields ()
+  "Work-plan persistence accepts only its sole current structure."
+  (let* ((session (chat-work-plan-test--session))
+         (plan (chat-work-plan-create
+                session "Current" '(((id . "item") (title . "Item")))))
+         (record (append (chat-work-plan-to-alist plan) '((unexpected . t))))
+         (item (append (car (append (alist-get 'items record) nil))
+                       '((unexpected . t)))))
+    (should-error (chat-work-plan-from-alist record)
+                  :type 'chat-work-plan-invalid)
+    (should-error (chat-work-plan--item-from-alist item)
+                  :type 'chat-work-plan-invalid)))
 
 (provide 'test-chat-work-plan)
 ;;; test-chat-work-plan.el ends here
