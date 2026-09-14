@@ -25,12 +25,26 @@
   "Persistent REPL processes owned by chat sessions."
   :group 'chat)
 
-(defconst chat-repl-schema-version 1
-  "Current durable REPL schema version.")
-
 (defconst chat-repl-statuses
   '(starting idle busy interrupted failed closed)
   "Valid REPL lifecycle states.")
+
+(defconst chat-repl-transaction-statuses
+  '(queued running completed failed interrupted)
+  "Valid durable REPL transaction states.")
+
+(defconst chat-repl-store-fields '(sessions)
+  "Exact fields in the durable REPL store.")
+
+(defconst chat-repl-session-fields
+  '(id chatSessionId adapterId directory generation status executionId
+       createdAt updatedAt transactions)
+  "Exact fields in one durable REPL session.")
+
+(defconst chat-repl-transaction-fields
+  '(id taskId code codeTruncated output outputTruncated status exitStatus
+       createdAt startedAt endedAt)
+  "Exact fields in one durable REPL transaction.")
 
 (defcustom chat-repl-directory
   (expand-file-name "repl/" (expand-file-name "~/.chat/"))
@@ -152,14 +166,78 @@
         (cons (substring text (- (length text) limit)) t)
       (cons text nil))))
 
+(defun chat-repl--canonical-object (data fields label)
+  "Return DATA with exact FIELDS canonicalized, or reject LABEL."
+  (unless (proper-list-p data)
+    (signal 'chat-repl-error (list label "not an object")))
+  (let (result)
+    (dolist (entry data)
+      (unless (consp entry)
+        (signal 'chat-repl-error (list label "invalid field" entry)))
+      (let* ((raw-key (car entry))
+             (name (cond ((symbolp raw-key) (symbol-name raw-key))
+                         ((stringp raw-key) raw-key)
+                         (t nil)))
+             (key (and name
+                       (seq-find (lambda (field)
+                                   (equal name (symbol-name field)))
+                                 fields))))
+        (unless key
+          (signal 'chat-repl-error (list label "unknown field" raw-key)))
+        (when (assq key result)
+          (signal 'chat-repl-error (list label "duplicate field" key)))
+        (push (cons key (cdr entry)) result)))
+    (dolist (field fields)
+      (unless (assq field result)
+        (signal 'chat-repl-error (list label "missing field" field))))
+    (nreverse result)))
+
+(defun chat-repl--closed-symbol (value allowed field)
+  "Return VALUE as one member of ALLOWED, or reject FIELD."
+  (let* ((name (cond ((symbolp value) (symbol-name value))
+                     ((stringp value) value)
+                     (t nil)))
+         (result (and name
+                      (seq-find (lambda (candidate)
+                                  (equal name (symbol-name candidate)))
+                                allowed))))
+    (or result
+        (signal 'chat-repl-error (list "invalid" field value)))))
+
+(defun chat-repl--adapter-id-from-json (value)
+  "Return registered adapter ID named by VALUE without interning input."
+  (let (registered)
+    (maphash (lambda (id _adapter) (push id registered)) chat-repl--adapters)
+    (chat-repl--closed-symbol value registered "adapterId")))
+
+(defun chat-repl--json-boolean (value field)
+  "Return JSON boolean VALUE as a Lisp boolean, or reject FIELD."
+  (cond ((eq value t) t)
+        ((eq value :json-false) nil)
+        (t (signal 'chat-repl-error (list "invalid" field value)))))
+
+(defun chat-repl--required-string (value field)
+  "Return non-empty string VALUE, or reject FIELD."
+  (unless (and (stringp value) (not (string-empty-p value)))
+    (signal 'chat-repl-error (list "invalid" field value)))
+  value)
+
+(defun chat-repl--nullable-integer (value field)
+  "Return integer or nil VALUE, or reject FIELD."
+  (unless (or (null value) (integerp value))
+    (signal 'chat-repl-error (list "invalid" field value)))
+  value)
+
 (defun chat-repl--transaction-json (transaction)
   "Return durable JSON data for TRANSACTION."
   `((id . ,(chat-repl-transaction-id transaction))
     (taskId . ,(chat-repl-transaction-task-id transaction))
     (code . ,(chat-repl-transaction-code transaction))
-    (codeTruncated . ,(and (chat-repl-transaction-code-truncated-p transaction) t))
+    (codeTruncated . ,(if (chat-repl-transaction-code-truncated-p transaction)
+                          t :json-false))
     (output . ,(or (chat-repl-transaction-output transaction) ""))
-    (outputTruncated . ,(and (chat-repl-transaction-output-truncated-p transaction) t))
+    (outputTruncated . ,(if (chat-repl-transaction-output-truncated-p transaction)
+                            t :json-false))
     (status . ,(symbol-name (chat-repl-transaction-status transaction)))
     (exitStatus . ,(chat-repl-transaction-exit-status transaction))
     (createdAt . ,(chat-repl-transaction-created-at transaction))
@@ -168,23 +246,38 @@
 
 (defun chat-repl--transaction-from-json (data)
   "Decode one transaction from DATA without restoring live callbacks."
-  (chat-repl-transaction-create
-   :id (alist-get 'id data)
-   :task-id (alist-get 'taskId data)
-   :code (or (alist-get 'code data) "")
-   :code-truncated-p (and (alist-get 'codeTruncated data) t)
-   :output (or (alist-get 'output data) "")
-   :output-truncated-p (and (alist-get 'outputTruncated data) t)
-   :status (intern (or (alist-get 'status data) "interrupted"))
-   :exit-status (alist-get 'exitStatus data)
-   :created-at (alist-get 'createdAt data)
-   :started-at (alist-get 'startedAt data)
-   :ended-at (alist-get 'endedAt data)))
+  (setq data (chat-repl--canonical-object
+              data chat-repl-transaction-fields "REPL transaction"))
+  (let ((code (alist-get 'code data))
+        (output (alist-get 'output data)))
+    (unless (stringp code)
+      (signal 'chat-repl-error (list "invalid" "code" code)))
+    (unless (stringp output)
+      (signal 'chat-repl-error (list "invalid" "output" output)))
+    (chat-repl-transaction-create
+     :id (chat-repl--required-string (alist-get 'id data) "id")
+     :task-id (chat-repl--required-string (alist-get 'taskId data) "taskId")
+     :code code
+     :code-truncated-p
+     (chat-repl--json-boolean (alist-get 'codeTruncated data) "codeTruncated")
+     :output output
+     :output-truncated-p
+     (chat-repl--json-boolean
+      (alist-get 'outputTruncated data) "outputTruncated")
+     :status (chat-repl--closed-symbol
+              (alist-get 'status data) chat-repl-transaction-statuses "status")
+     :exit-status
+     (chat-repl--nullable-integer (alist-get 'exitStatus data) "exitStatus")
+     :created-at
+     (chat-repl--nullable-integer (alist-get 'createdAt data) "createdAt")
+     :started-at
+     (chat-repl--nullable-integer (alist-get 'startedAt data) "startedAt")
+     :ended-at
+     (chat-repl--nullable-integer (alist-get 'endedAt data) "endedAt"))))
 
 (defun chat-repl--session-json (session)
   "Return durable JSON data for SESSION."
-  `((schemaVersion . ,chat-repl-schema-version)
-    (id . ,(chat-repl-session-id session))
+  `((id . ,(chat-repl-session-id session))
     (chatSessionId . ,(chat-repl-session-chat-session-id session))
     (adapterId . ,(symbol-name (chat-repl-session-adapter-id session)))
     (directory . ,(chat-repl-session-directory session))
@@ -193,26 +286,49 @@
     (executionId . ,(chat-repl-session-execution-id session))
     (createdAt . ,(chat-repl-session-created-at session))
     (updatedAt . ,(chat-repl-session-updated-at session))
-    (transactions . ,(mapcar #'chat-repl--transaction-json
-                             (chat-repl-session-transactions session)))))
+    (transactions . ,(vconcat
+                      (mapcar #'chat-repl--transaction-json
+                              (chat-repl-session-transactions session))))))
 
 (defun chat-repl--session-from-json (data)
   "Decode one REPL session from DATA without restoring a process."
-  (unless (= (or (alist-get 'schemaVersion data) 0) chat-repl-schema-version)
-    (signal 'chat-repl-error
-            (list "unsupported REPL schema" (alist-get 'schemaVersion data))))
-  (chat-repl-session-create
-   :id (alist-get 'id data)
-   :chat-session-id (alist-get 'chatSessionId data)
-   :adapter-id (intern (alist-get 'adapterId data))
-   :directory (alist-get 'directory data)
-   :generation (or (alist-get 'generation data) 1)
-   :status (intern (or (alist-get 'status data) "interrupted"))
-   :execution-id (alist-get 'executionId data)
-   :created-at (alist-get 'createdAt data)
-   :updated-at (alist-get 'updatedAt data)
-   :transactions (mapcar #'chat-repl--transaction-from-json
-                         (alist-get 'transactions data))))
+  (setq data (chat-repl--canonical-object
+              data chat-repl-session-fields "REPL session"))
+  (let ((generation (alist-get 'generation data))
+        (execution-id (alist-get 'executionId data))
+        (transactions (alist-get 'transactions data))
+        (transaction-ids (make-hash-table :test 'equal))
+        decoded-transactions)
+    (unless (and (integerp generation) (> generation 0))
+      (signal 'chat-repl-error (list "invalid" "generation" generation)))
+    (unless (or (null execution-id) (stringp execution-id))
+      (signal 'chat-repl-error (list "invalid" "executionId" execution-id)))
+    (unless (listp transactions)
+      (signal 'chat-repl-error (list "invalid" "transactions" transactions)))
+    (dolist (entry transactions)
+      (let* ((transaction (chat-repl--transaction-from-json entry))
+             (id (chat-repl-transaction-id transaction)))
+        (when (gethash id transaction-ids)
+          (signal 'chat-repl-error (list "duplicate transaction id" id)))
+        (puthash id t transaction-ids)
+        (push transaction decoded-transactions)))
+    (chat-repl-session-create
+     :id (chat-repl--required-string (alist-get 'id data) "id")
+     :chat-session-id
+     (chat-repl--required-string
+      (alist-get 'chatSessionId data) "chatSessionId")
+     :adapter-id (chat-repl--adapter-id-from-json (alist-get 'adapterId data))
+     :directory
+     (chat-repl--required-string (alist-get 'directory data) "directory")
+     :generation generation
+     :status (chat-repl--closed-symbol
+              (alist-get 'status data) chat-repl-statuses "status")
+     :execution-id execution-id
+     :created-at
+     (chat-repl--nullable-integer (alist-get 'createdAt data) "createdAt")
+     :updated-at
+     (chat-repl--nullable-integer (alist-get 'updatedAt data) "updatedAt")
+     :transactions (nreverse decoded-transactions))))
 
 (defun chat-repl-save ()
   "Atomically persist bounded REPL records."
@@ -232,9 +348,10 @@
                                  (chat-repl-session-id right)))))
           (with-temp-file temp
             (insert (json-encode
-                     `((schemaVersion . ,chat-repl-schema-version)
-                       (sessions . ,(mapcar #'chat-repl--session-json
-                                           sessions))))))
+                     `((sessions .
+                                 ,(vconcat
+                                   (mapcar #'chat-repl--session-json
+                                           sessions)))))))
           (set-file-modes temp #o600)
           (rename-file temp target t))
       (when (file-exists-p temp) (delete-file temp))))
@@ -259,22 +376,26 @@
 
 (defun chat-repl-load ()
   "Load REPL records, marking stale active state interrupted without replay."
-  (clrhash chat-repl--sessions)
-  (clrhash chat-repl--selected)
   (let ((file (chat-repl--state-file))
+        (loaded-sessions (make-hash-table :test 'equal))
+        (loaded-selected (make-hash-table :test 'equal))
         changed)
     (when (file-exists-p file)
       (let* ((json-array-type 'list)
              (data (with-temp-buffer
                      (insert-file-contents file)
                      (json-read-from-string (buffer-string)))))
-        (unless (= (or (alist-get 'schemaVersion data) 0)
-                   chat-repl-schema-version)
+        (setq data (chat-repl--canonical-object
+                    data chat-repl-store-fields "REPL store"))
+        (unless (listp (alist-get 'sessions data))
           (signal 'chat-repl-error
-                  (list "unsupported REPL state schema"
-                        (alist-get 'schemaVersion data))))
+                  (list "invalid" "sessions" (alist-get 'sessions data))))
         (dolist (entry (alist-get 'sessions data))
           (let ((session (chat-repl--session-from-json entry)))
+            (when (gethash (chat-repl-session-id session) loaded-sessions)
+              (signal 'chat-repl-error
+                      (list "duplicate REPL id"
+                            (chat-repl-session-id session))))
             (when (memq (chat-repl-session-status session)
                         '(starting idle busy))
               (setf (chat-repl-session-status session) 'interrupted
@@ -287,11 +408,18 @@
                         (chat-repl-transaction-ended-at transaction)
                         (chat-repl--timestamp-ms))))
               (setq changed t))
-            (puthash (chat-repl-session-id session) session chat-repl--sessions)
+            (puthash (chat-repl-session-id session) session loaded-sessions)
             (unless (eq (chat-repl-session-status session) 'closed)
-              (puthash (chat-repl-session-chat-session-id session)
-                       (chat-repl-session-id session) chat-repl--selected)))))
-      (when changed (chat-repl-save))))
+              (let ((chat-session-id
+                     (chat-repl-session-chat-session-id session)))
+                (when (gethash chat-session-id loaded-selected)
+                  (signal 'chat-repl-error
+                          (list "multiple active REPLs" chat-session-id)))
+                (puthash chat-session-id (chat-repl-session-id session)
+                         loaded-selected)))))))
+    (setq chat-repl--sessions loaded-sessions
+          chat-repl--selected loaded-selected)
+    (when changed (chat-repl-save)))
   (hash-table-count chat-repl--sessions))
 
 (defun chat-repl-get (id)

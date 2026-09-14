@@ -64,7 +64,17 @@
                                 (chat-user-input-directory session))))
      (should (file-exists-p
               (expand-file-name "index.json"
-                                (chat-user-input-directory session)))))))
+                                (chat-user-input-directory session))))
+     (dolist (file (append
+                    (list (chat-user-input--manifest-file session)
+                          (chat-user-input--index-file session))
+                    (chat-user-input--segment-files session)))
+       (should-not
+        (string-match-p
+         "schemaVersion"
+         (with-temp-buffer
+           (insert-file-contents file)
+           (buffer-string))))))))
 
 (ert-deftest chat-user-input-transition-is-append-only-and-cas-guarded ()
   "Outcome updates preserve source text and reject stale revisions."
@@ -151,6 +161,29 @@
                     (chat-user-input-entry-text
                      (chat-user-input-get
                       session (chat-user-input-entry-id entry))))))))
+
+(ert-deftest chat-user-input-rejects-versioned-manifest-and-records ()
+  "Durable user input has one exact shape and no versioned alternative."
+  (chat-user-input-test--with-session
+   (let* ((entry (chat-user-input-record
+                  session "current" :message-id "msg-current"))
+          (session-id (chat-session-id session))
+          (segment (car (chat-user-input--segment-files session)))
+          (record (car (chat-user-input--read-records session))))
+     (with-temp-file segment
+       (insert (json-encode (cons '(schemaVersion . 1) record)) "\n"))
+     (should-error
+      (chat-user-input-get session (chat-user-input-entry-id entry))
+      :type 'chat-user-input-invalid)
+     (with-temp-file (chat-user-input--manifest-file session)
+       (insert
+        (json-encode
+         `((schemaVersion . 1)
+           (sessionId . ,session-id)
+           (segments . ["entries-000001.jsonl"])))
+        "\n"))
+     (should-error (chat-user-input--manifest session)
+                   :type 'chat-user-input-invalid))))
 
 (provide 'test-chat-user-input)
 ;;; test-chat-user-input.el ends here

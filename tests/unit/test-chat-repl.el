@@ -118,6 +118,70 @@
                   (car (chat-repl-session-transactions session)))
                  'interrupted)))))
 
+(ert-deftest chat-repl-store-has-one-unversioned-exact-shape ()
+  "Persistence writes only the current exact REPL shape."
+  (chat-repl-test--isolated
+   (let ((session
+          (chat-repl-session-create
+           :id "repl" :chat-session-id "chat" :adapter-id 'shell
+           :directory temp-dir :generation 1 :status 'idle
+           :execution-id nil :created-at 1 :updated-at 2 :transactions nil)))
+     (puthash "repl" session chat-repl--sessions)
+     (chat-repl-save)
+     (let* ((json-object-type 'alist)
+            (json-array-type 'list)
+            (json-key-type 'symbol)
+            (data (with-temp-buffer
+                    (insert-file-contents (chat-repl--state-file))
+                    (json-read-from-string (buffer-string)))))
+       (should (equal (mapcar #'car data) chat-repl-store-fields))
+       (should-not (assoc 'schemaVersion data))
+       (should (equal (mapcar #'car (car (alist-get 'sessions data)))
+                      chat-repl-session-fields))))))
+
+(ert-deftest chat-repl-load-rejects-versioned-state-without-clearing-live-state ()
+  "Old state cannot mutate the current in-memory REPL registry."
+  (chat-repl-test--isolated
+   (let ((live (chat-repl-session-create
+                :id "live" :chat-session-id "chat" :adapter-id 'shell
+                :directory temp-dir :generation 1 :status 'idle)))
+     (puthash "live" live chat-repl--sessions)
+     (make-directory chat-repl-directory t)
+     (with-temp-file (chat-repl--state-file)
+       (insert "{\"schemaVersion\":1,\"sessions\":[]}"))
+     (let ((before (with-temp-buffer
+                     (insert-file-contents (chat-repl--state-file))
+                     (buffer-string))))
+       (should-error (chat-repl-load) :type 'chat-repl-error)
+       (should (eq (chat-repl-get "live") live))
+       (should (equal before
+                      (with-temp-buffer
+                        (insert-file-contents (chat-repl--state-file))
+                        (buffer-string))))))))
+
+(ert-deftest chat-repl-load-rejects-inexact-records-and-unregistered-adapters ()
+  "Missing, duplicate, unknown and open-ended enum fields fail closed."
+  (chat-repl-test--isolated
+   (let ((session
+          '((id . "repl") (chatSessionId . "chat") (adapterId . "shell")
+            (directory . "/tmp") (generation . 1) (status . "idle")
+            (executionId) (createdAt . 1) (updatedAt . 2) (transactions))))
+     (should-error
+      (chat-repl--session-from-json (cdr session)) :type 'chat-repl-error)
+     (should-error
+      (chat-repl--session-from-json
+       (append session '((schemaVersion . 1)))) :type 'chat-repl-error)
+     (should-error
+      (chat-repl--session-from-json
+       (cons '(id . "duplicate") session)) :type 'chat-repl-error)
+     (should-error
+      (chat-repl--session-from-json
+       (mapcar (lambda (entry)
+                 (if (eq (car entry) 'adapterId)
+                     '(adapterId . "invented-adapter") entry))
+               session))
+      :type 'chat-repl-error))))
+
 (ert-deftest chat-repl-work-shelf-projection-is-session-scoped ()
   "One session cannot observe another session's runtime details."
   (chat-repl-test--isolated

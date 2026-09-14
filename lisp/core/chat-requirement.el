@@ -22,9 +22,6 @@
   "Durable requirement admission and preemption."
   :group 'chat-session)
 
-(defconst chat-requirement-schema-version 3
-  "Current requirement intake schema version.")
-
 (defconst chat-requirement-kinds
   '(new-requirement correction clarification priority-change cancel
                     status-question conversation)
@@ -40,6 +37,24 @@
 (defconst chat-requirement-statuses
   '(captured scheduled active completed superseded cancelled rejected)
   "Accepted requirement intake statuses.")
+
+(defconst chat-requirement-classifier-sources
+  '(explicit-user deterministic-runtime agent-proposal-confirmed)
+  "Accepted requirement classifier sources.")
+
+(defconst chat-requirement-record-fields
+  '(intakeId revision sequence sourceInputId sessionId topicId turnId
+             receivedAtMs classifiedAtMs title contentDigest kind urgency
+             disposition status goalId planId taskId workNoteId fileScopeIds
+             dependencyIds conflictIds rationale acceptanceDescription
+             evidenceIds classifierSource preemptionClass riskCategory
+             deadlineText deadlineAtMs safeCheckpointAtMs safeCheckpointBasis
+             preemptedTaskId updatedAtMs)
+  "Exact fields in one durable requirement intake record.")
+
+(defconst chat-requirement-index-fields
+  '(sessionId total pending lastSequence)
+  "Exact fields in the rebuildable requirement index.")
 
 (defconst chat-requirement-preemption-classes
   '(explicit-preempt critical-runtime blocking-correction urgent-deadline
@@ -91,8 +106,6 @@ Security, privacy and credential risks require an exact trusted event tag.")
   "Allowed requirement status transitions.")
 
 (define-error 'chat-requirement-invalid "Invalid requirement intake")
-(define-error 'chat-requirement-unsupported-schema
-  "Unsupported requirement intake schema")
 (define-error 'chat-requirement-not-found "Requirement intake not found")
 (define-error 'chat-requirement-stale "Stale requirement intake revision")
 (define-error 'chat-requirement-invalid-transition
@@ -101,8 +114,7 @@ Security, privacy and credential risks require an exact trusted event tag.")
 (cl-defstruct
     (chat-requirement-intake
      (:constructor chat-requirement-intake-create
-                   (&key (schema-version chat-requirement-schema-version)
-                         id revision sequence source-input-id session-id topic-id
+                   (&key id revision sequence source-input-id session-id topic-id
                          turn-id received-at-ms classified-at-ms title
                          content-digest kind urgency disposition status goal-id
                          plan-id task-id work-note-id file-scope-ids dependency-ids
@@ -112,7 +124,7 @@ Security, privacy and credential risks require an exact trusted event tag.")
                          safe-checkpoint-basis preempted-task-id
                          updated-at-ms)))
   "One revisioned requirement intake."
-  schema-version id revision sequence source-input-id session-id topic-id turn-id
+  id revision sequence source-input-id session-id topic-id turn-id
   received-at-ms classified-at-ms title content-digest kind urgency disposition
   status goal-id plan-id task-id work-note-id file-scope-ids dependency-ids
   conflict-ids rationale acceptance-description evidence-ids classifier-source
@@ -142,10 +154,41 @@ Security, privacy and credential risks require an exact trusted event tag.")
     (expand-file-name (format "%s.index.json" session-id)
                       (chat-requirement--root))))
 
-(defun chat-requirement--symbol (value)
-  "Return VALUE as a symbol when it is a nonempty string or symbol."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))))
+(defun chat-requirement--known-enum (value allowed)
+  "Return VALUE's member of ALLOWED without interning unknown values."
+  (cond
+   ((memq value allowed) value)
+   ((stringp value)
+    (seq-find (lambda (candidate)
+                (equal value (symbol-name candidate)))
+              allowed))))
+
+(defun chat-requirement--enum (value allowed field &optional optional)
+  "Return VALUE's member of ALLOWED or reject the unknown FIELD value.
+When OPTIONAL is non-nil, nil is accepted."
+  (if (and optional (null value))
+      nil
+    (or (chat-requirement--known-enum value allowed)
+        (signal 'chat-requirement-invalid (list field value)))))
+
+(defun chat-requirement--validate-fields (data expected label)
+  "Require DATA to contain each EXPECTED field exactly once for LABEL."
+  (unless (and (listp data)
+               (seq-every-p (lambda (entry) (consp entry)) data))
+    (signal 'chat-requirement-invalid (list label "not an object")))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (required (mapcar #'symbol-name expected)))
+    (unless (= (length actual) (length required))
+      (signal 'chat-requirement-invalid (list label "wrong field count")))
+    (dolist (field actual)
+      (unless (member field required)
+        (signal 'chat-requirement-invalid
+                (list label "unknown field" field))))
+    (dolist (field required)
+      (unless (= 1 (cl-count field actual :test #'equal))
+        (signal 'chat-requirement-invalid
+                (list label "field must occur exactly once" field)))))
+  data)
 
 (defun chat-requirement--bounded (value maximum)
   "Return VALUE as a string bounded to MAXIMUM characters."
@@ -213,7 +256,7 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
           (random most-positive-fixnum)))
 
 (defun chat-requirement--parse-line (line)
-  "Parse one intake LINE, returning nil for a torn or invalid line."
+  "Parse one intake LINE, returning nil for a torn line."
   (unless (string-empty-p line)
     (condition-case nil
         (let ((json-object-type 'alist)
@@ -223,19 +266,29 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
       (error nil))))
 
 (defun chat-requirement--read-records (session-or-id)
-  "Return valid intake revisions for SESSION-OR-ID in append order."
-  (let ((file (chat-requirement--file session-or-id))
-        records)
+  "Return exact intake revisions for SESSION-OR-ID in append order."
+  (let* ((session-id (chat-user-input--session-id session-or-id))
+         (file (chat-requirement--file session-id))
+         records)
     (when (file-exists-p file)
       (with-temp-buffer
         (insert-file-contents file)
         (goto-char (point-min))
         (while (not (eobp))
-          (when-let ((record
-                      (chat-requirement--parse-line
-                       (buffer-substring-no-properties
-                        (line-beginning-position) (line-end-position)))))
-            (push record records))
+          (let* ((line-end (line-end-position))
+                 (record
+                  (chat-requirement--parse-line
+                   (buffer-substring-no-properties
+                    (line-beginning-position) line-end))))
+            (cond
+             (record
+              (chat-requirement--from-record record session-id)
+              (push record records))
+             ((= line-end (point-max)) nil)
+             (t
+              (signal 'chat-requirement-invalid
+                      (list "invalid requirement line" file
+                            (line-number-at-pos))))))
           (forward-line 1))))
     (nreverse records)))
 
@@ -257,8 +310,7 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
 
 (defun chat-requirement--to-record (intake)
   "Return the JSON record for INTAKE."
-  `((schemaVersion . ,(chat-requirement-intake-schema-version intake))
-    (intakeId . ,(chat-requirement-intake-id intake))
+  `((intakeId . ,(chat-requirement-intake-id intake))
     (revision . ,(chat-requirement-intake-revision intake))
     (sequence . ,(chat-requirement-intake-sequence intake))
     (sourceInputId . ,(chat-requirement-intake-source-input-id intake))
@@ -305,15 +357,21 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
     (preemptedTaskId . ,(chat-requirement-intake-preempted-task-id intake))
     (updatedAtMs . ,(chat-requirement-intake-updated-at-ms intake))))
 
-(defun chat-requirement--from-record (record)
-  "Return an intake decoded from RECORD."
-  (let ((version (or (alist-get 'schemaVersion record) 0)))
-    (when (> version chat-requirement-schema-version)
-      (signal 'chat-requirement-unsupported-schema (list version)))
-    (unless (= version chat-requirement-schema-version)
-      (signal 'chat-requirement-invalid (list "schemaVersion" version)))
+(defun chat-requirement--from-record (record &optional expected-session-id)
+  "Return an intake decoded from exact RECORD owned by EXPECTED-SESSION-ID."
+  (chat-requirement--validate-fields
+   record chat-requirement-record-fields "requirement record")
+  (let ((session-id (alist-get 'sessionId record)))
+    (unless (and (chat-user-input--safe-id-p (alist-get 'intakeId record))
+                 (chat-user-input--safe-id-p session-id)
+                 (or (null expected-session-id)
+                     (equal expected-session-id session-id))
+                 (integerp (alist-get 'revision record))
+                 (> (alist-get 'revision record) 0)
+                 (integerp (alist-get 'sequence record))
+                 (> (alist-get 'sequence record) 0))
+      (signal 'chat-requirement-invalid (list "record identity" record)))
     (chat-requirement-intake-create
-     :schema-version version
      :id (alist-get 'intakeId record)
      :revision (alist-get 'revision record)
      :sequence (alist-get 'sequence record)
@@ -325,10 +383,15 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
      :classified-at-ms (alist-get 'classifiedAtMs record)
      :title (alist-get 'title record)
      :content-digest (alist-get 'contentDigest record)
-     :kind (chat-requirement--symbol (alist-get 'kind record))
-     :urgency (chat-requirement--symbol (alist-get 'urgency record))
-     :disposition (chat-requirement--symbol (alist-get 'disposition record))
-     :status (chat-requirement--symbol (alist-get 'status record))
+     :kind (chat-requirement--enum
+            (alist-get 'kind record) chat-requirement-kinds "kind")
+     :urgency (chat-requirement--enum
+               (alist-get 'urgency record) chat-requirement-urgencies "urgency")
+     :disposition (chat-requirement--enum
+                   (alist-get 'disposition record)
+                   chat-requirement-dispositions "disposition")
+     :status (chat-requirement--enum
+              (alist-get 'status record) chat-requirement-statuses "status")
      :goal-id (alist-get 'goalId record)
      :plan-id (alist-get 'planId record)
      :task-id (alist-get 'taskId record)
@@ -340,16 +403,26 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
      :acceptance-description (alist-get 'acceptanceDescription record)
      :evidence-ids (alist-get 'evidenceIds record)
      :classifier-source
-     (chat-requirement--symbol (alist-get 'classifierSource record))
+     (chat-requirement--enum
+      (alist-get 'classifierSource record)
+      chat-requirement-classifier-sources "classifierSource")
      :preemption-class
-     (chat-requirement--symbol (alist-get 'preemptionClass record))
+     (chat-requirement--enum
+      (alist-get 'preemptionClass record)
+      chat-requirement-preemption-classes "preemptionClass")
      :risk-category
-     (chat-requirement--symbol (alist-get 'riskCategory record))
+     (chat-requirement--enum
+      (alist-get 'riskCategory record)
+      (append chat-requirement-critical-risk-categories
+              chat-requirement-correction-categories)
+      "riskCategory" t)
      :deadline-text (alist-get 'deadlineText record)
      :deadline-at-ms (alist-get 'deadlineAtMs record)
      :safe-checkpoint-at-ms (alist-get 'safeCheckpointAtMs record)
      :safe-checkpoint-basis
-     (chat-requirement--symbol (alist-get 'safeCheckpointBasis record))
+     (chat-requirement--enum
+      (alist-get 'safeCheckpointBasis record)
+      chat-requirement-safe-checkpoint-bases "safeCheckpointBasis" t)
      :preempted-task-id (alist-get 'preemptedTaskId record)
      :updated-at-ms (alist-get 'updatedAtMs record))))
 
@@ -415,8 +488,7 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
                            chat-requirement-pending-statuses))
                    all))
          (index
-          `((schemaVersion . ,chat-requirement-schema-version)
-            (sessionId . ,session-id)
+          `((sessionId . ,session-id)
             (total . ,(length all))
             (pending . ,(length pending))
             (lastSequence . ,(if all
@@ -434,10 +506,18 @@ An explicit `Z' or numeric offset is mandatory; invalid calendar dates signal
   (let* ((session-id (chat-user-input--session-id session-or-id))
          (index (chat-requirement--read-json
                  (chat-requirement--index-file session-id))))
-    (if (and (= (or (alist-get 'schemaVersion index) 0)
-                chat-requirement-schema-version)
-             (equal (alist-get 'sessionId index) session-id)
-             (= (or (alist-get 'lastSequence index) -1) expected-last))
+    (if (and
+         (condition-case nil
+             (progn
+               (chat-requirement--validate-fields
+                index chat-requirement-index-fields "requirement index")
+               t)
+           (chat-requirement-invalid nil))
+         (equal (alist-get 'sessionId index) session-id)
+         (integerp (alist-get 'total index))
+         (integerp (alist-get 'pending index))
+         (integerp (alist-get 'lastSequence index))
+         (= (alist-get 'lastSequence index) expected-last))
         index
       (chat-requirement--rebuild-index session-id))))
 
@@ -712,18 +792,22 @@ Returns one durable `chat-requirement-intake'."
 
 (defun chat-requirement--wire-risk-category (record)
   "Return the declared risk category from wire RECORD, or nil."
-  (chat-requirement--symbol
+  (chat-requirement--known-enum
    (or (alist-get 'risk_category record)
        (alist-get 'riskCategory record)
        (when-let ((payload (alist-get 'payload record)))
          (or (alist-get 'risk_category payload)
-             (alist-get 'riskCategory payload))))))
+             (alist-get 'riskCategory payload))))
+   (append chat-requirement-critical-risk-categories
+           chat-requirement-correction-categories)))
 
 (defun chat-requirement--valid-critical-evidence-p
     (session-id task-id evidence-id risk-category)
   "Return non-nil when EVIDENCE-ID proves RISK-CATEGORY for TASK-ID."
   (when-let ((record (chat-requirement--wire-event session-id evidence-id)))
-    (let* ((kind (chat-requirement--symbol (alist-get 'kind record)))
+    (let* ((kind (chat-requirement--known-enum
+                  (alist-get 'kind record)
+                  chat-requirement-critical-evidence-kinds))
            (declared-risk (chat-requirement--wire-risk-category record))
            (untyped-kinds
             (cdr (assq risk-category

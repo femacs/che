@@ -23,11 +23,34 @@
 (require 'chat-work-plan)
 (require 'chat-workspace)
 
-(defconst chat-runtime-identity-schema-version 1
-  "Current durable runtime identity snapshot schema version.")
-
 (defconst chat-runtime-identity-max-records 128
   "Maximum records retained in any identity snapshot collection.")
+
+(defconst chat-runtime-identity-snapshot-fields
+  '(sessionId tasks plan workspace waiters authorizations snapshotId)
+  "Exact fields in one runtime identity snapshot.")
+
+(defconst chat-runtime-identity-task-fields
+  '(id sessionId parentId kind createdAt)
+  "Exact fields in one runtime identity task record.")
+
+(defconst chat-runtime-identity-plan-fields
+  '(id sessionId taskId createdAt)
+  "Exact fields in one runtime identity plan record.")
+
+(defconst chat-runtime-identity-workspace-fields
+  '(id sessionId kind sourceRootId pathId baseRevision createdAt)
+  "Exact fields in one runtime identity workspace record.")
+
+(defconst chat-runtime-identity-waiter-fields
+  '(id sessionId ownerTaskId ownerRunId runRevision targetTaskId
+       continuationKind descriptorDigest deadlineMs createdAtMs)
+  "Exact fields in one runtime identity waiter record.")
+
+(defconst chat-runtime-identity-authorization-fields
+  '(id sessionId taskId repositoryId operation resourceSetDigest
+       commandPlanDigest createdAt expiresAt decisionEvidenceId)
+  "Exact fields in one runtime identity authorization record.")
 
 (define-error 'chat-runtime-identity-invalid
   "Invalid runtime identity snapshot")
@@ -211,8 +234,7 @@
          (task-ids
           (chat-runtime-identity--referenced-task-ids
            session plan waiters authorizations)))
-    `((schemaVersion . ,chat-runtime-identity-schema-version)
-      (sessionId . ,session-id)
+    `((sessionId . ,session-id)
       (tasks . ,(chat-runtime-identity--task-facts session task-ids))
       (plan . ,plan)
       (workspace . ,(chat-runtime-identity--workspace-facts session))
@@ -226,16 +248,45 @@
             (list (cons 'snapshotId
                         (chat-runtime-identity--digest facts))))))
 
+(defun chat-runtime-identity--exact-object-p (record fields)
+  "Return non-nil when RECORD contains each of FIELDS exactly once."
+  (and (proper-list-p record)
+       (= (length record) (length fields))
+       (seq-every-p
+        (lambda (entry)
+          (and (consp entry) (memq (car entry) fields)))
+        record)
+       (seq-every-p (lambda (field) (assq field record)) fields)))
+
+(defun chat-runtime-identity--record-vector-p (records fields)
+  "Return non-nil when RECORDS is a bounded vector of exact FIELDS."
+  (and (vectorp records)
+       (<= (length records) chat-runtime-identity-max-records)
+       (seq-every-p
+        (lambda (record)
+          (chat-runtime-identity--exact-object-p record fields))
+        records)))
+
 (defun chat-runtime-identity-snapshot-valid-p (snapshot)
-  "Return non-nil when SNAPSHOT is complete and internally consistent."
-  (and (listp snapshot)
-       (eql (alist-get 'schemaVersion snapshot)
-            chat-runtime-identity-schema-version)
-       (seq-every-p (lambda (key) (assq key snapshot))
-                    '(sessionId tasks plan workspace waiters authorizations
-                                snapshotId))
+  "Return non-nil when SNAPSHOT has the sole exact, consistent shape."
+  (and (chat-runtime-identity--exact-object-p
+        snapshot chat-runtime-identity-snapshot-fields)
        (stringp (alist-get 'sessionId snapshot))
        (stringp (alist-get 'snapshotId snapshot))
+       (chat-runtime-identity--record-vector-p
+        (alist-get 'tasks snapshot) chat-runtime-identity-task-fields)
+       (or (null (alist-get 'plan snapshot))
+           (chat-runtime-identity--exact-object-p
+            (alist-get 'plan snapshot) chat-runtime-identity-plan-fields))
+       (or (null (alist-get 'workspace snapshot))
+           (chat-runtime-identity--exact-object-p
+            (alist-get 'workspace snapshot)
+            chat-runtime-identity-workspace-fields))
+       (chat-runtime-identity--record-vector-p
+        (alist-get 'waiters snapshot) chat-runtime-identity-waiter-fields)
+       (chat-runtime-identity--record-vector-p
+        (alist-get 'authorizations snapshot)
+        chat-runtime-identity-authorization-fields)
        (equal (alist-get 'snapshotId snapshot)
               (chat-runtime-identity--digest
                (assq-delete-all 'snapshotId (copy-tree snapshot))))))

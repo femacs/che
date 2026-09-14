@@ -26,6 +26,7 @@
       session (make-chat-message :id "m1" :role :user :content "问题"))
      (chat-session-save session)
      (let ((entry (car (chat-session-index-read))))
+       (should-not (assq 'schema_version entry))
        (should (equal (chat-session-id session)
                       (alist-get 'session_id entry)))
        (should (equal "关于索引" (alist-get 'title entry)))
@@ -94,6 +95,22 @@ copy that mattered."
      (let ((entries (chat-session-index-read)))
        (should (= 1 (length entries)))
        (should (equal "after" (alist-get 'title (car entries))))))))
+
+(ert-deftest chat-index-ignores-versioned-and-inexact-cache-lines ()
+  "Disposable cache lines must use the sole current unversioned shape."
+  (chat-test-with-index
+   (let* ((session (chat-session-create "current"))
+          (entry (chat-session-index-entry session)))
+     (dolist (invalid
+              (list (cons '(schema_version . 1) entry)
+                    (cdr entry)
+                    (cons (car entry) entry)
+                    (append entry '((invented_field . t)))))
+       (chat-session-index--append invalid))
+     (chat-session-index--append entry)
+     (let ((records (chat-session-index-read)))
+       (should (= 1 (length records)))
+       (should (equal "current" (alist-get 'title (car records))))))))
 
 (ert-deftest chat-index-off-leaves-no-file ()
   "Turning it off means no index, not an empty one."

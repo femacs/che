@@ -535,6 +535,9 @@ told the program was not on a list."
       (test-chat-authorization-record tool call session) 'persistent session)
      (should (file-exists-p chat-authorization-file))
      (should (= #o600 (logand #o777 (file-modes chat-authorization-file))))
+     (with-temp-buffer
+       (insert-file-contents chat-authorization-file)
+       (should-not (search-forward ":schema-version" nil t)))
      (setq chat-authorization--persistent-records nil
            chat-authorization--persistent-loaded nil)
      (should (chat-authorization-match proposal session)))))
@@ -636,6 +639,30 @@ told the program was not on a list."
      (should-error (chat-authorization-load)
                    :type 'chat-authorization-invalid))))
 
+(ert-deftest chat-approval-versioned-authorization-file-is-rejected ()
+  "A version envelope cannot be interpreted as current authority."
+  (chat-test-with-temp-dir
+   (let ((chat-authorization-file
+          (expand-file-name "authorizations.eld" temp-dir))
+         (chat-authorization-persist t)
+         (chat-authorization--persistent-loaded nil))
+     (with-temp-file chat-authorization-file
+       (prin1 '(:schema-version 1 :records nil) (current-buffer)))
+     (should-error (chat-authorization-load)
+                   :type 'chat-authorization-invalid))))
+
+(ert-deftest chat-approval-duplicate-store-fields-are-rejected ()
+  "Duplicate authorization fields cannot create ambiguous authority."
+  (chat-test-with-temp-dir
+   (let ((chat-authorization-file
+          (expand-file-name "authorizations.eld" temp-dir))
+         (chat-authorization-persist t)
+         (chat-authorization--persistent-loaded nil))
+     (with-temp-file chat-authorization-file
+       (prin1 '(:records nil :records nil) (current-buffer)))
+     (should-error (chat-authorization-load)
+                   :type 'chat-authorization-invalid))))
+
 (ert-deftest chat-approval-authorization-store-disables-reader-evaluation ()
   "Loading authority data cannot execute an embedded Lisp reader form."
   (chat-test-with-temp-dir
@@ -646,7 +673,7 @@ told the program was not on a list."
      (setq test-chat-authorization-reader-evaluated nil)
      (with-temp-file chat-authorization-file
        (insert "#.(progn (setq test-chat-authorization-reader-evaluated t) "
-               "'(:schema-version 1 :records nil))\n"))
+               "'(:records nil))\n"))
      (should-error (chat-authorization-load)
                    :type 'chat-authorization-invalid)
      (should-not test-chat-authorization-reader-evaluated))))

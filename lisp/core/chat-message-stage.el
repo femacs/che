@@ -22,8 +22,9 @@
 (require 'subr-x)
 (require 'chat-content)
 
-(defconst chat-message-stage-schema-version 1
-  "Current structured staged-message schema.")
+(defconst chat-message-stage-item-fields
+  '(id originalOrder createdAt updatedAt text contentParts source)
+  "Exact persisted fields for one staged message.")
 
 (define-error 'chat-message-stage-error "Invalid staged message")
 (define-error 'chat-message-stage-position-error
@@ -34,7 +35,26 @@
     (chat-message-stage-item
      (:constructor chat-message-stage-item-create-record))
   "One durable input item that has not opened a model turn yet."
-  schema-version id original-order created-at updated-at text content-parts source)
+  id original-order created-at updated-at text content-parts source)
+
+(defun chat-message-stage--validate-fields (data)
+  "Require DATA to use the one exact staged-message shape."
+  (unless (and (listp data) data (seq-every-p #'consp data))
+    (signal 'chat-message-stage-error (list "Staged message is not an object")))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (required (mapcar #'symbol-name chat-message-stage-item-fields)))
+    (unless (= (length actual) (length required))
+      (signal 'chat-message-stage-error
+              (list "Staged message has wrong field count")))
+    (dolist (field actual)
+      (unless (member field required)
+        (signal 'chat-message-stage-error
+                (list "Unknown staged-message field" field))))
+    (dolist (field required)
+      (unless (= 1 (cl-count field actual :test #'equal))
+        (signal 'chat-message-stage-error
+                (list "Staged-message field must occur exactly once" field)))))
+  data)
 
 (defun chat-message-stage-timestamp-ms ()
   "Return the current Unix time in milliseconds."
@@ -52,24 +72,18 @@ CONTENT-PARTS are typed attachments and SOURCE names the creating surface."
   (let ((now (chat-message-stage-timestamp-ms)))
     (chat-message-stage-validate
      (chat-message-stage-item-create-record
-      :schema-version chat-message-stage-schema-version
       :id (chat-message-stage-new-id)
       :original-order original-order
       :created-at now
       :updated-at now
       :text (or text "")
       :content-parts (chat-content-parts-normalize nil content-parts)
-      :source (or source 'chat-ui)))))
+      :source (format "%s" (or source 'chat-ui))))))
 
 (defun chat-message-stage-validate (item)
   "Return ITEM after validating its durable fields."
   (unless (chat-message-stage-item-p item)
     (signal 'chat-message-stage-error (list "Not a staged-message item" item)))
-  (unless (= (or (chat-message-stage-item-schema-version item) 0)
-             chat-message-stage-schema-version)
-    (signal 'chat-message-stage-error
-            (list "Unsupported staged-message schema"
-                  (chat-message-stage-item-schema-version item))))
   (unless (and (stringp (chat-message-stage-item-id item))
                (not (string-empty-p (chat-message-stage-item-id item))))
     (signal 'chat-message-stage-error (list "Missing staged-message ID")))
@@ -84,6 +98,9 @@ CONTENT-PARTS are typed attachments and SOURCE names the creating surface."
     (signal 'chat-message-stage-error (list "Invalid staged-message timestamp")))
   (unless (stringp (chat-message-stage-item-text item))
     (signal 'chat-message-stage-error (list "Staged text must be a string")))
+  (unless (and (stringp (chat-message-stage-item-source item))
+               (not (string-empty-p (chat-message-stage-item-source item))))
+    (signal 'chat-message-stage-error (list "Staged source must be a string")))
   (setf (chat-message-stage-item-content-parts item)
         (chat-content-parts-normalize
          nil (chat-message-stage-item-content-parts item)))
@@ -92,8 +109,7 @@ CONTENT-PARTS are typed attachments and SOURCE names the creating surface."
 (defun chat-message-stage-item-to-json (item)
   "Return JSON-friendly data for staged ITEM."
   (setq item (chat-message-stage-validate item))
-  `((schemaVersion . ,(chat-message-stage-item-schema-version item))
-    (id . ,(chat-message-stage-item-id item))
+  `((id . ,(chat-message-stage-item-id item))
     (originalOrder . ,(chat-message-stage-item-original-order item))
     (createdAt . ,(chat-message-stage-item-created-at item))
     (updatedAt . ,(chat-message-stage-item-updated-at item))
@@ -108,20 +124,17 @@ CONTENT-PARTS are typed attachments and SOURCE names the creating surface."
    ((chat-message-stage-item-p data)
     (chat-message-stage-validate data))
    ((listp data)
+    (chat-message-stage--validate-fields data)
     (chat-message-stage-validate
      (chat-message-stage-item-create-record
-      :schema-version (or (alist-get 'schemaVersion data) 0)
       :id (alist-get 'id data)
       :original-order (alist-get 'originalOrder data)
-      :created-at (or (alist-get 'createdAt data) 0)
-      :updated-at (or (alist-get 'updatedAt data) 0)
-      :text (or (alist-get 'text data) "")
+      :created-at (alist-get 'createdAt data)
+      :updated-at (alist-get 'updatedAt data)
+      :text (alist-get 'text data)
       :content-parts (mapcar #'chat-content-part-from-json
                              (append (alist-get 'contentParts data) nil))
-      :source (let ((source (alist-get 'source data)))
-                (if (and (stringp source) (not (string-empty-p source)))
-                    (intern source)
-                  'chat-ui)))))
+      :source (alist-get 'source data))))
    (t
     (signal 'chat-message-stage-error
             (list "Unsupported staged-message representation" data)))))
@@ -205,8 +218,7 @@ When INSERTION is non-nil, a position just after the last item is valid."
 
 (defun chat-message-stage-batch-metadata (items)
   "Return message metadata preserving the staged provenance of ITEMS."
-  (list :staged-message-schema-version chat-message-stage-schema-version
-        :staged-message-count (length items)
+  (list :staged-message-count (length items)
         :staged-message-ids
         (vconcat (mapcar #'chat-message-stage-item-id items))
         :staged-message-original-orders

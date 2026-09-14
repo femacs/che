@@ -364,9 +364,12 @@
                'explanation-density
                (chat-settings-view--text 'settings-explanation-density
                                          "Explanation density")
-               (or (chat-settings--symbol
-                    (alist-get 'explanationDensity preferences))
-                   'unspecified)
+               (let ((density (alist-get 'explanationDensity preferences)))
+                 (if density
+                     (chat-settings--enum
+                      density chat-settings-explanation-densities
+                      "explanation density")
+                   'unspecified))
                '((choice-item :tag "unspecified" :value unspecified)
                  (choice-item :tag "concise" :value concise)
                  (choice-item :tag "balanced" :value balanced)

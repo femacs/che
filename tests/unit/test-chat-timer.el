@@ -198,5 +198,26 @@
      :deadline-ms 2000
      :descriptor `((type . "bad") (closure . ,(lambda () t)))))))
 
+(ert-deftest chat-timer-store-has-one-exact-unversioned-shape ()
+  "Timer persistence emits and accepts only the current exact structure."
+  (chat-timer-test--isolated
+   (chat-timer-test--owner "owner" "run")
+   (let ((chat-timer-now-function (lambda () 1000))
+         (chat-timer-schedule-function
+          (lambda (&rest _args) 'deadline-handle))
+         (chat-timer-cancel-function #'ignore))
+     (chat-timer-create-await
+      :owner-task-id "owner" :owner-run-id "run" :run-revision 1
+      :target-task-id "target" :deadline-ms 2000
+      :success #'ignore :error #'ignore)
+     (let ((json (with-temp-buffer
+                   (insert-file-contents (chat-timer--state-file))
+                   (buffer-string))))
+       (should-not (string-match-p "schemaVersion" json)))
+     (with-temp-file (chat-timer--state-file)
+       (insert "{\"schemaVersion\":1,\"timers\":[]}\n"))
+     (setq chat-timer--loaded-p nil)
+     (should-error (chat-timer-load)))))
+
 (provide 'test-chat-timer)
 ;;; test-chat-timer.el ends here

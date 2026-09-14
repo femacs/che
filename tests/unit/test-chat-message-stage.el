@@ -13,7 +13,9 @@
                    (mapcar #'chat-message-stage-item-id (list left right))))
     (should (equal (mapcar #'chat-message-stage-item-original-order loaded)
                    '(7 8)))
-    (should (equal (chat-message-stage-texts loaded) '("left" "right")))))
+    (should (equal (chat-message-stage-texts loaded) '("left" "right")))
+    (should-not (assoc 'schemaVersion
+                       (car (chat-message-stage-items-to-json loaded))))))
 
 (ert-deftest chat-message-stage-round-trip-preserves-typed-attachments ()
   (let* ((digest (make-string 64 ?a))
@@ -51,15 +53,17 @@
     (should (equal (chat-message-stage-item-text (car removed)) "two"))
     (should (equal (chat-message-stage-texts (cdr removed)) '("one" "three")))))
 
-(ert-deftest chat-message-stage-refuses-an-unknown-future-schema ()
+(ert-deftest chat-message-stage-refuses-versioned-records ()
   (should-error
    (chat-message-stage-item-from-json
-    '((schemaVersion . 999)
+    '((schemaVersion . 1)
       (id . "future")
       (originalOrder . 1)
       (createdAt . 1)
       (updatedAt . 1)
-      (text . "future")))
+      (text . "future")
+      (contentParts . [])
+      (source . "chat-ui")))
    :type 'chat-message-stage-error))
 
 ;;; test-chat-message-stage.el ends here

@@ -227,5 +227,22 @@
        (chat-session-messages session) session)
       :type 'chat-runtime-identity-stale))))
 
+(ert-deftest chat-runtime-identity-rejects-versioned-and-inexact-shapes ()
+  "Only the current unversioned runtime identity shape is valid."
+  (chat-runtime-identity-test-with-state
+   (let ((snapshot (chat-runtime-identity-capture session)))
+     (dolist (invalid
+              (list (cons '(schemaVersion . 1) (copy-tree snapshot))
+                    (assq-delete-all 'tasks (copy-tree snapshot))
+                    (cons (car snapshot) (copy-tree snapshot))
+                    (append (copy-tree snapshot) '((inventedField . t)))))
+       (let* ((facts (assq-delete-all 'snapshotId invalid))
+              (resigned
+               (append facts
+                       (list (cons 'snapshotId
+                                   (chat-runtime-identity--digest facts))))))
+         (should-not
+          (chat-runtime-identity-snapshot-valid-p resigned)))))))
+
 (provide 'test-chat-runtime-identity)
 ;;; test-chat-runtime-identity.el ends here

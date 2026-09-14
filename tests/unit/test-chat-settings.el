@@ -58,6 +58,18 @@
             (chat-personalization-id personalization) 1
             :preferences (chat-settings-test--preferences "Chinese"))))
      (should (= #o600 (file-modes chat-settings-file)))
+     (let* ((data (json-parse-string
+                   (with-temp-buffer
+                     (insert-file-contents chat-settings-file)
+                     (buffer-string))
+                   :object-type 'alist :array-type 'list
+                   :null-object nil :false-object :json-false))
+            (personalization-data
+             (car (alist-get 'personalizations data)))
+            (rule-data (car (alist-get 'agentRules data))))
+       (should-not (assq 'schemaVersion data))
+       (should-not (assq 'schemaVersion personalization-data))
+       (should-not (assq 'schemaVersion rule-data)))
      (should (= 2 (chat-personalization-revision updated)))
      (should (= 1 (chat-agent-rule-revision rule)))
      (chat-settings-reset-cache)
@@ -124,13 +136,12 @@
     :type 'chat-settings-conflict)
    (should (= 1 (length (chat-agent-rule-list))))))
 
-(ert-deftest chat-settings-unknown-schema-fails-read-only ()
-  "An unknown store schema is rejected without establishing writable state."
+(ert-deftest chat-settings-versioned-store-fails-read-only ()
+  "A versioned store is obsolete and cannot establish writable state."
   (chat-settings-test--isolated
    (with-temp-file chat-settings-file
      (insert "{\"schemaVersion\":2,\"personalizations\":[],\"agentRules\":[]}"))
-   (should-error (chat-agent-rule-list)
-                 :type 'chat-settings-unsupported-schema)
+   (should-error (chat-agent-rule-list) :type 'chat-settings-invalid)
    (should-not chat-settings--loaded-p)
    (should (equal
             "{\"schemaVersion\":2,\"personalizations\":[],\"agentRules\":[]}"
@@ -139,7 +150,7 @@
               (buffer-string))))))
 
 (ert-deftest chat-settings-corrupt-digest-and-unknown-fields-fail-read-only ()
-  "Same-version durable corruption is not normalized into writable state."
+  "Durable corruption is not normalized into writable state."
   (chat-settings-test--isolated
    (chat-agent-rule-create "Integrity" "Keep revision evidence.")
    (let* ((data (json-parse-string
@@ -154,10 +165,19 @@
    (chat-settings-reset-cache)
    (should-error (chat-agent-rule-list) :type 'chat-settings-invalid)
    (should-not chat-settings--loaded-p)
-   (let ((data `((schemaVersion . 1) (personalizations . [])
+   (let ((data `((personalizations . [])
                  (agentRules . []) (unexpected . t))))
      (with-temp-file chat-settings-file (insert (json-encode data))))
    (should-error (chat-agent-rule-list) :type 'chat-settings-invalid)
+   (should-not chat-settings--loaded-p)))
+
+(ert-deftest chat-settings-duplicate-fields-fail-read-only ()
+  "Ambiguous duplicate fields cannot establish writable settings state."
+  (chat-settings-test--isolated
+   (with-temp-file chat-settings-file
+     (insert
+      "{\"personalizations\":[],\"personalizations\":[],\"agentRules\":[]}"))
+   (should-error (chat-personalization-list) :type 'chat-settings-invalid)
    (should-not chat-settings--loaded-p)))
 
 (ert-deftest chat-settings-preview-explains-profile-target-session-and-inactive ()

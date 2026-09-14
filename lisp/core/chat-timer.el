@@ -24,11 +24,18 @@
   "Durable Agent timers and task waiters."
   :group 'chat)
 
-(defconst chat-timer-schema-version 1
-  "Current durable timer registry schema version.")
-
 (defconst chat-timer-statuses '(armed fired delivered canceled failed)
   "Canonical durable timer states.")
+
+(defconst chat-timer-store-fields '(timers)
+  "Exact fields in the durable timer store.")
+
+(defconst chat-timer-record-fields
+  '(id sessionId ownerTaskId ownerRunId runRevision targetTaskId
+       continuationKind descriptor deadlineMs createdAtMs createdMonotonicMs
+       revision status eventId firedAtMs latenessMs reason dispatchState
+       dispatchAttempts deliveredEventIds error clockDiscontinuity)
+  "Exact fields in one durable timer record.")
 
 (defcustom chat-timer-directory (expand-file-name "~/.chat/timers/")
   "Directory containing the durable timer registry."
@@ -52,7 +59,6 @@ There is one live heartbeat timer for the registry, never one per waiter."
   :type 'integer
   :group 'chat-timer)
 
-(define-error 'chat-timer-unsupported-schema "Unsupported timer schema")
 (define-error 'chat-timer-invalid-transition "Invalid timer transition")
 (define-error 'chat-timer-stale-revision "Stale timer revision")
 
@@ -60,8 +66,7 @@ There is one live heartbeat timer for the registry, never one per waiter."
     (chat-runtime-timer
      (:constructor
       chat-runtime-timer-create
-      (&key (schema-version chat-timer-schema-version) id session-id
-            owner-task-id owner-run-id run-revision target-task-id
+      (&key id session-id owner-task-id owner-run-id run-revision target-task-id
             continuation-kind descriptor deadline-ms created-at-ms
             created-monotonic-ms (revision 1) (status 'armed) event-id
             fired-at-ms lateness-ms reason dispatch-state dispatch-attempts
@@ -69,7 +74,7 @@ There is one live heartbeat timer for the registry, never one per waiter."
   "One durable timer intent.
 
 No slot may contain a live timer, closure, buffer or process."
-  schema-version id session-id owner-task-id owner-run-id run-revision
+  id session-id owner-task-id owner-run-id run-revision
   target-task-id continuation-kind descriptor deadline-ms created-at-ms
   created-monotonic-ms revision status event-id fired-at-ms lateness-ms reason
   dispatch-state dispatch-attempts delivered-event-ids error
@@ -161,14 +166,27 @@ clock fallback is used only when the host cannot report process elapsed time.")
           ((and (stringp value) (not (string-empty-p value))) (intern value))
           (t nil))))
 
+(defun chat-timer--validate-fields (data expected label)
+  "Require DATA to contain exactly EXPECTED fields for LABEL."
+  (unless (and (listp data)
+               (seq-every-p (lambda (entry) (consp entry)) data))
+    (error "%s is not an object" label))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (required (mapcar #'symbol-name expected)))
+    (unless (= (length actual) (length required))
+      (error "%s has the wrong field count" label))
+    (dolist (field actual)
+      (unless (member field required)
+        (error "%s has unknown field: %s" label field)))
+    (dolist (field required)
+      (unless (= 1 (cl-count field actual :test #'equal))
+        (error "%s requires exactly one %s field" label field))))
+  data)
+
 (defun chat-timer--validate (timer)
   "Validate and return durable TIMER."
   (unless (chat-runtime-timer-p timer)
     (error "Not a runtime timer: %S" timer))
-  (unless (= (chat-runtime-timer-schema-version timer)
-             chat-timer-schema-version)
-    (signal 'chat-timer-unsupported-schema
-            (list (chat-runtime-timer-schema-version timer))))
   (dolist (value (list (chat-runtime-timer-id timer)
                        (chat-runtime-timer-owner-task-id timer)
                        (chat-runtime-timer-owner-run-id timer)))
@@ -207,8 +225,7 @@ clock fallback is used only when the host cannot report process elapsed time.")
 
 (defun chat-timer--to-json (timer)
   "Return JSON-friendly durable data for TIMER."
-  `((schemaVersion . ,(chat-runtime-timer-schema-version timer))
-    (id . ,(chat-runtime-timer-id timer))
+  `((id . ,(chat-runtime-timer-id timer))
     (sessionId . ,(chat-runtime-timer-session-id timer))
     (ownerTaskId . ,(chat-runtime-timer-owner-task-id timer))
     (ownerRunId . ,(chat-runtime-timer-owner-run-id timer))
@@ -244,9 +261,9 @@ clock fallback is used only when the host cannot report process elapsed time.")
 
 (defun chat-timer--from-json (data)
   "Return a durable timer parsed from DATA."
+  (chat-timer--validate-fields data chat-timer-record-fields "timer record")
   (chat-timer--validate
    (chat-runtime-timer-create
-    :schema-version (or (alist-get 'schemaVersion data) 0)
     :id (alist-get 'id data)
     :session-id (alist-get 'sessionId data)
     :owner-task-id (alist-get 'ownerTaskId data)
@@ -290,8 +307,7 @@ clock fallback is used only when the host cannot report process elapsed time.")
           (with-temp-file temp
             (insert
              (json-encode
-              `((schemaVersion . ,chat-timer-schema-version)
-                (timers . ,(mapcar #'chat-timer--to-json timers))))))
+              `((timers . ,(mapcar #'chat-timer--to-json timers))))))
           (rename-file temp target t))
       (when (file-exists-p temp)
         (delete-file temp))))
@@ -736,12 +752,11 @@ event id after registration."
     (when (file-exists-p file)
       (with-temp-buffer
         (insert-file-contents file)
-        (let* ((data (json-parse-buffer
-                      :object-type 'alist :array-type 'list
-                      :null-object nil :false-object :json-false))
-               (version (or (alist-get 'schemaVersion data) 0)))
-          (unless (= version chat-timer-schema-version)
-            (signal 'chat-timer-unsupported-schema (list version file)))
+        (let ((data (json-parse-buffer
+                     :object-type 'alist :array-type 'list
+                     :null-object nil :false-object :json-false)))
+          (chat-timer--validate-fields data chat-timer-store-fields
+                                       "timer store")
           (dolist (entry (alist-get 'timers data))
             (let ((timer (chat-timer--from-json entry)))
               (puthash (chat-runtime-timer-id timer) timer

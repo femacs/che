@@ -25,11 +25,17 @@
   "Exact authority for prepared tool operations."
   :group 'chat)
 
-(defconst chat-authorization-schema-version 1
-  "Current exact authorization record schema version.")
-
 (defconst chat-authorization-sources '(human)
   "Sources currently permitted to mint reusable authority.")
+
+(defconst chat-authorization-store-fields '(:records)
+  "Exact fields in the persistent authorization store.")
+
+(defconst chat-authorization-record-fields
+  '(:id :source :session-id :task-id :repository-id :operation
+    :resource-set-digest :command-plan-digest :created-at :expires-at
+    :remaining-uses :decision-evidence-id)
+  "Exact fields in one persistent authorization record.")
 
 (defconst chat-authorization-receipt-consents
   '(dangerous authorization rule human guard)
@@ -69,20 +75,17 @@
 (cl-defstruct
     (chat-authorization-record
      (:constructor chat-authorization-record-create
-                   (&key (schema-version chat-authorization-schema-version)
-                         id source session-id task-id repository-id operation
+                   (&key id source session-id task-id repository-id operation
                          resource-set-digest command-plan-digest created-at
                          expires-at remaining-uses decision-evidence-id)))
   "Authority for one exact prepared operation proposal."
-  schema-version id source session-id task-id repository-id operation
-  resource-set-digest command-plan-digest created-at expires-at remaining-uses
-  decision-evidence-id)
+  id source session-id task-id repository-id operation resource-set-digest
+  command-plan-digest created-at expires-at remaining-uses decision-evidence-id)
 
 (cl-defstruct
     (chat-authorization-receipt
      (:constructor chat-authorization-receipt-create
-                   (&key (schema-version chat-authorization-schema-version)
-                         id consent session-id task-id repository-id operation
+                   (&key id consent session-id task-id repository-id operation
                          resource-set-digest command-plan-digest issued-at
                          expires-at decision-evidence-id authorization-id)))
   "Transient proof that one exact prepared call passed approval.
@@ -90,9 +93,8 @@
 Receipts are runtime capabilities, not durable authorizations.  They contain
 only bounded identity and digest fields, are registered in memory when issued,
 and may be claimed once by an execution adapter."
-  schema-version id consent session-id task-id repository-id operation
-  resource-set-digest command-plan-digest issued-at expires-at
-  decision-evidence-id authorization-id)
+  id consent session-id task-id repository-id operation resource-set-digest
+  command-plan-digest issued-at expires-at decision-evidence-id authorization-id)
 
 (defvar chat-authorization--persistent-records nil
   "Persistent authorization records loaded from disk.")
@@ -133,6 +135,23 @@ and may be claimed once by an execution adapter."
   (and (stringp value)
        (string-match-p "\\`[0-9a-f]\\{64\\}\\'" value)))
 
+(defun chat-authorization--validate-plist-fields (data fields label)
+  "Require DATA to contain every member of FIELDS exactly once for LABEL."
+  (unless (and (proper-list-p data) (cl-evenp (length data)))
+    (signal 'chat-authorization-invalid
+            (list (format "%s is not a plist" label))))
+  (let ((keys (cl-loop for (key _value) on data by #'cddr collect key)))
+    (dolist (key keys)
+      (unless (memq key fields)
+        (signal 'chat-authorization-invalid
+                (list (format "%s has unknown field: %S" label key)))))
+    (dolist (field fields)
+      (unless (= 1 (seq-count (lambda (key) (eq key field)) keys))
+        (signal 'chat-authorization-invalid
+                (list (format "%s must contain field exactly once: %S"
+                              label field))))))
+  data)
+
 (defun chat-authorization--prune-expired-receipts (&optional now)
   "Discard transient receipts that are no longer live at NOW."
   (let ((now (or now (chat-authorization--now-ms)))
@@ -148,8 +167,6 @@ and may be claimed once by an execution adapter."
 (defun chat-authorization-valid-p (record)
   "Return non-nil when RECORD has the complete exact schema."
   (and (chat-authorization-record-p record)
-       (eql (chat-authorization-record-schema-version record)
-            chat-authorization-schema-version)
        (chat-authorization--bounded-string-p
         (chat-authorization-record-id record) 256)
        (memq (chat-authorization-record-source record)
@@ -178,8 +195,6 @@ and may be claimed once by an execution adapter."
 (defun chat-authorization-receipt-valid-p (receipt &optional now)
   "Return non-nil when RECEIPT has the complete live transient schema at NOW."
   (and (chat-authorization-receipt-p receipt)
-       (eql (chat-authorization-receipt-schema-version receipt)
-            chat-authorization-schema-version)
        (chat-authorization--bounded-string-p
         (chat-authorization-receipt-id receipt) 256)
        (memq (chat-authorization-receipt-consent receipt)
@@ -263,8 +278,7 @@ mismatched claim cannot leave reusable authority behind."
 
 (defun chat-authorization--to-plist (record)
   "Return the complete writable plist for RECORD."
-  (list :schema-version (chat-authorization-record-schema-version record)
-        :id (chat-authorization-record-id record)
+  (list :id (chat-authorization-record-id record)
         :source (chat-authorization-record-source record)
         :session-id (chat-authorization-record-session-id record)
         :task-id (chat-authorization-record-task-id record)
@@ -281,12 +295,11 @@ mismatched claim cannot leave reusable authority behind."
         (chat-authorization-record-decision-evidence-id record)))
 
 (defun chat-authorization--from-plist (entry)
-  "Decode exact authorization ENTRY or signal.
-
-Older broad grant shapes are intentionally unsupported."
+  "Decode exact authorization ENTRY or signal."
+  (chat-authorization--validate-plist-fields
+   entry chat-authorization-record-fields "authorization record")
   (let ((record
          (chat-authorization-record-create
-          :schema-version (plist-get entry :schema-version)
           :id (plist-get entry :id)
           :source (plist-get entry :source)
           :session-id (plist-get entry :session-id)
@@ -319,20 +332,19 @@ Older broad grant shapes are intentionally unsupported."
     (condition-case err
         (with-temp-buffer
           (insert-file-contents chat-authorization-file)
-          (let ((text (buffer-string))
-                (read-eval nil))
-            (pcase-let* ((`(,data . ,position) (read-from-string text))
-                         (version (plist-get data :schema-version))
-                         (entries (plist-get data :records)))
-              (unless (and (eql version chat-authorization-schema-version)
-                           (listp entries)
+          (let ((text (buffer-string)))
+            (pcase-let* ((`(,data . ,position) (read-from-string text)))
+              (chat-authorization--validate-plist-fields
+               data chat-authorization-store-fields "authorization store")
+              (let ((entries (plist-get data :records)))
+                (unless (and (listp entries)
                            (string-match-p
                             "\\`[[:space:]]*\\'" (substring text position)))
-                (signal 'chat-authorization-invalid (list data)))
-              (setq chat-authorization--persistent-records
-                    (seq-filter #'chat-authorization-usable-p
-                                (mapcar #'chat-authorization--from-plist
-                                        entries))))))
+                  (signal 'chat-authorization-invalid (list data)))
+                (setq chat-authorization--persistent-records
+                      (seq-filter #'chat-authorization-usable-p
+                                  (mapcar #'chat-authorization--from-plist
+                                          entries)))))))
       (chat-authorization-invalid
        (signal (car err) (cdr err)))
       (error
@@ -353,8 +365,7 @@ Older broad grant shapes are intentionally unsupported."
               (insert ";; chat.el exact operation authorizations.\n")
               (let ((print-length nil) (print-level nil))
                 (prin1
-                 (list :schema-version chat-authorization-schema-version
-                       :records
+                 (list :records
                        (mapcar #'chat-authorization--to-plist
                                (seq-filter #'chat-authorization-usable-p
                                            chat-authorization--persistent-records)))

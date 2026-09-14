@@ -21,18 +21,24 @@
   "Typed message content and durable attachments."
   :group 'chat)
 
-(defconst chat-content-part-schema-version 1
-  "Current typed content part schema version.")
-
 (defconst chat-content-part-types
   '(text image file reasoning tool-call tool-result)
   "Content part types understood by the runtime.")
 
-(defconst chat-content-artifact-provenance-schema-version 1
-  "Current generated artifact provenance schema version.")
+(defconst chat-content-part-fields
+  '(type text attachmentId name mimeType size sha256 metadata)
+  "Exact fields in one durable content part.")
 
 (defconst chat-content-artifact-producers '(assistant tool)
   "Runtime producers allowed to create generated artifacts.")
+
+(defconst chat-content-assistant-provenance-fields
+  '(producer sessionId runId)
+  "Exact fields in assistant-generated artifact provenance.")
+
+(defconst chat-content-tool-provenance-fields
+  '(producer sessionId runId toolCallId)
+  "Exact fields in tool-generated artifact provenance.")
 
 (defcustom chat-attachment-directory
   (expand-file-name "attachments/" (expand-file-name "~/.chat/"))
@@ -45,8 +51,6 @@
   :type 'integer
   :group 'chat-content)
 
-(define-error 'chat-content-unsupported-schema
-  "Unsupported content part schema")
 (define-error 'chat-content-invalid-part "Invalid content part")
 (define-error 'chat-content-attachment-too-large "Attachment is too large")
 (define-error 'chat-content-attachment-missing "Attachment payload is missing")
@@ -55,10 +59,9 @@
     (chat-content-part
      (:constructor
       chat-content-part-create
-      (&key (schema-version chat-content-part-schema-version)
-            type text attachment-id name mime-type size sha256 metadata)))
-  "One versioned message content part."
-  schema-version type text attachment-id name mime-type size sha256 metadata)
+      (&key type text attachment-id name mime-type size sha256 metadata)))
+  "One exact message content part."
+  type text attachment-id name mime-type size sha256 metadata)
 
 (cl-defstruct
     (chat-content-tool-output
@@ -74,19 +77,43 @@
   "One transient provider output part before durable ownership is assigned."
   type text bytes name mime-type)
 
-(defun chat-content--get (object key)
-  "Return KEY from decoded alist OBJECT with symbol or string keys."
-  (or (cdr (assq key object))
-      (cdr (assoc (symbol-name key) object))))
+(defun chat-content--canonical-object (object allowed label)
+  "Return OBJECT with ALLOWED keys canonicalized, or signal for LABEL."
+  (unless (proper-list-p object)
+    (signal 'chat-content-invalid-part
+            (list (format "%s is not an object" label))))
+  (let (result)
+    (dolist (entry object)
+      (unless (consp entry)
+        (signal 'chat-content-invalid-part
+                (list (format "%s has a malformed field" label))))
+      (let ((key (chat-content--closed-symbol (car entry) allowed)))
+        (unless key
+          (signal 'chat-content-invalid-part
+                  (list (format "%s has unknown field: %S"
+                                label (car entry)))))
+        (push (cons key (cdr entry)) result)))
+    (nreverse result)))
 
-(defun chat-content--key-name (key)
-  "Return object KEY as a stable string."
-  (if (symbolp key) (symbol-name key) key))
+(defun chat-content--validate-object-fields (object fields label)
+  "Return OBJECT canonicalized with every FIELDS member exactly once."
+  (let* ((object (chat-content--canonical-object object fields label))
+         (keys (mapcar #'car object)))
+    (dolist (field fields)
+      (unless (= 1 (seq-count (lambda (key) (eq key field)) keys))
+        (signal 'chat-content-invalid-part
+                (list (format "%s must contain field exactly once: %S"
+                              label field)))))
+    object))
 
-(defun chat-content--symbol (value)
-  "Return VALUE as a symbol when possible."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))))
+(defun chat-content--closed-symbol (value allowed)
+  "Return VALUE as a member of ALLOWED without interning unknown strings."
+  (cond
+   ((memq value allowed) value)
+   ((stringp value)
+    (seq-find (lambda (candidate)
+                (equal value (symbol-name candidate)))
+              allowed))))
 
 (defun chat-content--safe-display-string-p (value)
   "Return non-nil when VALUE is a nonempty string without control bytes."
@@ -107,7 +134,8 @@
 
 PRODUCER is `assistant' or `tool'.  SESSION-ID and RUN-ID are required.
 TOOL-CALL-ID is required exactly for tool-produced artifacts."
-  (let ((producer (chat-content--symbol producer)))
+  (let ((producer (chat-content--closed-symbol
+                   producer chat-content-artifact-producers)))
     (unless (and (memq producer chat-content-artifact-producers)
                  (chat-content--bounded-id-p session-id)
                  (chat-content--bounded-id-p run-id)
@@ -117,39 +145,34 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
       (signal 'chat-content-invalid-part
               (list "invalid artifact provenance")))
     (delq nil
-          `((schemaVersion .
-                           ,chat-content-artifact-provenance-schema-version)
-            (producer . ,(symbol-name producer))
+          `((producer . ,(symbol-name producer))
             (sessionId . ,session-id)
             (runId . ,run-id)
             ,(when tool-call-id (cons 'toolCallId tool-call-id))))))
 
 (defun chat-content--artifact-provenance-normalize (value)
   "Return validated generated artifact provenance VALUE."
-  (unless (listp value)
-    (signal 'chat-content-invalid-part
-            (list "artifact provenance must be an object")))
-  (let* ((schema (chat-content--get value 'schemaVersion))
-         (producer (chat-content--symbol
-                    (chat-content--get value 'producer)))
-         (session-id (chat-content--get value 'sessionId))
-         (run-id (chat-content--get value 'runId))
-         (tool-call-id (chat-content--get value 'toolCallId))
-         (expected-keys
-          (if (eq producer 'tool)
-              '("schemaVersion" "producer" "sessionId" "runId" "toolCallId")
-            '("schemaVersion" "producer" "sessionId" "runId"))))
-    (unless (and (= (length value) (length expected-keys))
-                 (seq-every-p (lambda (entry)
-                                (member (chat-content--key-name (car entry))
-                                        expected-keys))
-                              value)
-                 (integerp schema)
-                 (= schema chat-content-artifact-provenance-schema-version))
+  (let* ((value (chat-content--canonical-object
+                 value chat-content-tool-provenance-fields
+                 "artifact provenance"))
+         (keys (mapcar #'car value)))
+    (unless (= 1 (seq-count (lambda (key) (eq key 'producer)) keys))
       (signal 'chat-content-invalid-part
-              (list "invalid artifact provenance fields")))
-    (chat-content-artifact-provenance-create
-     producer session-id run-id tool-call-id)))
+              (list "artifact provenance must contain producer exactly once")))
+    (let* ((producer (chat-content--closed-symbol
+                      (alist-get 'producer value)
+                      chat-content-artifact-producers))
+           (expected-keys
+            (if (eq producer 'tool)
+                chat-content-tool-provenance-fields
+              chat-content-assistant-provenance-fields))
+           (value (chat-content--validate-object-fields
+                   value expected-keys "artifact provenance")))
+      (chat-content-artifact-provenance-create
+       producer
+       (alist-get 'sessionId value)
+       (alist-get 'runId value)
+       (alist-get 'toolCallId value)))))
 
 (defun chat-content-artifact-metadata
     (producer session-id run-id &optional tool-call-id)
@@ -162,15 +185,12 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
   "Return validated attachment METADATA without path-bearing extensions."
   (cond
    ((null metadata) nil)
-   ((and (listp metadata)
-         (= (length metadata) 1)
-         (equal (chat-content--key-name (caar metadata)) "provenance"))
-    `((provenance .
-                  ,(chat-content--artifact-provenance-normalize
-                    (cdar metadata)))))
    (t
-    (signal 'chat-content-invalid-part
-            (list "attachment metadata must contain exact provenance")))))
+    (let ((metadata (chat-content--validate-object-fields
+                     metadata '(provenance) "attachment metadata")))
+      `((provenance .
+                    ,(chat-content--artifact-provenance-normalize
+                      (alist-get 'provenance metadata))))))))
 
 (defun chat-content--safe-name (name)
   "Return NAME with control characters replaced for transcript display."
@@ -192,12 +212,8 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
   "Validate and return PART."
   (unless (chat-content-part-p part)
     (signal 'chat-content-invalid-part (list part)))
-  (let ((version (chat-content-part-schema-version part))
-        (type (chat-content--symbol (chat-content-part-type part))))
-    (when (> version chat-content-part-schema-version)
-      (signal 'chat-content-unsupported-schema (list version)))
-    (unless (= version chat-content-part-schema-version)
-      (signal 'chat-content-invalid-part (list "schemaVersion" version)))
+  (let ((type (chat-content--closed-symbol
+               (chat-content-part-type part) chat-content-part-types)))
     (unless (memq type chat-content-part-types)
       (signal 'chat-content-invalid-part (list "type" type)))
     (setf (chat-content-part-type part) type)
@@ -233,8 +249,7 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
 (defun chat-content-part-to-json (part)
   "Return JSON-friendly data for PART."
   (chat-content-part-validate part)
-  `((schemaVersion . ,(chat-content-part-schema-version part))
-    (type . ,(symbol-name (chat-content-part-type part)))
+  `((type . ,(symbol-name (chat-content-part-type part)))
     (text . ,(chat-content-part-text part))
     (attachmentId . ,(chat-content-part-attachment-id part))
     (name . ,(chat-content-part-name part))
@@ -245,17 +260,19 @@ TOOL-CALL-ID is required exactly for tool-produced artifacts."
 
 (defun chat-content-part-from-json (data)
   "Return a validated content part decoded from DATA."
-  (chat-content-part-validate
-   (chat-content-part-create
-    :schema-version (or (chat-content--get data 'schemaVersion) 0)
-    :type (chat-content--symbol (chat-content--get data 'type))
-    :text (chat-content--get data 'text)
-    :attachment-id (chat-content--get data 'attachmentId)
-    :name (chat-content--get data 'name)
-    :mime-type (chat-content--get data 'mimeType)
-    :size (chat-content--get data 'size)
-    :sha256 (chat-content--get data 'sha256)
-    :metadata (chat-content--get data 'metadata))))
+  (let ((data (chat-content--validate-object-fields
+               data chat-content-part-fields "content part")))
+    (chat-content-part-validate
+     (chat-content-part-create
+      :type (chat-content--closed-symbol
+             (alist-get 'type data) chat-content-part-types)
+      :text (alist-get 'text data)
+      :attachment-id (alist-get 'attachmentId data)
+      :name (alist-get 'name data)
+      :mime-type (alist-get 'mimeType data)
+      :size (alist-get 'size data)
+      :sha256 (alist-get 'sha256 data)
+      :metadata (alist-get 'metadata data)))))
 
 (defun chat-content-parts-normalize (content parts)
   "Return validated PARTS, falling back to text CONTENT."

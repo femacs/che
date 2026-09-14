@@ -4,30 +4,58 @@
 (require 'test-helper)
 (require 'chat-content)
 
-(ert-deftest chat-content-old-text-normalizes-to-one-typed-part ()
-  "Legacy string content gains a text projection without migration code."
+(ert-deftest chat-content-text-input-normalizes-to-one-typed-part ()
+  "Current text input gains the canonical typed-content projection."
   (let ((parts (chat-content-parts-normalize "hello" nil)))
     (should (= (length parts) 1))
     (should (eq (chat-content-part-type (car parts)) 'text))
     (should (equal (chat-content-parts-text parts) "hello"))))
 
-(ert-deftest chat-content-part-json-round-trip-keeps-versioned-fields ()
+(ert-deftest chat-content-part-json-round-trip-keeps-exact-fields ()
   "Typed parts preserve their contract across JSON-shaped data."
   (let* ((part (chat-content-text-part "hello" '((language . "en"))))
-         (loaded (chat-content-part-from-json
-                  (chat-content-part-to-json part))))
-    (should (= (chat-content-part-schema-version loaded) 1))
+         (json (chat-content-part-to-json part))
+         (loaded (chat-content-part-from-json json)))
+    (should-not (assq 'schemaVersion json))
+    (should (equal (mapcar #'car json) chat-content-part-fields))
     (should (eq (chat-content-part-type loaded) 'text))
     (should (equal (chat-content-part-text loaded) "hello"))
     (should (equal (chat-content-part-metadata loaded)
                    '((language . "en"))))))
 
-(ert-deftest chat-content-part-refuses-a-future-schema ()
-  "A newer content part is not guessed into the current contract."
+(ert-deftest chat-content-part-refuses-versioned-records ()
+  "A former version envelope is invalid instead of selecting an old reader."
   (should-error
    (chat-content-part-from-json
-    '((schemaVersion . 999) (type . "text") (text . "future")))
-   :type 'chat-content-unsupported-schema))
+    '((schemaVersion . 1)
+      (type . "text") (text . "old") (attachmentId)
+      (name) (mimeType) (size) (sha256) (metadata)))
+   :type 'chat-content-invalid-part))
+
+(ert-deftest chat-content-part-requires-exact-fields ()
+  "Unknown, missing, and duplicate fields cannot enter durable content."
+  (let ((valid '((type . "text") (text . "hello") (attachmentId)
+                 (name) (mimeType) (size) (sha256) (metadata))))
+    (should-error
+     (chat-content-part-from-json (append valid '((extra . t))))
+     :type 'chat-content-invalid-part)
+    (should-error
+     (chat-content-part-from-json (butlast valid))
+     :type 'chat-content-invalid-part)
+    (should-error
+     (chat-content-part-from-json (cons '(type . "text") valid))
+     :type 'chat-content-invalid-part)))
+
+(ert-deftest chat-content-part-does-not-intern-unknown-types ()
+  "Invalid persisted values cannot grow the process symbol table."
+  (let ((type-name "chat-content-unknown-type-904e9367"))
+    (should-not (intern-soft type-name))
+    (should-error
+     (chat-content-part-from-json
+      `((type . ,type-name) (text . "bad") (attachmentId)
+        (name) (mimeType) (size) (sha256) (metadata)))
+     :type 'chat-content-invalid-part)
+    (should-not (intern-soft type-name))))
 
 (ert-deftest chat-content-attachment-store-is-durable-and-deduplicated ()
   "Equal attachment bytes resolve to one content-addressed payload."
@@ -155,12 +183,30 @@
      :size 4
      :sha256 (make-string 64 ?a)
      :metadata
-     '((provenance . ((schemaVersion . 1)
-                      (producer . "assistant")
+     '((provenance . ((producer . "assistant")
                       (sessionId . "session-1")
                       (runId . "run-1")))
        (sourcePath . "/private/tmp/result.txt"))))
    :type 'chat-content-invalid-part))
+
+(ert-deftest chat-content-generated-artifact-refuses-versioned-provenance ()
+  "Former provenance envelopes are not accepted as current state."
+  (let ((digest (make-string 64 ?a)))
+    (should-error
+     (chat-content-part-validate
+      (chat-content-part-create
+       :type 'file
+       :attachment-id digest
+       :name "result.txt"
+       :mime-type "text/plain"
+       :size 4
+       :sha256 digest
+       :metadata
+       '((provenance . ((schemaVersion . 1)
+                        (producer . "assistant")
+                        (sessionId . "session-1")
+                        (runId . "run-1"))))))
+     :type 'chat-content-invalid-part)))
 
 (ert-deftest chat-content-tool-output-requires-generated-tool-parts ()
   "Tool outputs retain only file/image parts carrying tool provenance."
@@ -212,8 +258,7 @@
                     durable))
        (should
         (equal
-         '((schemaVersion . 1)
-           (producer . "assistant")
+         '((producer . "assistant")
            (sessionId . "session-provider")
            (runId . "run-provider"))
          (alist-get 'provenance (chat-content-part-metadata part))))))))

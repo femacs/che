@@ -24,11 +24,24 @@
   "Durable composed closeout state."
   :group 'chat-session)
 
-(defconst chat-closeout-schema-version 1)
 (defconst chat-closeout-statuses '(active completed partial))
 (defconst chat-closeout-condition-statuses '(pending satisfied failed skipped))
 (defconst chat-closeout-condition-scopes '(remote integration workspace local))
 (defconst chat-closeout-retry-policies '(observe idempotent never))
+
+(defconst chat-closeout-record-fields
+  '(id revision sessionId taskId runId planId workspaceId status conditions
+       createdAtMs updatedAtMs)
+  "Exact fields in one durable closeout record.")
+
+(defconst chat-closeout-condition-fields
+  '(name scope status required retryPolicy attempts evidenceId evidenceDigest
+         summary error updatedAtMs)
+  "Exact fields in one durable closeout condition.")
+
+(defconst chat-closeout-condition-descriptor-fields
+  '(name scope required retryPolicy)
+  "Exact fields in one closeout declaration condition.")
 
 (defcustom chat-closeout-max-summary-chars 1024
   "Maximum retained condition summary or error characters."
@@ -63,11 +76,10 @@
 (cl-defstruct
     (chat-closeout
      (:constructor chat-closeout-create-record
-                   (&key (schema-version chat-closeout-schema-version)
-                         id (revision 1) session-id task-id run-id plan-id
+                   (&key id (revision 1) session-id task-id run-id plan-id
                          workspace-id (status 'active) conditions created-at-ms
                          updated-at-ms)))
-  schema-version id revision session-id task-id run-id plan-id workspace-id
+  id revision session-id task-id run-id plan-id workspace-id
   status conditions created-at-ms updated-at-ms)
 
 (defun chat-closeout--root ()
@@ -105,15 +117,40 @@
         (funcall function)
       (unlock-file file))))
 
-(defun chat-closeout--symbol (value)
-  "Return VALUE as a symbol when possible."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))))
+(defun chat-closeout--enum (value allowed field)
+  "Return VALUE's member of ALLOWED without interning unknown FIELD values."
+  (or (cond
+       ((memq value allowed) value)
+       ((stringp value)
+        (seq-find (lambda (candidate)
+                    (equal value (symbol-name candidate)))
+                  allowed)))
+      (signal 'chat-closeout-invalid (list field value))))
 
-(defun chat-closeout--get (object key)
-  "Return KEY from decoded alist OBJECT."
-  (or (cdr (assoc key object))
-      (and (symbolp key) (cdr (assoc (symbol-name key) object)))))
+(defun chat-closeout--validate-fields (data expected label)
+  "Require DATA to contain each EXPECTED field exactly once for LABEL."
+  (unless (and (listp data)
+               (seq-every-p (lambda (entry) (consp entry)) data))
+    (signal 'chat-closeout-invalid (list label "not an object")))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (required (mapcar #'symbol-name expected)))
+    (unless (= (length actual) (length required))
+      (signal 'chat-closeout-invalid (list label "wrong field count")))
+    (dolist (field actual)
+      (unless (member field required)
+        (signal 'chat-closeout-invalid
+                (list label "unknown field" field))))
+    (dolist (field required)
+      (unless (= 1 (cl-count field actual :test #'equal))
+        (signal 'chat-closeout-invalid
+                (list label "field must occur exactly once" field)))))
+  data)
+
+(defun chat-closeout--boolean (value field)
+  "Return VALUE as a Lisp boolean or reject FIELD."
+  (cond ((eq value t) t)
+        ((eq value :json-false) nil)
+        (t (signal 'chat-closeout-invalid (list field value)))))
 
 (defun chat-closeout--bounded (value)
   "Return VALUE as bounded text."
@@ -152,26 +189,29 @@
     (updatedAtMs . ,(chat-closeout-condition-updated-at-ms condition))))
 
 (defun chat-closeout--condition-from-alist (data)
-  "Return a condition decoded from DATA."
+  "Return a condition decoded from exact DATA."
+  (chat-closeout--validate-fields
+   data chat-closeout-condition-fields "closeout condition")
   (chat-closeout-condition-create
-   :name (chat-closeout--get data 'name)
-   :scope (chat-closeout--symbol (chat-closeout--get data 'scope))
-   :status (or (chat-closeout--symbol (chat-closeout--get data 'status))
-               'pending)
-   :required (not (eq (chat-closeout--get data 'required) :json-false))
+   :name (alist-get 'name data)
+   :scope (chat-closeout--enum
+           (alist-get 'scope data) chat-closeout-condition-scopes "scope")
+   :status (chat-closeout--enum
+            (alist-get 'status data) chat-closeout-condition-statuses "status")
+   :required (chat-closeout--boolean (alist-get 'required data) "required")
    :retry-policy
-   (or (chat-closeout--symbol (chat-closeout--get data 'retryPolicy)) 'never)
-   :attempts (or (chat-closeout--get data 'attempts) 0)
-   :evidence-id (chat-closeout--get data 'evidenceId)
-   :evidence-digest (chat-closeout--get data 'evidenceDigest)
-   :summary (chat-closeout--get data 'summary)
-   :error (chat-closeout--get data 'error)
-   :updated-at-ms (chat-closeout--get data 'updatedAtMs)))
+   (chat-closeout--enum
+    (alist-get 'retryPolicy data) chat-closeout-retry-policies "retryPolicy")
+   :attempts (alist-get 'attempts data)
+   :evidence-id (alist-get 'evidenceId data)
+   :evidence-digest (alist-get 'evidenceDigest data)
+   :summary (alist-get 'summary data)
+   :error (alist-get 'error data)
+   :updated-at-ms (alist-get 'updatedAtMs data)))
 
 (defun chat-closeout-to-alist (closeout)
   "Return JSON-safe data for CLOSEOUT."
-  `((schemaVersion . ,(chat-closeout-schema-version closeout))
-    (id . ,(chat-closeout-id closeout))
+  `((id . ,(chat-closeout-id closeout))
     (revision . ,(chat-closeout-revision closeout))
     (sessionId . ,(chat-closeout-session-id closeout))
     (taskId . ,(chat-closeout-task-id closeout))
@@ -187,26 +227,25 @@
     (updatedAtMs . ,(chat-closeout-updated-at-ms closeout))))
 
 (defun chat-closeout-from-alist (data)
-  "Decode and validate closeout DATA."
-  (let ((version (or (chat-closeout--get data 'schemaVersion) 0)))
-    (when (> version chat-closeout-schema-version)
-      (signal 'chat-closeout-invalid (list "unsupported schema" version)))
-    (chat-closeout-validate
-     (chat-closeout-create-record
-      :schema-version version
-      :id (chat-closeout--get data 'id)
-      :revision (chat-closeout--get data 'revision)
-      :session-id (chat-closeout--get data 'sessionId)
-      :task-id (chat-closeout--get data 'taskId)
-      :run-id (chat-closeout--get data 'runId)
-      :plan-id (chat-closeout--get data 'planId)
-      :workspace-id (chat-closeout--get data 'workspaceId)
-      :status (chat-closeout--symbol (chat-closeout--get data 'status))
-      :conditions
-      (mapcar #'chat-closeout--condition-from-alist
-              (append (or (chat-closeout--get data 'conditions) nil) nil))
-      :created-at-ms (chat-closeout--get data 'createdAtMs)
-      :updated-at-ms (chat-closeout--get data 'updatedAtMs)))))
+  "Decode and validate exact closeout DATA."
+  (chat-closeout--validate-fields
+   data chat-closeout-record-fields "closeout record")
+  (chat-closeout-validate
+   (chat-closeout-create-record
+    :id (alist-get 'id data)
+    :revision (alist-get 'revision data)
+    :session-id (alist-get 'sessionId data)
+    :task-id (alist-get 'taskId data)
+    :run-id (alist-get 'runId data)
+    :plan-id (alist-get 'planId data)
+    :workspace-id (alist-get 'workspaceId data)
+    :status (chat-closeout--enum
+             (alist-get 'status data) chat-closeout-statuses "status")
+    :conditions
+    (mapcar #'chat-closeout--condition-from-alist
+            (append (alist-get 'conditions data) nil))
+    :created-at-ms (alist-get 'createdAtMs data)
+    :updated-at-ms (alist-get 'updatedAtMs data))))
 
 (defun chat-closeout--derive-status (conditions)
   "Return aggregate closeout status for CONDITIONS."
@@ -227,8 +266,6 @@
 (defun chat-closeout-validate (closeout)
   "Validate and return CLOSEOUT."
   (unless (and (chat-closeout-p closeout)
-               (= (or (chat-closeout-schema-version closeout) 0)
-                  chat-closeout-schema-version)
                (stringp (chat-closeout-id closeout))
                (stringp (chat-closeout-session-id closeout))
                (stringp (chat-closeout-task-id closeout))
@@ -301,6 +338,7 @@
                           (line-beginning-position) end)))
               (condition-case err
                   (when-let ((record (chat-closeout--parse-line line)))
+                    (chat-closeout-from-alist record)
                     (push record records))
                 (chat-closeout-invalid
                  (unless (and tail-p (not terminated-p))
@@ -312,7 +350,7 @@
   "Return latest closeouts for SESSION-OR-ID in creation order."
   (let ((latest (make-hash-table :test 'equal)))
     (dolist (record (chat-closeout--read-records session-or-id))
-      (puthash (chat-closeout--get record 'id) record latest))
+      (puthash (alist-get 'id record) record latest))
     (let (result)
       (maphash
        (lambda (_id record)
@@ -397,12 +435,17 @@
 
 (defun chat-closeout--normalize-condition (data now)
   "Return a pending condition from descriptor DATA at NOW."
-  (let ((name (chat-closeout--get data 'name))
-        (scope (chat-closeout--symbol (chat-closeout--get data 'scope)))
-        (retry (or (chat-closeout--symbol
-                    (chat-closeout--get data 'retryPolicy))
-                   'never))
-        (required (not (eq (chat-closeout--get data 'required) :json-false))))
+  (chat-closeout--validate-fields
+   data chat-closeout-condition-descriptor-fields "invalid condition")
+  (let ((name (alist-get 'name data))
+        (scope (chat-closeout--enum
+                (alist-get 'scope data)
+                chat-closeout-condition-scopes "scope"))
+        (retry (chat-closeout--enum
+                (alist-get 'retryPolicy data)
+                chat-closeout-retry-policies "retryPolicy"))
+        (required (chat-closeout--boolean
+                   (alist-get 'required data) "required")))
     (chat-closeout-condition-create
      :name name :scope scope :required required :retry-policy retry
      :status 'pending :attempts 0 :updated-at-ms now)))

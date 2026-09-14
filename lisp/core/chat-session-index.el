@@ -24,6 +24,8 @@
 
 (require 'json)
 (require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
 (require 'chat-log)
 
 (declare-function chat-session-id "chat-session" (session))
@@ -39,8 +41,10 @@
 (declare-function chat-session--file-name "chat-session" (id))
 (declare-function chat-session-wire-file "chat-session-wire" (id))
 
-(defconst chat-session-index-schema-version 1
-  "Version of the session index record shape.")
+(defconst chat-session-index-fields
+  '(session_id title provider model created_at updated_at message_count
+               turn_count context_bytes wire_bytes)
+  "Exact fields in one disposable session index record.")
 
 (defcustom chat-session-index-enabled t
   "Whether session metadata is cached in an index file."
@@ -76,11 +80,10 @@ index would be offered to it by the very rebuild that reads it."
   "Return the index record for SESSION.
 
 Turn count rather than message count, because a turn is what a reader
-counts when judging how much a session holds: one turn is one thing the
+  counts when judging how much a session holds: one turn is one thing the
 user asked, however many messages it took to answer."
   (let ((messages (chat-session-messages session)))
-    (list (cons 'schema_version chat-session-index-schema-version)
-          (cons 'session_id (chat-session-id session))
+    (list (cons 'session_id (chat-session-id session))
           (cons 'title (or (chat-session-name session) ""))
           (cons 'provider (format "%s" (or (chat-session-model-id session) "")))
           (cons 'model (or (chat-session-model-name session) ""))
@@ -99,6 +102,24 @@ user asked, however many messages it took to answer."
           (cons 'wire_bytes
                 (chat-session-index--file-size
                  (chat-session-wire-file (chat-session-id session)))))))
+
+(defun chat-session-index--entry-valid-p (entry)
+  "Return non-nil when ENTRY has the sole current index shape."
+  (and (proper-list-p entry)
+       (= (length entry) (length chat-session-index-fields))
+       (seq-every-p
+        (lambda (field) (assq field entry)) chat-session-index-fields)
+       (seq-every-p
+        (lambda (field)
+          (stringp (alist-get field entry)))
+        '(session_id title provider model))
+       (not (string-empty-p (alist-get 'session_id entry)))
+       (seq-every-p
+        (lambda (field)
+          (let ((value (alist-get field entry)))
+            (and (integerp value) (>= value 0))))
+        '(created_at updated_at message_count turn_count context_bytes
+                     wire_bytes))))
 
 (defun chat-session-index-read ()
   "Return index records, newest first, skipping lines that do not parse.
@@ -122,6 +143,7 @@ updated session appears again rather than in place."
                                             (json-key-type 'symbol))
                                         (json-read-from-string line))
                                     (error nil)))
+                          ((chat-session-index--entry-valid-p record))
                           (id (alist-get 'session_id record)))
                 (unless (gethash id by-id) (push id order))
                 (puthash id record by-id))))

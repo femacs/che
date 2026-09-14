@@ -121,8 +121,8 @@
        (should (equal '("draft.txt")
                       (chat-changed-file-entry-rename-history entry)))))))
 
-(ert-deftest chat-changed-files-persists-strict-current-schema ()
-  "The session round trip preserves the ledger and rejects unknown schemas."
+(ert-deftest chat-changed-files-persists-one-exact-shape ()
+  "The session round trip preserves the ledger and rejects versioned data."
   (chat-test-with-temp-dir
    (let* ((chat-changed-files--registry (make-hash-table :test 'equal))
           (session (chat-changed-files-test--session temp-dir)))
@@ -135,10 +135,17 @@
             (entry (car (chat-changed-file-ledger-entries
                          (chat-changed-files-current reloaded)))))
        (should (equal (chat-changed-file-entry-path entry) "persist.txt")))
+     (let ((persisted
+            (chat-session-metadata-get session 'changed-file-ledger)))
+       (should-not (assoc 'schemaVersion persisted))
+       (should-not (assoc 'schemaVersion
+                          (aref (alist-get 'contributions persisted) 0)))
+       (should-not (assoc 'schemaVersion
+                          (aref (alist-get 'entries persisted) 0))))
      (clrhash chat-changed-files--registry)
      (chat-session-metadata-set
       session 'changed-file-ledger
-      '((schemaVersion . 2) (revision . 1)
+      '((schemaVersion . 1) (revision . 1)
         (contributions . []) (entries . [])))
      (should-error (chat-changed-files-current session)
                    :type 'chat-changed-files-error))))

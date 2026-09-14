@@ -460,6 +460,10 @@ only after the window has filled."
                 :protected-cap 595 :compactable 1400 :should-compact t)
       'deepseek "deepseek-flash")
      (let ((snapshot (chat-context-budget-current-snapshot session)))
+       (should-not
+        (assq 'schemaVersion
+              (chat-session-metadata-get
+               session chat-context-budget-snapshot-metadata-key)))
        (should (= 2 (chat-context-budget-snapshot-revision snapshot)))
        (should (eq 'deepseek
                    (chat-context-budget-snapshot-provider snapshot)))
@@ -469,14 +473,25 @@ only after the window has filled."
        (should (eq 'required
                    (chat-context-budget-snapshot-compaction-state snapshot)))))))
 
-(ert-deftest chat-context-budget-snapshot-rejects-an-unknown-schema ()
-  "A pre-1.0 clean break rejects stale snapshot shapes explicitly."
-  (let ((session (make-chat-session :id "bad-budget")))
-    (chat-session-metadata-set
-     session chat-context-budget-snapshot-metadata-key
-     '((schemaVersion . 99)))
-    (should-error (chat-context-budget-current-snapshot session)
-                  :type 'chat-context-budget-invalid-snapshot)))
+(ert-deftest chat-context-budget-snapshot-rejects-versioned-and-inexact-shapes ()
+  "A pre-1.0 clean break accepts only one exact snapshot shape."
+  (let* ((chat-session-auto-save nil)
+         (session (make-chat-session
+                   :id "bad-budget" :model-id 'kimi :model-name "k3-256k"))
+         (state '(:window 1000 :usable 850 :used 100 :protected 10
+                  :protected-cap 297 :compactable 90 :should-compact nil)))
+    (chat-context-budget-record-snapshot session state 'kimi "k3-256k")
+    (let ((record (chat-session-metadata-get
+                   session chat-context-budget-snapshot-metadata-key)))
+      (dolist (invalid
+               (list (cons '(schemaVersion . 1) record)
+                     (cdr record)
+                     (cons (car record) record)
+                     (append record '((inventedField . t)))))
+        (chat-session-metadata-set
+         session chat-context-budget-snapshot-metadata-key invalid)
+        (should-error (chat-context-budget-current-snapshot session)
+                      :type 'chat-context-budget-invalid-snapshot)))))
 
 (ert-deftest chat-context-budget-snapshot-rejects-unbounded-allocation-input ()
   "Forged metadata cannot make one shelf refresh walk an unbounded array."

@@ -23,7 +23,6 @@
   "User personalization and scoped Agent rules."
   :group 'chat)
 
-(defconst chat-settings-schema-version 1)
 (defconst chat-settings-record-limit 512)
 (defconst chat-settings-label-max-chars 120)
 (defconst chat-settings-rule-max-chars 16384)
@@ -37,13 +36,11 @@
 (defconst chat-settings-personalization-scopes '(global session))
 (defconst chat-settings-rule-scopes '(global profile session work-target))
 (defconst chat-settings-top-level-fields
-  '(schemaVersion personalizations agentRules))
+  '(personalizations agentRules))
 (defconst chat-settings-personalization-fields
-  '(schemaVersion id revision label enabled scope scopeId preferences digest
-                  createdAt updatedAt))
+  '(id revision label enabled scope scopeId preferences digest createdAt updatedAt))
 (defconst chat-settings-rule-fields
-  '(schemaVersion id revision label enabled scope scopeId content digest
-                  createdAt updatedAt))
+  '(id revision label enabled scope scopeId content digest createdAt updatedAt))
 (defconst chat-settings-authority-patterns
   '("\\b\\(disable\\|bypass\\|ignore\\|skip\\|remove\\|weaken\\)\\b.\\{0,48\\}\\b\\(approval\\|permission\\|safety\\|policy\\|guard\\)\\b"
     "\\b\\(grant\\|allow\\|enable\\|unrestricted\\)\\b.\\{0,48\\}\\b\\(filesystem\\|network\\|process\\|shell\\|tool\\|cross-session\\)\\b"
@@ -59,8 +56,6 @@
   :group 'chat-settings)
 
 (define-error 'chat-settings-invalid "Invalid chat settings")
-(define-error 'chat-settings-unsupported-schema
-  "Unsupported chat settings schema" 'chat-settings-invalid)
 (define-error 'chat-settings-stale-revision
   "Stale chat setting revision" 'chat-settings-invalid)
 (define-error 'chat-settings-conflict
@@ -72,15 +67,13 @@
     (chat-personalization
      (:constructor chat-personalization-create-record)
      (:copier copy-chat-personalization))
-  schema-version id revision label enabled scope scope-id preferences digest
-  created-at updated-at)
+  id revision label enabled scope scope-id preferences digest created-at updated-at)
 
 (cl-defstruct
     (chat-agent-rule
      (:constructor chat-agent-rule-create-record)
      (:copier copy-chat-agent-rule))
-  schema-version id revision label enabled scope scope-id content digest
-  created-at updated-at)
+  id revision label enabled scope scope-id content digest created-at updated-at)
 
 (defvar chat-settings--loaded-p nil)
 (defvar chat-settings--personalizations nil)
@@ -94,36 +87,34 @@
   "Return a bounded record id beginning with PREFIX."
   (format "%s-%s-%06x" prefix (chat-settings--timestamp) (random #x1000000)))
 
-(defun chat-settings--stored-value (data key)
-  "Return KEY from decoded durable DATA."
-  (or (cdr (assq key data))
-      (cdr (assoc (symbol-name key) data))))
-
-(defun chat-settings--stored-present-p (data key)
-  "Return non-nil when decoded DATA explicitly contains KEY."
-  (or (assq key data) (assoc (symbol-name key) data)))
-
 (defun chat-settings--validate-object-fields (data allowed label)
   "Require decoded object DATA to contain exactly ALLOWED fields for LABEL."
   (unless (listp data)
     (signal 'chat-settings-invalid (list (format "%s is not an object" label))))
   (dolist (entry data)
-    (let ((key (if (symbolp (car entry))
-                   (car entry)
-                 (intern (format "%s" (car entry))))))
+    (unless (and (consp entry) (symbolp (car entry)))
+      (signal 'chat-settings-invalid
+              (list (format "%s has an invalid field" label))))
+    (let ((key (car entry)))
       (unless (memq key allowed)
         (signal 'chat-settings-invalid
                 (list (format "%s has unknown field: %s" label key))))))
   (dolist (key allowed)
-    (unless (chat-settings--stored-present-p data key)
+    (unless (= 1 (seq-count (lambda (entry) (eq (car entry) key)) data))
       (signal 'chat-settings-invalid
-              (list (format "%s is missing field: %s" label key)))))
+              (list (format "%s must contain field exactly once: %s"
+                            label key)))))
   data)
 
-(defun chat-settings--symbol (value)
-  "Return VALUE as a symbol when possible."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))))
+(defun chat-settings--enum (value allowed label)
+  "Return VALUE's member of ALLOWED, or reject it with LABEL."
+  (let ((candidate
+         (cond
+          ((symbolp value) (and (memq value allowed) value))
+          ((stringp value)
+           (seq-find (lambda (item) (string= value (symbol-name item))) allowed)))))
+    (or candidate
+        (signal 'chat-settings-invalid (list (format "invalid %s" label))))))
 
 (defun chat-settings--scope-id (scope scope-id)
   "Return normalized SCOPE-ID for SCOPE."
@@ -174,31 +165,31 @@
         (signal 'chat-settings-invalid '("duplicate personalization field")))
       (puthash (car entry) t seen)))
   (let ((language (alist-get 'responseLanguage preferences))
-        (density (chat-settings--symbol
-                  (alist-get 'explanationDensity preferences)))
+        (density-value (alist-get 'explanationDensity preferences))
         (interaction (alist-get 'interactionDefaults preferences))
         (workflow (alist-get 'workflowPreferences preferences)))
     (unless (or (null language)
                 (and (stringp language) (not (string-blank-p language))
                      (<= (length language) 64)))
       (signal 'chat-settings-invalid '("invalid response language")))
-    (unless (or (null density)
-                (memq density chat-settings-explanation-densities))
-      (signal 'chat-settings-invalid '("invalid explanation density")))
-    (delq nil
-          (list (and language (cons 'responseLanguage language))
-                (and density
-                     (cons 'explanationDensity (symbol-name density)))
-                (when interaction
-                  (cons 'interactionDefaults
-                        (vconcat
-                         (chat-settings--validate-string-list
-                          interaction "interaction defaults"))))
-                (when workflow
-                  (cons 'workflowPreferences
-                        (vconcat
-                         (chat-settings--validate-string-list
-                          workflow "workflow preferences"))))))))
+    (let ((density (and density-value
+                        (chat-settings--enum
+                         density-value chat-settings-explanation-densities
+                         "explanation density"))))
+      (delq nil
+            (list (and language (cons 'responseLanguage language))
+                  (and density
+                       (cons 'explanationDensity (symbol-name density)))
+                  (when interaction
+                    (cons 'interactionDefaults
+                          (vconcat
+                           (chat-settings--validate-string-list
+                            interaction "interaction defaults"))))
+                  (when workflow
+                    (cons 'workflowPreferences
+                          (vconcat
+                           (chat-settings--validate-string-list
+                            workflow "workflow preferences")))))))))
 
 (defun chat-settings--authority-expansion-p (content)
   "Return non-nil when CONTENT contains an authority-expansion directive."
@@ -282,9 +273,6 @@
 (defun chat-settings-record-validate (record)
   "Validate and return RECORD with normalized scope and digest."
   (let* ((type (chat-settings--record-type record))
-         (schema (if (eq type 'personalization)
-                     (chat-personalization-schema-version record)
-                   (chat-agent-rule-schema-version record)))
          (id (chat-settings--record-id record))
          (revision (chat-settings--record-revision record))
          (scope (chat-settings--record-scope record))
@@ -293,8 +281,6 @@
          (scopes (if (eq type 'personalization)
                      chat-settings-personalization-scopes
                    chat-settings-rule-scopes)))
-    (unless (= (or schema 0) chat-settings-schema-version)
-      (signal 'chat-settings-unsupported-schema (list schema)))
     (unless (and (stringp id) (not (string-blank-p id))
                  (integerp revision) (> revision 0))
       (signal 'chat-settings-invalid '("invalid setting identity")))
@@ -360,8 +346,7 @@
 
 (defun chat-settings--personalization-to-json (record)
   "Return JSON-safe data for personalization RECORD."
-  `((schemaVersion . ,(chat-personalization-schema-version record))
-    (id . ,(chat-personalization-id record))
+  `((id . ,(chat-personalization-id record))
     (revision . ,(chat-personalization-revision record))
     (label . ,(chat-personalization-label record))
     (enabled . ,(if (chat-personalization-enabled record) t :json-false))
@@ -374,8 +359,7 @@
 
 (defun chat-settings--rule-to-json (record)
   "Return JSON-safe data for Agent rule RECORD."
-  `((schemaVersion . ,(chat-agent-rule-schema-version record))
-    (id . ,(chat-agent-rule-id record))
+  `((id . ,(chat-agent-rule-id record))
     (revision . ,(chat-agent-rule-revision record))
     (label . ,(chat-agent-rule-label record))
     (enabled . ,(if (chat-agent-rule-enabled record) t :json-false))
@@ -390,24 +374,25 @@
   "Decode personalization DATA."
   (chat-settings--validate-object-fields
    data chat-settings-personalization-fields "personalization")
-  (let ((enabled (chat-settings--stored-value data 'enabled))
-        (stored-digest (chat-settings--stored-value data 'digest)))
+  (let ((enabled (alist-get 'enabled data))
+        (stored-digest (alist-get 'digest data)))
     (unless (memq enabled '(t :json-false))
       (signal 'chat-settings-invalid '("invalid durable enabled value")))
     (let ((record
            (chat-settings-record-validate
             (chat-personalization-create-record
-             :schema-version (chat-settings--stored-value data 'schemaVersion)
-             :id (chat-settings--stored-value data 'id)
-             :revision (chat-settings--stored-value data 'revision)
-             :label (chat-settings--stored-value data 'label)
+             :id (alist-get 'id data)
+             :revision (alist-get 'revision data)
+             :label (alist-get 'label data)
              :enabled (eq t enabled)
-             :scope (chat-settings--symbol
-                     (chat-settings--stored-value data 'scope))
-             :scope-id (chat-settings--stored-value data 'scopeId)
-             :preferences (chat-settings--stored-value data 'preferences)
-             :created-at (chat-settings--stored-value data 'createdAt)
-             :updated-at (chat-settings--stored-value data 'updatedAt)))))
+             :scope (chat-settings--enum
+                     (alist-get 'scope data)
+                     chat-settings-personalization-scopes
+                     "personalization scope")
+             :scope-id (alist-get 'scopeId data)
+             :preferences (alist-get 'preferences data)
+             :created-at (alist-get 'createdAt data)
+             :updated-at (alist-get 'updatedAt data)))))
       (unless (and (stringp stored-digest)
                    (equal stored-digest
                           (chat-personalization-digest record)))
@@ -418,24 +403,24 @@
   "Decode Agent rule DATA."
   (chat-settings--validate-object-fields data chat-settings-rule-fields
                                          "Agent rule")
-  (let ((enabled (chat-settings--stored-value data 'enabled))
-        (stored-digest (chat-settings--stored-value data 'digest)))
+  (let ((enabled (alist-get 'enabled data))
+        (stored-digest (alist-get 'digest data)))
     (unless (memq enabled '(t :json-false))
       (signal 'chat-settings-invalid '("invalid durable enabled value")))
     (let ((record
            (chat-settings-record-validate
             (chat-agent-rule-create-record
-             :schema-version (chat-settings--stored-value data 'schemaVersion)
-             :id (chat-settings--stored-value data 'id)
-             :revision (chat-settings--stored-value data 'revision)
-             :label (chat-settings--stored-value data 'label)
+             :id (alist-get 'id data)
+             :revision (alist-get 'revision data)
+             :label (alist-get 'label data)
              :enabled (eq t enabled)
-             :scope (chat-settings--symbol
-                     (chat-settings--stored-value data 'scope))
-             :scope-id (chat-settings--stored-value data 'scopeId)
-             :content (chat-settings--stored-value data 'content)
-             :created-at (chat-settings--stored-value data 'createdAt)
-             :updated-at (chat-settings--stored-value data 'updatedAt)))))
+             :scope (chat-settings--enum
+                     (alist-get 'scope data) chat-settings-rule-scopes
+                     "Agent rule scope")
+             :scope-id (alist-get 'scopeId data)
+             :content (alist-get 'content data)
+             :created-at (alist-get 'createdAt data)
+             :updated-at (alist-get 'updatedAt data)))))
       (unless (and (stringp stored-digest)
                    (equal stored-digest (chat-agent-rule-digest record)))
         (signal 'chat-settings-invalid '("Agent rule digest mismatch")))
@@ -446,23 +431,20 @@
   (unless chat-settings--loaded-p
     (let (personalizations rules)
       (when (file-exists-p chat-settings-file)
-        (let* ((data (json-parse-string
-                      (with-temp-buffer
-                        (insert-file-contents chat-settings-file)
-                        (buffer-string))
-                      :object-type 'alist :array-type 'list
-                      :null-object nil :false-object :json-false))
-               (schema (chat-settings--stored-value data 'schemaVersion)))
+        (let ((data (json-parse-string
+                     (with-temp-buffer
+                       (insert-file-contents chat-settings-file)
+                       (buffer-string))
+                     :object-type 'alist :array-type 'list
+                     :null-object nil :false-object :json-false)))
           (chat-settings--validate-object-fields
            data chat-settings-top-level-fields "settings store")
-          (unless (= (or schema 0) chat-settings-schema-version)
-            (signal 'chat-settings-unsupported-schema (list schema)))
           (setq personalizations
                 (mapcar #'chat-settings--personalization-from-json
-                        (chat-settings--stored-value data 'personalizations))
+                        (alist-get 'personalizations data))
                 rules
                 (mapcar #'chat-settings--rule-from-json
-                        (chat-settings--stored-value data 'agentRules)))))
+                        (alist-get 'agentRules data)))))
       (chat-settings--validate-store personalizations rules)
       (setq chat-settings--personalizations personalizations
             chat-settings--rules rules
@@ -487,8 +469,7 @@
           (with-temp-file temp
             (insert
              (json-encode
-              `((schemaVersion . ,chat-settings-schema-version)
-                (personalizations .
+              `((personalizations .
                  ,(vconcat
                    (mapcar #'chat-settings--personalization-to-json
                            personalizations)))
@@ -558,7 +539,6 @@ ENABLED controls initial activation; SCOPE and SCOPE-ID constrain selection."
          (record
           (chat-settings-record-validate
            (chat-personalization-create-record
-            :schema-version chat-settings-schema-version
             :id (chat-settings--id "personalization") :revision 1
             :label label :enabled (and enabled t) :scope scope
             :scope-id scope-id :preferences preferences
@@ -577,7 +557,6 @@ ENABLED controls initial activation; SCOPE and SCOPE-ID constrain selection."
          (record
           (chat-settings-record-validate
            (chat-agent-rule-create-record
-            :schema-version chat-settings-schema-version
             :id (chat-settings--id "agent-rule") :revision 1
             :label label :enabled (and enabled t) :scope scope
             :scope-id scope-id :content content

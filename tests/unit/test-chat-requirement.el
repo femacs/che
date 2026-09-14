@@ -197,6 +197,62 @@
        (should (= 1 (alist-get 'total index)))
        (should (= 1 (alist-get 'pending index)))))))
 
+(ert-deftest chat-requirement-persistence-has-one-unversioned-shape ()
+  "Requirement records and their derived index expose no version envelope."
+  (chat-requirement-test--with-session
+   (let* ((input (chat-user-input-record
+                  session "persist exactly" :message-id "msg-shape"))
+          (intake (chat-requirement-admit
+                   session input :model-dispatch-p t))
+          (record (chat-requirement--to-record intake))
+          (index (chat-requirement--read-json
+                  (chat-requirement--index-file session))))
+     (should-not (assoc 'schemaVersion record))
+     (should-not (assoc 'schemaVersion index))
+     (should (equal (sort (mapcar #'car record)
+                          (lambda (left right)
+                            (string< (symbol-name left) (symbol-name right))))
+                    (sort (copy-sequence chat-requirement-record-fields)
+                          (lambda (left right)
+                            (string< (symbol-name left) (symbol-name right)))))))))
+
+(ert-deftest chat-requirement-rejects-versioned-authoritative-records ()
+  "A former version envelope is invalid instead of selecting an old reader."
+  (chat-requirement-test--with-session
+   (let* ((input (chat-user-input-record
+                  session "old shape" :message-id "msg-old-shape"))
+          (intake (chat-requirement-admit
+                   session input :model-dispatch-p t))
+          (file (chat-requirement--file session))
+          (record (cons '(schemaVersion . 3)
+                        (chat-requirement--to-record intake))))
+     (with-temp-file file
+       (insert (json-encode record) "\n"))
+     (should-error (chat-requirement-list session)
+                   :type 'chat-requirement-invalid))))
+
+(ert-deftest chat-requirement-only-tolerates-a-torn-final-line ()
+  "Malformed complete lines fail closed while a torn tail is ignored."
+  (chat-requirement-test--with-session
+   (let* ((input (chat-user-input-record
+                  session "valid" :message-id "msg-valid"))
+          (_intake (chat-requirement-admit
+                    session input :model-dispatch-p t))
+          (file (chat-requirement--file session)))
+     (with-temp-buffer
+       (insert-file-contents file)
+       (goto-char (point-max))
+       (insert "{\"torn\":")
+       (write-region nil nil file nil 'silent))
+     (should (= 1 (length (chat-requirement-list session))))
+     (with-temp-buffer
+       (insert-file-contents file)
+       (goto-char (point-max))
+       (insert "\n")
+       (write-region nil nil file nil 'silent))
+     (should-error (chat-requirement-list session)
+                   :type 'chat-requirement-invalid))))
+
 (ert-deftest chat-requirement-transition-is-cas-guarded-and-terminal ()
   "Only the current revision may transition and terminal state cannot reopen."
   (chat-requirement-test--with-session

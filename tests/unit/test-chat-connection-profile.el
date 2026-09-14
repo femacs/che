@@ -44,6 +44,12 @@
      (should (= #o600 (file-modes chat-connection-profile-file)))
      (should-not
       (string-match-p
+       "schemaVersion"
+       (with-temp-buffer
+         (insert-file-contents chat-connection-profile-file)
+         (buffer-string))))
+     (should-not
+      (string-match-p
        "must-not-reach-profile-store"
        (with-temp-buffer
          (insert-file-contents chat-connection-profile-file)
@@ -55,6 +61,15 @@
        (should (eq 'provider (plist-get resolved :source)))
        (should (equal "https://provider.example/v1"
                       (plist-get resolved :endpoint)))))))
+
+(ert-deftest chat-connection-profile-rejects-noncanonical-store-fields ()
+  "The profile store accepts only the current exact field set."
+  (chat-connection-profile-test--isolated
+   (with-temp-file chat-connection-profile-file
+     (insert
+      "{\"schemaVersion\":1,\"applicationDefault\":null,\"providerBindings\":[],\"profiles\":[]}\n"))
+   (should-error (chat-connection-profile--load)
+                 :type 'chat-connection-profile-invalid)))
 
 (ert-deftest chat-connection-profile-resolution-uses-whole-profile-precedence ()
   "Run, session, provider and application selections have exact precedence."

@@ -24,17 +24,16 @@
 (declare-function chat-llm-provider-protocol "chat-llm" (provider))
 
 (defgroup chat-connection-profile nil
-  "Versioned model-provider connection profiles."
+  "Model-provider connection profiles."
   :group 'chat)
 
-(defconst chat-connection-profile-schema-version 1)
 (defconst chat-connection-profile-record-limit 256)
 (defconst chat-connection-profile-id-max-chars 128)
 (defconst chat-connection-profile-string-max-chars 1024)
 (defconst chat-connection-profile-top-level-fields
-  '(schemaVersion applicationDefault providerBindings profiles))
+  '(applicationDefault providerBindings profiles))
 (defconst chat-connection-profile-fields
-  '(schemaVersion id revision provider protocol endpoint networkPolicy
+  '(id revision provider protocol endpoint networkPolicy
                   proxyMode proxyScheme proxyHost proxyPort
                   proxyAuthSourceHost tlsPolicy authSourceHost connectTimeout
                   requestTimeout digest createdAt updatedAt))
@@ -47,9 +46,6 @@
 
 (define-error 'chat-connection-profile-invalid
   "Invalid chat connection profile")
-(define-error 'chat-connection-profile-unsupported-schema
-  "Unsupported chat connection profile schema"
-  'chat-connection-profile-invalid)
 (define-error 'chat-connection-profile-stale-revision
   "Stale chat connection profile revision"
   'chat-connection-profile-invalid)
@@ -64,7 +60,7 @@
     (chat-connection-profile
      (:constructor chat-connection-profile-create-record)
      (:copier copy-chat-connection-profile))
-  schema-version id revision provider protocol endpoint network-policy
+  id revision provider protocol endpoint network-policy
   proxy-mode proxy-scheme proxy-host proxy-port proxy-auth-source-host
   tls-policy auth-source-host connect-timeout request-timeout digest
   created-at updated-at)
@@ -83,27 +79,26 @@
   (or (cdr (assq key data))
       (cdr (assoc (symbol-name key) data))))
 
-(defun chat-connection-profile--stored-present-p (data key)
-  "Return non-nil when decoded DATA explicitly contains KEY."
-  (or (assq key data) (assoc (symbol-name key) data)))
-
 (defun chat-connection-profile--validate-fields (data allowed label)
   "Require DATA to contain exactly ALLOWED fields for LABEL."
   (unless (and (listp data)
                (seq-every-p (lambda (entry) (consp entry)) data))
     (signal 'chat-connection-profile-invalid
             (list (format "%s is not an object" label))))
-  (dolist (entry data)
-    (let ((key (if (symbolp (car entry))
-                   (car entry)
-                 (intern (format "%s" (car entry))))))
-      (unless (memq key allowed)
-        (signal 'chat-connection-profile-invalid
-                (list (format "%s has unknown field: %s" label key))))))
-  (dolist (key allowed)
-    (unless (chat-connection-profile--stored-present-p data key)
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (expected (mapcar #'symbol-name allowed)))
+    (unless (= (length actual) (length expected))
       (signal 'chat-connection-profile-invalid
-              (list (format "%s is missing field: %s" label key)))))
+              (list (format "%s has the wrong field count" label))))
+    (dolist (field actual)
+      (unless (member field expected)
+        (signal 'chat-connection-profile-invalid
+                (list (format "%s has unknown field: %s" label field)))))
+    (dolist (field expected)
+      (unless (= 1 (cl-count field actual :test #'equal))
+        (signal 'chat-connection-profile-invalid
+                (list (format "%s requires exactly one %s field"
+                              label field))))))
   data)
 
 (defun chat-connection-profile--symbol (value field)
@@ -158,7 +153,6 @@
    (encode-coding-string
     (prin1-to-string
      (list
-      (chat-connection-profile-schema-version profile)
       (chat-connection-profile-id profile)
       (chat-connection-profile-revision profile)
       (chat-connection-profile-provider profile)
@@ -182,10 +176,6 @@
   "Validate and normalize PROFILE, then return it."
   (unless (chat-connection-profile-p profile)
     (signal 'chat-connection-profile-invalid '("not a connection profile")))
-  (unless (= (or (chat-connection-profile-schema-version profile) 0)
-             chat-connection-profile-schema-version)
-    (signal 'chat-connection-profile-unsupported-schema
-            (list (chat-connection-profile-schema-version profile))))
   (let* ((id (chat-connection-profile-id profile))
          (revision (chat-connection-profile-revision profile))
          (provider (chat-connection-profile--symbol
@@ -280,7 +270,6 @@
          (profile
           (chat-connection-profile-validate
            (chat-connection-profile-create-record
-            :schema-version chat-connection-profile-schema-version
             :id id :revision 1 :provider provider :protocol protocol
             :endpoint endpoint :network-policy network-policy
             :proxy-mode proxy-mode :proxy-scheme proxy-scheme
@@ -428,7 +417,6 @@ Signal when ERROR-IF-MISSING is non-nil and ID does not exist."
                 'plain)))
     (chat-connection-profile-validate
      (chat-connection-profile-create-record
-      :schema-version chat-connection-profile-schema-version
       :id (format "provider:%s" provider) :revision 1
       :provider provider :protocol protocol :endpoint endpoint
       :network-policy 'online :proxy-mode 'inherit :tls-policy tls
@@ -597,8 +585,7 @@ persisted, logged or projected into diagnostics."
 
 (defun chat-connection-profile--to-alist (profile)
   "Return strict JSON-safe representation of PROFILE."
-  `((schemaVersion . ,(chat-connection-profile-schema-version profile))
-    (id . ,(chat-connection-profile-id profile))
+  `((id . ,(chat-connection-profile-id profile))
     (revision . ,(chat-connection-profile-revision profile))
     (provider . ,(symbol-name (chat-connection-profile-provider profile)))
     (protocol . ,(symbol-name (chat-connection-profile-protocol profile)))
@@ -624,7 +611,6 @@ persisted, logged or projected into diagnostics."
    data chat-connection-profile-fields "connection profile")
   (chat-connection-profile-validate
    (chat-connection-profile-create-record
-    :schema-version (chat-connection-profile--stored-value data 'schemaVersion)
     :id (chat-connection-profile--stored-value data 'id)
     :revision (chat-connection-profile--stored-value data 'revision)
     :provider (chat-connection-profile--stored-value data 'provider)
@@ -667,8 +653,7 @@ persisted, logged or projected into diagnostics."
           (with-temp-file temporary
             (insert
              (json-encode
-              `((schemaVersion . ,chat-connection-profile-schema-version)
-                (applicationDefault . ,chat-connection-profile--application-default)
+              `((applicationDefault . ,chat-connection-profile--application-default)
                 (providerBindings . ,(vconcat
                                       (chat-connection-profile--binding-alist)))
                 (profiles . ,(vconcat
@@ -697,10 +682,6 @@ persisted, logged or projected into diagnostics."
       (chat-connection-profile--validate-fields
        document chat-connection-profile-top-level-fields
        "connection profile store")
-      (let ((schema (chat-connection-profile--stored-value
-                     document 'schemaVersion)))
-        (unless (= (or schema 0) chat-connection-profile-schema-version)
-          (signal 'chat-connection-profile-unsupported-schema (list schema))))
       (let* ((profiles
               (mapcar #'chat-connection-profile--from-alist
                       (append (chat-connection-profile--stored-value

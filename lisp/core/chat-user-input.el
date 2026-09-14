@@ -21,9 +21,6 @@
   "Durable user-only input history."
   :group 'chat-session)
 
-(defconst chat-user-input-schema-version 1
-  "Current user input ledger schema version.")
-
 (defcustom chat-user-input-segment-max-bytes (* 4 1024 1024)
   "Maximum bytes in one user input ledger segment."
   :type 'integer
@@ -47,17 +44,35 @@
              cancelled superseded)
   "Accepted input dispatch outcomes.")
 
+(defconst chat-user-input-manifest-fields '(sessionId segments)
+  "Exact fields in the user-input manifest.")
+
+(defconst chat-user-input-index-fields
+  '(sessionId lastSequence entryCount segmentCount)
+  "Exact fields in the rebuildable user-input index.")
+
+(defconst chat-user-input-entry-fields
+  '(recordType inputId revision sequence sessionId messageId topicId turnId
+               taskId goalId planId intakeId receivedAtMs timezoneOffset text
+               dispatchText contentDigest utf8Bytes characters lines
+               tokenEstimate action outcome commandName attachmentReferences
+               modelProvider modelName dispatchMetadata sourceSurface
+               relatedInputIds policyId checkpointId requestId errorEventId)
+  "Exact fields in one immutable user-input entry record.")
+
+(defconst chat-user-input-transition-fields
+  '(recordType inputId revision sequence sessionId timestampMs outcome intakeId
+               policyId checkpointId requestId errorEventId)
+  "Exact fields in one user-input transition record.")
+
 (define-error 'chat-user-input-invalid "Invalid user input record")
-(define-error 'chat-user-input-unsupported-schema
-  "Unsupported user input schema")
 (define-error 'chat-user-input-not-found "User input record not found")
 (define-error 'chat-user-input-stale "Stale user input transition")
 
 (cl-defstruct
     (chat-user-input-entry
      (:constructor chat-user-input-entry-create
-                   (&key (schema-version chat-user-input-schema-version)
-                         id revision sequence session-id message-id topic-id
+                   (&key id revision sequence session-id message-id topic-id
                          turn-id task-id goal-id plan-id intake-id received-at-ms
                          timezone-offset text dispatch-text content-digest
                          utf8-bytes characters
@@ -66,7 +81,7 @@
                          dispatch-metadata source-surface related-input-ids
                          policy-id checkpoint-id request-id error-event-id)))
   "One immutable user input plus its latest dispatch projection."
-  schema-version id revision sequence session-id message-id topic-id turn-id
+  id revision sequence session-id message-id topic-id turn-id
   task-id goal-id plan-id intake-id received-at-ms timezone-offset text
   dispatch-text content-digest utf8-bytes characters lines token-estimate action outcome
   command-name attachment-references model-provider model-name dispatch-metadata
@@ -83,6 +98,38 @@
   "Return VALUE as a symbol when it is a nonempty string or symbol."
   (cond ((symbolp value) value)
         ((and (stringp value) (not (string-empty-p value))) (intern value))))
+
+(defun chat-user-input--enum (value allowed field)
+  "Return VALUE's member of ALLOWED without interning unknown FIELD values."
+  (let ((result
+         (cond
+          ((memq value allowed) value)
+          ((stringp value)
+           (seq-find (lambda (candidate)
+                       (equal value (symbol-name candidate)))
+                     allowed)))))
+    (unless result
+      (signal 'chat-user-input-invalid (list field value)))
+    result))
+
+(defun chat-user-input--validate-fields (data expected label)
+  "Require DATA to contain each EXPECTED field exactly once for LABEL."
+  (unless (and (listp data)
+               (seq-every-p (lambda (entry) (consp entry)) data))
+    (signal 'chat-user-input-invalid (list label "not an object")))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (required (mapcar #'symbol-name expected)))
+    (unless (= (length actual) (length required))
+      (signal 'chat-user-input-invalid (list label "wrong field count")))
+    (dolist (field actual)
+      (unless (member field required)
+        (signal 'chat-user-input-invalid
+                (list label "unknown field" field))))
+    (dolist (field required)
+      (unless (= 1 (cl-count field actual :test #'equal))
+        (signal 'chat-user-input-invalid
+                (list label "field must occur exactly once" field)))))
+  data)
 
 (defun chat-user-input--safe-id-p (value)
   "Return non-nil when VALUE is safe as an identity and path component."
@@ -156,15 +203,22 @@
   (let* ((session-id (chat-user-input--session-id session-or-id))
          (file (chat-user-input--manifest-file session-id))
          (manifest (chat-user-input--read-json file)))
-    (when (and manifest
-               (> (or (alist-get 'schemaVersion manifest) 0)
-                  chat-user-input-schema-version))
-      (signal 'chat-user-input-unsupported-schema
-              (list (alist-get 'schemaVersion manifest))))
-    (unless manifest
+    (if manifest
+        (progn
+          (chat-user-input--validate-fields
+           manifest chat-user-input-manifest-fields "manifest")
+          (unless (and (equal session-id (alist-get 'sessionId manifest))
+                       (consp (alist-get 'segments manifest))
+                       (seq-every-p
+                        (lambda (name)
+                          (and (stringp name)
+                               (string-match-p
+                                "\\`entries-[0-9]\\{6\\}\\.jsonl\\'" name)))
+                        (alist-get 'segments manifest)))
+            (signal 'chat-user-input-invalid
+                    (list "manifest" "invalid values"))))
       (setq manifest
-            `((schemaVersion . ,chat-user-input-schema-version)
-              (sessionId . ,session-id)
+            `((sessionId . ,session-id)
               (segments . (,(chat-user-input--segment-name 1)))))
       (chat-user-input--atomic-json-write file manifest))
     manifest))
@@ -187,20 +241,55 @@
           (json-read-from-string line))
       (error nil))))
 
+(defun chat-user-input--validate-record (record session-id)
+  "Validate and return RECORD owned by SESSION-ID."
+  (let ((record-type (alist-get 'recordType record)))
+    (pcase record-type
+      ("entry"
+       (chat-user-input--validate-fields
+        record chat-user-input-entry-fields "entry record")
+       (chat-user-input--enum (alist-get 'action record)
+                              chat-user-input-actions "action"))
+      ("transition"
+       (chat-user-input--validate-fields
+        record chat-user-input-transition-fields "transition record"))
+      (_ (signal 'chat-user-input-invalid
+                 (list "recordType" record-type))))
+    (chat-user-input--enum (alist-get 'outcome record)
+                           chat-user-input-outcomes "outcome")
+    (unless (and (chat-user-input--safe-id-p (alist-get 'inputId record))
+                 (equal session-id (alist-get 'sessionId record))
+                 (integerp (alist-get 'revision record))
+                 (> (alist-get 'revision record) 0)
+                 (integerp (alist-get 'sequence record))
+                 (> (alist-get 'sequence record) 0))
+      (signal 'chat-user-input-invalid (list "record identity" record)))
+    record))
+
 (defun chat-user-input--read-records (session-or-id)
   "Return valid ledger records for SESSION-OR-ID in sequence order."
-  (let (records)
-    (dolist (file (chat-user-input--segment-files session-or-id))
+  (let ((session-id (chat-user-input--session-id session-or-id)) records)
+    (dolist (file (chat-user-input--segment-files session-id))
       (when (file-exists-p file)
         (with-temp-buffer
           (insert-file-contents file)
           (goto-char (point-min))
           (while (not (eobp))
-            (when-let ((record
-                        (chat-user-input--parse-line
-                         (buffer-substring-no-properties
-                          (line-beginning-position) (line-end-position)))))
-              (push record records))
+            (let* ((line-end (line-end-position))
+                   (record
+                    (chat-user-input--parse-line
+                     (buffer-substring-no-properties
+                      (line-beginning-position) line-end))))
+              (cond
+               (record
+                (push (chat-user-input--validate-record record session-id)
+                      records))
+               ((= line-end (point-max))
+                nil)
+               (t
+                (signal 'chat-user-input-invalid
+                        (list "invalid ledger line" file
+                              (line-number-at-pos))))))
             (forward-line 1)))))
     (sort records
           (lambda (left right)
@@ -252,8 +341,7 @@
       (when (equal (alist-get 'recordType record) "entry")
         (setq entries (1+ entries))))
     (let ((index
-           `((schemaVersion . ,chat-user-input-schema-version)
-             (sessionId . ,session-id)
+           `((sessionId . ,session-id)
              (lastSequence . ,last)
              (entryCount . ,entries)
              (segmentCount .
@@ -270,11 +358,18 @@ Rebuild when it is absent, invalid or does not match EXPECTED-LAST."
          (index (chat-user-input--read-json
                  (chat-user-input--index-file session-id)))
          (cached-last (and index (alist-get 'lastSequence index))))
-    (if (and (= (or (alist-get 'schemaVersion index) 0)
-                chat-user-input-schema-version)
-             (equal (alist-get 'sessionId index) session-id)
-             (integerp cached-last)
-             (or (null expected-last) (= cached-last expected-last)))
+    (if (and
+         (condition-case nil
+             (progn
+               (chat-user-input--validate-fields
+                index chat-user-input-index-fields "index")
+               t)
+           (chat-user-input-invalid nil))
+         (equal (alist-get 'sessionId index) session-id)
+         (integerp cached-last)
+         (integerp (alist-get 'entryCount index))
+         (integerp (alist-get 'segmentCount index))
+         (or (null expected-last) (= cached-last expected-last)))
         index
       (chat-user-input--rebuild-index session-id))))
 
@@ -332,8 +427,7 @@ Rebuild when it is absent, invalid or does not match EXPECTED-LAST."
 
 (defun chat-user-input--entry-to-record (entry)
   "Return the JSON record for ENTRY."
-  `((schemaVersion . ,(chat-user-input-entry-schema-version entry))
-    (recordType . "entry")
+  `((recordType . "entry")
     (inputId . ,(chat-user-input-entry-id entry))
     (revision . ,(chat-user-input-entry-revision entry))
     (sequence . ,(chat-user-input-entry-sequence entry))
@@ -372,13 +466,17 @@ Rebuild when it is absent, invalid or does not match EXPECTED-LAST."
 
 (defun chat-user-input--record-to-entry (record &optional transition)
   "Return an entry decoded from RECORD and optional latest TRANSITION."
-  (let ((version (or (alist-get 'schemaVersion record) 0)))
-    (when (> version chat-user-input-schema-version)
-      (signal 'chat-user-input-unsupported-schema (list version)))
-    (unless (= version chat-user-input-schema-version)
-      (signal 'chat-user-input-invalid (list "schemaVersion" version)))
+  (let ((session-id (alist-get 'sessionId record)))
+    (chat-user-input--validate-record record session-id)
+    (when transition
+      (chat-user-input--validate-record transition session-id)
+      (unless (equal (alist-get 'inputId record)
+                     (alist-get 'inputId transition))
+        (signal 'chat-user-input-invalid
+                (list "transition inputId mismatch"
+                      (alist-get 'inputId record)
+                      (alist-get 'inputId transition)))))
     (chat-user-input-entry-create
-     :schema-version version
      :id (alist-get 'inputId record)
      :revision (or (and transition (alist-get 'revision transition))
                    (alist-get 'revision record))
@@ -401,9 +499,12 @@ Rebuild when it is absent, invalid or does not match EXPECTED-LAST."
      :characters (alist-get 'characters record)
      :lines (alist-get 'lines record)
      :token-estimate (alist-get 'tokenEstimate record)
-     :action (intern (alist-get 'action record))
-     :outcome (intern (or (and transition (alist-get 'outcome transition))
-                          (alist-get 'outcome record)))
+     :action (chat-user-input--enum (alist-get 'action record)
+                                    chat-user-input-actions "action")
+     :outcome (chat-user-input--enum
+               (or (and transition (alist-get 'outcome transition))
+                   (alist-get 'outcome record))
+               chat-user-input-outcomes "outcome")
      :command-name (alist-get 'commandName record)
      :attachment-references (alist-get 'attachmentReferences record)
      :model-provider (chat-user-input--symbol (alist-get 'modelProvider record))
@@ -507,8 +608,7 @@ Returns the new `chat-user-input-entry'."
     (unless (memq outcome chat-user-input-outcomes)
       (signal 'chat-user-input-invalid (list "outcome" outcome)))
     (let ((record
-           `((schemaVersion . ,chat-user-input-schema-version)
-             (recordType . "transition")
+           `((recordType . "transition")
              (inputId . ,input-id)
              (revision . ,(1+ expected-revision))
              (sequence . ,(chat-user-input--next-sequence session-id))

@@ -18,11 +18,21 @@
 (require 'chat-event)
 (require 'chat-session)
 
-(defconst chat-changed-files-schema-version 1
-  "Current changed-file ledger schema version.")
-
 (defconst chat-changed-files-ui-limit 50
   "Maximum changed-file entries returned to one UI projection.")
+
+(defconst chat-changed-files-contribution-fields
+  '(id path canonicalPath operation turnId evidenceId updatedAt renameFrom)
+  "Exact persisted fields for one changed-file contribution.")
+
+(defconst chat-changed-files-entry-fields
+  '(id path canonicalPath operation firstTurn lastTurn latestEvidenceId
+       revision updatedAt renameHistory)
+  "Exact persisted fields for one derived changed-file entry.")
+
+(defconst chat-changed-files-ledger-fields
+  '(revision contributions entries)
+  "Exact persisted fields for one changed-file ledger.")
 
 (define-error 'chat-changed-files-error "Invalid changed-file ledger")
 
@@ -30,21 +40,21 @@
     (chat-changed-file-contribution
      (:constructor chat-changed-file-contribution-create-record))
   "One successful checkpoint-owned file effect."
-  schema-version id path canonical-path operation turn-id evidence-id
+  id path canonical-path operation turn-id evidence-id
   updated-at rename-from)
 
 (cl-defstruct
     (chat-changed-file-entry
      (:constructor chat-changed-file-entry-create-record))
   "One current file effect derived from successful contributions."
-  schema-version id path canonical-path operation first-turn last-turn
+  id path canonical-path operation first-turn last-turn
   latest-evidence-id revision updated-at rename-history)
 
 (cl-defstruct
     (chat-changed-file-ledger
      (:constructor chat-changed-file-ledger-create-record))
   "Durable per-session contributions and their indexed projection."
-  schema-version revision contributions entries)
+  revision contributions entries)
 
 (defvar chat-changed-files--registry (make-hash-table :test 'equal)
   "Latest decoded ledger by session ID.")
@@ -54,11 +64,37 @@
   (round (* 1000 (float-time))))
 
 (defun chat-changed-files--operation (value)
-  "Return current-schema operation symbol for VALUE."
-  (let ((operation (if (symbolp value) value (and value (intern value)))))
+  "Return the supported operation symbol for VALUE."
+  (let ((operation
+         (cond
+          ((memq value '(added modified deleted renamed)) value)
+          ((stringp value)
+           (seq-find (lambda (candidate)
+                       (equal value (symbol-name candidate)))
+                     '(added modified deleted renamed))))))
     (unless (memq operation '(added modified deleted renamed))
       (signal 'chat-changed-files-error (list "Invalid operation" value)))
     operation))
+
+(defun chat-changed-files--validate-fields (data expected label)
+  "Require DATA to contain each EXPECTED field exactly once for LABEL."
+  (unless (and (listp data)
+               data
+               (seq-every-p #'consp data))
+    (signal 'chat-changed-files-error (list label "not an object")))
+  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
+        (required (mapcar #'symbol-name expected)))
+    (unless (= (length actual) (length required))
+      (signal 'chat-changed-files-error (list label "wrong field count")))
+    (dolist (field actual)
+      (unless (member field required)
+        (signal 'chat-changed-files-error
+                (list label "unknown field" field))))
+    (dolist (field required)
+      (unless (= 1 (cl-count field actual :test #'equal))
+        (signal 'chat-changed-files-error
+                (list label "field must occur exactly once" field)))))
+  data)
 
 (defun chat-changed-files--nonempty-string-p (value)
   "Return non-nil when VALUE is a nonempty string."
@@ -76,11 +112,6 @@
   "Return CONTRIBUTION after strict current-schema validation."
   (unless (chat-changed-file-contribution-p contribution)
     (signal 'chat-changed-files-error (list "Not a contribution" contribution)))
-  (unless (= (or (chat-changed-file-contribution-schema-version contribution) 0)
-             chat-changed-files-schema-version)
-    (signal 'chat-changed-files-error
-            (list "Unsupported contribution schema"
-                  (chat-changed-file-contribution-schema-version contribution))))
   (dolist (value (list (chat-changed-file-contribution-id contribution)
                        (chat-changed-file-contribution-path contribution)
                        (chat-changed-file-contribution-canonical-path contribution)
@@ -105,11 +136,6 @@
   "Return derived ENTRY after strict current-schema validation."
   (unless (chat-changed-file-entry-p entry)
     (signal 'chat-changed-files-error (list "Not a changed-file entry" entry)))
-  (unless (= (or (chat-changed-file-entry-schema-version entry) 0)
-             chat-changed-files-schema-version)
-    (signal 'chat-changed-files-error
-            (list "Unsupported entry schema"
-                  (chat-changed-file-entry-schema-version entry))))
   (dolist (value (list (chat-changed-file-entry-id entry)
                        (chat-changed-file-entry-path entry)
                        (chat-changed-file-entry-canonical-path entry)
@@ -119,20 +145,24 @@
               (list "Changed-file entry requires nonempty string fields"))))
   (setf (chat-changed-file-entry-operation entry)
         (chat-changed-files--operation (chat-changed-file-entry-operation entry)))
+  (unless (and (integerp (chat-changed-file-entry-revision entry))
+               (>= (chat-changed-file-entry-revision entry) 0)
+               (integerp (chat-changed-file-entry-updated-at entry))
+               (>= (chat-changed-file-entry-updated-at entry) 0))
+    (signal 'chat-changed-files-error
+            (list "Invalid changed-file entry counters")))
   entry)
 
 (defun chat-changed-files--empty-ledger ()
   "Return an empty current-schema ledger."
   (chat-changed-file-ledger-create-record
-   :schema-version chat-changed-files-schema-version
    :revision 0 :contributions nil :entries nil))
 
 (defun chat-changed-files--contribution-to-json (contribution)
   "Return JSON-friendly data for CONTRIBUTION."
   (setq contribution
         (chat-changed-files--validate-contribution contribution))
-  `((schemaVersion . ,(chat-changed-file-contribution-schema-version contribution))
-    (id . ,(chat-changed-file-contribution-id contribution))
+  `((id . ,(chat-changed-file-contribution-id contribution))
     (path . ,(chat-changed-file-contribution-path contribution))
     (canonicalPath . ,(chat-changed-file-contribution-canonical-path contribution))
     (operation . ,(symbol-name
@@ -144,9 +174,10 @@
 
 (defun chat-changed-files--contribution-from-json (data)
   "Decode current-schema contribution DATA."
+  (chat-changed-files--validate-fields
+   data chat-changed-files-contribution-fields "changed-file contribution")
   (chat-changed-files--validate-contribution
    (chat-changed-file-contribution-create-record
-    :schema-version (or (alist-get 'schemaVersion data) 0)
     :id (alist-get 'id data)
     :path (alist-get 'path data)
     :canonical-path (alist-get 'canonicalPath data)
@@ -159,8 +190,7 @@
 (defun chat-changed-files--entry-to-json (entry)
   "Return JSON-friendly data for derived ENTRY."
   (setq entry (chat-changed-files--validate-entry entry))
-  `((schemaVersion . ,(chat-changed-file-entry-schema-version entry))
-    (id . ,(chat-changed-file-entry-id entry))
+  `((id . ,(chat-changed-file-entry-id entry))
     (path . ,(chat-changed-file-entry-path entry))
     (canonicalPath . ,(chat-changed-file-entry-canonical-path entry))
     (operation . ,(symbol-name (chat-changed-file-entry-operation entry)))
@@ -174,9 +204,10 @@
 
 (defun chat-changed-files--entry-from-json (data)
   "Decode current-schema derived entry DATA."
+  (chat-changed-files--validate-fields
+   data chat-changed-files-entry-fields "changed-file entry")
   (chat-changed-files--validate-entry
    (chat-changed-file-entry-create-record
-    :schema-version (or (alist-get 'schemaVersion data) 0)
     :id (alist-get 'id data)
     :path (alist-get 'path data)
     :canonical-path (alist-get 'canonicalPath data)
@@ -192,8 +223,7 @@
   "Return JSON-friendly data for LEDGER."
   (unless (chat-changed-file-ledger-p ledger)
     (signal 'chat-changed-files-error (list "Not a changed-file ledger" ledger)))
-  `((schemaVersion . ,(chat-changed-file-ledger-schema-version ledger))
-    (revision . ,(chat-changed-file-ledger-revision ledger))
+  `((revision . ,(chat-changed-file-ledger-revision ledger))
     (contributions . ,(vconcat
                        (mapcar #'chat-changed-files--contribution-to-json
                                (chat-changed-file-ledger-contributions ledger))))
@@ -206,13 +236,14 @@
   (cond
    ((chat-changed-file-ledger-p data) data)
    ((listp data)
-    (let ((version (or (alist-get 'schemaVersion data) 0)))
-      (unless (= version chat-changed-files-schema-version)
+    (chat-changed-files--validate-fields
+     data chat-changed-files-ledger-fields "changed-file ledger")
+    (let ((revision (alist-get 'revision data)))
+      (unless (and (integerp revision) (>= revision 0))
         (signal 'chat-changed-files-error
-                (list "Unsupported changed-file ledger schema" version)))
+                (list "Invalid changed-file ledger revision" revision)))
       (chat-changed-file-ledger-create-record
-       :schema-version version
-       :revision (or (alist-get 'revision data) 0)
+       :revision revision
        :contributions
        (mapcar #'chat-changed-files--contribution-from-json
                (append (alist-get 'contributions data) nil))
@@ -239,7 +270,6 @@
 (defun chat-changed-files--new-entry (contribution revision)
   "Create one derived entry from CONTRIBUTION at REVISION."
   (chat-changed-file-entry-create-record
-   :schema-version chat-changed-files-schema-version
    :id (chat-changed-file-contribution-id contribution)
    :path (chat-changed-file-contribution-path contribution)
    :canonical-path (chat-changed-file-contribution-canonical-path contribution)
@@ -343,8 +373,7 @@
                          (chat-changed-files--timestamp-ms)))
          (rename-from (plist-get fact :rename-from)))
     (chat-changed-files--validate-contribution
-     (chat-changed-file-contribution-create-record
-      :schema-version chat-changed-files-schema-version
+    (chat-changed-file-contribution-create-record
       :id (chat-changed-files--stable-id
            "change" evidence-id path operation rename-from)
       :path path :canonical-path canonical-path :operation operation
@@ -396,7 +425,6 @@ writes in one checkpoint converge to their latest post-state."
          (contributions (append kept added))
          (next
           (chat-changed-file-ledger-create-record
-           :schema-version chat-changed-files-schema-version
            :revision revision
            :contributions contributions
            :entries (chat-changed-files--derive-entries contributions revision))))
@@ -418,7 +446,6 @@ writes in one checkpoint converge to their latest post-state."
       (let* ((revision (1+ (chat-changed-file-ledger-revision ledger)))
              (next
               (chat-changed-file-ledger-create-record
-               :schema-version chat-changed-files-schema-version
                :revision revision :contributions contributions
                :entries
                (chat-changed-files--derive-entries contributions revision))))

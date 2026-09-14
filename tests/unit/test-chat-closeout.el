@@ -36,6 +36,24 @@
        (should (= (chat-closeout-revision loaded) 3))
        (should (eq (chat-closeout-status loaded) 'partial))))))
 
+(ert-deftest chat-closeout-persistence-has-one-unversioned-shape ()
+  "Closeout snapshots have exact fields and reject the former envelope."
+  (chat-closeout-test--isolated
+   (let* ((opened (chat-closeout-open
+                   "session-shape" "task-shape" "run-shape"
+                   chat-closeout-test--conditions :id "closeout-shape"))
+          (record (chat-closeout-to-alist opened)))
+     (should-not (assoc 'schemaVersion record))
+     (should (equal (sort (mapcar #'car record)
+                          (lambda (left right)
+                            (string< (symbol-name left) (symbol-name right))))
+                    (sort (copy-sequence chat-closeout-record-fields)
+                          (lambda (left right)
+                            (string< (symbol-name left) (symbol-name right))))))
+     (should-error
+      (chat-closeout-from-alist (cons '(schemaVersion . 1) record))
+      :type 'chat-closeout-invalid))))
+
 (ert-deftest chat-closeout-idempotent-retry-observes-before-execution ()
   "Recovery observes first and executes an idempotent effect at most once."
   (chat-closeout-test--isolated
@@ -179,7 +197,8 @@
    (let* ((closeout
            (chat-closeout-open
             "session-tail" "task-tail" "run-tail"
-            '(((name . "agent-termination") (scope . "remote")))))
+            '(((name . "agent-termination") (scope . "remote")
+               (required . t) (retryPolicy . "never")))))
           (file (chat-closeout--file "session-tail")))
      (write-region "{\"torn\":" nil file t 'silent)
      (should (equal (chat-closeout-id closeout)
@@ -197,8 +216,10 @@
      (should-error
       (chat-closeout-open
        "session-bounded" "task-bounded" "run-bounded"
-       '(((name . "first") (scope . "local"))
-         ((name . "second") (scope . "local"))))
+       '(((name . "first") (scope . "local")
+          (required . t) (retryPolicy . "never"))
+         ((name . "second") (scope . "local")
+          (required . t) (retryPolicy . "never"))))
       :type 'chat-closeout-invalid))))
 
 (provide 'test-chat-closeout)

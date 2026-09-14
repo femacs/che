@@ -76,14 +76,22 @@ its orders than doing the work, so the overflow is reported."
   :type 'number
   :group 'chat-context-budget)
 
-(defconst chat-context-budget-snapshot-schema-version 1
-  "Current durable context-budget snapshot schema.")
-
 (defconst chat-context-budget-snapshot-metadata-key 'contextBudgetSnapshot
   "Session metadata key that owns the latest context-budget snapshot.")
 
 (defconst chat-context-budget-snapshot-max-allocations 32
   "Hard bound for allocation rows decoded from session metadata.")
+
+(defconst chat-context-budget-snapshot-fields
+  '(revision capturedAtMs provider model window reservedOutput usable
+             estimatedUsed providerInput providerOutput used remaining percent
+             measurement protected protectedCap compactable
+             compactionThresholdPercent compactionState allocations)
+  "Exact fields in one durable context-budget snapshot.")
+
+(defconst chat-context-budget-allocation-fields
+  '(category label region policy share tokens)
+  "Exact fields in one durable context-budget allocation row.")
 
 (define-error 'chat-context-budget-invalid-snapshot
   "Invalid context-budget snapshot")
@@ -92,7 +100,7 @@ its orders than doing the work, so the overflow is reported."
     (chat-context-budget-snapshot
      (:constructor chat-context-budget-snapshot-create))
   "One immutable request-boundary context-budget projection."
-  schema-version revision captured-at-ms provider model window reserved-output
+  revision captured-at-ms provider model window reserved-output
   usable estimated-used provider-input provider-output used remaining percent
   measurement protected protected-cap compactable compaction-threshold-percent
   compaction-state allocations)
@@ -337,8 +345,7 @@ schemas.  It consumes the window but cannot be reclaimed by compaction."
 
 (defun chat-context-budget--snapshot-record (snapshot)
   "Return SNAPSHOT as JSON-safe session metadata."
-  `((schemaVersion . ,(chat-context-budget-snapshot-schema-version snapshot))
-    (revision . ,(chat-context-budget-snapshot-revision snapshot))
+  `((revision . ,(chat-context-budget-snapshot-revision snapshot))
     (capturedAtMs . ,(chat-context-budget-snapshot-captured-at-ms snapshot))
     (provider . ,(symbol-name (chat-context-budget-snapshot-provider snapshot)))
     (model . ,(chat-context-budget-snapshot-model snapshot))
@@ -365,88 +372,143 @@ schemas.  It consumes the window but cannot be reclaimed by compaction."
          (mapcar #'chat-context-budget--snapshot-allocation-record
                  (chat-context-budget-snapshot-allocations snapshot))))))
 
-(defun chat-context-budget--record-get (record key)
-  "Return KEY from durable snapshot RECORD."
-  (cdr (assq key record)))
+(defun chat-context-budget--canonical-object (record fields label)
+  "Return RECORD with exact FIELDS canonicalized, or reject LABEL."
+  (unless (proper-list-p record)
+    (signal 'chat-context-budget-invalid-snapshot
+            (list label "not an object")))
+  (let (result)
+    (dolist (entry record)
+      (unless (consp entry)
+        (signal 'chat-context-budget-invalid-snapshot
+                (list label "invalid field" entry)))
+      (let* ((raw-key (car entry))
+             (name (cond ((symbolp raw-key) (symbol-name raw-key))
+                         ((stringp raw-key) raw-key)
+                         (t nil)))
+             (key (and name
+                       (seq-find (lambda (field)
+                                   (equal name (symbol-name field)))
+                                 fields))))
+        (unless key
+          (signal 'chat-context-budget-invalid-snapshot
+                  (list label "unknown field" raw-key)))
+        (when (assq key result)
+          (signal 'chat-context-budget-invalid-snapshot
+                  (list label "duplicate field" key)))
+        (push (cons key (cdr entry)) result)))
+    (dolist (field fields)
+      (unless (assq field result)
+        (signal 'chat-context-budget-invalid-snapshot
+                (list label "missing field" field))))
+    (nreverse result)))
+
+(defun chat-context-budget--closed-symbol (value allowed field)
+  "Return VALUE as one member of ALLOWED, or reject FIELD."
+  (let* ((name (cond ((symbolp value) (symbol-name value))
+                     ((stringp value) value)
+                     (t nil)))
+         (result (and name
+                      (seq-find (lambda (candidate)
+                                  (equal name (symbol-name candidate)))
+                                allowed))))
+    (or result
+        (signal 'chat-context-budget-invalid-snapshot
+                (list "invalid" field value)))))
 
 (defun chat-context-budget--snapshot-allocation (record)
   "Decode and validate one allocation RECORD."
-  (let ((category (chat-context-budget--record-get record 'category))
-        (region (chat-context-budget--record-get record 'region))
-        (policy (chat-context-budget--record-get record 'policy)))
-    (unless (and (listp record)
-               (stringp category)
-               (assq (intern-soft category) chat-context-allocation)
-               (stringp (chat-context-budget--record-get record 'label))
-               (member region '("fixed" "compactable"))
-               (member policy '("demote" "compact" "trim" "warn"))
-               (numberp (chat-context-budget--record-get record 'share))
-               (integerp (chat-context-budget--record-get record 'tokens)))
+  (setq record
+        (chat-context-budget--canonical-object
+         record chat-context-budget-allocation-fields "context allocation"))
+  (let ((category
+         (chat-context-budget--closed-symbol
+          (alist-get 'category record) (mapcar #'car chat-context-allocation)
+          "category"))
+        (region
+         (chat-context-budget--closed-symbol
+          (alist-get 'region record) '(fixed compactable) "region"))
+        (policy
+         (chat-context-budget--closed-symbol
+          (alist-get 'policy record) '(demote compact trim warn) "policy")))
+    (unless (and (stringp (alist-get 'label record))
+                 (numberp (alist-get 'share record))
+                 (integerp (alist-get 'tokens record)))
       (signal 'chat-context-budget-invalid-snapshot (list record)))
-    (list :category (intern category)
-          :label (chat-context-budget--record-get record 'label)
-          :region (intern region)
-          :policy (intern policy)
-          :share (chat-context-budget--record-get record 'share)
-          :tokens (chat-context-budget--record-get record 'tokens))))
+    (list :category category
+          :label (alist-get 'label record)
+          :region region
+          :policy policy
+          :share (alist-get 'share record)
+          :tokens (alist-get 'tokens record))))
 
 (defun chat-context-budget--optional-nonnegative-integer-p (value)
   "Return non-nil when VALUE is nil or a nonnegative integer."
   (or (null value) (and (integerp value) (>= value 0))))
 
-(defun chat-context-budget--decode-snapshot (record)
-  "Decode strict durable snapshot RECORD."
-  (unless (and (listp record)
-               (= (or (chat-context-budget--record-get record 'schemaVersion) -1)
-                  chat-context-budget-snapshot-schema-version))
-    (signal 'chat-context-budget-invalid-snapshot (list record)))
-  (let ((provider (chat-context-budget--record-get record 'provider))
-        (model (chat-context-budget--record-get record 'model))
-        (measurement (chat-context-budget--record-get record 'measurement))
+(defun chat-context-budget--known-providers (session)
+  "Return provider symbols currently known for SESSION snapshot decoding."
+  (delete-dups
+   (cons (chat-session-model-id session)
+         (and (boundp 'chat-llm-providers)
+              (mapcar #'car chat-llm-providers)))))
+
+(defun chat-context-budget--decode-snapshot (record known-providers)
+  "Decode exact durable snapshot RECORD using KNOWN-PROVIDERS."
+  (setq record
+        (chat-context-budget--canonical-object
+         record chat-context-budget-snapshot-fields "context snapshot"))
+  (let ((provider
+         (chat-context-budget--closed-symbol
+          (alist-get 'provider record) known-providers "provider"))
+        (model (alist-get 'model record))
+        (measurement (alist-get 'measurement record))
         (compaction-state
-         (chat-context-budget--record-get record 'compactionState))
-        (allocations (chat-context-budget--record-get record 'allocations)))
-    (unless (and (stringp provider) (not (string-empty-p provider))
-                 (stringp model) (not (string-empty-p model))
+         (alist-get 'compactionState record))
+        (allocations (alist-get 'allocations record)))
+    (unless (and (stringp model) (not (string-empty-p model))
                  (member measurement '("estimated" "provider-reported"))
                  (member compaction-state '("within-limit" "required"))
                  (vectorp allocations)
                  (<= (length allocations)
                      chat-context-budget-snapshot-max-allocations)
                  (chat-context-budget--optional-nonnegative-integer-p
-                  (chat-context-budget--record-get record 'providerInput))
+                  (alist-get 'providerInput record))
                  (chat-context-budget--optional-nonnegative-integer-p
-                  (chat-context-budget--record-get record 'providerOutput))
+                  (alist-get 'providerOutput record))
                  (cl-every
                   #'integerp
                   (mapcar
-                   (lambda (key) (chat-context-budget--record-get record key))
+                   (lambda (key) (alist-get key record))
                    '(revision capturedAtMs window reservedOutput usable
                      estimatedUsed used remaining percent protected protectedCap
                      compactable compactionThresholdPercent))))
       (signal 'chat-context-budget-invalid-snapshot (list record)))
     (chat-context-budget-snapshot-create
-     :schema-version chat-context-budget-snapshot-schema-version
-     :revision (chat-context-budget--record-get record 'revision)
-     :captured-at-ms (chat-context-budget--record-get record 'capturedAtMs)
-     :provider (intern provider)
+     :revision (alist-get 'revision record)
+     :captured-at-ms (alist-get 'capturedAtMs record)
+     :provider provider
      :model model
-     :window (chat-context-budget--record-get record 'window)
-     :reserved-output (chat-context-budget--record-get record 'reservedOutput)
-     :usable (chat-context-budget--record-get record 'usable)
-     :estimated-used (chat-context-budget--record-get record 'estimatedUsed)
-     :provider-input (chat-context-budget--record-get record 'providerInput)
-     :provider-output (chat-context-budget--record-get record 'providerOutput)
-     :used (chat-context-budget--record-get record 'used)
-     :remaining (chat-context-budget--record-get record 'remaining)
-     :percent (chat-context-budget--record-get record 'percent)
-     :measurement (intern measurement)
-     :protected (chat-context-budget--record-get record 'protected)
-     :protected-cap (chat-context-budget--record-get record 'protectedCap)
-     :compactable (chat-context-budget--record-get record 'compactable)
+     :window (alist-get 'window record)
+     :reserved-output (alist-get 'reservedOutput record)
+     :usable (alist-get 'usable record)
+     :estimated-used (alist-get 'estimatedUsed record)
+     :provider-input (alist-get 'providerInput record)
+     :provider-output (alist-get 'providerOutput record)
+     :used (alist-get 'used record)
+     :remaining (alist-get 'remaining record)
+     :percent (alist-get 'percent record)
+     :measurement
+     (chat-context-budget--closed-symbol
+      measurement '(estimated provider-reported) "measurement")
+     :protected (alist-get 'protected record)
+     :protected-cap (alist-get 'protectedCap record)
+     :compactable (alist-get 'compactable record)
      :compaction-threshold-percent
-     (chat-context-budget--record-get record 'compactionThresholdPercent)
-     :compaction-state (intern compaction-state)
+     (alist-get 'compactionThresholdPercent record)
+     :compaction-state
+     (chat-context-budget--closed-symbol
+      compaction-state '(within-limit required) "compactionState")
      :allocations
      (mapcar #'chat-context-budget--snapshot-allocation
              (append allocations nil)))))
@@ -455,7 +517,8 @@ schemas.  It consumes the window but cannot be reclaimed by compaction."
   "Return SESSION's latest durable context-budget snapshot, or nil."
   (when-let ((record (chat-session-metadata-get
                       session chat-context-budget-snapshot-metadata-key)))
-    (chat-context-budget--decode-snapshot record)))
+    (chat-context-budget--decode-snapshot
+     record (chat-context-budget--known-providers session))))
 
 (defun chat-context-budget--emit-snapshot (session snapshot)
   "Publish the content-free update event for SESSION and SNAPSHOT."
@@ -508,7 +571,6 @@ usage, so the two facts never overwrite or masquerade as each other."
            (used (or reported estimated))
            (snapshot
             (chat-context-budget-snapshot-create
-             :schema-version chat-context-budget-snapshot-schema-version
              :revision (1+ (if previous
                                (chat-context-budget-snapshot-revision previous)
                              0))
