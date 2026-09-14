@@ -304,15 +304,12 @@ session is persisted."
     target))
 
 (defun chat-work-target-ensure-active (session)
-  "Return SESSION's active target, establishing its current root when absent.
+  "Return SESSION's active target, establishing its explicit root when absent.
 
-Capability capture calls this before freezing a run.  A session opened before
-the target topology existed must not produce a permanently unusable snapshot:
-its explicit root is already the user's selected work identity, so register
-and select that root in one durable transition."
+Capability capture calls this before freezing a run.  Only the Session root is
+an identity anchor; a working directory never creates a work target implicitly."
   (or (chat-work-target-active session)
-      (let* ((directory (or (chat-session-root-directory session)
-                            (chat-session-working-directory session)))
+      (let* ((directory (chat-session-root-directory session))
              (candidate
               (and directory
                    (chat-work-target-detect-directory directory)))

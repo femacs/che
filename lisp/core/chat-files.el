@@ -192,25 +192,23 @@ as a distinct state so it can never be overwritten silently."
                       (secure-hash 'sha256
                                    (buffer-substring-no-properties
                                     (point-min) (point-max))))))
-        (list :schema-version 1
-              :kind 'modified-buffer
+        (list :kind 'modified-buffer
               :digest digest
               :size (with-current-buffer buffer (buffer-size))
               :version (chat-files--version-token 'modified-buffer digest)
               :path path)))
      ((file-directory-p path)
-      (list :schema-version 1 :kind 'directory :digest nil
+      (list :kind 'directory :digest nil
             :size nil :version "directory" :path path))
      ((file-exists-p path)
       (let ((digest (chat-files--digest-file path)))
-        (list :schema-version 1
-              :kind 'file
+        (list :kind 'file
               :digest digest
               :size (file-attribute-size (file-attributes path))
               :version (chat-files--version-token 'file digest)
               :path path)))
      (t
-      (list :schema-version 1 :kind 'absent :digest nil
+      (list :kind 'absent :digest nil
             :size 0 :version "absent" :path path)))))
 
 (defun chat-files--same-version-p (left right)
@@ -231,8 +229,7 @@ as a distinct state so it can never be overwritten silently."
 
 (defun chat-files--observation-plist (observation)
   "Return public plist projection of OBSERVATION."
-  (list :schema-version 1
-        :path (chat-file-observation-path observation)
+  (list :path (chat-file-observation-path observation)
         :kind (chat-file-observation-kind observation)
         :digest (chat-file-observation-digest observation)
         :size (chat-file-observation-size observation)

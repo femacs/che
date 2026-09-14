@@ -230,11 +230,28 @@ whatever these say."
           " workspace observation.")
   "Policy rule cited by exact owned workspace lifecycle operations.")
 
-(defconst chat-approval-guard--verification-contract-schema-version 1)
+(defconst chat-approval-guard--verification-contract-fields
+  '(source taskId projectRoot commands)
+  "Exact fields in one active verification contract.")
+
+(defconst chat-approval-guard--verification-command-fields
+  '(argv directory)
+  "Exact fields in one verification command entry.")
 
 (defconst chat-approval-guard--verification-contract-sources
   '("evaluation" "project-config" "verification-adapter")
   "Trusted runtime sources that may issue an exact verification contract.")
+
+(defun chat-approval-guard--exact-alist-p (value fields)
+  "Return non-nil when VALUE contains exactly FIELDS once each."
+  (and (listp value)
+       value
+       (seq-every-p #'consp value)
+       (let ((actual (mapcar #'car value)))
+         (and (= (length actual) (length fields))
+              (= (length actual)
+                 (length (delete-dups (copy-sequence actual))))
+              (null (cl-set-exclusive-or actual fields :test #'eq))))))
 
 (defconst chat-approval-guard--builtin-rules
   (list
@@ -382,9 +399,7 @@ producer; model output and prompt text are not accepted as contract sources."
                               commands))
       (error "Verification contract requires bounded argv commands"))
     (let ((contract
-           `((schemaVersion
-              . ,chat-approval-guard--verification-contract-schema-version)
-             (source . ,source)
+           `((source . ,source)
              (taskId . ,task-id)
              (projectRoot . ,root)
              (commands
@@ -425,7 +440,6 @@ an adopted, released, cross-session or differently sourced workspace."
   "Return SESSION's valid active verification contract for ENV, or nil."
   (when session
     (let* ((contract (chat-session-metadata-get session 'verificationContract))
-           (schema (alist-get 'schemaVersion contract))
            (source (alist-get 'source contract))
            (task-id (alist-get 'taskId contract))
            (active-task-id (chat-session-metadata-get session 'activeTaskId))
@@ -437,9 +451,8 @@ an adopted, released, cross-session or differently sourced workspace."
             (chat-approval-guard--verification-execution-root
              session root environment-root))
            (commands (alist-get 'commands contract)))
-      (when (and (integerp schema)
-                 (= schema
-                    chat-approval-guard--verification-contract-schema-version)
+      (when (and (chat-approval-guard--exact-alist-p
+                  contract chat-approval-guard--verification-contract-fields)
                  (member source chat-approval-guard--verification-contract-sources)
                  (stringp task-id)
                  (equal task-id active-task-id)
@@ -447,7 +460,9 @@ an adopted, released, cross-session or differently sourced workspace."
                  (listp commands) commands (<= (length commands) 64)
                  (seq-every-p
                   (lambda (entry)
-                    (and (chat-approval-guard--verification-argv-p
+                    (and (chat-approval-guard--exact-alist-p
+                          entry chat-approval-guard--verification-command-fields)
+                         (chat-approval-guard--verification-argv-p
                           (alist-get 'argv entry))
                          (equal root
                                 (chat-approval-guard--canonical-directory

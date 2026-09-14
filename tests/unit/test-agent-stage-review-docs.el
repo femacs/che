@@ -33,6 +33,22 @@
     (should (string-match-p "periodic-stage-review/SKILL.md" map))
     (should (string-match-p "periodic-stage-review/SKILL.md" order))))
 
+(ert-deftest test-agent-clean-break-is-the-first-resident-principle ()
+  "Clean break stays prominent in both mandatory resident entry points."
+  (let* ((agents (test-agent-stage-review--contents "AGENTS.md"))
+         (current (test-agent-stage-review--contents
+                   ".agents/00-entry/current.md"))
+         (first-principle (string-match "^## 第一原则：" agents))
+         (other-principles (string-match "^## Other Permanent Principles" agents)))
+    (should first-principle)
+    (should other-principles)
+    (should (< first-principle other-principles))
+    (should (string-match-p
+             (regexp-quote ".agents/00-entry/current.md") agents))
+    (should (string-match-p
+             "^## First Principle: Pre-1.0 Clean Break" current))
+    (should (string-match-p "permanent resident context" current))))
+
 (ert-deftest test-agent-stage-review-skill-keeps-cost-and-strategy-boundaries ()
   "The Skill separates ledgers and closes justified strategy changes."
   (let ((skill (test-agent-stage-review--contents

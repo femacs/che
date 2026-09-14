@@ -30,27 +30,30 @@
 
 (defun test-session-log--session ()
   "Build a session carrying two stamped turns."
-  (make-chat-session
-   :id "log-test"
-   :name "Log Test"
-   :model-id 'kimi
-   :created-at (current-time)
-   :updated-at (current-time)
-   :messages
-   (list (test-session-log--message :user "first question"
-                                    :turn 1 :step 0 :category 'user)
-         (test-session-log--message :assistant "looking"
-                                    :turn 1 :step 1 :category 'ai-progress
-                                    :work 'message :reasoning "hmm")
-         (test-session-log--message :tool "tool said so"
-                                    :turn 1 :step 1 :category 'ai-progress
-                                    :work 'tool-result)
-         (test-session-log--message :assistant "first answer"
-                                    :turn 1 :step 2 :category 'ai-final)
-         (test-session-log--message :user "second question"
-                                    :turn 2 :step 0 :category 'user)
-         (test-session-log--message :assistant "second answer"
-                                    :turn 2 :step 1 :category 'ai-final))))
+  (let ((messages
+         (list (test-session-log--message :user "first question"
+                                          :turn 1 :step 0 :category 'user)
+               (test-session-log--message :assistant "looking"
+                                          :turn 1 :step 1 :category 'ai-progress
+                                          :work 'message :reasoning "hmm")
+               (test-session-log--message :tool "tool said so"
+                                          :turn 1 :step 1 :category 'ai-progress
+                                          :work 'tool-result)
+               (test-session-log--message :assistant "first answer"
+                                          :turn 1 :step 2 :category 'ai-final)
+               (test-session-log--message :user "second question"
+                                          :turn 2 :step 0 :category 'user)
+               (test-session-log--message :assistant "second answer"
+                                          :turn 2 :step 1 :category 'ai-final))))
+    (make-chat-session
+     :id "log-test"
+     :name "Log Test"
+     :model-id 'kimi
+     :created-at (current-time)
+     :updated-at (current-time)
+     :messages messages
+     :branch-id "log-test"
+     :leaf-message-id (chat-message-id (car (last messages))))))
 
 ;; ------------------------------------------------------------------
 ;; Self description

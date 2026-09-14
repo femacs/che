@@ -79,10 +79,7 @@ reachable."
 
 (ert-deftest chat-session-rejects-obsolete-persisted-approval-mode ()
   "Session loading never aliases or guesses an obsolete approval mode."
-  (let* ((session (make-chat-session :id "approval-store" :name "Approval"))
-         (data (chat-session--serialize session)))
-    (setcdr (assq 'approvalMode data) "auto")
-    (should-error (chat-session--deserialize data) :type 'error)))
+  (should-error (chat-session--approval-mode-from-wire "auto") :type 'error))
 
 (ert-deftest chat-approval-outbound-receipt-is-exact-transient-and-one-use ()
   "Only an allowed outbound call receives one exact runtime receipt."

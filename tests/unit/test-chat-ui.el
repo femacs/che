@@ -3664,6 +3664,22 @@ stays where the person left it; it is never moved to the response edge."
        (should (string-match-p "MUST read and obey AGENTS.md" payload))
        (should (eq (chat-context-fragment-residency fragment) 'protected))))))
 
+(ert-deftest chat-ui-project-context-does-not-infer-root-from-cwd ()
+  "A cwd-only Session reports an explicitly absent root."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (work (expand-file-name "work" temp-dir))
+          (session (chat-session-create "No root" 'kimi)))
+     (make-directory work t)
+     (chat-session-set-working-directory session work)
+     (let* ((fragment (car (chat-ui--project-context session)))
+            (payload (chat-context-fragment-payload fragment))
+            (metadata (chat-context-fragment-metadata fragment)))
+       (should (string-match-p "Root directory.*(none)" payload))
+       (should (string-match-p (regexp-quote (file-name-as-directory work))
+                               payload))
+       (should-not (alist-get 'root metadata))))))
+
 (ert-deftest chat-ui-project-context-reads-agents-files-from-both-directories ()
   "Instructions come from the root and from a cwd outside it alike."
   (chat-test-with-temp-dir

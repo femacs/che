@@ -445,10 +445,12 @@ catalogue of everything the package was built against."
 
 (ert-deftest chat-llm-stream-falls-back-to-async-request ()
   "Test streaming API at least emits one content callback and a terminator."
-  (let (chunks)
+  (let ((chat-llm-providers chat-llm-providers)
+        chunks)
     (chat-llm-register-provider 'stream-fallback-test
                                 :base-url "https://async.example.com"
-                                :api-key "token")
+                                :api-key "token"
+                                :protocol 'openai)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (lambda (_provider _messages success _error &optional _options)
                  (funcall success
@@ -805,29 +807,13 @@ the endpoint's exact fixed value."
          (wire-message (aref (plist-get request :messages) 0)))
     (should-not (assoc 'reasoning_content wire-message))))
 
-(ert-deftest chat-llm-format-messages-expands-persisted-tool-results ()
-  "Test stored assistant tool-results become tool role payloads."
-  (let* ((messages (list
-                    (make-chat-message
-                     :role :assistant
-                     :content "using tools"
-                     :tool-calls '((:id "call-9" :name "demo-tool"
-                                   :arguments (("input" . "x"))))
-                     :tool-results '("echo:x"))))
-         (formatted (chat-llm--format-messages messages)))
-    (should (= (length formatted) 2))
-    (should (equal (cdr (assoc 'role (aref formatted 1))) "tool"))
-    (should (equal (cdr (assoc 'tool_call_id (aref formatted 1))) "call-9"))
-    (should (equal (cdr (assoc 'content (aref formatted 1))) "echo:x"))))
-
 (defun test-chat-llm--unpaired-tool-ids (messages)
   "Return the tool_call_ids in MESSAGES that no assistant turn offered.
 
 This is the check the provider performs on a request, so it is the check
 worth making here: walk the payload in order, collect the ids each
 assistant advertises, and report any `tool_call_id' that arrives without
-one.  Asserting on the ids themselves would only have pinned down the
-fallback that was already wrong."
+one."
   (let ((offered nil)
         (unpaired nil))
     (dotimes (index (length messages))
@@ -853,80 +839,66 @@ fallback that was already wrong."
             (push (cdr (assoc 'id call)) ids)))))
     (nreverse ids)))
 
-(ert-deftest chat-llm-a-turn-without-call-ids-still-pairs ()
-  "A transcript written before calls carried ids has to remain sendable.
+(ert-deftest chat-llm-rejects-tool-call-without-id ()
+  "The internal call contract requires an id before serialization."
+  (let ((messages
+         (list (make-chat-message
+                :id "a1" :role :assistant :content ""
+                :tool-calls '((:name "files_read" :arguments nil))))))
+    (should-error (chat-llm--format-messages messages)
+                  :type 'error)))
 
-This is the shape that produced `tool_call_id is not found': the calls
-were parsed out of the reply text, so they reached disk with no ids, and
-the results were stored on the same assistant message.  The call side then
-fell back to the tool name and the result side to its position, leaving
-the request advertising `files_read' while referring to `call-1'."
-  (let* ((messages
-          (list (make-chat-message :id "u1" :role :user :content "review this")
-                (make-chat-message
-                 :id "a1"
-                 :role :assistant
-                 :content "here is the review"
-                 :tool-calls '((:name "files_read"
-                                :arguments (("path" . "design.md")))
-                               (:name "shell_execute"
-                                :arguments (("command" . "wc -l design.md"))))
-                 :tool-results '("# Design" "1437 design.md"))))
-         (formatted (chat-llm--format-messages messages)))
-    (should (= (length formatted) 4))
-    (should-not (test-chat-llm--unpaired-tool-ids formatted))))
+(ert-deftest chat-llm-rejects-tool-message-without-call-id ()
+  "A result cannot guess which call it answers."
+  (let ((messages
+         (list (make-chat-message
+                :id "tool-1" :role :tool :content "done"))))
+    (should-error (chat-llm--format-messages messages)
+                  :type 'error)))
 
-(ert-deftest chat-llm-calling-one-tool-twice-gives-two-ids ()
-  "Reading a long file in chunks calls one tool repeatedly.
+(ert-deftest chat-llm-claude-rejects-tool-message-without-call-id ()
+  "Claude serialization uses the same exact tool-result contract."
+  (let ((message (make-chat-message
+                  :id "tool-1" :role :tool :content "done")))
+    (should-error (chat-llm-claude--content-for message)
+                  :type 'error)))
 
-The fallback used to be the tool name, so every chunk answered to the same
-id and the results were indistinguishable."
+(ert-deftest chat-llm-calling-one-tool-twice-keeps-exact-ids ()
+  "Repeated calls and their result messages retain exact pairing."
   (let* ((messages
           (list (make-chat-message
                  :id "a1"
                  :role :assistant
                  :content ""
-                 :tool-calls '((:name "files_read_lines"
+                 :tool-calls '((:id "call-a" :name "files_read_lines"
                                 :arguments (("start_line" . 1)))
-                               (:name "files_read_lines"
+                               (:id "call-b" :name "files_read_lines"
                                 :arguments (("start_line" . 301)))
-                               (:name "files_read_lines"
-                                :arguments (("start_line" . 601))))
-                 :tool-results '("part one" "part two" "part three"))))
-         (formatted (chat-llm--format-messages messages))
-         (offered (test-chat-llm--offered-tool-ids formatted)))
-    (should (= (length offered) 3))
-    (should (= (length (delete-dups (copy-sequence offered))) 3))
-    (should-not (test-chat-llm--unpaired-tool-ids formatted))))
-
-(ert-deftest chat-llm-two-idless-turns-do-not-claim-the-same-ids ()
-  "Ids are unique across the history, not just within one turn.
-
-A positional fallback alone would number both turns from one, and the
-second turn's results would pair with the first turn's calls."
-  (let* ((messages
-          (list (make-chat-message
-                 :id "a1" :role :assistant :content "first"
-                 :tool-calls '((:name "files_read" :arguments nil))
-                 :tool-results '("one"))
-                (make-chat-message :id "u2" :role :user :content "again")
+                               (:id "call-c" :name "files_read_lines"
+                                :arguments (("start_line" . 601)))))
                 (make-chat-message
-                 :id "a2" :role :assistant :content "second"
-                 :tool-calls '((:name "files_read" :arguments nil))
-                 :tool-results '("two"))))
+                 :id "tool-a" :role :tool :content "part one"
+                 :metadata '(:tool-call-id "call-a"))
+                (make-chat-message
+                 :id "tool-b" :role :tool :content "part two"
+                 :metadata '(:tool-call-id "call-b"))
+                (make-chat-message
+                 :id "tool-c" :role :tool :content "part three"
+                 :metadata '(:tool-call-id "call-c"))))
          (formatted (chat-llm--format-messages messages))
          (offered (test-chat-llm--offered-tool-ids formatted)))
-    (should (= (length offered) 2))
-    (should-not (equal (car offered) (cadr offered)))
+    (should (equal offered '("call-a" "call-b" "call-c")))
     (should-not (test-chat-llm--unpaired-tool-ids formatted))))
 
 (ert-deftest chat-llm-a-provider-id-is-never-replaced ()
-  "The fallback is for transcripts that lack ids, not a rewrite."
+  "The current transcript carries the provider id on both messages."
   (let* ((messages
           (list (make-chat-message
                  :id "a1" :role :assistant :content ""
-                 :tool-calls '((:id "call_abc123" :name "demo" :arguments nil))
-                 :tool-results '("done"))))
+                 :tool-calls '((:id "call_abc123" :name "demo" :arguments nil)))
+                (make-chat-message
+                 :id "tool-1" :role :tool :content "done"
+                 :metadata '(:tool-call-id "call_abc123"))))
          (formatted (chat-llm--format-messages messages)))
     (should (equal (test-chat-llm--offered-tool-ids formatted)
                    '("call_abc123")))

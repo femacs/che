@@ -1,25 +1,8 @@
 # Durable Work Plans And Native Progress UI
 
-Status: implemented — DEPRECATED (this release)
+Status: implemented
 Date: 2026-08-28
 Roadmap: coding reliability M14
-
-> **DEPRECATED (2026-09-04): the work-plan *mode* mechanism — the `auto` /
-> `required` enforcement gate and the `programming_plan_mode` tool — has
-> been **removed** this release and is not coming back.**
->
-> Why: `required` enforcement plus the single in-progress-item rule,
-> combined with the runtime-recovery that resets the in-progress item on
-> every new run, could lock a model out of *every* tool call — the plan
-> could not advance and no governed action could run, leaving the run to
-> spin in plan-management with 0 steps. This release deletes the gate:
-> `chat-work-plan-check-call` and its helpers are gone, no tool call is
-> gated on a plan, and `programming_plan_mode` is no longer advertised or
-> registered. The bounded-skip side channel (`programming_plan_skip` /
-> `chat-work-plan-skip`), which existed only to bypass the gate, is
-> removed with it. The durable plan *record* and its lifecycle tools
-> (create/read/transition/resume/cancel) and the Plan Mode UI remain for
-> progress visibility; only the enforcement machinery was removed.
 
 ## Goal
 
@@ -38,7 +21,7 @@ The UI owns fold state and rendering only. Runtime state remains authoritative.
 
 ## Plan Contract
 
-`chat-work-plan` schema version 1 contains:
+The sole unversioned `chat-work-plan` record contains:
 
 - stable ID and optimistic revision;
 - session and foreground task ID;
@@ -46,9 +29,9 @@ The UI owns fold state and rendering only. Runtime state remains authoritative.
 - status: `active`, `completed`, `blocked` or `cancelled`;
 - ordered plan items;
 - creation, update and completion timestamps;
-- bounded metadata and optional skip record.
+- bounded metadata.
 
-`chat-work-plan-item` schema version 1 contains:
+The sole unversioned `chat-work-plan-item` record contains:
 
 - stable item ID, title and order;
 - status: `pending`, `in-progress`, `completed`, `blocked` or `skipped`;
@@ -69,12 +52,12 @@ Invariants:
   revision/resume operation;
 - every mutation supplies the observed plan revision; stale writes fail.
 
-## Plan Enforcement (Removed)
+## Plan Runtime Boundary
 
-The `auto` / `required` / `off` enforcement gate and the `single-bounded-action`
-skip side channel are **removed** this release (see the DEPRECATED block above).
-No tool call is blocked on a plan: the plan record, staged provider menu,
-lifecycle tools and read-only Plan Mode remain for progress visibility only.
+The plan record, staged provider menu, lifecycle tools and read-only Plan Mode
+are the complete current planning surface. Tool availability derives from the
+current plan lifecycle and approval authority, never from a second plan-policy
+mode or a bypass record.
 
 The provider-facing `programming_plan_create` operation is present in the
 initial programming menu and atomically starts the earliest dependency-ready
@@ -155,6 +138,10 @@ the opposite direction is forbidden because a stale execution copy can erase the
 state the tool just committed. Plan context and the completion barrier always read
 the canonical Session directly.
 
+The provider tool menu is never durable Session state. Current writers omit it,
+and the sole current Session reader rejects a persisted menu instead of stripping,
+migrating or silently repairing an obsolete record.
+
 An applicable `active` or `blocked` plan is a completion barrier. Tool-free prose
 while a plan is active is progress, not a final answer. The runtime may issue a
 bounded request-only finalization instruction only when another turn can still
@@ -168,9 +155,8 @@ completion.
 Plans are atomically persisted and load without starting work. A plan saved
 with an `in-progress` item after process restart loads as `blocked` with reason
 `interrupted`; it requires explicit resume. Completed evidence remains linked.
-Unsupported future schemas fail before mutation. A task without a historical
-plan remains readable and only encounters the plan gate when it next attempts
-a governed action.
+Every inexact durable record fails before mutation. A Session without a work
+plan remains readable and may create one through the current lifecycle.
 
 Restart recovery is an explicit lifecycle mutation, never a side effect of a
 read. Context projection, capability facts, diagnostics, tools and native UI
@@ -220,9 +206,7 @@ The session wire records bounded `plan-created`, `plan-updated`,
 `plan-requirement-appended`,
 `plan-item-started`, `plan-item-completed`, `plan-item-blocked`,
 `plan-item-skipped`, `plan-resumed`, `plan-cancelled`, `plan-completed` and
-`plan-revision-conflict` events. (The gate-era `plan-skipped`,
-`plan-skip-consumed` and `plan-required` events were removed with plan-mode
-enforcement.) The Agent loop additionally records
+`plan-revision-conflict` events. The Agent loop additionally records
 `work-plan-finalization` when it retries closure or stops at the completion
 barrier. Payloads contain IDs, revisions, status and bounded facts, never objective
 or output bodies. Derived Trace can report these transitions and refusals without
@@ -231,7 +215,6 @@ maintaining a second plan store.
 ## Acceptance
 
 - every non-simple fixture has an active plan before its first governed action;
-- every allowed skip matches one enumerated reason and observed action shape;
 - illegal transitions, cycles, dual active items, stale revisions and
   evidence-free completion are refused without durable mutation;
 - cancel, restart, compaction, repair and child tasks preserve plan identity,

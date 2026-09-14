@@ -23,8 +23,7 @@
 ;; X" wants the turn, not the timestamp.
 ;;
 ;; Reads go through `chat-session-load' rather than parsing lines here, so
-;; format handling, legacy migration and recovery metadata stay in one
-;; place.
+;; exact format validation and recovery metadata stay in one place.
 
 ;;; Code:
 
@@ -108,7 +107,7 @@ without which nothing else in the block can be acted on."
        "tried -- read it rather than asking again or guessing.\n"
        "\n"
        "It is JSONL, one entry per line. Message entries carry role, "
-       "content, timestamp, toolCalls, toolResults and a metadata object "
+       "content, timestamp, toolCalls and a metadata object "
        "holding turn, step, category and work. Use the session_log tool to "
        "filter it by turn, category, work or time; it groups a question "
        "with the steps that answered it, which reading the file by hand "
@@ -205,11 +204,7 @@ FILTERS is a plist of `:turn', `:category', `:work', `:role', `:since',
      (mapconcat
       (lambda (call)
         (format "    call: %s\n" (chat-transcript-tool-call-label call)))
-      (chat-message-tool-calls message) "")
-     (mapconcat
-      (lambda (result)
-        (format "    result: %s\n" (chat-session-log--excerpt result)))
-      (chat-message-tool-results message) ""))))
+      (chat-message-tool-calls message) ""))))
 
 (defun chat-session-log-render-turns (turns)
   "Return TURNS as text, one block per turn.

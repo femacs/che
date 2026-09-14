@@ -80,9 +80,9 @@
      (:constructor chat-work-plan-create-record
                    (&key id (revision 1) session-id task-id objective
                          (status 'active) items created-at
-                         updated-at completed-at metadata skip)))
+                         updated-at completed-at metadata)))
   id revision session-id task-id objective status items
-  created-at updated-at completed-at metadata skip)
+  created-at updated-at completed-at metadata)
 
 (defvar chat-work-plan-evidence-resolver-functions nil
   "Functions called with SESSION, TASK-ID and EVIDENCE-ID.")
@@ -95,10 +95,17 @@
   "Return Unix time in milliseconds."
   (round (* 1000 (float-time))))
 
-(defun chat-work-plan--symbol (value)
-  "Return VALUE as a symbol when possible."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))))
+(defun chat-work-plan--closed-symbol (value allowed field)
+  "Decode VALUE through ALLOWED or reject FIELD."
+  (let* ((name (cond ((symbolp value) (symbol-name value))
+                     ((stringp value) value)))
+         (result (and name
+                      (seq-find (lambda (candidate)
+                                  (equal name (symbol-name candidate)))
+                                allowed))))
+    (or result
+        (signal 'chat-work-plan-invalid
+                (list (format "invalid %s" field))))))
 
 (defun chat-work-plan--get (object key)
   "Return KEY from decoded alist OBJECT."
@@ -110,6 +117,13 @@
   (cond ((vectorp value) (append value nil))
         ((listp value) value)
         (t nil)))
+
+(defun chat-work-plan--durable-array (value field)
+  "Decode the exact JSON array VALUE for FIELD."
+  (unless (vectorp value)
+    (signal 'chat-work-plan-invalid
+            (list (format "invalid %s array" field))))
+  (append value nil))
 
 (defun chat-work-plan--bounded-text-p (value &optional required)
   "Return non-nil when VALUE is bounded text, honoring REQUIRED."
@@ -125,18 +139,19 @@
 
 (defconst chat-work-plan--record-keys
   '(id revision sessionId taskId objective status items createdAt updatedAt
-    completedAt metadata skip)
+    completedAt metadata)
   "Exact fields in one durable work-plan record.")
 
 (defun chat-work-plan--assert-keys (data expected label)
   "Require DATA to contain exactly EXPECTED field names for LABEL."
   (unless (and (proper-list-p data) (seq-every-p #'consp data))
     (signal 'chat-work-plan-invalid (list (format "invalid %s" label))))
-  (let ((actual (mapcar (lambda (entry) (format "%s" (car entry))) data))
-        (wanted (mapcar (lambda (key) (format "%s" key)) expected)))
-    (unless (and (= (length actual) (length (delete-dups (copy-sequence actual))))
-                 (equal (sort actual #'string-lessp)
-                        (sort wanted #'string-lessp)))
+  (let ((actual (mapcar #'car data)))
+    (unless (and (seq-every-p #'symbolp actual)
+                 (= (length actual) (length expected))
+                 (= (length actual)
+                    (length (delete-dups (copy-sequence actual))))
+                 (null (cl-set-exclusive-or actual expected :test #'eq)))
       (signal 'chat-work-plan-invalid
               (list (format "invalid %s fields" label)))))
   data)
@@ -159,19 +174,20 @@
   "Decode plan item DATA."
   (chat-work-plan--assert-keys data chat-work-plan--item-keys "work-plan item")
   (chat-work-plan-item-create
-   :id (chat-work-plan--get data 'id)
-   :title (chat-work-plan--get data 'title)
-   :order (chat-work-plan--get data 'order)
-   :status (or (chat-work-plan--symbol (chat-work-plan--get data 'status))
-               'pending)
-   :dependencies (chat-work-plan--list
-                  (chat-work-plan--get data 'dependencies))
-   :acceptance (chat-work-plan--get data 'acceptance)
-   :evidence (chat-work-plan--list (chat-work-plan--get data 'evidence))
-   :started-at (chat-work-plan--get data 'startedAt)
-   :completed-at (chat-work-plan--get data 'completedAt)
-   :blocker-reason (chat-work-plan--get data 'blockerReason)
-   :metadata (chat-work-plan--get data 'metadata)))
+   :id (alist-get 'id data)
+   :title (alist-get 'title data)
+   :order (alist-get 'order data)
+   :status (chat-work-plan--closed-symbol
+            (alist-get 'status data) chat-work-plan-item-statuses "item status")
+   :dependencies (chat-work-plan--durable-array
+                  (alist-get 'dependencies data) "dependencies")
+   :acceptance (alist-get 'acceptance data)
+   :evidence (chat-work-plan--durable-array
+              (alist-get 'evidence data) "evidence")
+   :started-at (alist-get 'startedAt data)
+   :completed-at (alist-get 'completedAt data)
+   :blocker-reason (alist-get 'blockerReason data)
+   :metadata (alist-get 'metadata data)))
 
 (defun chat-work-plan-to-alist (plan)
   "Return JSON-safe representation of PLAN."
@@ -186,27 +202,27 @@
     (createdAt . ,(chat-work-plan-created-at plan))
     (updatedAt . ,(chat-work-plan-updated-at plan))
     (completedAt . ,(chat-work-plan-completed-at plan))
-    (metadata . ,(chat-work-plan-metadata plan))
-    (skip . ,(chat-work-plan-skip plan))))
+    (metadata . ,(chat-work-plan-metadata plan))))
 
 (defun chat-work-plan-from-alist (data)
   "Decode and validate plan DATA."
   (chat-work-plan--assert-keys data chat-work-plan--record-keys "work-plan record")
   (chat-work-plan-validate
    (chat-work-plan-create-record
-    :id (chat-work-plan--get data 'id)
-    :revision (or (chat-work-plan--get data 'revision) 1)
-    :session-id (chat-work-plan--get data 'sessionId)
-    :task-id (chat-work-plan--get data 'taskId)
-    :objective (chat-work-plan--get data 'objective)
-    :status (or (chat-work-plan--symbol (chat-work-plan--get data 'status)) 'active)
+    :id (alist-get 'id data)
+    :revision (alist-get 'revision data)
+    :session-id (alist-get 'sessionId data)
+    :task-id (alist-get 'taskId data)
+    :objective (alist-get 'objective data)
+    :status (chat-work-plan--closed-symbol
+             (alist-get 'status data) chat-work-plan-statuses "plan status")
     :items (mapcar #'chat-work-plan--item-from-alist
-                   (chat-work-plan--list (chat-work-plan--get data 'items)))
-    :created-at (chat-work-plan--get data 'createdAt)
-    :updated-at (chat-work-plan--get data 'updatedAt)
-    :completed-at (chat-work-plan--get data 'completedAt)
-    :metadata (chat-work-plan--get data 'metadata)
-    :skip (chat-work-plan--get data 'skip))))
+                   (chat-work-plan--durable-array
+                    (alist-get 'items data) "items"))
+    :created-at (alist-get 'createdAt data)
+    :updated-at (alist-get 'updatedAt data)
+    :completed-at (alist-get 'completedAt data)
+    :metadata (alist-get 'metadata data))))
 
 (defun chat-work-plan--metadata-value (plan key)
   "Return KEY from PLAN metadata."
@@ -246,31 +262,57 @@
   "Validate and return PLAN without consulting evidence stores."
   (unless (and (chat-work-plan-p plan)
                (stringp (chat-work-plan-id plan))
+               (not (string-empty-p (chat-work-plan-id plan)))
                (stringp (chat-work-plan-session-id plan))
+               (not (string-empty-p (chat-work-plan-session-id plan)))
+               (or (null (chat-work-plan-task-id plan))
+                   (and (stringp (chat-work-plan-task-id plan))
+                        (not (string-empty-p (chat-work-plan-task-id plan)))))
                (integerp (chat-work-plan-revision plan))
                (> (chat-work-plan-revision plan) 0)
                (chat-work-plan--bounded-text-p
                 (chat-work-plan-objective plan) t)
-               (memq (chat-work-plan-status plan) chat-work-plan-statuses))
+               (memq (chat-work-plan-status plan) chat-work-plan-statuses)
+               (integerp (chat-work-plan-created-at plan))
+               (>= (chat-work-plan-created-at plan) 0)
+               (integerp (chat-work-plan-updated-at plan))
+               (>= (chat-work-plan-updated-at plan)
+                   (chat-work-plan-created-at plan))
+               (or (null (chat-work-plan-completed-at plan))
+                   (and (integerp (chat-work-plan-completed-at plan))
+                        (>= (chat-work-plan-completed-at plan)
+                            (chat-work-plan-created-at plan)))))
     (signal 'chat-work-plan-invalid '("invalid plan header")))
   (let ((items (chat-work-plan-items plan)))
     (when (> (length items) chat-work-plan-max-items)
       (signal 'chat-work-plan-invalid '("too many plan items")))
-    (when (and (eq (chat-work-plan-status plan) 'active)
-               (null (chat-work-plan-skip plan))
-               (null items))
+    (when (and (eq (chat-work-plan-status plan) 'active) (null items))
       (signal 'chat-work-plan-invalid '("active plan has no items")))
     (dolist (item items)
       (unless (and (stringp (chat-work-plan-item-id item))
+                   (not (string-empty-p (chat-work-plan-item-id item)))
                    (chat-work-plan--bounded-text-p
                     (chat-work-plan-item-title item) t)
                    (integerp (chat-work-plan-item-order item))
+                   (>= (chat-work-plan-item-order item) 0)
                    (memq (chat-work-plan-item-status item)
                          chat-work-plan-item-statuses)
+                   (seq-every-p
+                    (lambda (id) (and (stringp id) (not (string-empty-p id))))
+                    (chat-work-plan-item-dependencies item))
+                   (seq-every-p
+                    (lambda (id) (and (stringp id) (not (string-empty-p id))))
+                    (chat-work-plan-item-evidence item))
                    (chat-work-plan--bounded-text-p
                     (chat-work-plan-item-acceptance item))
                    (chat-work-plan--bounded-text-p
-                    (chat-work-plan-item-blocker-reason item)))
+                    (chat-work-plan-item-blocker-reason item))
+                   (or (null (chat-work-plan-item-started-at item))
+                       (and (integerp (chat-work-plan-item-started-at item))
+                            (>= (chat-work-plan-item-started-at item) 0)))
+                   (or (null (chat-work-plan-item-completed-at item))
+                       (and (integerp (chat-work-plan-item-completed-at item))
+                            (>= (chat-work-plan-item-completed-at item) 0))))
         (signal 'chat-work-plan-invalid '("invalid plan item")))
       (when (and (eq (chat-work-plan-item-status item) 'completed)
                  (null (chat-work-plan-item-evidence item)))
@@ -945,8 +987,7 @@ Started, completed, blocked and skipped items are immutable history."
   "Return SESSION's selected plan projection for native UI rendering."
   (when-let ((plan (chat-work-plan-current session)))
     (append (chat-work-plan-active-slice plan)
-            (list :items (chat-work-plan-items plan)
-                  :skip (chat-work-plan-skip plan)))))
+            (list :items (chat-work-plan-items plan)))))
 
 (provide 'chat-work-plan)
 ;;; chat-work-plan.el ends here

@@ -32,6 +32,11 @@ boundaries and cannot be widened by an authorization.
 
 ## Modes
 
+The mode vocabulary has one dependency-free authority. Session persistence and
+approval execution require that authority directly; neither layer may retain a
+private copy, inspect load order, or fall back to another mapping. Unknown and
+obsolete names fail closed instead of selecting a nearby mode.
+
 | Mode | Decision owner | Unknown mutating call | Isolation |
 |---|---|---|---|
 | `manual` | person | ask | local for the exact approved proposal; otherwise retained |

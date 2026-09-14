@@ -57,20 +57,20 @@
 
 (ert-deftest chat-tool-shell-split-preserves-single-quoted-args ()
   "Test that single-quoted arguments survive command splitting."
-  (should (equal (chat-tool-shell--split-command
+  (should (equal (chat-command-gate-split
                   "awk 'BEGIN{system(\"touch /tmp/x\")}' /etc/hostname")
                  '("awk" "BEGIN{system(\"touch /tmp/x\")}" "/etc/hostname")))
-  (should (equal (chat-tool-shell--split-command
+  (should (equal (chat-command-gate-split
                   "sed -i -e 's/a/b/' file")
                  '("sed" "-i" "-e" "s/a/b/" "file"))))
 
 (ert-deftest chat-tool-shell-split-handles-quotes-and-escapes ()
   "Test that double quotes and backslash escapes group arguments."
-  (should (equal (chat-tool-shell--split-command "echo \"a b\" c")
+  (should (equal (chat-command-gate-split "echo \"a b\" c")
                  '("echo" "a b" "c")))
-  (should (equal (chat-tool-shell--split-command "ls -la /tmp")
+  (should (equal (chat-command-gate-split "ls -la /tmp")
                  '("ls" "-la" "/tmp")))
-  (should (equal (chat-tool-shell--split-command "echo a\\ b")
+  (should (equal (chat-command-gate-split "echo a\\ b")
                  '("echo" "a b"))))
 
 (ert-deftest chat-tool-shell-reports-nonzero-exit-status ()

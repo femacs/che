@@ -19,7 +19,7 @@ notes may hold current decisions, blockers and next steps, expire with the work
 scope and are never promoted to long-term memory or instruction authority
 without an explicit operation.
 
-`chat-memory-item` schema version 1 contains:
+The sole unversioned `chat-memory-item` record contains:
 
 - item ID and bounded text content;
 - source kind and source ID;
@@ -41,13 +41,14 @@ Retrieval accepts an optional session and filters in this order: active status,
 expiration, sensitivity, then scope. Project scope matches the canonical working
 directory recorded by the session; session scope matches only that session ID. Results
 are ordered deterministically by scope specificity, confidence, update time and ID.
-Prompt injection is capped across both legacy and structured memory.
+Prompt injection is capped across both curated and structured memory.
 
-The existing `memory.md` remains directly editable and readable. Its non-empty content
-appears as one user-curated global block. Structured items live in an atomic,
-schema-versioned JSON document under the memory directory. Automatic memory is off by
-default and exposes an explicit toggle; candidate capture cannot make sensitive data
-prompt-visible.
+`memory.md` is the distinct, directly editable user-curated memory source. Its non-empty
+content appears as one user-curated global block. Structured items live in one atomic,
+unversioned JSON document under the memory directory. The document and every item use
+one exact field set; missing, repeated, unknown or obsolete fields are rejected without
+migration or format guessing. Automatic memory is off by default and exposes an explicit
+toggle; candidate capture cannot make sensitive data prompt-visible.
 
 Public operations:
 
@@ -55,7 +56,7 @@ Public operations:
 - add and update an item;
 - archive, delete and merge items;
 - review item provenance and injection eligibility;
-- edit the compatible note and toggle automatic capture.
+- edit the curated note and toggle automatic capture.
 
 ## Complete Wire Reading
 
@@ -71,7 +72,7 @@ records from appearing.
 
 ## Trace Contract
 
-`chat-trace` schema version 1 contains:
+The unversioned derived `chat-trace` projection contains:
 
 - session and optional Turn identity;
 - first and last sequence and timestamps;
@@ -91,7 +92,7 @@ roots rather than being attached by guesswork.
 First output is the first text, reasoning, tool-call or terminal model event after a
 Turn start. Total duration ends at the terminal Turn event, falling back to the last
 record when the Turn was interrupted. Token values are summed only when numeric.
-Unknown and old-schema records are tolerated and counted.
+Unknown event kinds are counted without inventing replacement events.
 
 Trace export is a bounded JSON projection of this structure. Comparison reports status,
 duration, token and count deltas for matching session or Turn records. It never exports
@@ -145,8 +146,8 @@ opens named checks. Commands expose bounded JSON export and result comparison.
 
 ## Acceptance
 
-- old `memory.md` content remains readable, editable and capped;
-- structured memory survives restart and rejects malformed or unsupported schemas;
+- user-curated `memory.md` content is readable, editable and capped;
+- structured memory survives restart and rejects every inexact or obsolete record;
 - project and session items never appear in another scope;
 - expired, archived and sensitive items never enter a prompt;
 - memory merge preserves source IDs and delete removes the item;

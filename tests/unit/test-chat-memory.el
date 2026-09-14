@@ -6,7 +6,7 @@
 (require 'chat-tool-caller)
 
 (defmacro chat-memory-test-with-store (&rest body)
-  "Run BODY with isolated compatible and structured memory files."
+  "Run BODY with isolated curated and structured memory files."
   `(chat-test-with-temp-dir
     (let ((chat-memory-file (expand-file-name "memory.md" temp-dir))
           (chat-memory-directory (expand-file-name "structured/" temp-dir))
@@ -63,6 +63,26 @@
                       (chat-memory-item-content loaded)))
        (should (eq 'user (chat-memory-item-source-kind loaded)))
        (should (equal "message:m1" (chat-memory-item-source-id loaded)))))))
+
+(ert-deftest chat-memory-persistence-has-one-exact-unversioned-shape ()
+  "Current memory state neither writes nor accepts historical envelopes."
+  (chat-memory-test-with-store
+   (chat-memory-add "current" :id "current")
+   (let* ((json-object-type 'alist)
+          (json-array-type 'list)
+          (json-key-type 'symbol)
+          (data (json-read-file (chat-memory--items-file)))
+          (item (car (alist-get 'items data))))
+     (should-not (assq 'schemaVersion data))
+     (should-not (assq 'schemaVersion item))
+     (should (equal chat-memory--document-fields (mapcar #'car data)))
+     (should (equal chat-memory--item-fields (mapcar #'car item))))
+   (with-temp-file (chat-memory--items-file)
+     (insert "{\"schemaVersion\":1,\"automaticEnabled\":false,\"items\":[]}"))
+   (should-error (chat-memory-list t))
+   (with-temp-file (chat-memory--items-file)
+     (insert "{\"automaticEnabled\":false,\"items\":[],\"extra\":true}"))
+   (should-error (chat-memory-list t))))
 
 (ert-deftest chat-memory-retrieval-enforces-session-and-project-scope ()
   "A scoped item is visible only in the session or project it names."

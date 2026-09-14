@@ -52,8 +52,7 @@
           (lambda (argv)
             `(("__normalized_plan"
                . ,(chat-process-plan-normalize
-                   `((grammarVersion . 1)
-                     (operation . "process_run")
+                   `((operation . "process_run")
                      (executable . "/usr/bin/git")
                      (argv . ,argv)
                      (directory . ,default-directory)

@@ -346,8 +346,8 @@ the phase they happened in is what tells those two apart."
 (ert-deftest chat-ui-timings-can-be-turned-off ()
   "Measuring is cheap, but nothing that logs every send is unconditional."
   (let ((chat-log-timings nil))
-    (chat-ui--clock-start)
-    (chat-ui--clock "prompt")
+    (chat-log-timing-start)
+    (chat-log-timing-mark "prompt")
     (should-not chat-log--clock)
     (should-not chat-log--marks)))
 

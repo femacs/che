@@ -87,6 +87,18 @@
         (should (equal target (chat-work-target-ensure-active session)))
         (should (= 1 (chat-work-target-registry-revision session)))))))
 
+(ert-deftest chat-work-target-does-not-infer-target-from-working-directory ()
+  "A working directory alone never repairs a missing Session root."
+  (chat-work-target-test--with-session
+    (let* ((work (chat-work-target-test--project temp-dir "work" "go.mod"))
+           (session (chat-session-create "No implicit target" 'kimi)))
+      (chat-session-set-working-directory session work)
+      (should-not (chat-work-target-ensure-active session))
+      (should-not (chat-session-root-directory session))
+      (should-not (chat-work-target-list session))
+      (should-not (chat-session-metadata-get session 'activeWorkTargetId))
+      (should (= 0 (chat-work-target-registry-revision session))))))
+
 (ert-deftest chat-work-target-detection-preserves-explicit-nested-boundary ()
   "A direct marker wins over a containing repository root."
   (chat-work-target-test--with-session

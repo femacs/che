@@ -16,6 +16,18 @@ This spec replaces the earlier one-root-equals-one-project assumption. It is a
 clean pre-1.0 contract: there is one current representation and no compatibility
 shadow, fallback schema or dual write.
 
+Session root is explicit state. Reading it never substitutes working directory,
+code-project metadata or the active target. Constructors that need an anchor
+must set it in the same transaction that establishes the initial filesystem
+context; a malformed or incomplete Session therefore exposes no root instead of
+quietly acquiring a different identity.
+
+Every consumer preserves that distinction. Capability capture may register an
+active target from an explicit Session root, but never from the working
+directory. Request context, approval repository identity and instruction
+discovery likewise carry a missing root as missing; none reconstructs it from
+cwd. Working directory remains an independent execution and relative-path scope.
+
 ## Vocabulary
 
 - **session group**: catalog/UI organization for chats. It grants no filesystem
@@ -201,3 +213,6 @@ a successful merge cannot hide a failed return.
     current directory and a missing path fails without creating a session.
 13. after switching to another target, the former target cannot be removed while a
     Task or Plan remains bound to it; closing those owners permits removal.
+14. a Session with only a working directory has no root, repository identity or
+    implicit work target; capability capture and context assembly preserve that
+    explicit absence.

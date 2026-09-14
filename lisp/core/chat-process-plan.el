@@ -15,9 +15,6 @@
 (require 'seq)
 (require 'subr-x)
 
-(defconst chat-process-plan-grammar-version 1
-  "Current typed process operation grammar version.")
-
 (defconst chat-process-plan--shell-launchers
   '("sh" "bash" "dash" "zsh" "fish" "ksh" "csh" "tcsh"
     "pwsh" "powershell" "cmd" "env")
@@ -268,16 +265,15 @@ REQUIRE-ID requires a stable stage id for pipeline correlation."
   "Normalize one process_run OPERATION."
   (chat-process-plan--check-fields
    operation
-   (append '(grammarVersion operation) chat-process-plan--stage-fields)
-   (append '(grammarVersion operation) chat-process-plan--stage-required-fields)
+   (cons 'operation chat-process-plan--stage-fields)
+   (cons 'operation chat-process-plan--stage-required-fields)
    "process_run")
   (let* ((stage-source
           (seq-remove (lambda (entry)
-                        (memq (car entry) '(grammarVersion operation)))
+                        (eq (car entry) 'operation))
                       operation))
          (stage (chat-process-plan--stage stage-source "process_run"))
-         (core `((grammarVersion . ,chat-process-plan-grammar-version)
-                 (operation . "process_run")
+         (core `((operation . "process_run")
                  (stages . (,stage))
                  (pipes . ())
                  (effectPlan . ,(chat-process-plan--effect-plan (list stage))))))
@@ -286,8 +282,8 @@ REQUIRE-ID requires a stable stage id for pipeline correlation."
 (defun chat-process-plan--normalize-pipeline (operation)
   "Normalize one linear process_pipeline OPERATION."
   (chat-process-plan--check-fields
-   operation '(grammarVersion operation stages pipes)
-   '(grammarVersion operation stages pipes) "process_pipeline")
+   operation '(operation stages pipes)
+   '(operation stages pipes) "process_pipeline")
   (let ((raw-stages (alist-get 'stages operation))
         (raw-pipes (alist-get 'pipes operation)))
     (unless (and (listp raw-stages) (>= (length raw-stages) 2))
@@ -335,8 +331,7 @@ REQUIRE-ID requires a stable stage id for pipeline correlation."
                  (chat-process-plan--fail
                   (format "process_pipeline.stages[%d].stdin" (1+ index))
                   "piped stdin cannot also read from a file" nil)))
-      (let ((core `((grammarVersion . ,chat-process-plan-grammar-version)
-                    (operation . "process_pipeline")
+      (let ((core `((operation . "process_pipeline")
                     (stages . ,stages)
                     (pipes . ,pipes)
                     (effectPlan . ,(chat-process-plan--effect-plan stages)))))
@@ -349,11 +344,6 @@ The returned object contains one effect plan and digest.  It contains no
 environment values and performs no authorization or external effect."
   (unless (chat-process-plan--object-p operation)
     (chat-process-plan--fail "operation" "expected object" operation))
-  (unless (equal (alist-get 'grammarVersion operation)
-                 chat-process-plan-grammar-version)
-    (chat-process-plan--fail
-     "grammarVersion" "unsupported process grammar version"
-     (alist-get 'grammarVersion operation)))
   (pcase (alist-get 'operation operation)
     ("process_run" (chat-process-plan--normalize-run operation))
     ("process_pipeline" (chat-process-plan--normalize-pipeline operation))
@@ -421,13 +411,12 @@ PIPELINE includes the stable stage id."
        ('process_run
         `((type . "object")
           (additionalProperties . :json-false)
-          (required . ("grammarVersion" "operation" ,@common-required))
+          (required . ("operation" ,@common-required))
           (properties
-           . ((grammarVersion . ((type . "integer") (const . 1)))
-              (operation . ((type . "string") (const . "process_run")))
+           . ((operation . ((type . "string") (const . "process_run")))
               ,@(chat-process-plan--stage-properties)))
           (examples
-           . (((grammarVersion . 1) (operation . "process_run")
+           . (((operation . "process_run")
                (executable . "git") (argv . ("status" "--short"))
                (directory . "/workspace/") (environmentKeys . ("PATH"))
                (timeoutMs . 30000) (reads . (".")) (writes . ()))))
@@ -438,17 +427,16 @@ PIPELINE includes the stable stage id."
        ('process_pipeline
         `((type . "object")
           (additionalProperties . :json-false)
-          (required . ("grammarVersion" "operation" "stages" "pipes"))
+          (required . ("operation" "stages" "pipes"))
           (properties
-           . ((grammarVersion . ((type . "integer") (const . 1)))
-              (operation . ((type . "string")
+           . ((operation . ((type . "string")
                             (const . "process_pipeline")))
               (stages . ((type . "array") (minItems . 2)
                          (items . ,stage-schema)))
               (pipes . ((type . "array") (minItems . 1)
                         (items . ,pipe-schema)))))
           (examples
-           . (((grammarVersion . 1) (operation . "process_pipeline")
+           . (((operation . "process_pipeline")
                (stages
                 . (((id . "search") (executable . "rg")
                     (argv . ("needle" ".")) (directory . "/workspace/")

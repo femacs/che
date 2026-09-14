@@ -36,8 +36,7 @@
 
 (defun chat-tool-process-test--run-operation (directory executable argv)
   "Return one valid process_run in DIRECTORY for EXECUTABLE and ARGV."
-  `((grammarVersion . 1)
-    (operation . "process_run")
+  `((operation . "process_run")
     (executable . ,executable)
     (argv . ,argv)
     (directory . ,directory)
@@ -61,9 +60,9 @@
            (params (chat-forged-tool-parameters tool)))
       (should (chat-forged-tool-prepare-function tool))
       (should (chat-forged-tool-async-function tool))
-      (should (seq-find (lambda (param)
-                          (equal (plist-get param :name) "grammarVersion"))
-                        params)))))
+      (should-not (seq-find (lambda (param)
+                              (equal (plist-get param :name) "grammarVersion"))
+                            params)))))
 
 (ert-deftest chat-tool-process-prepares-dynamic-effects-before-approval ()
   "Approval receives canonical arguments and effects derived from writes."
@@ -71,8 +70,7 @@
    (let* ((call
            (list :id "call-1" :name "process_run"
                  :arguments
-                 `(("grammarVersion" . 1)
-                   ("operation" . "process_run")
+                 `(("operation" . "process_run")
                    ("executable" . "/usr/bin/printf")
                    ("argv" . ["ok"])
                    ("directory" . ,temp-dir)
@@ -107,7 +105,7 @@
           (call
            (list :name "process_pipeline"
                  :arguments
-                 `(("grammarVersion" . 1) ("operation" . "process_pipeline")
+                 `(("operation" . "process_pipeline")
                    ("stages" . (,(funcall stage "one" "/usr/bin/printf" '("ok"))
                                   ,(funcall stage "two" "/usr/bin/cat" ())))
                    ("pipes" . ((
@@ -261,7 +259,7 @@
                           (mode . "truncate")))))
             (result
              (chat-tool-process-test--run
-              `((grammarVersion . 1) (operation . "process_pipeline")
+              `((operation . "process_pipeline")
                 (stages . (,first ,second))
                 (pipes . (((fromStage . "source") (fromStream . "stdout")
                             (toStage . "upper") (toStream . "stdin"))))))))

@@ -36,7 +36,6 @@
 (declare-function chat-message-text "chat-session" (message))
 (declare-function chat-message-metadata "chat-session" (message))
 (declare-function chat-message-tool-calls "chat-session" (message))
-(declare-function chat-message-tool-results "chat-session" (message))
 (declare-function chat-connection-profile-proxy-authorization
                   "chat-connection-profile" (resolved))
 (declare-function chat-connection-profile-proxy-url
@@ -307,33 +306,17 @@ Checks in order:
    (t
     (plist-get obj (intern (concat ":" (symbol-name key)))))))
 
-(defun chat-llm--tool-call-id (msg call index)
-  "Return the id that pairs CALL with its result in a request payload.
+(defun chat-llm--tool-call-id (call)
+  "Return CALL's required non-empty id."
+  (let ((id (plist-get call :id)))
+    (unless (and (stringp id) (not (string-empty-p id)))
+      (error "Tool call has no valid id: %S" call))
+    id))
 
-INDEX is the 1-based position of CALL within MSG.
-
-This is the only place that answers the question, because it has to be
-answered the same way twice: once in the assistant `tool_calls' entry and
-once in the `tool_call_id' of the result.  They used to be answered
-separately, and by different rules -- the call fell back to the tool name
-and the result to its position -- so a turn whose calls had no id of
-their own advertised `files_read' and then referred to `call-1', and the
-provider rejected the request with `tool_call_id is not found'.
-
-Calls carrying a provider id use it.  The fallback is for transcripts
-already on disk that were written without one; it is positional rather
-than name-derived because a single turn may call one tool repeatedly, and
-it is qualified by the message so that two such turns in one history do
-not both claim the same ids."
-  (or (plist-get call :id)
-      (format "call-%s-%d"
-              (or (and msg (chat-message-id msg)) "turn")
-              index)))
-
-(defun chat-llm--tool-call-payload (msg call index)
-  "Encode CALL at INDEX of MSG as an OpenAI tool_calls item."
+(defun chat-llm--tool-call-payload (call)
+  "Encode CALL as an OpenAI tool_calls item."
   (let* ((name (or (plist-get call :name) ""))
-         (id (chat-llm--tool-call-id msg call index))
+         (id (chat-llm--tool-call-id call))
          (arguments (plist-get call :arguments))
          (encoded (cond
                    ((stringp arguments) arguments)
@@ -399,11 +382,13 @@ recorded reasoning.  Unknown transports receive no continuation field."
               (if (stringp recorded) recorded "")))))
     (cond
      ((eq role :tool)
-      `((role . "tool")
-        (tool_call_id . ,(or (plist-get metadata :tool-call-id)
-                             (chat-message-id msg)
-                             "call"))
-        (content . ,content)))
+      (let ((id (plist-get metadata :tool-call-id)))
+        (unless (and (stringp id) (not (string-empty-p id)))
+          (error "Tool message has no valid tool-call-id: %S"
+                 (chat-message-id msg)))
+        `((role . "tool")
+          (tool_call_id . ,id)
+          (content . ,content))))
      ((and (eq role :assistant) (string-blank-p content)
            (null calls) (null reasoning))
       nil)
@@ -417,58 +402,25 @@ recorded reasoning.  Unknown transports receive no continuation field."
         ,@(when calls
             `((tool_calls .
                           ,(vconcat
-                            (seq-map-indexed
-                             (lambda (call index)
-                               (chat-llm--tool-call-payload
-                                msg call (1+ index)))
-                             calls)))))))
+                            (mapcar #'chat-llm--tool-call-payload calls)))))))
      (t
       `((role . ,(if (keywordp role)
                      (substring (symbol-name role) 1)
                    (symbol-name role)))
         (content . ,(chat-llm--openai-content msg)))))))
 
-(defun chat-llm--synthetic-tool-messages (msg)
-  "Expand persisted tool-results on assistant MSG into tool payloads.
-Kernel transcripts already store :tool messages, so those assistants
-have no tool-results field and this returns nil.
-
-The id comes from `chat-llm--tool-call-id', the same function the
-assistant entry above used, so the two sides of the pair agree by
-construction rather than by two fallbacks happening to match."
-  (when (and (eq (chat-message-role msg) :assistant)
-             (chat-message-tool-calls msg)
-             (chat-message-tool-results msg))
-    (let ((calls (chat-message-tool-calls msg))
-          (results (chat-message-tool-results msg))
-          (index 0)
-          out)
-      (while (and calls results)
-        (setq index (1+ index))
-        (push `((role . "tool")
-                (tool_call_id . ,(chat-llm--tool-call-id msg (car calls) index))
-                (content . ,(or (car results) "")))
-              out)
-        (setq calls (cdr calls)
-              results (cdr results)))
-      (nreverse out))))
-
 (defun chat-llm--format-messages (messages &optional reasoning-replay)
   "Convert chat MESSAGE structs to API format.
 This is the convertToLlm boundary: empty assistant messages are
 dropped, :tool messages keep tool_call_id, and assistant tool
-calls become provider tool_calls.  Persisted assistant messages
-that still store tool-results on the same struct are expanded
-into tool role messages.  REASONING-REPLAY is forwarded to
+calls become provider tool_calls.  REASONING-REPLAY is forwarded to
 `chat-llm--format-one-message'."
   (let (out)
     (dolist (msg messages)
       (let ((formatted (chat-llm--format-one-message
                         msg reasoning-replay)))
         (when formatted
-          (push formatted out)))
-      (dolist (tool-msg (chat-llm--synthetic-tool-messages msg))
-        (push tool-msg out)))
+          (push formatted out))))
     (vconcat (nreverse out))))
 
 (defun chat-llm--reasoning-replay-mode (provider model)

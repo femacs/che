@@ -374,7 +374,7 @@ attributable fragment retained in the bundle."
       bundle)))
 
 (defun chat-context-bundle-render (bundle)
-  "Render BUNDLE at the compatibility/provider boundary."
+  "Render BUNDLE at the provider serialization boundary."
   (mapconcat
    (lambda (fragment)
      (format "[%s; authority=%s; scope=%s; source=%s]\n%s"

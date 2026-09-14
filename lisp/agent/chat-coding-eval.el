@@ -127,7 +127,7 @@ contain only bounded tool names and counts, never arguments or results."
 
 (cl-defstruct (chat-coding-eval-task
                (:constructor chat-coding-eval-task-create-record))
-  schema-version id revision category language description fixture-id
+  id revision category language description fixture-id
   fixture-directory prompt allowed-paths generated-paths timeout-seconds judges tags
   required-executables fixture-generator fixture-generator-digest)
 
@@ -153,6 +153,23 @@ contain only bounded tool names and counts, never arguments or results."
 (defun chat-coding-eval--json-value (object key)
   "Return KEY from JSON alist OBJECT."
   (alist-get key object))
+
+(defconst chat-coding-eval--task-json-fields
+  '(id revision category language description fixtureId fixture prompt
+    allowedPaths generatedPaths timeoutSeconds judges tags fixtureGenerator)
+  "The complete field vocabulary of one coding evaluation task.")
+
+(defun chat-coding-eval--validate-task-json-fields (data)
+  "Return task DATA after rejecting unknown or duplicate fields."
+  (let ((seen (make-hash-table :test 'eq)))
+    (dolist (entry data)
+      (let ((field (car-safe entry)))
+        (unless (memq field chat-coding-eval--task-json-fields)
+          (error "Unknown coding evaluation task field: %s" field))
+        (when (gethash field seen)
+          (error "Duplicate coding evaluation task field: %s" field))
+        (puthash field t seen))))
+  data)
 
 (defun chat-coding-eval--safe-relative-path-p (path)
   "Return non-nil when PATH is a normalized relative path."
@@ -492,9 +509,6 @@ Historical implementations without context-indexed profiles return nil."
   "Validate TASK and return it."
   (unless (chat-coding-eval-task-p task)
     (error "Not a coding evaluation task"))
-  (unless (= (or (chat-coding-eval-task-schema-version task) 0)
-             chat-coding-eval-schema-version)
-    (error "Unsupported coding evaluation task schema"))
   (dolist (field (list (chat-coding-eval-task-id task)
                        (chat-coding-eval-task-category task)
                        (chat-coding-eval-task-language task)
@@ -555,14 +569,13 @@ Historical implementations without context-indexed profiles return nil."
 (defun chat-coding-eval--task-from-json
     (data manifest-directory required-executables default-timeout-seconds)
   "Decode task DATA relative to MANIFEST-DIRECTORY."
+  (chat-coding-eval--validate-task-json-fields data)
   (let ((generator
          (chat-coding-eval--read-generator
           (chat-coding-eval--json-value data 'fixtureGenerator)
           manifest-directory)))
     (chat-coding-eval--validate-task
      (chat-coding-eval-task-create-record
-    :schema-version (or (chat-coding-eval--json-value data 'schemaVersion)
-                        chat-coding-eval-schema-version)
     :id (chat-coding-eval--json-value data 'id)
     :revision (or (chat-coding-eval--json-value data 'revision) 1)
     :category (chat-coding-eval--json-value data 'category)

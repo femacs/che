@@ -210,9 +210,10 @@ explicit output resource. The runtime validates every stage and returns one
 normalized effect plan before approval and execution.
 
 Tool descriptions include concise positive and negative examples, the exact
-grammar version and the supported alternative for every rejected shape.
+accepted shape and the supported alternative for every rejected shape.
 
-Grammar version 1 is a closed contract. `process_run` requires `executable`,
+The typed process grammar is one unversioned closed contract. `process_run`
+requires `executable`,
 literal `argv`, an existing `directory`, environment variable names, a positive
 `timeoutMs`, and explicit `reads` and `writes`; optional `stdin`, `stdout` and
 `stderr` handles name files directly, with output mode `truncate` or `append`.
@@ -232,9 +233,11 @@ are implemented in `chat-process-plan`. `process_run` and `process_pipeline`
 are Agent-visible, normalize before approval, execute each stage through the
 durable execution backend and feed the same effect plan into checkpoint
 ownership. The model-facing `shell_execute` path is deleted. Human-authored `!`
-commands are a separate UI facility and are not part of this grammar.
+commands are a separate UI facility and are not part of this grammar. Unknown
+or obsolete fields, including `grammarVersion`, fail closed; there is no
+migration, alias, fallback parser, or dual representation.
 
-Typed VCS grammar version 1 is also closed. `vcs_query` accepts only local
+The typed VCS grammar is also closed. `vcs_query` accepts only local
 `status`, `history`, `diff` and `refs` operations. It validates revisions and
 repository-relative paths, constructs exact Git argv without a shell, disables
 interactive prompts, pagers, global/system configuration, hooks that affect
@@ -250,7 +253,7 @@ root, so `git -C <worktree>` can read its index, refs and common object database
 The roots participate in the plan digest and are recomputed during prepared-plan
 validation; they never become write roots or a general parent-directory grant.
 
-`vcs_remote` version 1 accepts `inspect` and `refs`. `inspect` reads local
+`vcs_remote` accepts `inspect` and `refs`. `inspect` reads local
 repository remote configuration and returns secret-safe transport, host and
 repository identity metadata without contacting a server, reading credentials
 or exposing raw URLs, userinfo, query strings or local absolute targets. `refs`

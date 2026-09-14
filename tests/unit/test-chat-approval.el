@@ -386,5 +386,17 @@
           'files_write '(("path" . "src/sample.py")) session)
          (chat-approval--normalize-directory
           (expand-file-name "src/" workspace))))))))
+
+(ert-deftest chat-approval-repository-id-does-not-infer-session-root ()
+  "Approval authority never binds a cwd-only Session to a repository."
+  (chat-test-with-temp-dir
+   (let* ((session (make-chat-session :id "approval-unbound"))
+          (unbound (chat-approval--digest '(unbound "approval-unbound"))))
+     (chat-session-set-working-directory session temp-dir)
+     (should (equal unbound
+                    (chat-approval--proposal-repository-id session)))
+     (chat-session-set-root-directory session temp-dir)
+     (should-not (equal unbound
+                        (chat-approval--proposal-repository-id session))))))
 (provide 'test-chat-approval)
 ;;; test-chat-approval.el ends here

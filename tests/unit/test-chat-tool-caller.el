@@ -209,7 +209,7 @@ turn one repeated call into two executions."
                  (chat-tool-caller-inspect-call
                   '(:id "process-route" :name "process_run"
                     :arguments
-                    ((grammarVersion . 1) (operation . "process_run")
+                    ((operation . "process_run")
                      (executable . "git") (argv . ("status" "--short"))
                      (directory . ".") (environmentKeys . ("PATH"))
                      (timeoutMs . 30000) (reads . (".")) (writes . ())))
@@ -325,8 +325,7 @@ turn one repeated call into two executions."
              (chat-tool-caller-inspect-call
               `(:id "process-read-outside" :name "process_run"
                 :arguments
-                (("grammarVersion" . 1)
-                 ("operation" . "process_run")
+                (("operation" . "process_run")
                  ("executable" . "/usr/bin/wc")
                  ("argv" . ["-c" ,(expand-file-name "value.txt" sibling-root)])
                  ("directory" . ,active-root)

@@ -26,6 +26,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'chat-approval-mode)
 (require 'chat-authorization)
 (require 'chat-event)
 
@@ -42,7 +43,6 @@
 (declare-function chat-session-id "chat-session" (session))
 (declare-function chat-session-metadata-get "chat-session" (session key))
 (declare-function chat-session-root-directory "chat-session" (session))
-(declare-function chat-session-working-directory "chat-session" (session))
 (declare-function chat-files--resolved-path "chat-files" (path))
 (declare-function chat-files--tool-target-paths "chat-files" (tool-id arguments))
 (declare-function chat-tool-caller--execution-directory
@@ -91,24 +91,6 @@
 (defgroup chat-approval nil
   "Approval handling for chat.el."
   :group 'chat)
-
-(defconst chat-approval-modes '(manual guarded dangerous)
-  "The three answers to who decides whether a tool call may run.")
-
-(defconst chat-approval--modes-by-name
-  '(("manual" . manual)
-    ("guarded" . guarded)
-    ("dangerous" . dangerous))
-  "Closed mapping from configuration text to approval modes.")
-
-(defun chat-approval-normalize-mode (mode)
-  "Return the current name for MODE, or nil when it is not a mode.
-
-Accepts a declared symbol or exact string without interning input."
-  (cond
-   ((and (symbolp mode) (memq mode chat-approval-modes)) mode)
-   ((stringp mode) (cdr (assoc mode chat-approval--modes-by-name)))
-   (t nil)))
 
 (defcustom chat-approval-mode 'manual
   "Who decides whether a tool call may run.
@@ -655,8 +637,7 @@ decide leaves them deciding without it."
   "Return the repository identity to which SESSION authority is bound."
   (let ((root (and session
                    (chat-approval--canonical-directory
-                    (or (chat-session-root-directory session)
-                        (chat-session-working-directory session))))))
+                    (chat-session-root-directory session)))))
     (if root
         (chat-approval--digest root)
       (chat-approval--digest

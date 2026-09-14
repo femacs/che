@@ -99,14 +99,6 @@ to these defaults."
   :type '(repeat string)
   :group 'chat)
 
-(defalias 'chat-tool-shell--split-command #'chat-command-gate-split
-  "Parse a command into an argv list.
-
-One splitter, in `chat-command-gate', because the gate has to agree with
-the runner about where the words are: a second implementation that
-tokenised `awk \\='a b\\=' differently would approve one command and run
-another.")
-
 (defvar chat-tool-shell--runtime-whitelist nil
   "Process-local command-gate patterns added interactively.")
 
@@ -135,7 +127,7 @@ Returns plist with :directory and optional :rest when matched."
 
 (defun chat-tool-shell--safe-directory (directory)
   "Return a validated DIRECTORY for shell execution."
-  (let* ((unquoted (car (chat-tool-shell--split-command directory)))
+  (let* ((unquoted (car (chat-command-gate-split directory)))
          (path (or unquoted directory)))
     (chat-files--safe-path-p path)))
 
@@ -217,7 +209,7 @@ the argv path."
 
 (defun chat-tool-shell--execute-argv (command &optional timeout)
   "Execute COMMAND as a subprocess with TIMEOUT and output limits."
-  (chat-tool-shell--run-argv (chat-tool-shell--split-command command) timeout))
+  (chat-tool-shell--run-argv (chat-command-gate-split command) timeout))
 
 (defun chat-tool-shell--local-execution-p ()
   "Return non-nil when this exact call uses the normal host environment.

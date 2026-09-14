@@ -37,13 +37,13 @@
 (ert-deftest chat-context-summary-includes-tool-results ()
   "Test that tool outputs are mentioned in generated summaries."
   (let* ((message (make-chat-message
-                   :id "a-1"
-                   :role :assistant
-                   :content ""
-                   :tool-results '("patch applied" "diff clean")))
+                   :id "tool-1"
+                   :role :tool
+                   :content "patch applied; diff clean"
+                   :metadata '(:tool-call-id "call-1")))
          (summary (chat-context--summarize-message message)))
     (should (string-match-p "patch applied" summary))
-    (should (string-match-p "assistant" summary))))
+    (should (string-match-p "tool" summary))))
 
 (ert-deftest chat-context-summary-includes-tool-call-names ()
   "Test that tool call names appear in message summaries."
@@ -51,11 +51,10 @@
                    :id "a-2"
                    :role :assistant
                    :content "done"
-                   :tool-calls '((:name "files_read" :arguments (("path" . "a.txt"))))
-                   :tool-results '("ok")))
+                   :tool-calls '((:id "call-1" :name "files_read"
+                                  :arguments (("path" . "a.txt"))))))
          (summary (chat-context--summarize-message message)))
-    (should (string-match-p "files_read" summary))
-    (should (string-match-p "ok" summary))))
+    (should (string-match-p "files_read" summary))))
 
 (ert-deftest chat-context-message-tokens-counts-tool-metadata ()
   "Test token estimation accounts for tool metadata."
@@ -63,8 +62,8 @@
                    :id "a-3"
                    :role :assistant
                    :content ""
-                   :tool-calls '((:name "apply_patch" :arguments (("path" . "demo.el"))))
-                   :tool-results '("patched demo.el"))))
+                   :tool-calls '((:id "call-1" :name "apply_patch"
+                                  :arguments (("path" . "demo.el")))))))
     (should (> (chat-context-message-tokens message) 4))))
 
 (ert-deftest chat-context-token-estimate-does-not-undercount-cjk-as-ascii ()
@@ -233,11 +232,10 @@ how auto-compaction comes to sit still while the payload passes the
 provider's window."
   (let* ((result (make-string 100000 ?x))
          (msg (make-chat-message
-               :id "a"
-               :role :assistant
-               :content ""
-               :tool-calls '((:id "c1" :name "files_read"))
-               :tool-results (list result)))
+               :id "tool-1"
+               :role :tool
+               :content result
+               :metadata '(:tool-call-id "c1")))
          (counted (chat-context-message-tokens msg)))
     ;; Within a hair of length/4, which is what the estimator claims to be.
     (should (> counted 24000))
@@ -266,11 +264,13 @@ provider's window."
 The snippet is still capped, and it no longer collapses whitespace across
 a whole file to keep 120 characters of it."
   (let* ((msg (make-chat-message
-               :id "a" :role :assistant :content ""
-               :tool-results (list (concat "head of it"
-                                           (make-string 200000 ?\s)
-                                           "tail nobody sees"))))
-         (snippet (chat-context--tool-results-snippet msg)))
+               :id "tool-1" :role :tool
+               :content (concat "head of it"
+                                (make-string 200000 ?\s)
+                                "tail nobody sees")
+               :metadata '(:tool-call-id "call-1")))
+         (snippet (chat-context--message-snippet
+                   (chat-message-content msg))))
     (should (<= (string-width snippet) 120))
     (should (string-prefix-p "head of it" snippet))
     (should-not (string-match-p "tail nobody sees" snippet))))

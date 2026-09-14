@@ -75,6 +75,24 @@
           (json-key-type 'symbol))
       (json-read))))
 
+(ert-deftest chat-coding-eval-task-has-one-unversioned-shape ()
+  "Task records rely on their manifest format and reject old local versions."
+  (let* ((manifest (chat-coding-eval-test--read-json
+                    chat-coding-eval-test-manifest))
+         (task (copy-tree (car (alist-get 'tasks manifest))))
+         (directory (file-name-directory chat-coding-eval-test-manifest)))
+    (should-not (fboundp 'chat-coding-eval-task-schema-version))
+    (should-error
+     (chat-coding-eval--task-from-json
+      (cons (copy-tree (car task)) task)
+      directory (alist-get 'requiredExecutables manifest)
+      (or (alist-get 'taskTimeoutSeconds manifest) 120)))
+    (setf (alist-get 'schemaVersion task) 1)
+    (should-error
+     (chat-coding-eval--task-from-json
+      task directory (alist-get 'requiredExecutables manifest)
+      (or (alist-get 'taskTimeoutSeconds manifest) 120)))))
+
 (ert-deftest chat-coding-eval-timer-await-smoke-is-exact-and-bounded ()
   "The focused live control requires one await and forbids output polling."
   (let* ((manifest
@@ -561,7 +579,6 @@
 (defun chat-coding-eval-test--task (fixture judges &optional allowed timeout)
   "Return a minimal task using FIXTURE and JUDGES."
   (chat-coding-eval-task-create-record
-   :schema-version chat-coding-eval-schema-version
    :id "test-task" :revision 1 :category "single-file-fix"
    :language "python" :description "test"
    :fixture-id "test-fixture" :fixture-directory fixture
@@ -1041,7 +1058,6 @@
              (contentTemplate . "VALUE = {{index}}\n")))
           (task
            (chat-coding-eval-task-create-record
-            :schema-version chat-coding-eval-schema-version
             :id "generated" :revision 1 :category "locate-explain"
             :language "python" :description "generated"
             :fixture-id "generated-v1" :fixture-directory fixture

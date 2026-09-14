@@ -86,11 +86,14 @@
         (metadata (chat-message-metadata msg)))
     (cond
      ((eq role :tool)
-      (vector
-       `((type . "tool_result")
-         (tool_use_id . ,(or (plist-get metadata :tool-call-id)
-                             (chat-message-id msg)))
-         (content . ,content))))
+      (let ((id (plist-get metadata :tool-call-id)))
+        (unless (and (stringp id) (not (string-empty-p id)))
+          (error "Tool message has no valid tool-call-id: %S"
+                 (chat-message-id msg)))
+        (vector
+         `((type . "tool_result")
+           (tool_use_id . ,id)
+           (content . ,content)))))
      ((and (eq role :assistant) calls)
       (vconcat
        (append

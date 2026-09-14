@@ -172,6 +172,7 @@
                                   (plist-get read-result :version)))
          (should (string-prefix-p "file:sha256:"
                                   (plist-get write-result :version)))
+         (should-not (plist-member version-info :schema-version))
          (should (integerp (plist-get version-info :observed-at)))
          (should (equal (plist-get version-info :session-id) "session-1"))
          (should (= (plist-get version-info :turn-id) 3))

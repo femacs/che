@@ -10,9 +10,9 @@
 
 ;;; Commentary:
 
-;; Long term memory has two explicit sources.  The original `memory.md'
-;; remains a user-curated global note.  Structured items add provenance,
-;; scope, confidence, retention and sensitivity without rewriting that note.
+;; Long term memory has two explicit sources.  `memory.md' is the
+;; user-curated global note.  Structured items add provenance, scope,
+;; confidence, retention and sensitivity without rewriting that note.
 ;; Automatic capture is disabled by default and never bypasses validation.
 
 ;;; Code:
@@ -22,11 +22,14 @@
 (require 'seq)
 (require 'subr-x)
 
-(defconst chat-memory-schema-version 1
-  "Current structured memory document schema.")
+(defconst chat-memory--document-fields
+  '(automaticEnabled items)
+  "Exact fields in the durable structured memory document.")
 
-(defconst chat-memory-item-schema-version 1
-  "Current `chat-memory-item' schema.")
+(defconst chat-memory--item-fields
+  '(id content sourceKind sourceId scope scopeId confidence createdAt updatedAt
+       expiresAt retention sensitivity status metadata)
+  "Exact fields in one durable structured memory item.")
 
 (defcustom chat-memory-file (expand-file-name "memory.md" "~/.chat/")
   "User-curated global memory injected into system prompts."
@@ -82,7 +85,7 @@ must still classify sensitive candidates before calling the memory API."
 (cl-defstruct (chat-memory-item
                (:constructor chat-memory-item-create-record))
   "One attributable, scoped memory item."
-  schema-version id content source-kind source-id scope scope-id confidence
+  id content source-kind source-id scope scope-id confidence
   created-at updated-at expires-at retention sensitivity status metadata)
 
 (defun chat-memory--items-file ()
@@ -99,11 +102,28 @@ must still classify sensitive candidates before calling the memory API."
           (format-time-string "%Y%m%dT%H%M%S%N" nil t)
           (random #x1000000)))
 
-(defun chat-memory--symbol (value fallback)
-  "Return VALUE as a symbol, or FALLBACK when VALUE is empty."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))
-        (t fallback)))
+(defun chat-memory--assert-json-fields (data expected label)
+  "Require DATA to contain exactly EXPECTED fields for LABEL."
+  (unless (and (listp data) data (seq-every-p #'consp data))
+    (error "Invalid %s: expected an object" label))
+  (let ((actual (mapcar #'car data)))
+    (unless (and (= (length actual) (length expected))
+                 (= (length actual)
+                    (length (delete-dups (copy-sequence actual))))
+                 (null (cl-set-exclusive-or actual expected :test #'eq)))
+      (error "Invalid %s fields: %S" label actual)))
+  data)
+
+(defun chat-memory--closed-symbol (value allowed field)
+  "Return VALUE as a member of ALLOWED, or reject FIELD."
+  (let* ((name (cond ((symbolp value) (symbol-name value))
+                     ((stringp value) value)
+                     (t nil)))
+         (result (and name
+                      (seq-find (lambda (candidate)
+                                  (equal name (symbol-name candidate)))
+                                allowed))))
+    (or result (error "Unsupported memory %s: %S" field value))))
 
 (defun chat-memory--secret-like-p (content)
   "Return non-nil when CONTENT matches a configured secret pattern."
@@ -143,10 +163,6 @@ must still classify sensitive candidates before calling the memory API."
   "Validate ITEM and return it."
   (unless (chat-memory-item-p item)
     (error "Not a memory item"))
-  (unless (= (or (chat-memory-item-schema-version item) 0)
-             chat-memory-item-schema-version)
-    (error "Unsupported memory item schema: %s"
-           (chat-memory-item-schema-version item)))
   (let ((id (chat-memory-item-id item))
         (content (and (stringp (chat-memory-item-content item))
                       (string-trim (chat-memory-item-content item))))
@@ -180,6 +196,16 @@ must still classify sensitive candidates before calling the memory API."
       (error "%s memory requires a scope id" scope))
     (unless (and (numberp confidence) (<= 0 confidence) (<= confidence 1))
       (error "Memory confidence must be between zero and one"))
+    (unless (and (integerp (chat-memory-item-created-at item))
+                 (>= (chat-memory-item-created-at item) 0)
+                 (integerp (chat-memory-item-updated-at item))
+                 (>= (chat-memory-item-updated-at item)
+                     (chat-memory-item-created-at item)))
+      (error "Memory timestamps are invalid"))
+    (unless (or (null (chat-memory-item-expires-at item))
+                (and (integerp (chat-memory-item-expires-at item))
+                     (>= (chat-memory-item-expires-at item) 0)))
+      (error "Memory expiry timestamp is invalid"))
     (unless (memq retention '(permanent expiring session))
       (error "Unsupported memory retention: %s" retention))
     (when (and (eq retention 'expiring)
@@ -201,8 +227,7 @@ must still classify sensitive candidates before calling the memory API."
 
 (defun chat-memory--item-to-json (item)
   "Return JSON-friendly data for ITEM."
-  `((schemaVersion . ,(chat-memory-item-schema-version item))
-    (id . ,(chat-memory-item-id item))
+  `((id . ,(chat-memory-item-id item))
     (content . ,(chat-memory-item-content item))
     (sourceKind . ,(symbol-name (chat-memory-item-source-kind item)))
     (sourceId . ,(chat-memory-item-source-id item))
@@ -219,22 +244,30 @@ must still classify sensitive candidates before calling the memory API."
 
 (defun chat-memory--item-from-json (data)
   "Return a validated memory item decoded from DATA."
+  (chat-memory--assert-json-fields data chat-memory--item-fields "memory item")
   (chat-memory--validate-item
    (chat-memory-item-create-record
-    :schema-version (or (alist-get 'schemaVersion data) 0)
     :id (alist-get 'id data)
     :content (alist-get 'content data)
-    :source-kind (chat-memory--symbol (alist-get 'sourceKind data) nil)
+    :source-kind (chat-memory--closed-symbol
+                  (alist-get 'sourceKind data)
+                  '(user inferred imported merged) "source kind")
     :source-id (alist-get 'sourceId data)
-    :scope (chat-memory--symbol (alist-get 'scope data) nil)
+    :scope (chat-memory--closed-symbol
+            (alist-get 'scope data) '(global project session) "scope")
     :scope-id (alist-get 'scopeId data)
     :confidence (alist-get 'confidence data)
     :created-at (alist-get 'createdAt data)
     :updated-at (alist-get 'updatedAt data)
     :expires-at (alist-get 'expiresAt data)
-    :retention (chat-memory--symbol (alist-get 'retention data) nil)
-    :sensitivity (chat-memory--symbol (alist-get 'sensitivity data) nil)
-    :status (chat-memory--symbol (alist-get 'status data) nil)
+    :retention (chat-memory--closed-symbol
+                (alist-get 'retention data)
+                '(permanent expiring session) "retention")
+    :sensitivity (chat-memory--closed-symbol
+                  (alist-get 'sensitivity data)
+                  '(normal sensitive) "sensitivity")
+    :status (chat-memory--closed-symbol
+             (alist-get 'status data) '(active archived rejected) "status")
     :metadata (alist-get 'metadata data))))
 
 (defun chat-memory--empty-state ()
@@ -250,10 +283,13 @@ must still classify sensitive candidates before calling the memory API."
              (json-array-type 'list)
              (json-key-type 'symbol)
              (data (json-read-file file))
-             (version (or (alist-get 'schemaVersion data) 0))
              (raw-items (alist-get 'items data)))
-        (unless (= version chat-memory-schema-version)
-          (error "Unsupported memory document schema: %s" version))
+        (chat-memory--assert-json-fields
+         data chat-memory--document-fields "memory document")
+        (unless (memq (alist-get 'automaticEnabled data) '(t :json-false))
+          (error "Invalid automatic memory state"))
+        (unless (listp raw-items)
+          (error "Invalid memory item collection"))
         (when (> (length raw-items) chat-memory-max-items)
           (error "Memory document exceeds %d items" chat-memory-max-items))
         (list :automatic (eq t (alist-get 'automaticEnabled data))
@@ -275,8 +311,7 @@ must still classify sensitive candidates before calling the memory API."
               (let ((coding-system-for-write 'utf-8))
                 (insert
                  (json-encode
-                  `((schemaVersion . ,chat-memory-schema-version)
-                    (automaticEnabled
+                  `((automaticEnabled
                      . ,(if (plist-get state :automatic) t :json-false))
                     (items . ,(mapcar #'chat-memory--item-to-json items)))))))
             (rename-file temp target t))
@@ -315,7 +350,6 @@ When INCLUDE-INACTIVE is nil, return active items only."
   (let* ((state (chat-memory--load-state))
          (now (chat-memory--timestamp-ms))
          (item (chat-memory-item-create-record
-                :schema-version chat-memory-item-schema-version
                 :id (or id (chat-memory--new-id))
                 :content content
                 :source-kind source-kind
@@ -420,7 +454,6 @@ When INCLUDE-INACTIVE is nil, return active items only."
         (error "Cross-scope memory merge requires an explicit target scope")))
     (let* ((now (chat-memory--timestamp-ms))
            (item (chat-memory-item-create-record
-                  :schema-version chat-memory-item-schema-version
                   :id (chat-memory--new-id)
                   :content content
                   :source-kind 'merged
@@ -534,7 +567,7 @@ Sensitive, inactive, expired or out-of-scope items are omitted."
                            (chat-memory-item-id right)))))))))
 
 (defun chat-memory-read ()
-  "Return the compatible memory note content, or nil when empty."
+  "Return the curated memory note content, or nil when empty."
   (when (file-exists-p chat-memory-file)
     (let ((content (string-trim
                     (with-temp-buffer
@@ -557,13 +590,13 @@ Sensitive, inactive, expired or out-of-scope items are omitted."
 
 (defun chat-memory-snippet (&optional session)
   "Return the prompt section for memory applicable to SESSION, or nil."
-  (let* ((legacy (chat-memory-read))
+  (let* ((curated (chat-memory-read))
          (items (chat-memory-effective-items session))
          (sections
           (delq nil
-                (list (and legacy
+                (list (and curated
                            (concat "Long term memory curated by the user:\n"
-                                   legacy))
+                                   curated))
                       (and items
                            (concat
                             "Structured long term memory (scoped and attributable):\n"
@@ -578,7 +611,7 @@ Sensitive, inactive, expired or out-of-scope items are omitted."
 
 ;;;###autoload
 (defun chat-edit-memory ()
-  "Open the compatible user-curated memory note for editing."
+  "Open the user-curated memory note for editing."
   (interactive)
   (find-file chat-memory-file))
 

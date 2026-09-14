@@ -41,7 +41,6 @@
 (declare-function chat-message-role "chat-session" (message))
 (declare-function chat-message-content "chat-session" (message))
 (declare-function chat-message-tool-calls "chat-session" (message))
-(declare-function chat-message-tool-results "chat-session" (message))
 
 (defconst chat-agent-wire-text-limit 200
   "Characters of a short text field kept verbatim in a record.
@@ -100,8 +99,7 @@ truncated tool result is not, and the context stream has all of it.")
           (cons 'chars (or (chat-agent-wire--chars
                             (chat-message-content message))
                            0))
-          (cons 'tool_calls (length (chat-message-tool-calls message)))
-          (cons 'tool_results (length (chat-message-tool-results message))))))
+          (cons 'tool_calls (length (chat-message-tool-calls message))))))
 
 (defun chat-agent-wire--tool-event-facts (event)
   "Return what is worth recording about the inner tool EVENT."

@@ -45,7 +45,6 @@
      :metadata '(:reasoning "PRIVATE REASONING")
      :tool-calls '((:id "call-1" :name "shell"
                     :arguments (("token" . "PRIVATE TOOL ARGUMENT"))))
-     :tool-results '("PRIVATE TOOL RESULT")
      :raw-request "PRIVATE RAW REQUEST"
      :raw-response "PRIVATE RAW RESPONSE")
     (make-chat-message

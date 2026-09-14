@@ -615,8 +615,9 @@ Go、Rust、Python、JavaScript/TypeScript、Zig、Clojure、Java、C/C++ 与通
 
 受信任 runtime 还可以为一个活动 task 签发**精确验证合同**,用于项目脚本等无法仅凭
 可执行文件名称证明语义、但已经由系统任务定义、项目配置或 verification adapter 明确
-声明的命令。合同是 session metadata 中有 schema version 的结构记录,至少绑定 source、
-task ID、canonical project root、逐条 argv 和 canonical execution directory。source 只能是
+声明的命令。合同是 session metadata 中唯一无版本、字段精确的结构记录,绑定 source、
+task ID、canonical project root、逐条 argv 和 canonical execution directory。顶层合同与
+每条命令都拒绝缺失、重复、未知或旧字段,不做迁移和格式猜测。source 只能是
 runtime 内建的 `evaluation`、`project-config` 或 `verification-adapter`;模型输出、提示词和
 工具参数不能创建或修改合同。
 
@@ -630,7 +631,7 @@ planner 必须把当前 session、active task 和 canonical project root 校验�
 只有当前 `activeTaskId`、project root、directory 和完整 argv 全部逐项相等,命令只有一个
 shell segment,工具为 `programming_compile_task`,并且 never-allow 地板没有命中时才走
 确定性 allow。任务切换、session reload 后没有相同 active task、参数增删、目录变化、
-命令串联、普通 shell 工具或 malformed/future schema 全部不匹配,继续进入 C 层或由地板
+命令串联、普通 shell 工具或 malformed/obsolete record 全部不匹配,继续进入 C 层或由地板
 拒绝。该合同不会把脚本名称加入全局白名单,也不会从一次模型 verdict 学出持久授权。
 
 **B 层:逐条枚举,写在提示词里,作为效果规则的锚点。** 这一层是本轮按要求加的,而且

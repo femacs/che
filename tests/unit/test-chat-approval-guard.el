@@ -56,8 +56,7 @@
     (list
      :name "process_run"
      :arguments
-     `(("grammarVersion" . 1)
-       ("operation" . "process_run")
+     `(("operation" . "process_run")
        ("executable" . "/usr/bin/printf")
        ("argv" . ("%s" ,text))
        ("directory" . ,base)
@@ -73,8 +72,7 @@
 (defun test-chat-guard-process-operation (directory executable argv
                                                     &optional reads writes)
   "Return a direct typed process OPERATION in DIRECTORY."
-  `((grammarVersion . 1)
-    (operation . "process_run")
+  `((operation . "process_run")
     (executable . ,executable)
     (argv . ,argv)
     (directory . ,directory)
@@ -1123,13 +1121,30 @@ code matches against."
      (let ((contract
             (chat-approval-guard-set-verification-contract
              session "task-1" temp-dir '(("sh" "test-one")) "evaluation")))
-       (dolist (schema '(2 "1"))
+       (should-not (assq 'schemaVersion contract))
+       (dolist (schema '(1 2 "1"))
          (let ((invalid (copy-tree contract)))
            (setf (alist-get 'schemaVersion invalid) schema)
            (chat-session-metadata-set session 'verificationContract invalid)
            (should-not
             (chat-approval-guard--verification-contract
-             session (list :project-root temp-dir)))))))))
+             session (list :project-root temp-dir)))))
+       (dolist (invalid
+                (list
+                 (append (copy-tree contract) '((extra . t)))
+                 (append (copy-tree contract) '((source . "evaluation")))
+                 (assq-delete-all 'taskId (copy-tree contract))
+                 `((source . "evaluation")
+                   (taskId . "task-1")
+                   (projectRoot . ,(file-name-as-directory temp-dir))
+                   (commands
+                    . (((argv . ("sh" "test-one"))
+                        (directory . ,(file-name-as-directory temp-dir))
+                        (extra . t)))))))
+         (chat-session-metadata-set session 'verificationContract invalid)
+         (should-not
+          (chat-approval-guard--verification-contract
+           session (list :project-root temp-dir))))))))
 
 (ert-deftest chat-approval-guard-projects-only-active-verification-commands ()
   "The public projection is detached and preserves task and root authority."

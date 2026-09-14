@@ -111,9 +111,7 @@ message on every send."
      (cl-loop for call in (chat-message-tool-calls msg)
               sum (+ (chat-context-count-tokens (or (plist-get call :name) ""))
                      (chat-context--argument-tokens
-                      (plist-get call :arguments))))
-     (cl-loop for result in (chat-message-tool-results msg)
-              sum (chat-context-count-tokens (or result "")))))
+                      (plist-get call :arguments))))))
 
 (defun chat-context-total-tokens (msgs)
   "Calculate total token count for MSGS."
@@ -149,27 +147,18 @@ this is a cheap head rather than a promise."
          (trimmed (string-trim clean)))
     (truncate-string-to-width trimmed chat-context--snippet-columns nil nil t)))
 
-(defun chat-context--tool-results-snippet (msg)
-  "Return a short snippet of tool results from MSG."
-  (when-let ((tool-results (chat-message-tool-results msg)))
-    (chat-context--message-snippet
-     (mapconcat #'chat-context--snippet-head tool-results " | "))))
-
 (defun chat-context--summarize-message (msg)
   "Return a one line summary for MSG."
   (let* ((role (chat-context--message-role-name msg))
          (content (chat-context--message-snippet (chat-message-content msg)))
-         (tool-calls (chat-context--tool-calls-snippet msg))
-         (tool-results (chat-context--tool-results-snippet msg)))
+         (tool-calls (chat-context--tool-calls-snippet msg)))
     (string-trim
      (mapconcat #'identity
                 (delq nil
                       (list role
                             (unless (string-blank-p content) content)
                             (when tool-calls
-                              (format "tool-calls %s" tool-calls))
-                            (when tool-results
-                              (format "tool-results %s" tool-results))))
+                              (format "tool-calls %s" tool-calls))))
                 ": "))))
 
 (defun chat-context--summary-message (msgs)

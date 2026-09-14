@@ -46,6 +46,18 @@
    :messages nil :progress-state (chat-agent-progress-state-create)
    :failure-state (chat-agent-failure-state-create)))
 
+(ert-deftest chat-agent-context-does-not-infer-root-from-working-directory ()
+  "Request context preserves an explicitly absent project root."
+  (chat-settings-test--isolated
+   (let* ((session (chat-settings-test--session))
+          (run (chat-settings-test--run session)))
+     (setf (chat-session-metadata session)
+           `((working-directory . ,default-directory)))
+     (setf (chat-agent-run-state-project-root run) nil)
+     (should-not
+      (chat-context-bundle-project-root
+       (chat-agent--context-selection run))))))
+
 (ert-deftest chat-settings-records-survive-reload-with-independent-revisions ()
   "Both setting kinds persist and advance only their own revision."
   (chat-settings-test--isolated

@@ -150,8 +150,8 @@
        (should (string= (chat-session-name loaded) "Test"))
        (should (= (length (chat-session-messages loaded)) 1))))))
 
-(ert-deftest chat-session-save-and-load-preserves-tool-fields ()
-  "Test saving and loading message tool fields."
+(ert-deftest chat-session-save-and-load-preserves-tool-message-pair ()
+  "Tool calls and results persist as two ordered messages."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (session (chat-test-silently
@@ -164,17 +164,27 @@
        :role :assistant
        :content ""
        :tool-calls '((:id "call-1" :name "demo" :arguments (("input" . "hello"))))
-       :tool-results '("done")
        :raw-request "{\"request\":true}"
        :raw-response "{\"response\":true}"))
+     (chat-session-add-message
+      session
+      (make-chat-message
+       :id "tool-1"
+       :role :tool
+       :content "done"
+       :metadata '(:tool-call-id "call-1")))
      (chat-session-save session)
      (let* ((loaded (chat-session-load session-id))
-            (message (car (chat-session-messages loaded))))
-       (should (equal (chat-message-tool-calls message)
+            (assistant (car (chat-session-messages loaded)))
+            (tool (cadr (chat-session-messages loaded))))
+       (should (equal (chat-message-tool-calls assistant)
                       '((:id "call-1" :name "demo" :arguments (("input" . "hello"))))))
-       (should (equal (chat-message-tool-results message) '("done")))
-       (should (string= (chat-message-raw-request message) "{\"request\":true}"))
-       (should (string= (chat-message-raw-response message) "{\"response\":true}"))))))
+       (should (eq (chat-message-role tool) :tool))
+       (should (string= (chat-message-content tool) "done"))
+       (should (equal (plist-get (chat-message-metadata tool) :tool-call-id)
+                      "call-1"))
+       (should (string= (chat-message-raw-request assistant) "{\"request\":true}"))
+       (should (string= (chat-message-raw-response assistant) "{\"response\":true}"))))))
 
 (ert-deftest chat-session-preserves-structured-tool-result-format ()
   (chat-test-with-temp-dir
@@ -298,12 +308,12 @@ then the wrong date was written back over the right one."
     (should-not (chat-session-tool-enabled-p session 'anything))))
 
 (ert-deftest chat-session-advertised-tool-menu-is-never-persisted ()
-  "The provider tool menu is transient policy, not session state.
+  "The current writer never persists the transient provider tool menu.
 
 A run once froze its narrowed menu into the session file, and every later
 run read it back and could not reach the tools it hid -- the model spent
 its turns managing the plan instead of doing the work.  The menu is
-rebuilt per request, so it is dropped on save and on load."
+rebuilt per request, so the writer omits it."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (session (chat-test-silently
@@ -320,6 +330,60 @@ rebuilt per request, so it is dropped on save and on load."
        (should (equal (plist-get (chat-session-tool-config loaded)
                                  :enabled-tools)
                       '(files_read files_write shell_execute)))))))
+
+(ert-deftest chat-session-rejects-persisted-transient-tool-menu ()
+  "An obsolete provider menu on disk is rejected instead of repaired."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Invalid Menu" 'kimi))
+          (file (chat-session-history-file session))
+          (state (chat-session--state-entry session)))
+     (setcdr (assq 'toolConfig state)
+             '((enabled-tools . ["files_read"])
+               (advertised-tools . ["files_read"])))
+     (with-temp-file file
+       (insert (json-encode (chat-session--header-entry session)) "\n")
+       (insert (json-encode state) "\n"))
+     (should-error (chat-session--load-jsonl file) :type 'error)
+     (should-not (chat-session-load (chat-session-id session))))))
+
+(ert-deftest chat-session-rejects-bundled-tool-results ()
+  "The current message record has no bundled assistant result field."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Exact Tools" 'kimi))
+          (file (chat-session-history-file session))
+          (message
+           (chat-session--message-entry
+            (make-chat-message
+             :id "assistant-1" :role :assistant :content ""
+             :tool-calls '((:id "call-1" :name "demo" :arguments nil))))))
+     (setq message (append message '((toolResults . ["old result"]))))
+     (with-temp-file file
+       (insert (json-encode (chat-session--header-entry session)) "\n")
+       (insert (json-encode (chat-session--state-entry session)) "\n")
+       (insert (json-encode message) "\n"))
+     (should-error (chat-session--load-jsonl file) :type 'error)
+     (should-not (chat-session-load (chat-session-id session))))))
+
+(ert-deftest chat-session-rejects-tool-call-without-id ()
+  "Every durable assistant call has an explicit pairing id."
+  (let ((call '((name . "demo") (arguments))))
+    (should-error (chat-session--normalize-tool-call call) :type 'error)))
+
+(ert-deftest chat-session-requires-explicit-tree-state ()
+  "Missing branch or leaf fields never trigger identity inference."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Exact Tree" 'kimi))
+          (file (chat-session-history-file session)))
+     (dolist (field '(branchId leafMessageId))
+       (let ((state (chat-session--state-entry session)))
+         (setq state (assq-delete-all field state))
+         (with-temp-file file
+           (insert (json-encode (chat-session--header-entry session)) "\n")
+           (insert (json-encode state) "\n"))
+         (should-error (chat-session--load-jsonl file) :type 'error))))))
 
 (ert-deftest chat-session-save-and-load-preserves-tree-and-summary-data ()
   "Test session tree metadata, message branch fields, and summaries persist."
@@ -979,16 +1043,17 @@ header, so a switch made mid-session could be saved and lost."
        (should (eq 'kimi-code (chat-session-model-id branch)))
        (should (equal "k3" (chat-session-model-name branch)))))))
 
-(ert-deftest chat-session-root-falls-back-to-working-directory ()
-  "A session with no recorded root is anchored by its working directory."
+(ert-deftest chat-session-root-is-never-inferred-from-other-directories ()
+  "A Session without an explicit root has no stable root identity."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (session (chat-test-silently (chat-session-create "T" 'kimi-code)))
           (work (expand-file-name "work" temp-dir)))
      (make-directory work t)
      (chat-session-set-working-directory session work)
-     (should (string= (file-name-as-directory work)
-                      (chat-session-root-directory session))))))
+     (chat-session-metadata-set session 'code-enabled t)
+     (chat-session-metadata-set session 'project-root work)
+     (should-not (chat-session-root-directory session)))))
 
 (ert-deftest chat-session-root-does-not-follow-the-working-directory ()
   "A recorded root stays put when the working directory moves."

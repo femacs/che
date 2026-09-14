@@ -542,6 +542,7 @@ passing badge on it."
   "Reopening preserves a draft while duplicate names remain independent."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
+          (chat-llm-enabled-providers '(kimi))
           (first (chat-session-create "Same name" 'kimi))
           (second (chat-session-create "Same name" 'kimi))
           (first-buffer (chat--ensure-session-buffer first))

@@ -3197,9 +3197,6 @@ the buffer never stays half-usable until it is reopened."
 ;; phase measured only at the door tells you the room is slow, not which
 ;; piece of furniture.
 
-(defalias 'chat-ui--clock-start #'chat-log-timing-start)
-(defalias 'chat-ui--clock #'chat-log-timing-mark)
-
 (defun chat-ui--clock-report (what)
   "Log the marks collected for this send, described as WHAT."
   (chat-log-timing-report
@@ -3220,7 +3217,7 @@ the buffer never stays half-usable until it is reopened."
   (interactive)
   (chat-input-hint-clear)
   (when chat--current-session
-    (chat-ui--clock-start (chat-session-id chat--current-session))
+    (chat-log-timing-start (chat-session-id chat--current-session))
     ;; Before reading the input rather than after clearing it, so a prompt
     ;; that went missing is back on screen at the moment the reader looks
     ;; for it.  Reading the input afterwards is safe: repairing the prompt
@@ -3228,7 +3225,7 @@ the buffer never stays half-usable until it is reopened."
     (chat-ui--render-input-prompt)
     (unless (chat-ui--input-topology-valid-p)
       (user-error "Chat input projection is not after the conversation"))
-    (chat-ui--clock "prompt")
+    (chat-log-timing-mark "prompt")
     (let* ((input-start (marker-position chat-ui--input-overlay))
            (input-end (point-max))
            (raw-content
@@ -3254,7 +3251,7 @@ the buffer never stays half-usable until it is reopened."
       (unless (eq (plist-get command :kind) 'empty)
         (chat-input-history-add content)
         (chat-input-history-reset-position))
-      (chat-ui--clock "history")
+      (chat-log-timing-mark "history")
       (condition-case err
           (progn
             (cond
@@ -4055,11 +4052,11 @@ is the immutable target captured when the input was submitted."
                   (chat-ui--set-stage nil))
                 (setq chat-ui--send-content-parts-consumed
                       (and attachments t))
-                (chat-ui--clock "record")
+                (chat-log-timing-mark "record")
                 ;; Drawn from the record rather than inserted directly, so
                 ;; the live boundary lands after this message, not before it.
                 (chat-ui--redraw-conversation)
-                (chat-ui--clock "redraw")
+                (chat-log-timing-mark "redraw")
                 (chat-ui--get-response))))))))))
 
 (defun chat-ui--checkpoint-user-message (message)
@@ -5658,7 +5655,7 @@ roles explicit and carries the standing AGENTS.md rule for every scope."
              "root directory, current directory, and active target. Their "
              "contents are injected when discovery finds them; if one exists "
              "but is not in context, read it before editing within that scope.")
-     root cwd
+     (or root "(none)") cwd
      (if active-target
          (format "%s [%s] at %s"
                  (chat-work-target-name active-target)
@@ -5681,7 +5678,7 @@ identity."
   (when (fboundp 'chat-project-instruction-graph)
     (let* ((cwd (or (chat-session-working-directory session)
                     default-directory))
-           (root (or (chat-session-root-directory session) cwd))
+           (root (chat-session-root-directory session))
            (active-target (chat-work-target-active session))
            (starts (delete-dups
                     (mapcar #'file-truename
@@ -6710,12 +6707,12 @@ that may be reused by an isolated automatic-title request."
     ;; the request was the one most liable to be skipped, and skipping it
     ;; puts the reader back to seeing nothing until the command returns.
     (chat-ui--render-live-region)
-    (chat-ui--clock "live")
+    (chat-log-timing-mark "live")
     (redisplay t)
     ;; The one mark worth having: everything before it is what stands
     ;; between the keystroke and the reader seeing their own question, and
     ;; the paint's own cost is invisible anywhere but a real frame.
-    (chat-ui--clock "PAINT")
+    (chat-log-timing-mark "PAINT")
     ;; Each preparation phase is recorded as it is passed, so a send that
     ;; never returns leaves the phase it died in as the trace's last word
     ;; -- "Preparing stream request" alone could mean anything between the
@@ -6725,7 +6722,7 @@ that may be reused by an isolated automatic-title request."
      :summary "Preparing context and the tool prompt")
     (let* ((messages-with-tools
             (prog1 (chat-ui--prepare-messages-with-tools messages)
-              (chat-ui--clock "tools"))))
+              (chat-log-timing-mark "tools"))))
       (chat-request-diagnostics-record
        request-id 'context-prepared
        :summary "Context and tool prompt ready; starting the agent run")
@@ -6772,7 +6769,7 @@ that may be reused by an isolated automatic-title request."
       ;; If an explicit switch was requested later, its first legal boundary
       ;; is this new run's continuation, not the queued message's first request.
       (chat-ui--schedule-session-model-switch chat-ui--active-agent-run)
-      (chat-ui--clock "start")
+      (chat-log-timing-mark "start")
       (chat-ui--clock-report (format "%s send" transport)))))
 
 (defun chat-ui--proposed-edit (session content)

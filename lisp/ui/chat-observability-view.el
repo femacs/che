@@ -95,7 +95,6 @@
           (chat-observability--insert-value
            "Identity"
            (list :id (chat-memory-item-id item)
-                 :schema (chat-memory-item-schema-version item)
                  :status (chat-memory-item-status item)))
           (chat-observability--insert-value
            "Provenance"

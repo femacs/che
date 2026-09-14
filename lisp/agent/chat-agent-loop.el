@@ -10,9 +10,9 @@
 ;;   inner: steering -> LLM turn -> tools (or refuse if truncated)
 ;;   outer: follow-up queue after the agent would otherwise stop
 ;;
-;; Native provider tool_calls are preferred.  JSON-in-text remains a
-;; fallback.  Tool results are stored as :tool messages with
-;; tool-call-id, not as system prose.
+;; Provider-native tool_calls and the explicit MDP text protocol both
+;; normalize into one typed call contract.  Tool results are stored as
+;; :tool messages with tool-call-id, not as system prose.
 
 ;;; Code:
 
@@ -984,8 +984,7 @@ direction can overwrite a Plan or Goal that the tool just committed."
          (task-id (chat-agent-run-state-task-id run))
          (project-root
           (or (chat-agent-run-state-project-root run)
-              (and session (chat-session-root-directory session))
-              (and session (chat-session-working-directory session))))
+              (and session (chat-session-root-directory session))))
          (target-path
           (or (chat-agent-run-state-context-target-path run)
               (and session (chat-session-working-directory session))

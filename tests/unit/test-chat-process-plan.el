@@ -19,8 +19,7 @@
   "A process run yields canonical resources and one stable effect plan."
   (chat-test-with-temp-dir
    (let* ((operation
-           `((grammarVersion . 1)
-             (operation . "process_run")
+           `((operation . "process_run")
              (executable . "git")
              (argv . ("status" "--short"))
              (directory . ,temp-dir)
@@ -49,8 +48,7 @@
 (ert-deftest chat-process-plan-digest-is-independent-of-effect-set-order ()
   "Equivalent effect sets have the same normalized digest."
   (chat-test-with-temp-dir
-   (let ((base `((grammarVersion . 1)
-                 (operation . "process_run")
+   (let ((base `((operation . "process_run")
                  (executable . "git")
                  (argv . ("status"))
                  (directory . ,temp-dir)
@@ -74,8 +72,7 @@
           (second (chat-process-plan-test--stage
                    temp-dir "limit" "head" '("-n" "5")))
           (operation
-           `((grammarVersion . 1)
-             (operation . "process_pipeline")
+           `((operation . "process_pipeline")
              (stages . (,first ,second))
              (pipes . (((fromStage . "search") (fromStream . "stdout")
                         (toStage . "limit") (toStream . "stdin"))))))
@@ -91,7 +88,7 @@
   (chat-test-with-temp-dir
    (should-error
     (chat-process-plan-normalize
-     `((grammarVersion . 1) (operation . "process_run")
+     `((operation . "process_run")
        (executable . "/bin/sh") (argv . ("-c" "printf ok | head"))
        (directory . ,temp-dir) (environmentKeys . ("PATH"))
        (timeoutMs . 1000) (reads . ()) (writes . ())))
@@ -102,7 +99,7 @@
   (chat-test-with-temp-dir
    (should-error
     (chat-process-plan-normalize
-     `((grammarVersion . 1) (operation . "process_run")
+     `((operation . "process_run")
        (executable . "cmd.exe") (argv . ("/c" "echo unsafe"))
        (directory . ,temp-dir) (environmentKeys . ("PATH"))
        (timeoutMs . 1000) (reads . ()) (writes . ())))
@@ -112,12 +109,15 @@
   "The grammar is closed and rejects ambiguous duplicate keys."
   (chat-test-with-temp-dir
    (let ((operation
-          `((grammarVersion . 1) (operation . "process_run")
+          `((operation . "process_run")
             (executable . "git") (argv . ("status"))
             (directory . ,temp-dir) (environmentKeys . ("PATH"))
             (timeoutMs . 1000) (reads . ()) (writes . ()))))
      (should-error
       (chat-process-plan-normalize (append operation '((command . "git status"))))
+      :type 'chat-process-plan-invalid)
+     (should-error
+      (chat-process-plan-normalize (append operation '((grammarVersion . 1))))
       :type 'chat-process-plan-invalid)
      (should-error
       (chat-process-plan-normalize
@@ -129,7 +129,7 @@
   (chat-test-with-temp-dir
    (should-error
     (chat-process-plan-normalize
-     `((grammarVersion . 1) (operation . "process_run")
+     `((operation . "process_run")
        (executable . "git") (argv . ("status"))
        (directory . ,temp-dir) (environmentKeys . ("TOKEN=secret"))
        (timeoutMs . 1000) (reads . ()) (writes . ())))
@@ -141,7 +141,7 @@
    (let* ((first (chat-process-plan-test--stage temp-dir "one" "rg" '("x")))
           (second (chat-process-plan-test--stage temp-dir "two" "head" '("-n" "1")))
           (base
-           `((grammarVersion . 1) (operation . "process_pipeline")
+           `((operation . "process_pipeline")
              (stages . (,first ,second))
              (pipes . (((fromStage . "two") (fromStream . "stdout")
                         (toStage . "one") (toStream . "stdin")))))))
@@ -156,7 +156,7 @@
      (should-error (chat-process-plan-normalize base)
                    :type 'chat-process-plan-invalid))))
 
-(ert-deftest chat-process-plan-schemas-declare-version-examples-and-alternatives ()
+(ert-deftest chat-process-plan-schemas-declare-exact-examples-and-alternatives ()
   "Provider schemas expose the exact grammar and correction path."
   (dolist (operation '(process_run process_pipeline))
     (let ((schema (chat-process-plan-json-schema operation)))
@@ -165,10 +165,11 @@
       (should (alist-get 'x-chat-negative-example schema))
       (should (alist-get 'x-chat-alternative schema))
       (should (alist-get 'examples schema))
-      (should (= (alist-get 'const
-                            (alist-get 'grammarVersion
-                                       (alist-get 'properties schema)))
-                 chat-process-plan-grammar-version)))))
+      (should-not (alist-get 'grammarVersion (alist-get 'properties schema)))
+      (should (equal (alist-get 'const
+                                (alist-get 'operation
+                                           (alist-get 'properties schema)))
+                     (symbol-name operation))))))
 
 (provide 'test-chat-process-plan)
 ;;; test-chat-process-plan.el ends here

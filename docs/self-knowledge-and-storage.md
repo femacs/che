@@ -31,10 +31,12 @@ that has lost the early part of a conversation will ask again or guess.
   "content": "...",
   "timestamp": "2026-08-25T22:14:03",
   "toolCalls": [...],
-  "toolResults": [...],
   "metadata": {"turn": 3, "step": 2, "category": "ai-progress", "work": "tool-call"}
 }
 ```
+
+Tool results are separate `role: "tool"` records whose metadata carries the
+matching tool-call identifier. They are never bundled into assistant records.
 
 The `metadata` stamps are what make the file searchable, and they are
 written by the transcript model rather than added for this purpose. See

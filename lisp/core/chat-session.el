@@ -19,6 +19,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'subr-x)
+(require 'chat-approval-mode)
 (require 'chat-content)
 
 ;; ------------------------------------------------------------------
@@ -82,7 +83,6 @@
   branch-ids            ; List of branch message IDs
   metadata              ; Additional metadata
   tool-calls            ; Tool call requests
-  tool-results          ; Tool execution results
   raw-request           ; Raw API request JSON (for user messages)
   raw-response)         ; Raw API response JSON (for assistant messages)
 
@@ -216,18 +216,11 @@ directory survives reopening.  Returns the stored directory."
   "Return the stable root directory of SESSION, or nil.
 
 The root anchors project instructions, goals and project scope; it does
-not follow /cd.  A recorded root wins.  Without one, a code session's
-project root answers, then the working directory: both give a session
-that has never been pinned somewhere a sensible anchor until it is."
-  (or (let ((directory (chat-session-metadata-get session 'root-directory)))
-        (and (stringp directory)
-             (file-directory-p directory)
-             (file-name-as-directory directory)))
-      (and (fboundp 'chat-code-session-p)
-           (chat-code-session-p session)
-           (fboundp 'chat-code-session-project-root)
-           (chat-code-session-project-root session))
-      (chat-session-working-directory session)))
+not follow /cd and is never inferred from another directory identity."
+  (let ((directory (chat-session-metadata-get session 'root-directory)))
+    (and (stringp directory)
+         (file-directory-p directory)
+         (file-name-as-directory directory))))
 
 (defun chat-session-set-root-directory (session directory)
   "Record DIRECTORY as the stable root directory of SESSION.
@@ -335,6 +328,44 @@ PREFIX defaults to \"msg\"."
   "Return the JSONL session file name for SESSION-ID."
   (expand-file-name (format "%s.jsonl" session-id)
                     chat-session-directory))
+
+(defconst chat-session--header-json-keys
+  '(type id name createdAt modelId)
+  "Exact keys in the sole current Session header record.")
+
+(defconst chat-session--state-json-keys
+  '(type name updatedAt modelId modelName approvalMode toolConfig
+    parentSessionId branchId leafMessageId summaries metadata)
+  "Exact keys in the sole current Session state record.")
+
+(defconst chat-session--message-json-keys
+  '(type id role content contentParts timestamp parentId branchIds metadata
+    toolCalls rawRequest rawResponse)
+  "Exact keys in the sole current Session message record.")
+
+(defconst chat-session--tool-config-key-map
+  '(("default" . :default)
+    ("disabled-tools" . :disabled-tools)
+    ("enabled-tools" . :enabled-tools)
+    ("packs" . :packs)
+    ("profile" . :profile)
+    ("subagent-max-depth" . :subagent-max-depth))
+  "Closed map of durable Session tool configuration keys.")
+
+(defconst chat-session--message-role-map
+  '((":user" . :user)
+    (":assistant" . :assistant)
+    (":system" . :system)
+    (":tool" . :tool))
+  "Closed map of roles in durable Session message records.")
+
+(defun chat-session--assert-json-keys (data expected label)
+  "Require DATA to contain exactly EXPECTED keys for LABEL."
+  (let ((actual (and (listp data) (mapcar #'car data))))
+    (unless (and actual
+                 (= (length actual) (length expected))
+                 (null (cl-set-exclusive-or actual expected :test #'eq)))
+      (error "Invalid %s keys: %S" label actual))))
 
 (defun chat-session-history-file (session)
   "Return the absolute path of the file holding SESSION's history.
@@ -489,38 +520,40 @@ skipped."
                            (error nil))))
               (when entry
                 (pcase (cdr (assoc 'type entry))
-                  ("header" (setq header entry))
-                  ("state" (setq state entry))
-                  ("message" (push entry message-datas)))))))
+                  ("header"
+                   (chat-session--assert-json-keys
+                    entry chat-session--header-json-keys "Session header")
+                   (when header
+                     (error "Duplicate Session header"))
+                   (setq header entry))
+                  ("state"
+                   (chat-session--assert-json-keys
+                    entry chat-session--state-json-keys "Session state")
+                   (setq state entry))
+                  ("message"
+                   (chat-session--assert-json-keys
+                    entry chat-session--message-json-keys "Session message")
+                   (push entry message-datas)))))))
         (forward-line 1))
-      (when header
-        (chat-session--deserialize
-         (list (cons 'id (cdr (assoc 'id header)))
-               (cons 'name (or (and state (cdr (assoc 'name state)))
-                               (cdr (assoc 'name header))))
-               (cons 'createdAt (cdr (assoc 'createdAt header)))
-               (cons 'updatedAt (or (and state (cdr (assoc 'updatedAt state)))
-                                    (cdr (assoc 'createdAt header))))
-               (cons 'modelId (or (and state (cdr (assoc 'modelId state)))
-                                  (cdr (assoc 'modelId header))))
-               (cons 'modelName (and state (cdr (assoc 'modelName state))))
-               (cons 'messages (nreverse message-datas))
-               (cons 'approvalMode (and state (cdr (assoc 'approvalMode state))))
-               (cons 'toolConfig (and state
-                                      (assoc 'toolConfig state)
-                                      (cdr (assoc 'toolConfig state))))
-               (cons 'parentSessionId (and state
-                                           (cdr (assoc 'parentSessionId state))))
-               (cons 'branchId (and state
-                                    (cdr (assoc 'branchId state))))
-               (cons 'leafMessageId (and state
-                                         (cdr (assoc 'leafMessageId state))))
-               (cons 'summaries (and state
-                                     (assoc 'summaries state)
-                                     (cdr (assoc 'summaries state))))
-               (cons 'metadata (and state
-                                    (assoc 'metadata state)
-                                    (cdr (assoc 'metadata state))))))))))
+      (unless header
+        (error "Session header is required"))
+      (unless state
+        (error "Session state is required"))
+      (chat-session--deserialize
+       (list (cons 'id (cdr (assoc 'id header)))
+             (cons 'name (cdr (assoc 'name state)))
+             (cons 'createdAt (cdr (assoc 'createdAt header)))
+             (cons 'updatedAt (cdr (assoc 'updatedAt state)))
+             (cons 'modelId (cdr (assoc 'modelId state)))
+             (cons 'modelName (cdr (assoc 'modelName state)))
+             (cons 'messages (nreverse message-datas))
+             (cons 'approvalMode (cdr (assoc 'approvalMode state)))
+             (cons 'toolConfig (cdr (assoc 'toolConfig state)))
+             (cons 'parentSessionId (cdr (assoc 'parentSessionId state)))
+             (cons 'branchId (cdr (assoc 'branchId state)))
+             (cons 'leafMessageId (cdr (assoc 'leafMessageId state)))
+             (cons 'summaries (cdr (assoc 'summaries state)))
+             (cons 'metadata (cdr (assoc 'metadata state))))))))
 
 (defun chat-session-load (session-id)
   "Load session with SESSION-ID from disk.
@@ -666,9 +699,7 @@ When INCLUDE-MESSAGE is non nil, also remove the matching message."
           (chat-message-metadata copy)
           (copy-tree (chat-message-metadata message))
           (chat-message-tool-calls copy)
-          (copy-tree (chat-message-tool-calls message))
-          (chat-message-tool-results copy)
-          (copy-tree (chat-message-tool-results message)))
+          (copy-tree (chat-message-tool-calls message)))
     copy))
 
 (defun chat-session-create-branch
@@ -754,30 +785,6 @@ branch starts with no messages. SESSION is never truncated."
 ;; Serialization
 ;; ------------------------------------------------------------------
 
-(defun chat-session--serialize (session)
-  "Convert SESSION struct to JSON-serializable alist."
-  `((id . ,(chat-session-id session))
-    (name . ,(chat-session-name session))
-    (createdAt . ,(format-time-string
-                   "%Y-%m-%dT%H:%M:%S"
-                   (chat-session-created-at session)))
-    (updatedAt . ,(format-time-string
-                   "%Y-%m-%dT%H:%M:%S"
-                   (chat-session-updated-at session)))
-    (modelId . ,(symbol-name (chat-session-model-id session)))
-    (modelName . ,(chat-session-model-name session))
-    (messages . ,(mapcar #'chat-message--serialize
-                         (chat-session-messages session)))
-    (approvalMode . ,(chat-session--approval-mode-wire session))
-    (toolConfig . ,(chat-session--plist-to-alist
-                    (chat-session--durable-tool-config
-                     (chat-session-tool-config session))))
-    (parentSessionId . ,(chat-session-parent-session-id session))
-    (branchId . ,(chat-session-branch-id session))
-    (leafMessageId . ,(chat-session-leaf-message-id session))
-    (summaries . ,(or (chat-session-summaries session) nil))
-    (metadata . ,(or (chat-session-metadata session) nil))))
-
 (defun chat-session--durable-tool-config (config)
   "Return CONFIG without its transient provider tool menu.
 
@@ -792,12 +799,14 @@ the next run could not see the tools that narrowing hid."
     durable))
 
 (defun chat-session--plist-to-alist (plist)
-  "Convert keyword PLIST to a JSON-friendly alist."
+  "Convert the exact durable tool-config PLIST to a JSON-friendly alist."
   (when plist
     (let (items)
       (while plist
         (let ((key (pop plist))
               (value (pop plist)))
+          (unless (memq key (mapcar #'cdr chat-session--tool-config-key-map))
+            (error "Invalid durable Session tool-config key: %S" key))
           (push (cons (if (keywordp key)
                           (substring (symbol-name key) 1)
                         (symbol-name key))
@@ -811,28 +820,35 @@ the next run could not see the tools that narrowing hid."
       (nreverse items))))
 
 (defun chat-session--alist-to-plist (alist)
-  "Convert decoded ALIST to a keyword plist."
+  "Decode the exact durable tool-config ALIST without interning names."
   (let (plist)
     (dolist (entry alist)
-      (let ((key (let ((raw (car entry)))
-                   (cond
-                    ((keywordp raw) raw)
-                    ((symbolp raw)
-                     (intern (format ":%s" (symbol-name raw))))
-                    (t
-                     (intern (format ":%s" raw))))))
+      (let* ((raw (car entry))
+             (name (and (symbolp raw) (symbol-name raw)))
+             (key (cdr (assoc name chat-session--tool-config-key-map)))
             (value (cdr entry)))
+        (unless key
+          (error "Invalid persisted Session tool-config key: %S" raw))
         (push key plist)
         (push (cond
                ((eq value :json-false) nil)
                ((vectorp value)
-                (mapcar #'intern (append value nil)))
+                (mapcar #'chat-session--known-symbol (append value nil)))
                ((and (listp value)
                      (cl-every #'stringp value))
-                (mapcar #'intern value))
+                (mapcar #'chat-session--known-symbol value))
+               ((and (eq key :profile) (stringp value))
+                (chat-session--known-symbol value))
                (t value))
               plist)))
     (nreverse plist)))
+
+(defun chat-session--known-symbol (value)
+  "Return already-known symbol named by VALUE, or reject it."
+  (let ((symbol (and (stringp value) (intern-soft value))))
+    (unless symbol
+      (error "Unknown persisted Session symbol: %S" value))
+    symbol))
 
 (defun chat-message--serialize (message)
   "Convert MESSAGE struct to JSON-serializable alist."
@@ -851,7 +867,6 @@ the next run could not see the tools that narrowing hid."
                   (chat-message-metadata message)))
     (toolCalls . ,(mapcar #'chat-session--serialize-tool-call
                           (or (chat-message-tool-calls message) nil)))
-    (toolResults . ,(or (chat-message-tool-results message) nil))
     (rawRequest . ,(chat-message-raw-request message))
     (rawResponse . ,(chat-message-raw-response message))))
 
@@ -871,23 +886,18 @@ the next run could not see the tools that narrowing hid."
    (t metadata)))
 
 (defun chat-session--message-metadata-from-json (metadata)
-  "Normalize decoded message METADATA to a plist."
+  "Decode current JSON object METADATA to a plist."
   (cond
    ((null metadata) nil)
-   ((vectorp metadata)
-    (let ((items (append metadata nil))
-          plist)
-      (while items
-        (push (intern (format ":%s" (pop items))) plist)
-        (push (pop items) plist))
-      (nreverse plist)))
    ((and (listp metadata) (consp (car-safe metadata)))
     (let (plist)
       (dolist (entry metadata)
-        (push (intern (format ":%s" (car entry))) plist)
+        (unless (symbolp (car entry))
+          (error "Invalid persisted message metadata key: %S" (car entry)))
+        (push (intern (format ":%s" (symbol-name (car entry)))) plist)
         (push (cdr entry) plist))
       (nreverse plist)))
-   (t metadata)))
+   (t (error "Invalid persisted message metadata: %S" metadata))))
 
 (defun chat-session--alist-get (alist key)
   "Get value for KEY from ALIST."
@@ -895,29 +905,28 @@ the next run could not see the tools that narrowing hid."
 
 (defun chat-session--serialize-tool-call (call)
   "Convert tool CALL plist to an alist."
-  (append
-   (when-let ((id (plist-get call :id)))
-     (list (cons 'id id)))
-   (list (cons 'name (plist-get call :name))
-         (cons 'arguments (plist-get call :arguments)))))
+  (let ((id (plist-get call :id))
+        (name (plist-get call :name)))
+    (unless (and (stringp id) (not (string-empty-p id))
+                 (stringp name) (not (string-empty-p name)))
+      (error "Invalid Session tool call: %S" call))
+    (list (cons 'id id)
+          (cons 'name name)
+          (cons 'arguments (plist-get call :arguments)))))
 
 (defun chat-session--normalize-tool-call (call)
-  "Normalize decoded JSON CALL into a plist."
-  (cond
-   ((and (consp call) (keywordp (car call)))
-    call)
-   ((listp call)
-    (append
-     (when-let ((id (or (cdr (assoc 'id call))
-                        (cdr (assoc "id" call)))))
-       (list :id id))
-     (list :name (or (cdr (assoc 'name call))
-                     (cdr (assoc "name" call)))
-           :arguments (chat-session--normalize-tool-arguments
-                       (or (cdr (assoc 'arguments call))
-                           (cdr (assoc "arguments" call)))))))
-   (t
-    call)))
+  "Decode the sole current JSON CALL shape into a plist."
+  (chat-session--assert-json-keys call '(id name arguments)
+                                  "Session tool call")
+  (let ((id (cdr (assq 'id call)))
+        (name (cdr (assq 'name call))))
+    (unless (and (stringp id) (not (string-empty-p id))
+                 (stringp name) (not (string-empty-p name)))
+      (error "Invalid persisted Session tool call: %S" call))
+    (list :id id
+          :name name
+          :arguments (chat-session--normalize-tool-arguments
+                      (cdr (assq 'arguments call))))))
 
 (defun chat-session--normalize-tool-calls (calls)
   "Normalize decoded JSON CALLS list."
@@ -926,9 +935,9 @@ the next run could not see the tools that narrowing hid."
 (defun chat-session--normalize-tool-arguments (arguments)
   "Normalize tool ARGUMENTS keys to strings."
   (mapcar (lambda (entry)
-            (cons (if (symbolp (car entry))
-                      (symbol-name (car entry))
-                    (car entry))
+            (unless (symbolp (car entry))
+              (error "Invalid persisted tool argument key: %S" (car entry)))
+            (cons (symbol-name (car entry))
                   (cdr entry)))
           arguments))
 
@@ -938,51 +947,48 @@ the next run could not see the tools that narrowing hid."
    ((vectorp value) (append value nil))
    ((listp value) value)
    ((null value) nil)
-   (t (list value))))
+   (t (error "Invalid persisted Session list: %S" value))))
 
 (defun chat-session--approval-mode-wire (session)
   "Return SESSION's approval mode for the wire format."
   (let* ((mode (chat-session-approval-mode session))
-         (normalized (chat-session--normalize-approval-mode mode)))
+         (normalized (chat-approval-normalize-mode mode)))
     (cond
      ((eq mode 'inherit) "inherit")
      (normalized (symbol-name normalized))
      (t (error "Invalid Session approval mode: %S" mode)))))
 
-(defun chat-session--normalize-approval-mode (mode)
-  "Return MODE as a current mode name symbol, or nil.
-
-Delegates to `chat-approval' when it is loaded so there is one list of
-mode names.  Sessions are readable without the approval module, hence the
-fallback."
-  (if (fboundp 'chat-approval-normalize-mode)
-      (chat-approval-normalize-mode mode)
-    (cond
-     ((memq mode '(manual guarded dangerous)) mode)
-     ((stringp mode)
-      (cdr (assoc mode '(("manual" . manual)
-                         ("guarded" . guarded)
-                         ("dangerous" . dangerous)))))
-     (t nil))))
-
 (defun chat-session--approval-mode-from-wire (mode)
   "Decode exact persisted approval MODE without fallback."
   (cond
    ((equal mode "inherit") 'inherit)
-   ((chat-session--normalize-approval-mode mode))
+   ((chat-approval-normalize-mode mode))
    (t (error "Invalid persisted Session approval mode: %S" mode))))
 
 (defun chat-session--deserialize (data)
   "Convert JSON-parsed DATA to chat-session struct."
-  (let ((session
-         (make-chat-session
+  (chat-session--assert-json-keys
+   data '(id name createdAt updatedAt modelId modelName messages approvalMode
+         toolConfig parentSessionId branchId leafMessageId summaries metadata)
+   "Session projection")
+  (let ((branch-id (chat-session--alist-get data 'branchId))
+        (leaf-id (chat-session--alist-get data 'leafMessageId)))
+    (unless (and (stringp branch-id) (not (string-empty-p branch-id)))
+      (error "Invalid persisted Session branch id: %S" branch-id))
+    (unless (or (null leaf-id)
+                (eq leaf-id :json-null)
+                (and (stringp leaf-id) (not (string-empty-p leaf-id))))
+      (error "Invalid persisted Session leaf message id: %S" leaf-id))
+    (let ((session
+           (make-chat-session
             :id (chat-session--alist-get data 'id)
             :name (chat-session--alist-get data 'name)
             :created-at (chat-session--parse-timestamp
                          (chat-session--alist-get data 'createdAt))
             :updated-at (chat-session--parse-timestamp
                          (chat-session--alist-get data 'updatedAt))
-            :model-id (intern (chat-session--alist-get data 'modelId))
+            :model-id (chat-session--known-symbol
+                       (chat-session--alist-get data 'modelId))
             ;; JSON null reads back as :json-null under some readers and
             ;; nil under others.  Both mean "no model pinned".
             :model-name (let ((name (chat-session--alist-get data 'modelName)))
@@ -991,28 +997,19 @@ fallback."
                                name))
             :messages (mapcar #'chat-message--deserialize
                               (chat-session--alist-get data 'messages))
-            ;; A session file written before the advertised menu stopped
-            ;; being persisted may still carry one; dropping it on load is
-            ;; how a frozen menu stops haunting a reopened session.
-            :tool-config (chat-session--durable-tool-config
-                          (chat-session--alist-to-plist
-                           (chat-session--alist-get data 'toolConfig)))
+            :tool-config (chat-session--alist-to-plist
+                          (chat-session--alist-get data 'toolConfig))
             :parent-session-id (chat-session--alist-get data 'parentSessionId)
-            :branch-id (or (chat-session--alist-get data 'branchId)
-                           (chat-session--alist-get data 'id))
-            :leaf-message-id (chat-session--alist-get data 'leafMessageId)
+            :branch-id branch-id
+            :leaf-message-id (unless (eq leaf-id :json-null) leaf-id)
             :summaries (chat-session--normalize-list
                         (chat-session--alist-get data 'summaries))
             :approval-mode (chat-session--approval-mode-from-wire
                             (chat-session--alist-get data 'approvalMode))
             :metadata (chat-session--alist-get data 'metadata))))
-      (unless (chat-session-leaf-message-id session)
-        (setf (chat-session-leaf-message-id session)
-              (when-let ((last-message (car (last (chat-session-messages session)))))
-                (chat-message-id last-message))))
       (setf (chat-session-recovery-state session)
             (chat-session-detect-interrupted-run session))
-      session))
+      session)))
 
 (defun chat-session-set-tool-config (session config)
   "Set SESSION tool CONFIG and persist the session state."
@@ -1176,7 +1173,10 @@ once a session had been reopened -- and then got written back."
                      (chat-content-parts-normalize nil parts-data))))
     (make-chat-message
      :id (chat-session--alist-get data 'id)
-     :role (intern (chat-session--alist-get data 'role))
+     :role (or (cdr (assoc (chat-session--alist-get data 'role)
+                           chat-session--message-role-map))
+               (error "Invalid persisted Session role: %S"
+                      (chat-session--alist-get data 'role)))
      :content (if (stringp content)
                   content
                 (chat-content-parts-text parts))
@@ -1190,8 +1190,6 @@ once a session had been reopened -- and then got written back."
                 (chat-session--alist-get data 'metadata))
      :tool-calls (chat-session--normalize-tool-calls
                   (chat-session--alist-get data 'toolCalls))
-     :tool-results (chat-session--normalize-list
-                    (chat-session--alist-get data 'toolResults))
      :raw-request (chat-session--alist-get data 'rawRequest)
      :raw-response (chat-session--alist-get data 'rawResponse))))
 
@@ -1228,7 +1226,7 @@ MODE is `manual', `guarded', `dangerous' or `inherit'."
   (let ((normalized
          (if (eq mode 'inherit)
              'inherit
-           (or (chat-session--normalize-approval-mode mode)
+           (or (chat-approval-normalize-mode mode)
                (user-error "Unknown Session approval mode: %S" mode)))))
     (setf (chat-session-approval-mode session) normalized)
     (setf (chat-session-updated-at session) (current-time))
