@@ -194,20 +194,5 @@
      (should (equal "Add a rollback step"
                     (chat-plan-mode-state-feedback state))))))
 
-(ert-deftest chat-plan-mode-is-independent-from-goal-and-legacy-plan-flag ()
-  "Goal state and an old work.plan flag cannot approve or activate Plan Mode."
-  (chat-test-with-temp-dir
-   (let ((session (chat-plan-mode-test--session)))
-     (chat-goal-create
-      session "Durable objective"
-      '(((id . "done") (title . "Done with evidence")))
-      "Known evidence satisfies the criterion")
-     (chat-session-metadata-set
-      session 'work '((plan (status . "active") (title . "Legacy"))))
-     (should-not (chat-plan-mode-current session))
-     (chat-plan-mode-enter session)
-     (should (eq 'active (chat-goal-status (chat-goal-current session))))
-     (should (chat-plan-mode-active-p session)))))
-
 (provide 'test-chat-plan-mode)
 ;;; test-chat-plan-mode.el ends here

@@ -46,9 +46,6 @@
 (declare-function chat-forged-tool-effects "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-resource-function "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-approval-predicate "chat-tool-forge" (tool))
-(declare-function chat-session-auto-approve-p "chat-session" (session))
-(declare-function chat-session-auto-approve "chat-session" (session))
-(declare-function chat-session-set-auto-approve "chat-session" (session value))
 (declare-function chat-session-approval-mode "chat-session" (session))
 (declare-function chat-session-set-approval-mode "chat-session" (session mode))
 (declare-function chat-session-name "chat-session" (session))
@@ -108,14 +105,6 @@
 (defconst chat-approval-modes '(manual guarded dangerous)
   "The three answers to who decides whether a tool call may run.")
 
-(defconst chat-approval-mode-aliases '((auto . guarded))
-  "Older mode names and what they mean now.
-
-Read-side only.  `chat-approval-normalize-mode' applies these; nothing
-writes an alias back out.  `auto' is here because sessions on disk carry
-`approvalMode: \"auto\"' and dropping it would read those sessions as the
-default and quietly change what they may do.")
-
 (defun chat-approval-normalize-mode (mode)
   "Return the current name for MODE, or nil when it is not a mode.
 
@@ -123,9 +112,7 @@ Accepts a symbol or a string, so callers reading from disk or from a
 command argument do not each have to intern first."
   (let ((symbol (cond ((stringp mode) (intern mode))
                       ((symbolp mode) mode))))
-    (cond
-     ((memq symbol chat-approval-modes) symbol)
-     ((alist-get symbol chat-approval-mode-aliases)))))
+    (and (memq symbol chat-approval-modes) symbol)))
 
 (defcustom chat-approval-mode 'manual
   "Who decides whether a tool call may run.
@@ -273,10 +260,7 @@ request-bound capability such as outbound network access.")
   "Return the approval mode in force for SESSION.
 
 A session may override the global default; `inherit' or nil means it does
-not.  The older `auto-approve' flag is still honoured, because sessions on
-disk carry it: a session saved with it set was running with approval off,
-and reading it as the default would silently change what that session is
-allowed to do."
+not."
   (let ((session-mode
          (chat-approval-normalize-mode
           (and session
@@ -284,10 +268,6 @@ allowed to do."
                (chat-session-approval-mode session)))))
     (cond
      (session-mode session-mode)
-     ((and session
-           (fboundp 'chat-session-auto-approve)
-           (eq (chat-session-auto-approve session) t))
-      'guarded)
      ((chat-approval-normalize-mode chat-approval-mode))
      (t 'manual))))
 

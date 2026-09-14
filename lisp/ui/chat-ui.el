@@ -238,6 +238,9 @@ See `chat-ui-send-modes'.")
 (defvar-local chat-ui--active-agent-run nil
   "Currently active agent run state, or nil.")
 
+(defvar-local chat-ui--pending-agent-start-timer nil
+  "Timer handing a visible submission off to Agent request preparation.")
+
 (defvar-local chat-ui--current-request-id nil
   "Diagnostics request id for the current chat buffer.")
 
@@ -267,6 +270,15 @@ written for each event; the terminal summary goes to the diagnostic log and
 the Session wire, so observing a busy request does not create another source
 of editor latency.  No message text, tool result, or local path is recorded."
   :type 'boolean
+  :group 'chat)
+
+(defcustom chat-ui-performance-checkpoint-interval 30
+  "Seconds between bounded live UI performance checkpoints.
+
+Checkpoints contain only counters and timings.  They make a request that is
+cancelled late or never reaches terminal cleanup diagnosable without logging
+every stream event."
+  :type 'number
   :group 'chat)
 
 (defvar-local chat-ui--live-render-timer nil
@@ -458,7 +470,8 @@ worst way for this to fail."
 
 (defun chat-ui--response-active-p ()
   "Return non nil when a response is already in progress."
-  (or (chat-agent-active-p chat-ui--active-agent-run)
+  (or (timerp chat-ui--pending-agent-start-timer)
+      (chat-agent-active-p chat-ui--active-agent-run)
       chat-ui--active-request-handle
       (and chat-ui--active-stream-process
            (process-live-p chat-ui--active-stream-process))))
@@ -489,6 +502,7 @@ worst way for this to fail."
              (list :request-id request-id
                    :session-id session-id
                    :started-at (float-time)
+                   :last-checkpoint-at (float-time)
                    :start-gcs-done gcs-done
                    :start-gc-elapsed gc-elapsed
                    :events nil))))
@@ -522,6 +536,31 @@ worst way for this to fail."
     (chat-ui--performance-add :timer-fire-count 1)
     (chat-ui--performance-add :timer-late-total-ms lateness)
     (chat-ui--performance-max :timer-late-max-ms lateness)))
+
+(defun chat-ui--performance-checkpoint ()
+  "Write one rate-limited progress summary for the active request."
+  (when chat-ui--performance
+    (let* ((now (float-time))
+           (last (or (plist-get chat-ui--performance :last-checkpoint-at)
+                     (plist-get chat-ui--performance :started-at)))
+           (interval (max 1 chat-ui-performance-checkpoint-interval)))
+      (when (>= (- now last) interval)
+        (setq chat-ui--performance
+              (plist-put chat-ui--performance :last-checkpoint-at now))
+        (chat-log
+         (concat "[UI-PERF-LIVE] request=%s elapsed=%.0fms events=%d "
+                 "renders=%d paints=%d paint-max=%.1fms timer-late-max=%.1fms "
+                 "gc=%d/%.1fms")
+         (plist-get chat-ui--performance :request-id)
+         (* 1000 (- now (plist-get chat-ui--performance :started-at)))
+         (or (plist-get chat-ui--performance :event-count) 0)
+         (or (plist-get chat-ui--performance :render-request-count) 0)
+         (or (plist-get chat-ui--performance :paint-count) 0)
+         (or (plist-get chat-ui--performance :paint-max-ms) 0)
+         (or (plist-get chat-ui--performance :timer-late-max-ms) 0)
+         (- gcs-done (plist-get chat-ui--performance :start-gcs-done))
+         (* 1000 (- gc-elapsed
+                    (plist-get chat-ui--performance :start-gc-elapsed))))))))
 
 (defun chat-ui--performance-record-paint
     (total-ms capture-ms surface-ms tail-ms follow-ms content tool-events)
@@ -704,6 +743,12 @@ EXPLICIT is non-nil when the redraw came from a user display action."
     (cancel-timer chat-ui--request-hint-timer))
   (setq chat-ui--request-hint-timer nil))
 
+(defun chat-ui--clear-pending-agent-start ()
+  "Cancel and clear a queued Agent request preparation job."
+  (when (timerp chat-ui--pending-agent-start-timer)
+    (cancel-timer chat-ui--pending-agent-start-timer))
+  (setq chat-ui--pending-agent-start-timer nil))
+
 (defun chat-ui--clear-request-refresh-timer ()
   "Cancel and clear the live request refresh timer."
   (when (timerp chat-ui--request-refresh-timer)
@@ -736,7 +781,7 @@ EXPLICIT is non-nil when the redraw came from a user display action."
   (when chat--current-session
     (chat-session-metadata-set chat--current-session key value)
     (when chat-session-auto-save
-      (chat-session-save chat--current-session))))
+      (chat-session-save-state chat--current-session))))
 
 (defun chat-ui--promote-code-focus (session paths latest-single-target)
   "Record PATHS and LATEST-SINGLE-TARGET as SESSION's code context.
@@ -862,9 +907,14 @@ opening the request panel."
     ;; the panel immediately and then redraw it a second time at paint time.
     (chat-ui--refresh-live-response snapshot)))
 
-(defun chat-ui--handle-request-diagnostics-update (id _trace _event)
+(defun chat-ui--handle-request-diagnostics-update (id _trace event)
   "Handle diagnostics update for request ID."
-  (when (equal id chat-ui--current-request-id)
+  (when (and (equal id chat-ui--current-request-id)
+             ;; Stream callbacks already schedule a coalesced paint with the
+             ;; newest content.  A second diagnostics paint for every chunk
+             ;; doubled work and copied the bounded event history again.
+             (not (memq (plist-get event :type)
+                        '(stream-chunk stream-reasoning))))
     (chat-ui--refresh-live-surfaces
      (chat-request-diagnostics-snapshot id))))
 
@@ -875,7 +925,9 @@ opening the request panel."
         (chat-request-surface-start-refresh-timer
          buffer
          (lambda () chat-ui--current-request-id)
-         #'chat-ui--refresh-live-surfaces
+         (lambda ()
+           (chat-ui--performance-checkpoint)
+           (chat-ui--refresh-live-surfaces))
          #'chat-ui--clear-request-refresh-timer)))
 
 (defun chat-ui--terminal-run-marker (session status reason)
@@ -978,6 +1030,7 @@ with the region on the next redraw and the record draws it from then on."
     (chat-ui--clear-request-hint-timer)
     (setq chat-ui--request-hint-shown nil))
   (setq chat-ui--request-tool-events nil)
+  (chat-ui--clear-pending-agent-start)
   (setq chat-ui--last-approval-hint nil)
   (setq chat-ui--last-tracked-tool-paths nil)
   (setq chat-ui--last-tracked-tool-event-count nil)
@@ -3666,9 +3719,6 @@ two settings nobody can talk about."
                ". "
                (chat-i18n 'approval-usage
                           "/approve manual | guarded | dangerous"))))
-     ;; `chat-approval-normalize-mode' rather than a list of names, so
-     ;; `/approve auto' keeps working for anyone whose fingers learned it
-     ;; and for notes written before the rename.
      ((chat-approval-normalize-mode request)
       (let ((mode (chat-approval-normalize-mode request)))
         (condition-case err
@@ -4367,13 +4417,6 @@ is what lets the display group them instead of guessing from position."
              (list
               :session session
               :run-id (chat-run-intervention-run-id record)
-              :transform-context-fn
-              (lambda (_run step-messages)
-                (chat-context-prepare-messages
-                 step-messages
-                 (chat-context-budget-compaction-limit
-                  provider)
-                 session))
               :followup-fn (chat-ui--goal-followup-function session)
               :on-event (lambda (event)
                           (when forward (funcall forward event)))))))
@@ -6343,7 +6386,11 @@ that may be reused by an isolated automatic-title request."
         (when (buffer-live-p ui-buffer)
           (with-current-buffer ui-buffer
             (chat-ui--performance-record-event type)
-            (chat-ui--project-runtime-event type event)))
+            ;; Partial tool arguments have no visible state.  Projecting each
+            ;; fragment allocated status objects thousands of times while a
+            ;; large native tool call streamed in.
+            (unless (eq type 'model-tool-call-delta)
+              (chat-ui--project-runtime-event type event))))
         (cond
          ((eq type 'stream-chunk)
           (when (buffer-live-p ui-buffer)
@@ -6380,9 +6427,8 @@ that may be reused by an isolated automatic-title request."
                tool-events
                (chat-ui--request-live-detail)))))
          ((eq type 'model-tool-call-delta)
-          ;; Transport telemetry is persisted by the wire observer.  The
-          ;; transcript renders completed tool activity and final text, so
-          ;; partial call arguments and token counters need no visible row.
+          ;; Native stream assembly owns these fragments.  The transcript and
+          ;; durable wire deliberately expose only the completed tool call.
           nil)
          ((eq type 'model-request-started)
           (when request-id
@@ -6716,13 +6762,6 @@ that may be reused by an isolated automatic-title request."
                    :transport transport
                    :send-mode (chat-ui-send-mode)
                    :max-steps chat-ui-tool-loop-max-steps
-                   :transform-context-fn
-                   (lambda (_run step-messages)
-                     (chat-context-prepare-messages
-                      step-messages
-                      (chat-context-budget-compaction-limit
-                       (chat-session-model-id session))
-                      session))
                    :request-options
                    (append
                     (list :max-tokens (chat-ui--request-output-budget provider)
@@ -6843,9 +6882,35 @@ edit a coding reply may be proposing."
 (defun chat-ui--get-response ()
   "Get AI response for current session.
 Uses streaming if `chat-ui-use-streaming' is non-nil."
-  (if chat-ui-use-streaming
-      (chat-ui--get-response-streaming)
-    (chat-ui--get-response-sync)))
+  (let ((transport (if chat-ui-use-streaming 'stream 'sync)))
+    (if (get-buffer-window (current-buffer) t)
+        (chat-ui--schedule-agent-start transport)
+      (chat-ui--start-agent-run transport))))
+
+(defun chat-ui--run-scheduled-agent-start (buffer session transport)
+  "Start BUFFER's SESSION request through TRANSPORT after admission returns."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq chat-ui--pending-agent-start-timer nil)
+      (when (and (eq chat--current-session session)
+                 (not (chat-ui--response-active-p)))
+        (condition-case err
+            (chat-ui--start-agent-run transport)
+          (error
+           (chat-ui--render-error buffer (error-message-string err))))))))
+
+(defun chat-ui--schedule-agent-start (transport)
+  "Schedule visible request preparation through TRANSPORT after input returns.
+
+The timer is an admission boundary, not a cosmetic delay: the interactive
+send command finishes before context selection, capability freezing, request
+encoding, or transport startup begins.  Headless and programmatic callers use
+`chat-ui--start-agent-run' directly and remain deterministic."
+  (when (timerp chat-ui--pending-agent-start-timer)
+    (user-error "A response is already being prepared"))
+  (setq chat-ui--pending-agent-start-timer
+        (run-at-time 0 nil #'chat-ui--run-scheduled-agent-start
+                     (current-buffer) chat--current-session transport)))
 
 (defun chat-ui--get-response-sync ()
   "Get AI response through the non streaming agent transport."
@@ -7653,6 +7718,10 @@ This is an ephemeral query - the result is displayed but not persisted."
   "Cancel the current agent run or in flight request."
   (interactive)
   (cond
+   ((timerp chat-ui--pending-agent-start-timer)
+    (chat-ui--clear-pending-agent-start)
+    (chat-ui--set-runtime-status nil)
+    (message "Response cancelled"))
    ((chat-agent-active-p chat-ui--active-agent-run)
     (chat-agent-cancel chat-ui--active-agent-run)
     (message "Response cancelled"))

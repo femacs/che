@@ -287,59 +287,6 @@
      (should (eq 'active (chat-goal-status goal)))
      (should-not (chat-goal-completion-ready-p session goal)))))
 
-(ert-deftest chat-goal-migrates-legacy-records-to-paused-contracts ()
-  "Legacy title/status records cannot become active unverifiable Goals."
-  (chat-test-with-temp-dir
-   (let ((session (chat-goal-test--session)))
-     (chat-session-metadata-set
-      session 'work
-      '((plan . nil) (todos . nil)
-        (goals . [((id . "legacy-1") (title . "Ship it")
-                   (status . "active"))])
-        (workflows . nil)))
-     (let ((goal (chat-goal-current session)))
-       (should (equal "legacy-1" (chat-goal-id goal)))
-       (should (eq 'paused (chat-goal-status goal)))
-       (should (equal "Ship it" (chat-goal-objective goal)))
-       (should (chat-goal--get (chat-goal-metadata goal) 'legacy))
-       (should (= 1 (chat-session-metadata-get session 'goalMigrationVersion)))
-       (should-not
-        (chat-goal--list
-         (chat-goal--get (chat-session-metadata-get session 'work) 'goals)))))))
-
-(ert-deftest chat-goal-migration-is-once-and-preserves-new-records ()
-  "Migration marks empty sessions and merges legacy data without replacement."
-  (chat-test-with-temp-dir
-   (let ((empty (chat-goal-test--session)))
-     (should-not (chat-goal-current empty))
-     (should (= 1 (chat-session-metadata-get empty 'goalMigrationVersion)))
-     (should (= 1 (chat-session-metadata-get
-                   (chat-session-load (chat-session-id empty))
-                   'goalMigrationVersion))))
-   (let* ((session (chat-goal-test--session))
-          (goal (chat-goal-test--create session)))
-     (chat-session-metadata-set session 'goalMigrationVersion nil)
-     (chat-session-metadata-set
-      session 'work
-      '((goals . [((id . "legacy-2") (title . "Older goal")
-                   (status . "pending"))
-                  ((id . nil) (title . "Colliding goal")
-                   (status . "pending"))])))
-     (setcdr (assoc 'id
-                    (aref (cdr (assoc 'goals
-                                      (chat-session-metadata-get session 'work)))
-                          1))
-             (chat-goal-id goal))
-     (let ((goals (chat-goal-list session)))
-       (should (= 2 (length goals)))
-       (should (chat-goal-find session (chat-goal-id goal)))
-       (should (chat-goal-find session "legacy-2"))
-       (should (equal "Finish the durable Goal mode"
-                      (chat-goal-objective
-                       (chat-goal-find session (chat-goal-id goal)))))
-       (should (equal (chat-goal-id goal)
-                      (chat-goal-id (chat-goal-current session))))))))
-
 (ert-deftest chat-goal-projection-is-protected-bounded-and-state-aware ()
   "The request projection preserves the contract without copying full logs."
   (chat-test-with-temp-dir

@@ -67,6 +67,10 @@
                    :tool-results '("patched demo.el"))))
     (should (> (chat-context-message-tokens message) 4))))
 
+(ert-deftest chat-context-token-estimate-does-not-undercount-cjk-as-ascii ()
+  "CJK text is budgeted near one character per token, not one per four."
+  (should (= (chat-context-count-tokens "abcd中文测试") 5)))
+
 (ert-deftest chat-context-message-tokens-counts-typed-attachments ()
   "Images and files consume budget even though compatibility text is short."
   (let* ((image-digest (make-string 64 ?a))

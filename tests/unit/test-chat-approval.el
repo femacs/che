@@ -120,11 +120,7 @@
         '(:name "shell_execute"
           :arguments (("command" . "rg -n Sticker .")))
         session))
-      ;; The session is not now approving everything.  It used to be: the
-      ;; decision set the session's auto-approve flag, so one yes to one
-      ;; command stopped every later tool from asking.
-      (should-not (eq (chat-session-auto-approve session) t))
-      (should-not (eq (chat-approval-effective-mode session) 'auto))
+      (should (eq (chat-approval-effective-mode session) 'manual))
       ;; The same command needs no second question.
       (should
        (chat-approval-request-tool-call

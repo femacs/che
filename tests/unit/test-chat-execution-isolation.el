@@ -517,24 +517,6 @@
          (should (or (not (file-directory-p sandbox-root))
                      (null (directory-files sandbox-root nil "^[^.].*")))))))))
 
-(ert-deftest chat-execution-isolation-migrates-v1-records-to-explicit-local ()
-  "Version-one records retain behavior by migrating to explicit local policy."
-  (let* ((request
-          (chat-execution--request-from-json
-           '((schemaVersion . 1)
-             (id . "legacy-execution")
-             (backend . "local")
-             (command . ["/bin/echo" "legacy"])
-             (directory . "/tmp")
-             (idempotency . "read-only")))))
-    (should (= chat-execution-schema-version
-               (chat-execution-request-schema-version request)))
-    (should (eq 'local (chat-execution-request-policy request)))
-    (should (eq 'local (chat-execution-request-backend request)))
-    (should-not (chat-execution-request-network request))
-    (should-not (chat-execution-request-read-roots request))
-    (should-not (chat-execution-request-write-roots request))))
-
 (ert-deftest chat-execution-isolation-networked-build-needs-one-use-approval ()
   "A transient outer approval receipt enables one networked build attempt."
   (skip-unless (eq system-type 'darwin))

@@ -101,6 +101,30 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest chat-stream-handle-output-does-not-log-every-process-chunk ()
+  "Busy stream filters keep metrics in memory instead of writing per chunk."
+  (let ((buffer (generate-new-buffer " *chat-stream-log-test*"))
+        (writes 0))
+    (unwind-protect
+        (let ((proc (make-pipe-process :name "chat-stream-log-test"
+                                       :buffer buffer :noquery t)))
+          (with-current-buffer buffer
+            (setq-local chat-stream--partial-line ""))
+          (cl-letf (((symbol-function 'chat-log--write)
+                     (lambda (&rest _args) (setq writes (1+ writes)))))
+            (chat-stream--handle-output
+             proc "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n"
+             'kimi #'ignore)
+            (chat-stream--handle-output
+             proc "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n"
+             'kimi #'ignore))
+          (should (= writes 0))
+          (should (= (process-get proc 'chat-stream-input-chunks) 2))
+          (should (> (process-get proc 'chat-stream-input-bytes) 0))
+          (delete-process proc))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
 (ert-deftest chat-stream-handle-output-records-stream-diagnostics ()
   "Test stream output updates diagnostics chunk counters."
   (let ((buffer (generate-new-buffer " *chat-stream-diag*"))
@@ -237,6 +261,28 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest chat-stream-preserves-provider-error-envelope-details ()
+  "Known provider envelopes retain their bounded diagnostic text."
+  (let ((buffer (generate-new-buffer " *stream-provider-errors*"))
+        proc)
+    (unwind-protect
+        (progn
+          (setq proc (start-process "stream-provider-errors" buffer "true"))
+          (dolist (case
+                   '(("{\"type\":\"error\",\"error\":\"quota exhausted\"}"
+                      . "quota exhausted")
+                     ("{\"kind\":\"error\",\"payload\":{\"message\":\"context too long\"}}"
+                      . "context too long")
+                     ("{\"error\":{\"detail\":\"bad request shape\"}}"
+                      . "bad request shape")))
+            (chat-stream-accumulate-payload proc (car case))
+            (should (equal (process-get proc 'chat-stream-http-error)
+                           (cdr case)))))
+      (when (and proc (process-live-p proc))
+        (delete-process proc))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
 (ert-deftest chat-stream-accumulates-native-tool-calls ()
   "Test streamed tool_call deltas are merged into a native result."
   (let ((buffer (generate-new-buffer " *chat-stream-tools*"))
@@ -261,6 +307,17 @@
         (delete-process proc))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
+
+(ert-deftest chat-stream-tool-call-arguments-stay-fragmented-until-complete ()
+  "Tool argument deltas do not rebuild the full string while streaming."
+  (let ((acc nil))
+    (dotimes (_ 200)
+      (setq acc
+            (chat-stream--merge-tool-call-delta
+             acc '((index . 0) (function . ((arguments . "x")))))))
+    (let ((item (aref acc 0)))
+      (should-not (plist-member item :arguments))
+      (should (= (length (plist-get item :argument-parts)) 200)))))
 
 (ert-deftest chat-stream-accumulates-anthropic-tool-and-stop-deltas ()
   "Test native tool input and nested stop reasons share the stream contract."
@@ -485,6 +542,38 @@ cost that cannot be measured anywhere but the sender's own Emacs."
           (should (eq 'ok
                       (plist-get (process-get stand-in 'chat-stream-terminal)
                                  :status))))
+      (when (process-live-p stand-in)
+        (delete-process stand-in)))))
+
+(ert-deftest chat-stream-provider-error-overrides-successful-transport-close ()
+  "An SSE error event owns terminal state even when the socket closed cleanly."
+  (let ((stand-in (make-pipe-process :name "chat-stream-provider-terminal"
+                                     :noquery t))
+        terminal-callback)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chat-llm--make-headers)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'chat-llm--build-request)
+                   (lambda (&rest _) '(:messages [])))
+                  ((symbol-function 'chat-stream-net-post)
+                   (lambda (_url _headers _body _on-data on-terminal
+                                 &optional _connect-timeout)
+                     (setq terminal-callback on-terminal)
+                     stand-in)))
+          (chat-stream-request
+           'deepseek nil #'ignore
+           '(:provider-config
+             (:provider deepseek :model "fixture"
+              :base-url "https://provider.example/v1"
+              :connection-profile
+              (:proxy-mode direct :connect-timeout 9))))
+          (process-put stand-in 'chat-stream-http-error "context too long")
+          (funcall terminal-callback stand-in '(:status ok))
+          (let ((terminal (process-get stand-in 'chat-stream-terminal)))
+            (should (eq 'error (plist-get terminal :status)))
+            (should (eq 'provider (plist-get terminal :class)))
+            (should (equal "context too long"
+                           (plist-get terminal :message)))))
       (when (process-live-p stand-in)
         (delete-process stand-in)))))
 

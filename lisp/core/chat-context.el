@@ -41,11 +41,19 @@
   :group 'chat)
 
 (defun chat-context-count-tokens (text)
-  "Estimate token count for TEXT (rough approximation)."
-  (let ((characters (length (or text ""))))
-    (if (= characters 0)
-        0
-      (ceiling (/ characters 4.0)))))
+  "Estimate token count for TEXT without undercounting multilingual input.
+
+ASCII prose averages about four characters per token.  CJK and many other
+non-ASCII scripts are commonly much closer to one character per token, so a
+single divisor for the whole string can overrun a provider window badly."
+  (let ((text (or text ""))
+        (ascii 0)
+        (non-ascii 0))
+    (dotimes (index (length text))
+      (if (< (aref text index) 128)
+          (setq ascii (1+ ascii))
+        (setq non-ascii (1+ non-ascii))))
+    (+ (ceiling (/ ascii 4.0)) non-ascii)))
 
 (defun chat-context--tool-calls-snippet (msg)
   "Return a short snippet of tool calls from MSG."
@@ -242,7 +250,7 @@ boundary.  A different runtime must first prove exact identity continuity."
         (chat-context--summary-metadata-set
          entry 'identityRuntimeId chat-runtime-identity-runtime-id)
         (when (and (boundp 'chat-session-auto-save) chat-session-auto-save)
-          (chat-session-save session))))))
+          (chat-session-save-state session))))))
 
 (defun chat-context--summary-through-id (entry)
   "Return the covered message id from summary ENTRY."

@@ -284,27 +284,33 @@ refuses to cut, so measuring the same span keeps the two in agreement."
    (car (chat-context--partition-system-messages
          (chat-context-budget-measurable messages)))))
 
-(defun chat-context-budget-state (messages &optional model)
+(defun chat-context-budget-state (messages &optional model overhead-tokens)
   "Return the context budget of MESSAGES against MODEL as a plist.
 
 Keys are `:window', `:usable', `:used', `:remaining', `:ratio',
-`:protected', `:protected-cap', `:protected-overflow', `:compactable'
-and `:should-compact'."
+`:message-used', `:overhead', `:protected', `:protected-cap',
+`:protected-overflow', `:compactable' and `:should-compact'.
+OVERHEAD-TOKENS counts request material outside MESSAGES, such as native tool
+schemas.  It consumes the window but cannot be reclaimed by compaction."
   (let* ((window (chat-context-window-for-model model))
          (usable (chat-context-budget-usable window))
-         (used (chat-context-total-tokens
-                (chat-context-budget-measurable messages)))
+         (message-used (chat-context-total-tokens
+                        (chat-context-budget-measurable messages)))
+         (overhead (max 0 (or overhead-tokens 0)))
+         (used (+ message-used overhead))
          (protected (chat-context-budget-protected-tokens messages))
          (cap (max 1 (floor (* usable chat-context-protected-max-ratio)))))
     (list :window window
           :usable usable
           :used used
+          :message-used message-used
+          :overhead overhead
           :remaining (max 0 (- usable used))
           :ratio (/ (float used) usable)
           :protected protected
           :protected-cap cap
           :protected-overflow (max 0 (- protected cap))
-          :compactable (max 0 (- used protected))
+          :compactable (max 0 (- message-used protected))
           :should-compact (>= (/ (float used) usable)
                               chat-context-compact-at-ratio))))
 
@@ -475,7 +481,7 @@ and `:should-compact'."
    session chat-context-budget-snapshot-metadata-key
    (chat-context-budget--snapshot-record snapshot))
   (when chat-session-auto-save
-    (unless (chat-session-save session)
+    (unless (chat-session-save-state session)
       (error "Failed to persist context-budget snapshot")))
   (chat-context-budget--emit-snapshot session snapshot)
   snapshot)
@@ -627,16 +633,24 @@ something a run can do for itself."
      (plist-get state :protected-cap)
      (* 100 chat-context-protected-max-ratio))))
 
+(defun chat-context-budget-measure-tool-schemas (tools)
+  "Return the estimated token cost of encoded TOOLS.
+
+An empty tool menu costs nothing.  Measure the frozen request value whenever
+one exists so budgeting and transport cannot observe different tool sets."
+  (if tools
+      (chat-context-count-tokens (or (ignore-errors (json-encode tools)) ""))
+    0))
+
 (defun chat-context-budget--measure-tools ()
-  "Return the tokens the advertised tool schemas cost, or nil.
+  "Return the tokens the currently advertised tool schemas cost, or nil.
 
 Measured by encoding what is actually sent rather than by counting tools,
 because schema size is what fills a window and tools differ wildly in how
 much of it they describe."
   (when (fboundp 'chat-tool-caller-provider-tools)
     (when-let ((tools (ignore-errors (chat-tool-caller-provider-tools))))
-      (chat-context-count-tokens
-       (or (ignore-errors (json-encode tools)) "")))))
+      (chat-context-budget-measure-tool-schemas tools))))
 
 (defun chat-context-budget-measurements (session)
   "Return measured tokens per category for SESSION as an alist.
@@ -744,16 +758,20 @@ can act on: history compacts itself, standing instructions do not."
        (plist-get state :protected-cap)
        (if warning (concat "\n" warning) "")))))
 
-(defun chat-context-budget-compaction-limit (model)
-  "Return the token budget compaction should trigger at for MODEL.
+(defun chat-context-budget-compaction-limit (model &optional overhead-tokens)
+  "Return the message budget compaction should trigger at for MODEL.
 
 Compaction fires ahead of the usable ceiling, so history is summarized
 while there is still working room instead of after the window has filled.
 Derived from the model's own window scaled by
 `chat-context-compact-at-ratio' -- the same share that raises the
-compaction reminder, so remind and compact agree."
-  (floor (* (chat-context-budget-usable (chat-context-window-for-model model))
-            chat-context-compact-at-ratio)))
+compaction reminder, so remind and compact agree.  OVERHEAD-TOKENS is removed
+because native schemas and other request overhead cannot be compacted."
+  (max 1
+       (- (floor (* (chat-context-budget-usable
+                     (chat-context-window-for-model model))
+                    chat-context-compact-at-ratio))
+          (max 0 (or overhead-tokens 0)))))
 
 (provide 'chat-context-budget)
 ;;; chat-context-budget.el ends here

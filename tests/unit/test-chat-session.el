@@ -573,23 +573,65 @@ rebuilt per request, so it is dropped on save and on load."
        (should (string-match-p "\"message\"" (nth 2 lines)))
        (should (null (directory-files temp-dir nil "^\\.append-")))))))
 
-(ert-deftest chat-session-load-migrates-legacy-json ()
-  "Test legacy JSON session files load and migrate to JSONL."
+(ert-deftest chat-session-state-save-appends-without-copying-history ()
+  "Mutable state advances by one record without rewriting old messages."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Legacy Session" 'kimi))
-          (id (chat-session-id session)))
-     ;; Rewrite the on-disk file in the legacy single-JSON format.
-     (with-temp-file (expand-file-name (format "%s.json" id) temp-dir)
-       (insert (json-encode (chat-session--serialize session))))
-     (delete-file (expand-file-name (format "%s.jsonl" id) temp-dir))
-     (let ((loaded (chat-session-load id)))
-       (should loaded)
-       (should (string= (chat-session-name loaded) "Legacy Session"))
-       (should (file-exists-p
-                (expand-file-name (format "%s.jsonl" id) temp-dir)))
-       (should-not (file-exists-p
-                    (expand-file-name (format "%s.json" id) temp-dir)))))))
+          (session (chat-session-create "State Session" 'kimi)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "m1" :role :user
+                         :content "one" :timestamp (current-time)))
+     (let* ((file (expand-file-name
+                   (format "%s.jsonl" (chat-session-id session))
+                   temp-dir))
+            (before (file-attribute-size (file-attributes file))))
+       (chat-session-metadata-set session 'phase "ready")
+       (chat-session-save-state session)
+       (let* ((after (file-attribute-size (file-attributes file)))
+              (growth (- after before))
+              (loaded (chat-session-load (chat-session-id session))))
+         (should (> growth 0))
+         (should (< growth before))
+         (should (equal "ready"
+                        (chat-session-metadata-get loaded 'phase)))
+         (should (equal '("m1")
+                        (mapcar #'chat-message-id
+                                (chat-session-messages loaded)))))))))
+
+(ert-deftest chat-session-summary-appends-state-without-copying-history ()
+  "A durable summary must not rewrite the session message history."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Summary Session" 'kimi)))
+     (chat-session-add-message
+      session
+      (make-chat-message :id "m1" :role :user
+                         :content (make-string 4096 ?x)
+                         :timestamp (current-time)))
+     (let* ((file (expand-file-name
+                   (format "%s.jsonl" (chat-session-id session))
+                   temp-dir))
+            (before-lines
+             (length (split-string
+                      (with-temp-buffer
+                        (insert-file-contents file)
+                        (buffer-string))
+                      "\n" t))))
+       (chat-session-add-summary session "Earlier context"
+                                 '((kind . "automatic")))
+       (let* ((loaded (chat-session-load (chat-session-id session)))
+              (after-lines
+               (length (split-string
+                        (with-temp-buffer
+                          (insert-file-contents file)
+                          (buffer-string))
+                        "\n" t))))
+         (should (= after-lines (1+ before-lines)))
+         (should (equal '("m1")
+                        (mapcar #'chat-message-id
+                                (chat-session-messages loaded))))
+         (should (= 1 (length (chat-session-summaries loaded)))))))))
 
 (ert-deftest chat-session-jsonl-tolerates-corrupt-lines ()
   "Test JSONL loading skips unreadable lines."
@@ -796,18 +838,6 @@ came from, which is worse than losing it."
                    '("parent" "child")))
     (should (= (chat-session-tree-node-depth (cadr nodes)) 1))))
 
-(ert-deftest chat-session-list-prefers-jsonl-over-legacy ()
-  "Test listing counts a session once when both file formats exist."
-  (chat-test-with-temp-dir
-   (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Dup Session" 'kimi))
-          (id (chat-session-id session)))
-     (with-temp-file (expand-file-name (format "%s.json" id) temp-dir)
-       (insert (json-encode (chat-session--serialize session))))
-     (let ((sessions (chat-session-list)))
-       (should (= (length sessions) 1))
-       (should (string= (chat-session-name (car sessions)) "Dup Session"))))))
-
 (ert-deftest chat-session-metadata-survives-a-reload ()
   "Metadata written through the API reads back after loading the session.
 A keyword key must keep working, because a JSON round trip turns it into
@@ -833,15 +863,17 @@ a plain symbol."
     (should (equal 3 (chat-session-metadata-get session 'a)))
     (should (equal 2 (chat-session-metadata-get session 'b)))))
 
-(ert-deftest chat-session-metadata-get-reads-a-legacy-plist ()
-  "A keyword plist left in memory by an older writer still reads."
+(ert-deftest chat-session-metadata-remove-deletes-only-one-key ()
+  "Removing transient state preserves every unrelated metadata entry."
   (let ((session (make-chat-session :id "x" :name "x")))
-    (setf (chat-session-metadata session) '(:working-directory "/tmp/"))
-    (should (equal "/tmp/" (chat-session-metadata-get session :working-directory)))
-    ;; Writing converts the plist, keeping the entry that was already there.
-    (chat-session-metadata-set session 'other "new")
-    (should (equal "/tmp/" (chat-session-metadata-get session 'working-directory)))
-    (should (equal "new" (chat-session-metadata-get session 'other)))))
+    (chat-session-metadata-set session 'remove-me "old")
+    (chat-session-metadata-set session 'keep-me "current")
+    (should (equal "old"
+                   (chat-session-metadata-remove session :remove-me)))
+    (should-not (assq 'remove-me (chat-session-metadata session)))
+    (should (equal "current"
+                   (chat-session-metadata-get session 'keep-me)))
+    (should-not (chat-session-metadata-remove session 'missing))))
 
 (ert-deftest chat-session-working-directory-round-trips ()
   "A recorded working directory is normalized and survives reopening."

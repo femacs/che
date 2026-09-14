@@ -9,13 +9,15 @@ synchronous file writes to the hottest path and could create the lag being
 measured.
 
 `chat-ui-performance-diagnostics` therefore collects bounded numeric counters
-in memory and writes exactly one summary when a request ends.  It is enabled by
-default and records no message body, reasoning text, tool result, or local path.
+in memory.  It writes a periodic live checkpoint while a request is active and
+one summary when the request ends.  It is enabled by default and records no
+message body, reasoning text, tool result, or local path.
 
 ## Records
 
-The global diagnostic log contains one line beginning with `[UI-PERF]`.  The
-same request also appends one structured `ui-performance` record to:
+The global diagnostic log contains periodic lines beginning with
+`[UI-PERF-LIVE]` and one terminal line beginning with `[UI-PERF]`.  The same
+request also appends one structured `ui-performance` record to:
 
 ```text
 ~/.chat/sessions/wire/<session-id>.jsonl
@@ -23,6 +25,34 @@ same request also appends one structured `ui-performance` record to:
 
 Both records carry the request id and terminal outcome.  The Session wire is the
 authoritative source when several chat buffers are active at once.
+
+The live checkpoint defaults to a 30-second interval.  It is intentionally a
+single bounded log write, not a per-chunk trace.  It exposes event volume,
+render demand, completed paints, maximum timer lateness and GC time even when a
+request never reaches its terminal summary.
+
+Request preparation also emits phase marks for model switching, plan recovery,
+capability synchronization, context selection, tool-prompt construction and
+the two budget passes.  These marks distinguish a blocked transport from work
+performed synchronously before the transport starts.
+
+The visible send command is an event-loop admission boundary.  It records the
+canonical user turn, redraws from durable state and returns before Agent request
+preparation starts on a zero-delay continuation.  This is not a worker thread:
+the continuation still runs on Emacs' main loop, so every preparation phase
+must remain bounded.  Provider I/O is asynchronous after dispatch.  Required
+pre-effect checkpoints are ordered durability records, not fire-and-forget
+writes; their payloads use message references, bounded Git summaries and
+append-only state records so that ordering does not imply multi-megabyte
+serialization.
+
+The send trace includes `record`, `redraw`, `live`, `PAINT`, `tools` and `start`
+marks.  A delay before `record` belongs to checkpoint/admission persistence; a
+delay between `PAINT` and `start` belongs to Agent preflight.  State diagnostics
+record sizes and phase durations, never message bodies or raw paths.  Do not
+add synchronous per-save or per-event logging to make a hot path observable;
+one bounded terminal record and periodic live checkpoints are the supported
+observer.
 
 ## Reading The Metrics
 
@@ -59,6 +89,13 @@ authoritative source when several chat buffers are active at once.
    switch, terminal, and explicit fold events in the same Session wire.
 5. Check GC before changing refresh cadence.  A slow phase that triggered a
    collection is not automatically the allocator that dominates every run.
+6. If the request has no terminal line, read the latest `[UI-PERF-LIVE]`
+   checkpoint.  A growing event count with few paints indicates coalescing;
+   rapidly increasing paints or timer lateness indicates main-loop pressure.
+7. If preparation dominates, compare the latest run-state byte count with its
+   record count.  A small number of lifecycle records must not multiply full
+   transcript or checkpoint bodies.  Inspect references and bounded summaries
+   before changing timer cadence or adding concurrency.
 
 Disable the summary only for measuring the observer itself:
 

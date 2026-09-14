@@ -7,7 +7,7 @@
 
 ;; A Goal is a durable completion contract, not an execution plan.  This
 ;; module owns its lifecycle, optimistic revisions, evidence validation,
-;; legacy migration and bounded context/UI projections.
+;; and bounded context/UI projections.
 
 ;;; Code:
 
@@ -51,7 +51,6 @@
   "Maximum automatic Goal continuations after natural model stops."
   :type 'integer :group 'chat-goal)
 
-(defconst chat-goal-schema-version 1)
 (defconst chat-goal-statuses '(active paused blocked completed cancelled))
 (defconst chat-goal-criterion-statuses '(pending satisfied))
 (defconst chat-goal-terminal-statuses '(completed cancelled))
@@ -66,23 +65,21 @@
 (cl-defstruct
     (chat-goal-criterion
      (:constructor chat-goal-criterion-create
-                   (&key (schema-version chat-goal-schema-version)
-                         id title (required t) (status 'pending)
+                   (&key id title (required t) (status 'pending)
                          evidence satisfied-at metadata)))
-  schema-version id title required status evidence satisfied-at metadata)
+  id title required status evidence satisfied-at metadata)
 
 (cl-defstruct
     (chat-goal
      (:constructor chat-goal-create-record
-                   (&key (schema-version chat-goal-schema-version)
-                         id (revision 1) session-id project-root objective
+                   (&key id (revision 1) session-id project-root objective
                          success-criteria constraints non-goals sources
                          stopping-condition verification-spec (status 'active)
                          current-checkpoint evidence progress-log blocker-reason
                          unblock-condition plan-ids active-plan-id task-ids
                          created-at updated-at paused-at blocked-at completed-at
                          metadata)))
-  schema-version id revision session-id project-root objective success-criteria
+  id revision session-id project-root objective success-criteria
   constraints non-goals sources stopping-condition verification-spec status
   current-checkpoint evidence progress-log blocker-reason unblock-condition
   plan-ids active-plan-id task-ids created-at updated-at paused-at blocked-at
@@ -130,8 +127,7 @@
 
 (defun chat-goal--criterion-to-alist (criterion)
   "Return JSON-safe representation of CRITERION."
-  `((schemaVersion . ,(chat-goal-criterion-schema-version criterion))
-    (id . ,(chat-goal-criterion-id criterion))
+  `((id . ,(chat-goal-criterion-id criterion))
     (title . ,(chat-goal-criterion-title criterion))
     (required . ,(if (chat-goal-criterion-required criterion) t :json-false))
     (status . ,(symbol-name (chat-goal-criterion-status criterion)))
@@ -142,7 +138,6 @@
 (defun chat-goal--criterion-from-alist (data)
   "Decode criterion DATA."
   (chat-goal-criterion-create
-   :schema-version (or (chat-goal--get data 'schemaVersion) 1)
    :id (chat-goal--get data 'id)
    :title (chat-goal--get data 'title)
    :required (chat-goal--bool (chat-goal--get data 'required) t)
@@ -153,8 +148,7 @@
 
 (defun chat-goal-to-alist (goal)
   "Return JSON-safe representation of GOAL."
-  `((schemaVersion . ,(chat-goal-schema-version goal))
-    (id . ,(chat-goal-id goal))
+  `((id . ,(chat-goal-id goal))
     (revision . ,(chat-goal-revision goal))
     (sessionId . ,(chat-goal-session-id goal))
     (projectRoot . ,(chat-goal-project-root goal))
@@ -187,7 +181,6 @@
   "Decode and validate Goal DATA."
   (chat-goal-validate
    (chat-goal-create-record
-    :schema-version (or (chat-goal--get data 'schemaVersion) 1)
     :id (chat-goal--get data 'id)
     :revision (or (chat-goal--get data 'revision) 1)
     :session-id (chat-goal--get data 'sessionId)
@@ -232,8 +225,6 @@
 (defun chat-goal-validate (goal)
   "Validate and return GOAL without consulting evidence stores."
   (unless (and (chat-goal-p goal)
-               (= (or (chat-goal-schema-version goal) 0)
-                  chat-goal-schema-version)
                (stringp (chat-goal-id goal))
                (stringp (chat-goal-session-id goal))
                (integerp (chat-goal-revision goal))
@@ -250,9 +241,7 @@
       (signal 'chat-goal-invalid '("Goal requires success criteria")))
     (let ((ids (make-hash-table :test 'equal)))
       (dolist (criterion criteria)
-        (unless (and (= (or (chat-goal-criterion-schema-version criterion) 0)
-                            chat-goal-schema-version)
-                     (stringp (chat-goal-criterion-id criterion))
+        (unless (and (stringp (chat-goal-criterion-id criterion))
                      (chat-goal--bounded-text-p
                       (chat-goal-criterion-title criterion) t)
                      (memq (chat-goal-criterion-status criterion)
@@ -306,9 +295,9 @@
   (chat-goal-from-alist (chat-goal-to-alist goal)))
 
 (defun chat-goal--raw-session-goals (session)
-  "Return decoded Goal records in SESSION without migration."
+  "Return decoded Goal records in SESSION."
   (mapcar #'chat-goal-from-alist
-          (chat-goal--list (chat-session-metadata-get session 'goalsV1))))
+          (chat-goal--list (chat-session-metadata-get session 'goals))))
 
 (defun chat-goal--save (session goals selected-id)
   "Persist GOALS and SELECTED-ID in SESSION."
@@ -319,80 +308,15 @@
                           (or (chat-goal-updated-at right) 0))))
          chat-goal-max-goals))
   (chat-session-metadata-set
-   session 'goalsV1 (vconcat (mapcar #'chat-goal-to-alist goals)))
+   session 'goals (vconcat (mapcar #'chat-goal-to-alist goals)))
   (chat-session-metadata-set session 'selectedGoalId selected-id)
   (setf (chat-session-updated-at session) (current-time))
   (when (and (boundp 'chat-session-auto-save) chat-session-auto-save)
     (chat-session-save session))
   goals)
 
-(defun chat-goal--legacy-work-state (session)
-  "Return legacy work state from SESSION."
-  (chat-session-metadata-get session 'work))
-
-(defun chat-goal--migrate-legacy (session)
-  "Migrate legacy title/status goals in SESSION exactly once."
-  (unless (chat-session-metadata-get session 'goalMigrationVersion)
-    (let* ((work (copy-tree (chat-goal--legacy-work-state session)))
-           (legacy (chat-goal--list (chat-goal--get work 'goals)))
-           (existing
-            (mapcar (lambda (goal)
-                      (if (chat-goal-p goal)
-                          (chat-goal--clone goal)
-                        (chat-goal-from-alist goal)))
-                    (chat-goal--list (chat-goal--raw-session-goals session))))
-           (selected (chat-session-metadata-get session 'selectedGoalId)))
-      (chat-session-metadata-set session 'goalMigrationVersion 1)
-      (when legacy
-        (let ((now (chat-goal--now))
-              migrated)
-          (dolist (record legacy)
-            (let* ((id (or (chat-goal--get record 'id)
-                           (chat-session-new-message-id "legacy-goal")))
-                   (title (or (chat-goal--get record 'title) "Legacy Goal"))
-                   (old-status (or (chat-goal--get record 'status) "pending"))
-                   (status (if (equal old-status "cancelled")
-                               'cancelled 'paused)))
-              (push
-               (chat-goal-create-record
-                :id id :revision 1 :session-id (chat-session-id session)
-                :objective title
-                :success-criteria
-                (list (chat-goal-criterion-create
-                       :id "legacy-contract" :title "Define verifiable success criteria"))
-                :stopping-condition
-                "User must define a verifiable stopping condition before resuming."
-                :verification-spec '((predicate . "all-required-criteria"))
-                :status status :created-at now :updated-at now
-                :paused-at (and (eq status 'paused) now)
-                :metadata `((legacy . t) (legacyStatus . ,old-status)))
-               migrated)))
-          (setq work (cons '(goals . [])
-                           (assq-delete-all 'goals work)))
-          (chat-session-metadata-set session 'work work)
-          (setq migrated (nreverse migrated))
-          ;; A versioned Goal contract is authoritative if a legacy record
-          ;; happens to reuse its identifier.
-          (setq migrated
-                (seq-remove
-                 (lambda (legacy-goal)
-                   (seq-some
-                    (lambda (goal)
-                      (equal (chat-goal-id legacy-goal)
-                             (chat-goal-id goal)))
-                    existing))
-                 migrated))
-          (chat-goal--save
-           session (append migrated existing)
-           (or selected (and migrated (chat-goal-id (car migrated)))))))
-      (when (and (null legacy)
-                 (boundp 'chat-session-auto-save)
-                 chat-session-auto-save)
-        (chat-session-save session)))))
-
 (defun chat-goal--session-goals (session)
-  "Return all Goal records stored in SESSION, migrating legacy state."
-  (chat-goal--migrate-legacy session)
+  "Return all Goal records stored in SESSION."
   (chat-goal--raw-session-goals session))
 
 (defun chat-goal--replace (session goal &optional selected-id)
@@ -648,9 +572,6 @@
          (now (chat-goal--now)))
     (unless (memq old-status '(paused blocked))
       (signal 'chat-goal-transition-invalid '("Goal is not paused or blocked")))
-    (when (chat-goal--get (chat-goal-metadata goal) 'legacy)
-      (signal 'chat-goal-transition-invalid
-              '("legacy Goal needs a new explicit completion contract")))
     (setf (chat-goal-status goal) 'active
           (chat-goal-blocker-reason goal) nil
           (chat-goal-unblock-condition goal) nil

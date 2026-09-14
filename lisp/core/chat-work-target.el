@@ -24,9 +24,6 @@
 (require 'chat-work-plan)
 (require 'chat-workspace)
 
-(defconst chat-work-target-schema-version 1
-  "Current durable work-target record schema version.")
-
 (defconst chat-work-target-max-targets 64
   "Maximum registered work targets in one session.")
 
@@ -58,10 +55,10 @@ so runtime owners can persist a matching safe-boundary transition first.")
   'chat-work-target-error)
 
 (cl-defstruct
-    (chat-work-target
+  (chat-work-target
      (:constructor chat-work-target-create-record)
      (:copier nil))
-  schema-version id revision name root kind confidence vcs-id vcs-root
+  id revision name root kind confidence vcs-id vcs-root
   evidence instruction-roots detected-at updated-at)
 
 (defun chat-work-target--stored-value (data key)
@@ -139,7 +136,6 @@ registers it or grants write authority."
                      `((type . "marker") (path . ,path)))
                    root-markers))))
     (chat-work-target-create-record
-     :schema-version chat-work-target-schema-version
      :id (chat-work-target--target-id root)
      :revision 1
      :name (chat-work-target--display-name root)
@@ -155,8 +151,7 @@ registers it or grants write authority."
 
 (defun chat-work-target-to-alist (target)
   "Return TARGET as a JSON-safe durable record."
-  `((schemaVersion . ,(chat-work-target-schema-version target))
-    (id . ,(chat-work-target-id target))
+  `((id . ,(chat-work-target-id target))
     (revision . ,(chat-work-target-revision target))
     (name . ,(chat-work-target-name target))
     (root . ,(chat-work-target-root target))
@@ -171,8 +166,7 @@ registers it or grants write authority."
 
 (defun chat-work-target-from-alist (data)
   "Rebuild and validate one work target from durable DATA."
-  (let* ((schema (chat-work-target--stored-value data 'schemaVersion))
-         (id (chat-work-target--stored-value data 'id))
+  (let* ((id (chat-work-target--stored-value data 'id))
          (revision (chat-work-target--stored-value data 'revision))
          (name (chat-work-target--stored-value data 'name))
          (root (chat-work-target--stored-value data 'root))
@@ -186,9 +180,10 @@ registers it or grants write authority."
          (detected-at (chat-work-target--stored-value data 'detectedAt))
          (updated-at (chat-work-target--stored-value data 'updatedAt))
          (kind (and (stringp kind-name) (intern kind-name))))
-    (unless (and (integerp schema)
-                 (= schema chat-work-target-schema-version)
-                 (stringp id) (not (string-empty-p id))
+    (when (chat-work-target--stored-value data 'schemaVersion)
+      (signal 'chat-work-target-error
+              '("versioned work-target records are not supported")))
+    (unless (and (stringp id) (not (string-empty-p id))
                  (integerp revision) (> revision 0)
                  (stringp name) (not (string-blank-p name))
                  (<= (length name) 120)
@@ -204,7 +199,7 @@ registers it or grants write authority."
                  (integerp detected-at) (integerp updated-at))
       (signal 'chat-work-target-error '("invalid durable target record")))
     (chat-work-target-create-record
-     :schema-version schema :id id :revision revision :name name :root root
+     :id id :revision revision :name name :root root
      :kind kind :confidence confidence :vcs-id vcs-id :vcs-root vcs-root
      :evidence evidence :instruction-roots instruction-roots
      :detected-at detected-at :updated-at updated-at)))
@@ -212,7 +207,7 @@ registers it or grants write authority."
 (defun chat-work-target-list (session)
   "Return validated registered targets for SESSION in stable order."
   (let* ((stored (append
-                  (chat-session-metadata-get session 'workTargetsV1) nil))
+                  (chat-session-metadata-get session 'workTargets) nil))
          (targets (mapcar #'chat-work-target-from-alist stored))
          (ids (make-hash-table :test 'equal))
          (roots (make-hash-table :test 'equal)))
@@ -243,7 +238,7 @@ registers it or grants write authority."
    'chat-work-target-before-change-functions session event payload)
   (let ((revision (1+ (chat-work-target-registry-revision session))))
     (chat-session-metadata-set
-     session 'workTargetsV1
+     session 'workTargets
      (vconcat (mapcar #'chat-work-target-to-alist targets)))
     (chat-session-metadata-set session 'activeWorkTargetId active-id)
     (chat-session-metadata-set session 'workTargetRegistryRevision revision)

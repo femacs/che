@@ -158,6 +158,20 @@ count the same span or the two will disagree about what can be freed."
                         (plist-get state :compactable))
                      (plist-get state :used))))))
 
+(ert-deftest chat-context-budget-state-counts-native-schema-overhead ()
+  "Tool schemas consume the window but are not compactable history."
+  (cl-letf (((symbol-function 'chat-llm-provider-option)
+             (lambda (_model key) (and (eq key :context-window) 1000))))
+    (let* ((chat-context-reply-reserve-ratio 0.0)
+           (chat-context-compact-at-ratio 0.75)
+           (message (test-chat-context-budget--message
+                     :user (test-chat-context-budget--filler 100)))
+           (state (chat-context-budget-state (list message) 'model 700)))
+      (should (= (plist-get state :overhead) 700))
+      (should (> (plist-get state :used) 800))
+      (should (< (plist-get state :compactable) 120))
+      (should (plist-get state :should-compact)))))
+
 (ert-deftest chat-context-budget-state-counts-only-leading-system-messages ()
   "A system message later in the history is compactable, not fixed."
   (cl-letf (((symbol-function 'chat-llm-provider-option) (lambda (&rest _) nil)))
@@ -331,6 +345,15 @@ expensive, which is backwards for filling a window."
     (let ((measured (chat-context-budget-measurements nil)))
       (should (> (cdr (assq 'tool-definitions measured)) 50)))))
 
+(ert-deftest chat-context-budget-measures-the-frozen-request-tool-menu ()
+  "A nil request menu has no schema cost even if global tools exist."
+  (cl-letf (((symbol-function 'chat-tool-caller-provider-tools)
+             (lambda () '(((type . "function"))))))
+    (should (= 0 (chat-context-budget-measure-tool-schemas nil)))
+    (should (> (chat-context-budget-measure-tool-schemas
+                '(((type . "function"))))
+               0))))
+
 (ert-deftest chat-context-budget-compaction-limit-follows-the-model ()
   "Compaction fires ahead of the model's usable ceiling.
 
@@ -344,6 +367,14 @@ only after the window has filled."
       (should (equal (chat-context-budget-compaction-limit 'model) 127500))
       (should (< (chat-context-budget-compaction-limit 'model)
                  (chat-context-budget-usable 200000))))))
+
+(ert-deftest chat-context-budget-compaction-limit-reserves-schema-overhead ()
+  "Compaction leaves room for request material outside message history."
+  (cl-letf (((symbol-function 'chat-llm-provider-option)
+             (lambda (_model key) (and (eq key :context-window) 1000))))
+    (let ((chat-context-reply-reserve-ratio 0.0)
+          (chat-context-compact-at-ratio 0.75))
+      (should (= (chat-context-budget-compaction-limit 'model 200) 550)))))
 
 (ert-deftest chat-context-budget-default-window-is-256k ()
   "The un-declared fallback window is 256k, not 128k."

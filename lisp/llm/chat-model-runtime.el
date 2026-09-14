@@ -23,9 +23,6 @@
 (require 'chat-connection-profile)
 (require 'chat-model-event)
 
-(defconst chat-model-event-observer-protocol-version 1
-  "Version of the request-scoped normalized event observer contract.")
-
 (defun chat-model-runtime--deliver-event (observer callback event)
   "Deliver EVENT to request OBSERVER and then application CALLBACK.
 

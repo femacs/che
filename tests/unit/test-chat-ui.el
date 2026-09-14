@@ -316,6 +316,30 @@ The help text has always advertised this command."
            (should (eq (chat-message-role (car (last messages)))
                        :system))))))))
 
+(ert-deftest chat-ui-visible-response-start-is-deferred-past-submit-command ()
+  "Visible UI submission returns before Agent request preparation starts."
+  (let ((session (chat-session-create "Deferred start" 'kimi))
+        callback
+        callback-args
+        started
+        (fake-timer (timer-create)))
+    (with-temp-buffer
+      (setq-local chat--current-session session)
+      (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) t))
+                ((symbol-function 'run-at-time)
+                 (lambda (_delay _repeat function &rest args)
+                   (setq callback function
+                         callback-args args)
+                   fake-timer))
+                ((symbol-function 'chat-ui--start-agent-run)
+                 (lambda (transport) (setq started transport))))
+        (chat-ui--get-response)
+        (should-not started)
+        (should (timerp chat-ui--pending-agent-start-timer))
+        (apply callback callback-args)
+        (should (eq started (if chat-ui-use-streaming 'stream 'sync)))
+        (should-not chat-ui--pending-agent-start-timer)))))
+
 (ert-deftest chat-ui-cancel-response-cancels-non-stream-request ()
   "Test cancelling also stops an active async request handle."
   (let ((chat-ui--active-request-handle 'request-handle)
@@ -712,6 +736,23 @@ The help text has always advertised this command."
         (chat-ui--handle-request-diagnostics-update "req-ui" nil nil)
         (goto-char content-start)
         (should (search-forward "[Live] Resolving tool step 1" nil t))))))
+
+(ert-deftest chat-ui-stream-diagnostics-do-not-duplicate-live-paints ()
+  "Content callbacks own stream paints; diagnostics only update counters."
+  (with-temp-buffer
+    (setq-local chat-ui--current-request-id "req-ui")
+    (let ((refreshes 0))
+      (cl-letf (((symbol-function 'chat-ui--refresh-live-surfaces)
+                 (lambda (&rest _args) (setq refreshes (1+ refreshes))))
+                ((symbol-function 'chat-request-diagnostics-snapshot)
+                 (lambda (_id) '(:phase streaming))))
+        (chat-ui--handle-request-diagnostics-update
+         "req-ui" nil '(:type stream-chunk))
+        (chat-ui--handle-request-diagnostics-update
+         "req-ui" nil '(:type stream-reasoning))
+        (chat-ui--handle-request-diagnostics-update
+         "req-ui" nil '(:type tool-started))
+        (should (= refreshes 1))))))
 
 (ert-deftest chat-ui-track-tool-targets-promotes-single-file-followup ()
   "Test tool activity stores a single file target for later follow-up requests."
@@ -3075,6 +3116,37 @@ as the send having waited for it."
         (should (= (plist-get chat-ui--performance :render-coalesced-count)
                    99))
         (should (= (plist-get chat-ui--performance :timer-fire-count) 1))))))
+
+(ert-deftest chat-ui-performance-checkpoints-are-rate-limited ()
+  "An active request emits bounded diagnostics only at its checkpoint cadence."
+  (let ((now 29.0)
+        (chat-log-enabled t)
+        writes)
+    (with-temp-buffer
+      (setq-local chat-ui--performance
+                  (list :request-id "request"
+                        :started-at 0.0
+                        :last-checkpoint-at 0.0
+                        :start-gcs-done gcs-done
+                        :start-gc-elapsed gc-elapsed))
+      (cl-letf (((symbol-function 'float-time) (lambda (&optional _) now))
+                ((symbol-function 'chat-log--write)
+                 (lambda (format-string args)
+                   (push (apply #'format format-string args) writes))))
+        (chat-ui--performance-checkpoint)
+        (should-not writes)
+        (setq now 30.0)
+        (chat-ui--performance-checkpoint)
+        (should (= (length writes) 1))
+        (setq now 31.0)
+        (chat-ui--performance-checkpoint)
+        (should (= (length writes) 1))
+        (setq now 60.0)
+        (chat-ui--performance-checkpoint)
+        (should (= (length writes) 2))
+        (should (seq-every-p
+                 (lambda (line) (string-prefix-p "[UI-PERF-LIVE]" line))
+                 writes))))))
 
 (ert-deftest chat-ui-terminal-response-discards-pending-paint ()
   "Terminal rendering is synchronous and cannot be overwritten by a timer."

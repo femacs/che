@@ -358,7 +358,7 @@
                      (cdr (assoc "root" record)))))
        (and (chat-workspace--directory-inside-p root workspace-path)
             root)))
-   (append (chat-session-metadata-get session 'workTargetsV1) nil)))
+   (append (chat-session-metadata-get session 'workTargets) nil)))
 
 (defun chat-workspace--return-plan (session workspace)
   "Return a safe session return plan for WORKSPACE owned by SESSION."

@@ -52,6 +52,17 @@
     (chat-request-diagnostics-record id 'stream-chunk :summary "Chunk")
     (should (equal captured (list id 'stream-chunk)))))
 
+(ert-deftest chat-request-diagnostics-samples-stream-history-with-exact-counts ()
+  "Chunk counters stay exact while repetitive history remains bounded."
+  (let* ((chat-request-diagnostics--traces (make-hash-table :test 'equal))
+         (id (chat-request-diagnostics-create 'chat 'kimi-code 'kimi-code)))
+    (dotimes (_ 120)
+      (chat-request-diagnostics-record id 'stream-chunk :summary "Chunk"))
+    (let ((snapshot (chat-request-diagnostics-snapshot id)))
+      (should (= (plist-get snapshot :stream-chunk-count) 120))
+      ;; request-created plus stream checkpoints 1, 50 and 100.
+      (should (= (length (plist-get snapshot :events)) 4)))))
+
 (ert-deftest chat-request-diagnostics-live-detail-prefers-approval-context ()
   "Test live detail surfaces pending approvals before generic phases."
   (should (string=

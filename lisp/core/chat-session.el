@@ -68,7 +68,6 @@
   leaf-message-id       ; Current leaf message ID for branch UIs
   summaries             ; Durable compaction or branch summary records
   recovery-state        ; Computed interrupted-run recovery metadata
-  auto-approve          ; Superseded by approval-mode; still read from old files
   approval-mode         ; manual, guarded, dangerous, 'inherit, or nil
   authorizations        ; Session-scoped exact authorizations; never persisted
   metadata)             ; Additional metadata alist keyed by symbols
@@ -122,6 +121,19 @@ KEY may be a keyword or a plain symbol.  Returns the updated metadata."
           (setcdr entry value)
         (setq metadata (cons (cons symbol value) metadata)))
       (setf (chat-session-metadata session) metadata))))
+
+(defun chat-session-metadata-remove (session key)
+  "Remove KEY from SESSION metadata and return the removed value.
+KEY may be a keyword or a plain symbol."
+  (when session
+    (let* ((symbol (chat-session--metadata-key key))
+           (metadata (chat-session--metadata-as-alist
+                      (chat-session-metadata session)))
+           (entry (assq symbol metadata)))
+      (when entry
+        (setf (chat-session-metadata session)
+              (assq-delete-all symbol metadata))
+        (cdr entry)))))
 
 (defun chat-session-metadata-merge (session overrides)
   "Return SESSION metadata with OVERRIDES applied over a copy of it.
@@ -179,7 +191,7 @@ cannot overwrite it."
     (chat-session-metadata-set session 'auto-title-state 'complete)
     (chat-session-metadata-set session 'auto-title-requested-at nil)
     (when chat-session-auto-save
-      (chat-session-save session))
+      (chat-session-save-state session))
     normalized))
 
 (defun chat-session-working-directory (session)
@@ -197,7 +209,7 @@ directory survives reopening.  Returns the stored directory."
   (let ((expanded (file-name-as-directory (expand-file-name directory))))
     (chat-session-metadata-set session 'working-directory expanded)
     (when (and session chat-session-auto-save)
-      (chat-session-save session))
+      (chat-session-save-state session))
     expanded))
 
 (defun chat-session-root-directory (session)
@@ -227,7 +239,7 @@ stored directory."
   (let ((expanded (file-name-as-directory (expand-file-name directory))))
     (chat-session-metadata-set session 'root-directory expanded)
     (when (and session chat-session-auto-save)
-      (chat-session-save session))
+      (chat-session-save-state session))
     expanded))
 
 (defun chat-session--metadata-key (key)
@@ -319,17 +331,9 @@ PREFIX defaults to \"msg\"."
           (format-time-string "%Y%m%d%H%M%S")
           (cl-incf chat-session--message-counter)))
 
-(defconst chat-session-format-version 1
-  "Version of the JSONL session file format.")
-
 (defun chat-session--file-name (session-id)
   "Return the JSONL session file name for SESSION-ID."
   (expand-file-name (format "%s.jsonl" session-id)
-                    chat-session-directory))
-
-(defun chat-session--legacy-file-name (session-id)
-  "Return the legacy JSON session file name for SESSION-ID."
-  (expand-file-name (format "%s.json" session-id)
                     chat-session-directory))
 
 (defun chat-session-history-file (session)
@@ -345,7 +349,6 @@ to know the naming scheme."
 (defun chat-session--header-entry (session)
   "Return the JSONL header entry for SESSION."
   (list (cons 'type "header")
-        (cons 'version chat-session-format-version)
         (cons 'id (chat-session-id session))
         (cons 'name (chat-session-name session))
         (cons 'createdAt (format-time-string
@@ -366,10 +369,6 @@ can change mid-session, and only a full rewrite refreshes the header.
                           (chat-session-updated-at session)))
         (cons 'modelId (symbol-name (chat-session-model-id session)))
         (cons 'modelName (chat-session-model-name session))
-        (cons 'autoApprove (let ((aa (chat-session-auto-approve session)))
-                             (cond ((eq aa t) t)
-                                   ((eq aa nil) :json-false)
-                                   (t 'inherit))))
         (cons 'approvalMode (chat-session--approval-mode-wire session))
         (cons 'toolConfig (chat-session--plist-to-alist
                            (chat-session--durable-tool-config
@@ -436,6 +435,21 @@ Falls back to a full save when the file is missing."
       (chat-session--after-save session)
       t)))
 
+(defun chat-session-save-state (session)
+  "Append SESSION's latest mutable state without copying message history.
+
+Falls back to `chat-session-save' when the session file does not exist.  State
+entries are snapshots: the loader uses the last complete one, so a torn append
+cannot corrupt the preceding durable state."
+  (let ((filename (chat-session--file-name (chat-session-id session))))
+    (if (not (file-exists-p filename))
+        (chat-session-save session)
+      (chat-session--append-jsonl-records
+       filename
+       (concat (json-encode (chat-session--state-entry session)) "\n"))
+      (chat-session--after-save session)
+      t)))
+
 (defun chat-session--append-jsonl-records (filename records)
   "Append complete JSONL RECORDS to FILENAME without copying its history.
 
@@ -491,7 +505,6 @@ skipped."
                                   (cdr (assoc 'modelId header))))
                (cons 'modelName (and state (cdr (assoc 'modelName state))))
                (cons 'messages (nreverse message-datas))
-               (cons 'autoApprove (and state (cdr (assoc 'autoApprove state))))
                (cons 'approvalMode (and state (cdr (assoc 'approvalMode state))))
                (cons 'toolConfig (and state
                                       (assoc 'toolConfig state)
@@ -512,31 +525,15 @@ skipped."
 (defun chat-session-load (session-id)
   "Load session with SESSION-ID from disk.
 
-Reads the JSONL file when present.  A legacy JSON file is loaded and
-migrated to JSONL transparently.
 Returns the chat-session struct, or nil if not found or unreadable."
   (let ((filename (chat-session--file-name session-id))
-        (legacy (chat-session--legacy-file-name session-id))
         session)
     (setq
      session
-     (cond
-      ((file-exists-p filename)
+     (when (file-exists-p filename)
        (condition-case nil
            (chat-session--load-jsonl filename)
-         (error nil)))
-      ((file-exists-p legacy)
-       (setq session
-             (condition-case nil
-                 (with-temp-buffer
-                   (insert-file-contents legacy)
-                   (chat-session--deserialize
-                    (json-read-from-string (buffer-string))))
-               (error nil)))
-       (when session
-         (when (chat-session-save session)
-           (delete-file legacy)))
-       session)))
+         (error nil))))
     (when session
       (run-hook-with-args 'chat-session-after-load-functions session))
     session))
@@ -546,13 +543,9 @@ Returns the chat-session struct, or nil if not found or unreadable."
 
 Returns t if deleted, nil if file did not exist."
   (let ((filename (chat-session--file-name session-id))
-        (legacy (chat-session--legacy-file-name session-id))
         (deleted nil))
     (when (file-exists-p filename)
       (delete-file filename)
-      (setq deleted t))
-    (when (file-exists-p legacy)
-      (delete-file legacy)
       (setq deleted t))
     deleted))
 
@@ -570,21 +563,14 @@ Returns t if deleted, nil if file did not exist."
 (defun chat-session-list ()
   "Return a list of all saved sessions.
 
-JSONL files take precedence over legacy JSON files for the same
-session id.  Returns a list of chat-session structs, sorted by
-updated-at descending."
+Returns a list of chat-session structs, sorted by updated-at descending."
   (chat-session--ensure-directory)
   (let (sessions
         (seen (make-hash-table :test 'equal)))
-    (dolist (file (append
-                   (directory-files
-                    chat-session-directory
-                    t
-                    "\\.jsonl$")
-                   (directory-files
-                    chat-session-directory
-                    t
-                    "\\.json$")))
+    (dolist (file (directory-files
+                   chat-session-directory
+                   t
+                   "\\.jsonl$"))
       (let ((id (file-name-base file)))
         (unless (gethash id seen)
           (puthash id t seen)
@@ -722,7 +708,6 @@ branch starts with no messages. SESSION is never truncated."
                                    (chat-message-id (car (last copied))))
              :summaries nil
              :recovery-state nil
-             :auto-approve (chat-session-auto-approve session)
              :approval-mode (chat-session-approval-mode session)
              :metadata (chat-session-metadata-merge session metadata))))
       (when index
@@ -783,10 +768,6 @@ branch starts with no messages. SESSION is never truncated."
     (modelName . ,(chat-session-model-name session))
     (messages . ,(mapcar #'chat-message--serialize
                          (chat-session-messages session)))
-    (autoApprove . ,(let ((aa (chat-session-auto-approve session)))
-                      (cond ((eq aa t) t)
-                            ((eq aa nil) :json-false)
-                            (t 'inherit))))
     (approvalMode . ,(chat-session--approval-mode-wire session))
     (toolConfig . ,(chat-session--plist-to-alist
                     (chat-session--durable-tool-config
@@ -980,30 +961,12 @@ fallback."
       (chat-approval-normalize-mode mode)
     (let ((symbol (cond ((stringp mode) (intern mode))
                         ((symbolp mode) mode))))
-      (cond ((memq symbol '(manual guarded dangerous)) symbol)
-            ((eq symbol 'auto) 'guarded)))))
-
-(defun chat-session--approval-mode-from-wire (value auto-approve-value)
-  "Return an approval mode from wire VALUE, or from AUTO-APPROVE-VALUE.
-
-A session written before modes existed carries only `autoApprove'.  When
-that was true the session was running with approval switched off, so it
-reads back as `guarded' rather than as the default: reading it as `manual'
-would start asking in a session someone left unattended, and reading it as
-`dangerous' would hand out the one mode that must be chosen deliberately.
-
-Sessions written while the middle mode was called `auto' read back as
-`guarded' for the same reason -- as the default they would silently change
-what that session may do."
-  (or (chat-session--normalize-approval-mode value)
-      (and (eq auto-approve-value t) 'guarded)
-      'inherit))
+      (and (memq symbol '(manual guarded dangerous)) symbol))))
 
 (defun chat-session--deserialize (data)
   "Convert JSON-parsed DATA to chat-session struct."
-  (let ((auto-approve-val (chat-session--alist-get data 'autoApprove)))
-    (let ((session
-           (make-chat-session
+  (let ((session
+         (make-chat-session
             :id (chat-session--alist-get data 'id)
             :name (chat-session--alist-get data 'name)
             :created-at (chat-session--parse-timestamp
@@ -1031,13 +994,9 @@ what that session may do."
             :leaf-message-id (chat-session--alist-get data 'leafMessageId)
             :summaries (chat-session--normalize-list
                         (chat-session--alist-get data 'summaries))
-            :auto-approve (cond ((eq auto-approve-val t) t)
-                                ((eq auto-approve-val :json-false) nil)
-                                ((eq auto-approve-val 'inherit) 'inherit)
-                                (t nil))  ; default to nil (follow global)
-            :approval-mode (chat-session--approval-mode-from-wire
-                            (chat-session--alist-get data 'approvalMode)
-                            auto-approve-val)
+            :approval-mode (or (chat-session--normalize-approval-mode
+                                (chat-session--alist-get data 'approvalMode))
+                               'inherit)
             :metadata (chat-session--alist-get data 'metadata))))
       (unless (chat-session-leaf-message-id session)
         (setf (chat-session-leaf-message-id session)
@@ -1045,14 +1004,14 @@ what that session may do."
                 (chat-message-id last-message))))
       (setf (chat-session-recovery-state session)
             (chat-session-detect-interrupted-run session))
-      session)))
+      session))
 
 (defun chat-session-set-tool-config (session config)
   "Set SESSION tool CONFIG and persist the session state."
   (setf (chat-session-tool-config session) config)
   (setf (chat-session-updated-at session) (current-time))
   (when chat-session-auto-save
-    (chat-session-save session))
+    (chat-session-save-state session))
   config)
 
 (defun chat-session-tool-enabled-p (session tool-id)
@@ -1079,7 +1038,7 @@ Recognized keys are `:parent-session-id', `:branch-id', and
           (plist-get plist :leaf-message-id)))
   (setf (chat-session-updated-at session) (current-time))
   (when chat-session-auto-save
-    (chat-session-save session))
+    (chat-session-save-state session))
   session)
 
 (defun chat-session-add-summary (session summary &optional metadata)
@@ -1095,7 +1054,7 @@ Recognized keys are `:parent-session-id', `:branch-id', and
           (append (chat-session-summaries session) (list entry)))
     (setf (chat-session-updated-at session) (current-time))
     (when chat-session-auto-save
-      (chat-session-save session))
+      (chat-session-save-state session))
     entry))
 
 (defun chat-session--tool-call-ids (message)
@@ -1253,44 +1212,15 @@ Returns the chat-session struct, or nil if not found."
 
 (defun chat-session-exists-p (session-id)
   "Check if session with SESSION-ID exists on disk."
-  (or (file-exists-p (chat-session--file-name session-id))
-      (file-exists-p (chat-session--legacy-file-name session-id))))
-
-;; ------------------------------------------------------------------
-;; Auto-Approval
-;; ------------------------------------------------------------------
-
-(defun chat-session-auto-approve-p (session)
-  "Return non-nil when SESSION has auto-approve enabled.
-Returns nil if explicitly disabled, t if explicitly enabled,
-and follows global setting if `inherit' or nil."
-  (let ((setting (chat-session-auto-approve session)))
-    (cond
-     ((eq setting t) t)
-     ((eq setting nil)
-      ;; Check if explicitly set to nil or just default
-      (and (boundp 'chat-approval-auto-approve-global)
-           chat-approval-auto-approve-global))
-     (t
-      ;; 'inherit or any other value - use global
-      (and (boundp 'chat-approval-auto-approve-global)
-           chat-approval-auto-approve-global)))))
-
-(defun chat-session-set-auto-approve (session value)
-  "Set SESSION's auto-approve setting to VALUE.
-VALUE should be t, nil, or `inherit'."
-  (setf (chat-session-auto-approve session) value)
-  (setf (chat-session-updated-at session) (current-time))
-  (when chat-session-auto-save
-    (chat-session-save session)))
+  (file-exists-p (chat-session--file-name session-id)))
 
 (defun chat-session-set-approval-mode (session mode)
   "Set SESSION's approval MODE.
-MODE is `manual', `auto', `dangerous', `inherit' or nil."
+MODE is `manual', `guarded', `dangerous', `inherit' or nil."
   (setf (chat-session-approval-mode session) mode)
   (setf (chat-session-updated-at session) (current-time))
   (when chat-session-auto-save
-    (chat-session-save session))
+    (chat-session-save-state session))
   mode)
 
 (defun chat-session-set-authorizations (session records)

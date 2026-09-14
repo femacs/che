@@ -1,4 +1,4 @@
-;;; chat-execution.el --- Versioned execution backend contract -*- lexical-binding: t -*-
+;;; chat-execution.el --- Execution backend contract -*- lexical-binding: t -*-
 
 ;; Copyright (C) 2026 chat.el contributors
 ;; License: 1PL (One Public License) - https://license.pub/1pl/
@@ -21,12 +21,6 @@
 (defgroup chat-execution nil
   "Execution backend requests and attempts."
   :group 'chat)
-
-(defconst chat-execution-schema-version 2
-  "Current execution request and record schema version.")
-
-(defconst chat-execution-supported-schema-versions '(1 2)
-  "Execution schemas that can be migrated without replaying work.")
 
 (defconst chat-execution-idempotency-classes
   '(read-only idempotent non-idempotent)
@@ -55,15 +49,14 @@
 (cl-defstruct
     (chat-execution-request
      (:constructor chat-execution-request-create
-                   (&key (schema-version chat-execution-schema-version)
-                         id (backend 'local) command directory environment
+                   (&key id (backend 'local) command directory environment
                          session-id turn-id task-id parent-id
                          (idempotency 'non-idempotent) timeout metadata
                          (policy 'local) read-roots write-roots network
                          environment-keys require-process-tree-cleanup
                          network-authorization-id)))
-  "One versioned backend-neutral execution request."
-  schema-version id backend command directory environment
+  "One backend-neutral execution request."
+  id backend command directory environment
   session-id turn-id task-id parent-id idempotency timeout metadata
   policy read-roots write-roots network environment-keys
   require-process-tree-cleanup network-authorization-id)
@@ -71,11 +64,10 @@
 (cl-defstruct
     (chat-execution-record
      (:constructor chat-execution-record-create
-                   (&key (schema-version chat-execution-schema-version)
-                         id request (status 'queued) attempts
+                   (&key id request (status 'queued) attempts
                          created-at updated-at native-handle)))
   "Durable execution state plus an optional live backend handle."
-  schema-version id request status attempts created-at updated-at native-handle)
+  id request status attempts created-at updated-at native-handle)
 
 (cl-defstruct
     (chat-execution-capabilities
@@ -295,15 +287,10 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
   "Validate and return REQUEST."
   (unless (chat-execution-request-p request)
     (signal 'chat-execution-invalid-request (list request)))
-  (let ((version (chat-execution-request-schema-version request))
-        (backend (chat-execution--symbol
+  (let ((backend (chat-execution--symbol
                   (chat-execution-request-backend request) 'local))
         (idempotency (chat-execution--symbol
                       (chat-execution-request-idempotency request))))
-    (unless (and (integerp version)
-                 (memq version chat-execution-supported-schema-versions))
-      (signal 'chat-execution-invalid-request
-              (list "schemaVersion" version)))
     (unless (and (listp (chat-execution-request-command request))
                  (chat-execution-request-command request)
                  (cl-every #'stringp
@@ -323,9 +310,7 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
       (signal 'chat-execution-invalid-request
               (list "timeout" (chat-execution-request-timeout request))))
     (setf (chat-execution-request-backend request) backend
-          (chat-execution-request-idempotency request) idempotency
-          (chat-execution-request-schema-version request)
-          chat-execution-schema-version)
+          (chat-execution-request-idempotency request) idempotency)
     (unless (chat-execution-request-id request)
       (setf (chat-execution-request-id request) (chat-execution-new-id)))
     request))
@@ -469,8 +454,7 @@ consumes that token before any process starts; retries need a new outer call."
 
 (defun chat-execution--request-to-json (request)
   "Return durable JSON-friendly data for REQUEST."
-  `((schemaVersion . ,(chat-execution-request-schema-version request))
-    (id . ,(chat-execution-request-id request))
+  `((id . ,(chat-execution-request-id request))
     (backend . ,(symbol-name (chat-execution-request-backend request)))
     (command . ,(chat-execution-request-command request))
     (directory . ,(chat-execution-request-directory request))
@@ -496,10 +480,11 @@ consumes that token before any process starts; retries need a new outer call."
 
 (defun chat-execution--request-from-json (data)
   "Return an execution request decoded from DATA."
-  (let ((version (or (alist-get 'schemaVersion data) 0)))
-    (chat-execution--validate-request
-     (chat-execution-request-create
-    :schema-version version
+  (when (assq 'schemaVersion data)
+    (signal 'chat-execution-invalid-request
+            '("versioned execution request is obsolete")))
+  (chat-execution--validate-request
+   (chat-execution-request-create
     :id (alist-get 'id data)
     :backend (chat-execution--symbol (alist-get 'backend data) 'local)
     :command (append (alist-get 'command data) nil)
@@ -515,17 +500,14 @@ consumes that token before any process starts; retries need a new outer call."
                   (alist-get 'idempotency data) 'non-idempotent)
     :timeout (alist-get 'timeout data)
     :metadata (alist-get 'metadata data)
-    :policy (if (= version 1)
-                'local
-              (chat-execution--symbol (alist-get 'policy data) 'local))
-    :read-roots (and (> version 1) (append (alist-get 'readRoots data) nil))
-    :write-roots (and (> version 1) (append (alist-get 'writeRoots data) nil))
-    :network (and (> version 1) (eq (alist-get 'network data) t))
+    :policy (chat-execution--symbol (alist-get 'policy data) 'local)
+    :read-roots (append (alist-get 'readRoots data) nil)
+    :write-roots (append (alist-get 'writeRoots data) nil)
+    :network (eq (alist-get 'network data) t)
     :environment-keys
-    (and (> version 1) (append (alist-get 'environmentKeys data) nil))
+    (append (alist-get 'environmentKeys data) nil)
     :require-process-tree-cleanup
-    (and (> version 1)
-         (eq (alist-get 'requireProcessTreeCleanup data) t))))))
+    (eq (alist-get 'requireProcessTreeCleanup data) t))))
 
 (defun chat-execution--attempt-to-json (attempt)
   "Return durable JSON-friendly data for ATTEMPT."
@@ -547,8 +529,7 @@ consumes that token before any process starts; retries need a new outer call."
 
 (defun chat-execution--record-to-json (record)
   "Return durable JSON-friendly data for RECORD."
-  `((schemaVersion . ,(chat-execution-record-schema-version record))
-    (id . ,(chat-execution-record-id record))
+  `((id . ,(chat-execution-record-id record))
     (status . ,(symbol-name (chat-execution-record-status record)))
     (createdAt . ,(chat-execution-record-created-at record))
     (updatedAt . ,(chat-execution-record-updated-at record))
@@ -559,18 +540,17 @@ consumes that token before any process starts; retries need a new outer call."
 
 (defun chat-execution--record-from-json (data)
   "Return an execution record decoded from DATA."
-  (let ((version (or (alist-get 'schemaVersion data) 0)))
-    (unless (memq version chat-execution-supported-schema-versions)
-      (error "Unsupported execution record schema version: %s" version))
-    (chat-execution-record-create
-     :schema-version chat-execution-schema-version
-     :id (alist-get 'id data)
-     :request (chat-execution--request-from-json (alist-get 'request data))
-     :status (chat-execution--symbol (alist-get 'status data) 'interrupted)
-     :attempts (mapcar #'chat-execution--attempt-from-json
-                       (alist-get 'attempts data))
-     :created-at (alist-get 'createdAt data)
-     :updated-at (alist-get 'updatedAt data))))
+  (when (assq 'schemaVersion data)
+    (signal 'chat-execution-invalid-request
+            '("versioned execution record is obsolete")))
+  (chat-execution-record-create
+   :id (alist-get 'id data)
+   :request (chat-execution--request-from-json (alist-get 'request data))
+   :status (chat-execution--symbol (alist-get 'status data) 'interrupted)
+   :attempts (mapcar #'chat-execution--attempt-from-json
+                     (alist-get 'attempts data))
+   :created-at (alist-get 'createdAt data)
+   :updated-at (alist-get 'updatedAt data)))
 
 (defun chat-execution--state-file ()
   "Return the durable execution state file."
@@ -595,8 +575,7 @@ consumes that token before any process starts; retries need a new outer call."
           (with-temp-file temp
             (insert
              (json-encode
-              `((schemaVersion . ,chat-execution-schema-version)
-                (records . ,(mapcar #'chat-execution--record-to-json
+              `((records . ,(mapcar #'chat-execution--record-to-json
                                     records))))))
           (rename-file temp target t))
       (when (file-exists-p temp)
@@ -894,12 +873,11 @@ contains the transient start options accepted by `chat-execution-start'."
       (let* ((json-array-type 'list)
              (data (with-temp-buffer
                      (insert-file-contents file)
-                     (json-read-from-string (buffer-string))))
-             (version (or (alist-get 'schemaVersion data) 0)))
-        (unless (memq version chat-execution-supported-schema-versions)
-          (error "Unsupported execution state schema version: %s" version))
-        (dolist (entry (alist-get 'records data))
-          (let ((record (chat-execution--record-from-json entry)))
+                     (json-read-from-string (buffer-string)))))
+        (if (assq 'schemaVersion data)
+            (delete-file file)
+          (dolist (entry (alist-get 'records data))
+            (let ((record (chat-execution--record-from-json entry)))
             (when (eq (chat-execution-record-status record) 'running)
               (let ((attempt (copy-sequence
                               (chat-execution--last-attempt record)))
@@ -911,8 +889,8 @@ contains the transient start options accepted by `chat-execution-start'."
                 (setf (chat-execution-record-status record) 'interrupted
                       (chat-execution-record-updated-at record) now)
                 (push (cons record attempt) interrupted)))
-            (puthash (chat-execution-record-id record)
-                     record chat-execution--records)))))
+              (puthash (chat-execution-record-id record)
+                       record chat-execution--records))))))
     (when interrupted
       (chat-execution-save)
       (dolist (entry interrupted)

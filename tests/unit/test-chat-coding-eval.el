@@ -117,13 +117,11 @@
             :prompt "Inspect and fix the sample."
             :allowed-paths '("sample.c")))
           (workspace (expand-file-name "workspace/" temp-dir))
-          (chat-coding-eval-agent-config-function
-           (lambda (_provider _model config) config))
           handle)
      (make-directory workspace t)
      (cl-letf (((symbol-function 'chat-code-enable) #'ignore)
                ((symbol-function 'chat-coding-eval--capability-snapshot)
-                (lambda (_provider _model) '((schemaVersion . 2))))
+                (lambda (_provider _model) '((tools . t))))
                ((symbol-function 'chat-agent-start)
                 (lambda (config)
                   (funcall
@@ -1361,73 +1359,14 @@
               "observed nil"
               (alist-get 'failureReason metadata))))))
 
-(ert-deftest chat-campaign-runner-adapts-frozen-agent-config-contract ()
-  "The frozen Agent receives its provider and concrete model without defaults."
-  (let* ((common '(:messages nil
-                   :request-options (:model "model-v2"
-                                     :event-observer ignore)))
-         (config
-          (chat-campaign-runner--agent-config-v1
-           'provider-a "model-v2" common)))
-    (should (eq 'provider-a (plist-get config :model)))
-    (should-not (plist-member config :provider))
-    (should (equal "model-v2"
-                   (plist-get (plist-get config :request-options) :model)))
-    (should (eq 'ignore
-                (plist-get (plist-get config :request-options)
-                           :event-observer)))))
-
-(ert-deftest chat-campaign-runner-legacy-observer-is-scoped-and-stripped ()
-  "The frozen runtime adapter observes only explicitly instrumented requests."
-  (let (observed transport-options delivered)
-    (chat-campaign-runner--model-observer-v0-advice
-     (lambda (_provider _messages callback options)
-       (setq transport-options options)
-       (funcall callback
-                (chat-model-event-make
-                 'started 'provider-a "model-v2" "request-1" 1 nil)))
-     'provider-a nil
-     (lambda (event) (push event delivered))
-     (list :model "model-v2"
-           :event-observer (lambda (event) (push event observed))))
-    (should (= 1 (length observed)))
-    (should (equal observed delivered))
-    (should-not (plist-member transport-options :event-observer))))
-
-(ert-deftest chat-campaign-runner-projects-frozen-capability-schema ()
-  "The frozen capability snapshot contains only fields its runtime declares."
-  (let ((chat-llm-providers (copy-sequence chat-llm-providers)))
-    (chat-llm-register-provider
-     'frozen-capability-provider :model "model-v1"
-     :capabilities '(:stream t :tools t :reasoning t))
-    (let ((snapshot
-           (chat-campaign-runner--capability-snapshot-v1
-            'frozen-capability-provider "model-v1")))
-      (should (equal "frozen-capability-provider"
-                     (alist-get 'provider snapshot)))
-      (should (equal "model-v1" (alist-get 'model snapshot)))
-      (should-not (assq 'reasoningReplay snapshot)))))
-
-(ert-deftest chat-campaign-runner-rejects-unknown-frozen-protocols ()
-  "A frozen checkout must declare a protocol supported by the harness."
-  (should-error
-   (chat-campaign-runner--configure-implementation-contracts 3 1 2)
-   :type 'error)
-  (should-error
-   (chat-campaign-runner--configure-implementation-contracts 2 3 2)
-   :type 'error)
-  (should-error
-   (chat-campaign-runner--configure-implementation-contracts 2 1 3)
-   :type 'error))
-
 (ert-deftest chat-campaign-runner-refuses-interactive-supersession ()
-  "An unattended campaign turns a historical edit prompt into a tool error."
+  "An unattended campaign turns an edit prompt into a tool error."
   (let (asked)
     (cl-letf (((symbol-function 'ask-user-about-supersession-threat)
                (lambda (&rest _arguments) (setq asked t))))
       (unwind-protect
           (progn
-            (chat-campaign-runner--configure-implementation-contracts 2 1 2)
+            (chat-campaign-runner--install-supersession-guard)
             (should-error
              (ask-user-about-supersession-threat "sample.zig")
              :type 'error)

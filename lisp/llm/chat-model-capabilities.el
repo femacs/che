@@ -1,4 +1,4 @@
-;;; chat-model-capabilities.el --- Versioned model capability facts -*- lexical-binding: t -*-
+;;; chat-model-capabilities.el --- Model capability facts -*- lexical-binding: t -*-
 
 ;; Copyright (C) 2026 chat.el contributors
 ;; Author: chat.el contributors
@@ -26,18 +26,9 @@
   "Model capability declarations and discovery cache."
   :group 'chat-llm)
 
-(defconst chat-model-capabilities-schema-version 2
-  "Current `chat-model-capabilities' schema version.")
-
-(defconst chat-model-discovery-cache-schema-version 2
-  "Current model discovery cache schema version.")
-
-(define-error 'chat-model-discovery-unsupported-schema
-  "Unsupported model discovery cache schema")
-
 (defcustom chat-model-discovery-cache-file
   (expand-file-name "model-discovery.json" (expand-file-name "~/.chat/"))
-  "Versioned cache of dynamically discovered model capability facts."
+  "Cache of dynamically discovered model capability facts."
   :type 'file
   :group 'chat-model-capabilities)
 
@@ -51,7 +42,6 @@
      (:constructor
       chat-model-capabilities-create
       (&key
-       (schema-version chat-model-capabilities-schema-version)
        provider model (source 'unknown) updated-at expires-at
        (stream 'unknown) (tools 'unknown) (tool-choice 'unknown)
        (reasoning 'unknown) (reasoning-replay 'unknown)
@@ -60,11 +50,11 @@
        (structured-output 'unknown) (context-window 'unknown)
        (max-output-tokens 'unknown) (supported-options 'unknown)
        (fixed-options 'unknown) (incompatible-options 'unknown))))
-  "Resolved, versioned facts for one provider MODEL.
+  "Resolved facts for one provider MODEL.
 
 Boolean capabilities use t, nil or `unknown'.  Enumerated, collection and
 numeric capabilities also use `unknown' when no declaration is available."
-  schema-version provider model source updated-at expires-at
+  provider model source updated-at expires-at
   stream tools tool-choice reasoning reasoning-replay thinking-options
   reasoning-efforts input-modalities structured-output context-window
   max-output-tokens supported-options fixed-options incompatible-options)
@@ -682,8 +672,7 @@ returned.  A fresh cache wins unless FORCE is non-nil."
             (with-temp-file temporary
               (insert
                (json-encode
-                `((schemaVersion . ,chat-model-discovery-cache-schema-version)
-                  (entries . ,(vconcat (nreverse entries))))))
+                `((entries . ,(vconcat (nreverse entries))))))
               (insert "\n"))
             (rename-file temporary file t)
             (setq temporary nil))
@@ -691,7 +680,9 @@ returned.  A fresh cache wins unless FORCE is non-nil."
           (delete-file temporary))))))
 
 (defun chat-model-discovery-load-cache ()
-  "Load the discovery cache once, rejecting unknown newer schemas."
+  "Load the current discovery cache once.
+
+Versioned cache files belong to the retired contract and are discarded."
   (unless chat-model-discovery--loaded
     (if (not (and chat-model-discovery-cache-file
                   (file-readable-p chat-model-discovery-cache-file)))
@@ -701,15 +692,11 @@ returned.  A fresh cache wins unless FORCE is non-nil."
                  (json-array-type 'list)
                  (json-key-type 'symbol)
                  (document (json-read-file chat-model-discovery-cache-file))
-                 (version (alist-get 'schemaVersion document))
                  decoded)
-            (when (and (integerp version)
-                       (> version chat-model-discovery-cache-schema-version))
-              (signal 'chat-model-discovery-unsupported-schema
-                      (list version)))
-            ;; Decode completely before changing live state.  A damaged
-            ;; cache therefore cannot leave a half-loaded registry.
-            (when (= (or version 0) chat-model-discovery-cache-schema-version)
+            (if (assq 'schemaVersion document)
+                (delete-file chat-model-discovery-cache-file)
+              ;; Decode completely before changing live state.  A damaged
+              ;; cache therefore cannot leave a half-loaded registry.
               (dolist (wire (alist-get 'entries document))
                 (let* ((provider-name (alist-get 'provider wire))
                        (fetched (alist-get 'fetchedAt wire))
@@ -744,8 +731,6 @@ returned.  A fresh cache wins unless FORCE is non-nil."
                    (plist-get item :capabilities)
                    'discovered fetched expires))))
             (setq chat-model-discovery--loaded t))
-        (chat-model-discovery-unsupported-schema
-         (signal (car err) (cdr err)))
         (error
          ;; Corrupt local cache is disposable; static declarations remain.
          (setq chat-model-discovery--loaded t))))))

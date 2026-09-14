@@ -383,11 +383,11 @@
            (session (chat-session-create "Corrupt registry" 'kimi))
            (target (chat-work-target-register session root))
            (record (chat-work-target-to-alist target)))
-      (chat-session-metadata-set session 'workTargetsV1
+      (chat-session-metadata-set session 'workTargets
                                  (vector record (copy-tree record)))
       (should-error (chat-work-target-list session)
                     :type 'chat-work-target-error)
-      (chat-session-metadata-set session 'workTargetsV1 (vector record))
+      (chat-session-metadata-set session 'workTargets (vector record))
       (chat-session-metadata-set session 'activeWorkTargetId "target-missing")
       (should-error (chat-work-target-registry-facts session)
                     :type 'chat-work-target-not-found))))

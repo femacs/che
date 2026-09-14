@@ -111,6 +111,37 @@
        session "run-stop" 3 'resume "operation-after-stop")
       :type 'chat-run-intervention-transition-invalid))))
 
+(ert-deftest chat-run-intervention-terminal-record-drops-execution-context ()
+  "Terminal history keeps bounded tool audit facts without restart context."
+  (chat-test-with-temp-dir
+   (let* ((session (chat-run-intervention-test--session))
+          (record (chat-run-intervention-open session "run-terminal")))
+     (setq record
+           (chat-run-intervention-close
+            session "run-terminal" (chat-run-intervention-revision record)
+            "completion-terminal" 'completed))
+     ;; Exercise the compactor with deliberately opaque restart payload.  The
+     ;; lifecycle transition above is separately validated and persisted; this
+     ;; helper must not mutate its input while dropping the context terminal
+     ;; history can never execute again.  Final tool states remain audit facts.
+     (setf (chat-run-intervention-execution-context record) '((large . "state"))
+           (chat-run-intervention-tool-batch record) '((large . "batch")))
+     (let ((compacted
+            (chat-run-intervention--compact-terminal-record record)))
+       (should (chat-run-intervention-execution-context record))
+       (should-not (chat-run-intervention-execution-context compacted))
+       (should (equal '((large . "batch"))
+                      (chat-run-intervention-tool-batch compacted))))
+     (should (eq 'closed (chat-run-intervention-state record)))
+     (should (eq 'completed
+                 (chat-run-intervention-terminal-outcome record)))
+     (let ((loaded (chat-session-load (chat-session-id session))))
+       (setq record
+             (chat-run-intervention-current loaded "run-terminal"))
+       (should record)
+       (should-not (chat-run-intervention-execution-context record))
+       (should-not (chat-run-intervention-tool-batch record))))))
+
 (ert-deftest chat-run-intervention-projects-the-active-run-for-ui ()
   "The shelf receives one bounded projection of the newest active run."
   (chat-test-with-temp-dir
@@ -219,47 +250,47 @@
                    (chat-run-intervention-current session "run-stable"))))
        (should-not (chat-run-intervention-recover-after-restart session))))))
 
-(ert-deftest chat-run-intervention-refuses-future-schema-without-rewrite ()
-  "Unsupported records fail instead of becoming a compatibility path."
+(ert-deftest chat-run-intervention-refuses-versioned-record-without-rewrite ()
+  "Versioned records fail instead of becoming a compatibility path."
   (chat-test-with-temp-dir
    (let* ((session (chat-run-intervention-test--session))
-          (raw '(((schemaVersion . 2)
+          (raw '(((schemaVersion . 3)
                   (runId . "future")
                   (revision . 1)
                   (sessionId . "session")
                   (state . "running")
                   (createdAt . 1)
                   (updatedAt . 1)))))
-     (chat-session-metadata-set session 'runInterventionsV1 (vconcat raw))
+     (chat-session-metadata-set session 'runInterventions (vconcat raw))
      (let ((before (copy-tree
-                    (chat-session-metadata-get session 'runInterventionsV1))))
+                    (chat-session-metadata-get session 'runInterventions))))
        (should-error (chat-run-intervention-list session)
                      :type 'chat-run-intervention-invalid)
        (should (equal before
                       (chat-session-metadata-get
-                       session 'runInterventionsV1)))))))
+                       session 'runInterventions)))))))
 
 (ert-deftest chat-run-intervention-refuses-incomplete-or-aliased-storage ()
-  "Stored records require explicit schema and one matching run identity."
+  "Stored records require one complete matching run identity."
   (chat-test-with-temp-dir
    (let* ((session (chat-run-intervention-test--session))
           (valid (chat-run-intervention-to-alist
                   (chat-run-intervention-open session "valid"))))
      (chat-session-metadata-set
-      session 'runInterventionsV1
-      (vector (assq-delete-all 'schemaVersion (copy-tree valid))))
+      session 'runInterventions
+      (vector (assq-delete-all 'runId (copy-tree valid))))
      (should-error (chat-run-intervention-list session)
                    :type 'chat-run-intervention-invalid)
      (let ((other (copy-tree valid)))
        (setcdr (assq 'sessionId other) "another-session")
-       (chat-session-metadata-set session 'runInterventionsV1 (vector other))
+       (chat-session-metadata-set session 'runInterventions (vector other))
        (should-error (chat-run-intervention-list session)
                      :type 'chat-run-intervention-invalid))
      (chat-session-metadata-set
-      session 'runInterventionsV1 (vector valid (copy-tree valid)))
+      session 'runInterventions (vector valid (copy-tree valid)))
      (should-error (chat-run-intervention-list session)
                    :type 'chat-run-intervention-invalid)
-     (chat-session-metadata-set session 'runInterventionsV1 "not-a-record-set")
+     (chat-session-metadata-set session 'runInterventions "not-a-record-set")
      (should-error (chat-run-intervention-list session)
                    :type 'chat-run-intervention-invalid))))
 
@@ -727,12 +758,38 @@
      (chat-run-intervention-plan-tool-batch
       session "run-tamper" "batch-tamper" response-ref 1
       (list (list :call call :idempotency 'read-only)))
-     (let* ((raw (chat-session-metadata-get session 'runInterventionsV1))
+     (let* ((raw (chat-session-metadata-get session 'runInterventions))
             (record (aref raw 0))
             (batch (alist-get 'toolBatch record))
             (stored-call (aref (alist-get 'calls batch) 0)))
        (setcdr (assq 'name stored-call) "shell_execute")
        (should-error (chat-run-intervention-current session "run-tamper")
+                     :type 'chat-run-intervention-invalid)))))
+
+(ert-deftest chat-run-intervention-load-isolates-invalid-current-state ()
+  "Invalid run control fails closed without taking down Session loading."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-auto-save nil)
+          (session (chat-run-intervention-test--session)))
+     (chat-session-add-message
+      session (make-chat-message :id "kept" :role :user :content "keep"))
+     (chat-session-metadata-set session 'runInterventions "invalid")
+     (chat-session-save session)
+     (let* ((loaded (chat-session-load (chat-session-id session)))
+            (recovery-error
+             (chat-session-metadata-get
+              loaded 'runInterventionRecoveryError)))
+       (should loaded)
+       (should (equal '("kept")
+                      (mapcar #'chat-message-id
+                              (chat-session-messages loaded))))
+       (should (equal "invalid"
+                      (chat-session-metadata-get
+                       loaded 'runInterventions)))
+       (should (equal "invalid-current-state"
+                      (alist-get 'kind recovery-error)))
+       (should-error (chat-run-intervention-list loaded)
                      :type 'chat-run-intervention-invalid)))))
 
 (provide 'test-chat-run-intervention)

@@ -124,6 +124,46 @@
                    (cdr entry)))
            stored)))
 
+(defun chat-agent--session-message-index (session)
+  "Return SESSION messages indexed by stable message ID."
+  (let ((index (make-hash-table :test #'equal)))
+    (when session
+      (dolist (message (chat-session-messages session))
+        (when-let* ((id (chat-message-id message)))
+          (puthash id message index))))
+    index))
+
+(defun chat-agent--durable-message-sequence (run)
+  "Return RUN messages as session references plus exact runtime-only values."
+  (let ((session-index
+         (chat-agent--session-message-index
+          (chat-agent-run-state-session run))))
+    (vconcat
+     (mapcar
+      (lambda (message)
+        (let* ((id (chat-message-id message))
+               (session-message (and id (gethash id session-index))))
+          (if (and session-message (equal message session-message))
+              `((ref . ,id))
+            `((message . ,(chat-agent--durable-message message))))))
+      (chat-agent-run-state-messages run)))))
+
+(defun chat-agent--restore-message-sequence (run stored)
+  "Restore RUN's ordered messages from durable sequence STORED."
+  (let ((session-index
+         (chat-agent--session-message-index
+          (chat-agent-run-state-session run))))
+    (mapcar
+     (lambda (entry)
+       (let ((ref (chat-run-intervention-execution-context-get entry 'ref))
+             (message
+              (chat-run-intervention-execution-context-get entry 'message)))
+         (if ref
+             (or (gethash ref session-index)
+                 (error "Durable Agent message reference is missing: %s" ref))
+           (chat-agent--restore-message message))))
+     (append stored nil))))
+
 (defun chat-agent--durable-model-switch (switch)
   "Return restart-safe facts for pending model SWITCH."
   (when switch
@@ -195,9 +235,7 @@
      (followupRequestOptions . ,(chat-agent--durable-request-options
                                   (chat-agent-run-state-followup-request-options
                                    run)))
-     (messages . ,(vconcat
-                    (mapcar #'chat-agent--durable-message
-                            (chat-agent-run-state-messages run))))
+     (messageSequence . ,(chat-agent--durable-message-sequence run))
      (steeringQueue . ,(vconcat
                         (mapcar #'chat-agent--durable-message
                                 (chat-agent-run-state-steering-queue run))))
@@ -411,8 +449,11 @@ snapshot instead of being mistaken for external drift."
        run 'next-request 'before-model-request 'dispatch-model
        (lambda ()
          (chat-agent--apply-pending-model-switch run)
+         (chat-log-timing-mark "model-switch")
          (chat-agent--recover-work-plan-before-capability-freeze run)
+         (chat-log-timing-mark "plan-recovery")
          (when (chat-agent--synchronize-capability-snapshot run)
+           (chat-log-timing-mark "capability")
            (setf (chat-agent-run-state-step run)
                  (1+ (chat-agent-run-state-step run)))
            (chat-agent--apply-steering run)
@@ -1037,14 +1078,11 @@ direction can overwrite a Plan or Goal that the tool just committed."
          :context-revision
          (alist-get 'revision (chat-context-fragment-metadata fragment)))))
 
-(defun chat-agent--insert-context-messages (messages bundle)
-  "Insert BUNDLE projections after the leading system MESSAGES."
+(defun chat-agent--insert-context-messages (messages context-messages)
+  "Insert request-only CONTEXT-MESSAGES after the leading system MESSAGES."
   (pcase-let ((`(,systems ,rest)
                (chat-context--partition-system-messages messages)))
-    (append systems
-            (mapcar #'chat-agent--context-message
-                    (chat-context-bundle-fragments bundle))
-            rest)))
+    (append systems context-messages rest)))
 
 (defun chat-agent--refresh-tool-system-messages (run messages)
   "Rebuild request-only tool prompts in MESSAGES for the current RUN turn.
@@ -1069,7 +1107,7 @@ again even though the native create tool has already disappeared."
            copy))))
    messages))
 
-(defun chat-agent--request-messages (run)
+(defun chat-agent--request-messages (run &optional request-tool-overhead)
   "Return request context for RUN with scoped fragments and reminders.
 
 The reminder is appended here rather than stored on the run: it describes
@@ -1078,14 +1116,42 @@ counts in the transcript and repeat them in every later request.  It goes
 last because that is where a short instruction is actually noticed.
 Context fragments are also request-only: durable notes and rules remain typed
 state and are rebuilt after compaction instead of entering the transcript."
-  (let* ((bundle (chat-agent--context-selection run))
+  (let* ((bundle
+          (prog1 (chat-agent--context-selection run)
+            (chat-log-timing-mark "context-select")))
+         (context-messages
+          (mapcar #'chat-agent--context-message
+                  (chat-context-bundle-fragments bundle)))
+         (context-overhead
+          (chat-context-total-tokens context-messages))
+         (tool-overhead
+          (prog1 (if (numberp request-tool-overhead)
+                     request-tool-overhead
+                   (or (chat-context-budget--measure-tools) 0))
+            (chat-log-timing-mark "tool-budget")))
+         (uncompacted-base
+          (prog1
+              (chat-agent--refresh-tool-system-messages
+               run (chat-agent-run-state-messages run))
+            (chat-log-timing-mark "tool-prompt")))
          (base-messages
-          (chat-agent--refresh-tool-system-messages
-           run (chat-agent-run-state-messages run)))
-         (messages (chat-agent--insert-context-messages
-                    base-messages bundle))
-         (context (chat-context-budget-state
-                   messages (chat-agent-run-state-provider run)))
+          (prog1
+              (chat-context-prepare-messages
+               uncompacted-base
+               (chat-context-budget-compaction-limit
+                (chat-agent-run-state-provider run)
+                (+ context-overhead tool-overhead))
+               (chat-agent-run-state-session run))
+            (chat-log-timing-mark "budget-compact")))
+         (messages
+          (prog1 (chat-agent--insert-context-messages
+                  base-messages context-messages)
+            (chat-log-timing-mark "context-insert")))
+         (context
+          (prog1
+              (chat-context-budget-state
+               messages (chat-agent-run-state-provider run) tool-overhead)
+            (chat-log-timing-mark "budget-base")))
          (reminders
           (delq nil
                 (list (chat-agent-budget-reminder
@@ -1113,10 +1179,19 @@ state and are rebuilt after compaction instead of entering the transcript."
               messages))
            (request-state
             (chat-context-budget-state
-             request-messages (chat-agent-run-state-provider run))))
+             request-messages (chat-agent-run-state-provider run)
+             tool-overhead)))
+      (chat-log-timing-mark "budget-final")
       (chat-context-budget-record-snapshot
        (chat-agent-run-state-session run) request-state
        (chat-agent-run-state-provider run) (chat-agent-run-state-model run))
+      (chat-log-timing-mark "budget-record")
+      (when (> (plist-get request-state :used)
+               (plist-get request-state :usable))
+        (error
+         "Request context exceeds the usable model window (%d > %d tokens)"
+         (plist-get request-state :used)
+         (plist-get request-state :usable)))
       request-messages)))
 
 (defun chat-agent--dispatch (run)
@@ -1351,8 +1426,11 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
          (received-payload nil)
          (request-id nil)
          (attempt (or retry-attempt 0))
+         (tool-overhead
+          (chat-context-budget-measure-tool-schemas
+           (plist-get options :tools)))
          (request-messages
-          (prog1 (chat-agent--request-messages run)
+          (prog1 (chat-agent--request-messages run tool-overhead)
             (chat-log-timing-mark "budget"))))
     (setf (chat-agent-run-state-handle run) nil)
     (chat-agent--set-phase
@@ -2363,8 +2441,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
                (chat-run-intervention-execution-context-get context key))))
     (setf
      (chat-agent-run-state-messages run)
-     (mapcar #'chat-agent--restore-message
-             (append (funcall get 'messages) nil))
+     (chat-agent--restore-message-sequence
+      run (funcall get 'messageSequence))
      (chat-agent-run-state-steering-queue run)
      (mapcar #'chat-agent--restore-message
              (append (funcall get 'steeringQueue) nil))

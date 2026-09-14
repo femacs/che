@@ -54,8 +54,8 @@
          (with-temp-buffer
            (insert-file-contents (expand-file-name "tasks.json" temp-dir))
            (let ((data (json-read-from-string (buffer-string))))
-             (should (= chat-work-task-schema-version
-                        (cdr (assoc 'schemaVersion data))))))
+             (should-not (assoc 'schemaVersion data))
+             (should (= (length (alist-get 'tasks data)) 1))))
          (let* ((records (chat-session-wire-read "work-wire"))
                 (kinds (mapcar (lambda (record) (alist-get 'kind record))
                                records)))
@@ -166,48 +166,8 @@
          (should (equal (chat-task-error (chat-task-get id))
                         "cannot start")))))))
 
-(ert-deftest chat-work-refuses-unknown-newer-task-schema ()
-  "A newer task document stays untouched instead of being misread."
-  (chat-test-with-temp-dir
-   (let ((chat-work-directory temp-dir)
-         (chat-work--tasks (make-hash-table :test 'equal))
-         (file (expand-file-name "tasks.json" temp-dir)))
-     (with-temp-file file
-       (insert "{\"schemaVersion\":999,\"tasks\":[]}"))
-     (should-error (chat-work-load-tasks)
-                   :type 'error)
-     (with-temp-buffer
-       (insert-file-contents file)
-       (should (string-match-p "\"schemaVersion\":999"
-                               (buffer-string)))))))
-
-(ert-deftest chat-work-legacy-tasks-import-without-rewriting-source ()
-  "Legacy task records gain a unified copy while their source stays intact."
-  (chat-test-with-temp-dir
-   (let* ((chat-work-directory (expand-file-name "work/" temp-dir))
-          (chat-task-directory (expand-file-name "runtime/" temp-dir))
-          (chat-work--tasks (make-hash-table :test 'equal))
-          (chat-task--registry (make-hash-table :test 'equal))
-          (chat-task--loaded-p nil)
-          (source (expand-file-name "tasks.json" chat-work-directory))
-          (document
-           (concat
-            "{\"schemaVersion\":1,\"tasks\":[{"
-            "\"id\":\"legacy-1\",\"sessionId\":\"s1\","
-            "\"command\":\"printf old\",\"directory\":\"/tmp\","
-            "\"status\":\"succeeded\",\"exitCode\":0}]}")))
-     (make-directory chat-work-directory t)
-     (with-temp-file source (insert document))
-     (chat-work-load-tasks)
-     (should (eq (chat-task-status (chat-task-get "legacy-1")) 'completed))
-     (should (file-exists-p (expand-file-name "tasks.json"
-                                              chat-task-directory)))
-     (with-temp-buffer
-       (insert-file-contents source)
-       (should (string= (buffer-string) document))))))
-
-(ert-deftest chat-work-session-records-persist-and-legacy-goals-migrate ()
-  "Plan and TODO state persists while legacy goals migrate to one store."
+(ert-deftest chat-work-session-records-persist ()
+  "Plan and TODO state persists in the session store."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (chat-tool-caller-current-session
@@ -216,30 +176,15 @@
      (chat-work-plan-enter "Investigate")
      (let ((todo (chat-work-todo-add "Write tests")))
        (chat-work-todo-update (cdr (assoc 'id todo)) "done")
-       (let ((work (copy-tree (chat-work--state))))
-         (chat-session-metadata-set
-          chat-tool-caller-current-session 'work
-          (cons '(goals . [((id . "legacy-goal")
-                            (title . "Ship stage")
-                            (status . "active"))])
-                (assq-delete-all 'goals work)))))
-     (should-error (chat-work-goal-add "Incomplete contract"))
-     (should-error (chat-work-goal-update "legacy-goal" "active"))
-     (let ((goals (chat-work-goal-list)))
-       (should (= (length goals) 1))
-       (should (string= (cdr (assoc 'status (car goals))) "paused")))
+       nil)
      (chat-session-save chat-tool-caller-current-session)
      (let* ((loaded (chat-session-load session-id))
             (work (chat-work--normalize-json
-                   (cdr (assoc 'work (chat-session-metadata loaded)))))
-            (goal (car (chat-goal-list loaded))))
+                   (cdr (assoc 'work (chat-session-metadata loaded))))))
        (should (string= (cdr (assoc 'title (cdr (assoc 'plan work))))
                         "Investigate"))
        (should (string= (cdr (assoc 'status (car (cdr (assoc 'todos work)))))
-                        "done"))
-       (should-not (cdr (assoc 'goals work)))
-       (should (eq (chat-goal-status goal) 'paused))
-       (should (chat-goal--get (chat-goal-metadata goal) 'legacy))))))
+                        "done"))))))
 
 (ert-deftest chat-work-workflow-records-are-declarative-and-cancellable ()
   "Test workflow records store JSON steps without evaluating Lisp."

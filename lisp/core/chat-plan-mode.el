@@ -28,7 +28,6 @@
   "Maximum retained user feedback for a rejected plan."
   :type 'integer :group 'chat-plan-mode)
 
-(defconst chat-plan-mode-schema-version 1)
 (defconst chat-plan-mode-statuses
   '(researching ready approved rejected cancelled))
 (defconst chat-plan-mode--state-tool-prefixes
@@ -52,11 +51,10 @@
 (cl-defstruct
     (chat-plan-mode-state
      (:constructor chat-plan-mode-state-create
-                   (&key (schema-version chat-plan-mode-schema-version)
-                         (revision 1) (enabled t) (status 'researching)
+                   (&key (revision 1) (enabled t) (status 'researching)
                          plan-id plan-revision entered-at updated-at submitted-at
                          approved-at feedback metadata)))
-  schema-version revision enabled status plan-id plan-revision entered-at updated-at
+  revision enabled status plan-id plan-revision entered-at updated-at
   submitted-at approved-at feedback metadata)
 
 (defun chat-plan-mode--now ()
@@ -75,8 +73,7 @@
 
 (defun chat-plan-mode-to-alist (state)
   "Return JSON-safe representation of STATE."
-  `((schemaVersion . ,(chat-plan-mode-state-schema-version state))
-    (revision . ,(chat-plan-mode-state-revision state))
+  `((revision . ,(chat-plan-mode-state-revision state))
     (enabled . ,(if (chat-plan-mode-state-enabled state) t :json-false))
     (status . ,(symbol-name (chat-plan-mode-state-status state)))
     (planId . ,(chat-plan-mode-state-plan-id state))
@@ -90,9 +87,11 @@
 
 (defun chat-plan-mode-from-alist (data)
   "Decode and validate planning state DATA."
+  (when (chat-plan-mode--get data 'schemaVersion)
+    (signal 'chat-plan-mode-invalid
+            '("versioned Plan Mode state is not supported")))
   (chat-plan-mode-validate
    (chat-plan-mode-state-create
-    :schema-version (or (chat-plan-mode--get data 'schemaVersion) 1)
     :revision (or (chat-plan-mode--get data 'revision) 1)
     :enabled (not (eq (chat-plan-mode--get data 'enabled) :json-false))
     :status (or (chat-plan-mode--symbol (chat-plan-mode--get data 'status))
@@ -109,8 +108,6 @@
 (defun chat-plan-mode-validate (state)
   "Validate and return Plan Mode STATE."
   (unless (and (chat-plan-mode-state-p state)
-               (= (or (chat-plan-mode-state-schema-version state) 0)
-                  chat-plan-mode-schema-version)
                (integerp (chat-plan-mode-state-revision state))
                (> (chat-plan-mode-state-revision state) 0)
                (memq (chat-plan-mode-state-status state)
@@ -139,7 +136,7 @@
 
 (defun chat-plan-mode-current (session)
   "Return SESSION's persisted Plan Mode state, or nil."
-  (when-let ((data (chat-session-metadata-get session 'planModeV1)))
+  (when-let ((data (chat-session-metadata-get session 'planMode)))
     (chat-plan-mode-from-alist data)))
 
 (defun chat-plan-mode-active-p (session)
@@ -150,7 +147,7 @@
 (defun chat-plan-mode--save (session state)
   "Persist STATE in SESSION and return it."
   (chat-plan-mode-validate state)
-  (chat-session-metadata-set session 'planModeV1
+  (chat-session-metadata-set session 'planMode
                              (chat-plan-mode-to-alist state))
   (setf (chat-session-updated-at session) (current-time))
   (when (and (boundp 'chat-session-auto-save) chat-session-auto-save)

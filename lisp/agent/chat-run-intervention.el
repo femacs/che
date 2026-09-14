@@ -28,9 +28,10 @@
   :type 'integer
   :group 'chat-run-intervention)
 
-(defconst chat-run-intervention-schema-version 1)
-(defconst chat-run-intervention-response-schema-version 2)
-(defconst chat-run-intervention-tool-batch-schema-version 1)
+(defconst chat-run-intervention-metadata-key 'runInterventions)
+(defconst chat-run-intervention-response-metadata-key 'runPendingResponses)
+(defconst chat-run-intervention-recovery-error-key
+  'runInterventionRecoveryError)
 (defconst chat-run-intervention-runtime-instance-id
   (format "runtime-%d-%d"
           (emacs-pid)
@@ -68,7 +69,7 @@
     "transport" "sendMode" "step" "stepBudget" "maxSteps" "turn" "phase" "turnOpen"
     "projectRoot"
     "contextTargetPath" "nativeTools" "requestOptions"
-    "followupRequestOptions" "messages" "steeringQueue" "content" "toolCalls"
+    "followupRequestOptions" "messageSequence" "steeringQueue" "content" "toolCalls"
     "toolResults" "pendingResponseRef" "goalProjectionRevision"
     "workPlanProjectionRevision"
     "workPlanFinalizationAttempts" "streamResumeAttempts"
@@ -93,9 +94,7 @@
 (cl-defstruct
     (chat-run-intervention
      (:constructor chat-run-intervention-create-record
-                   (&key (schema-version
-                          chat-run-intervention-schema-version)
-                         run-id
+                   (&key run-id
                          (runtime-instance-id
                           chat-run-intervention-runtime-instance-id)
                          (revision 1) session-id turn-id task-id
@@ -106,7 +105,7 @@
                          continuation-action execution-context
                          restart-classification created-at updated-at
                          terminal-outcome terminal-at)))
-  schema-version run-id runtime-instance-id revision
+  run-id runtime-instance-id revision
   session-id turn-id task-id goal-id plan-id
   state requested-operation operation-id requested-at reached-phase
   reached-boundary boundary-id response-ref effect-plan-ref tool-batch-id
@@ -186,8 +185,7 @@
 
 (defun chat-run-intervention-to-alist (record)
   "Return JSON-safe representation of RECORD."
-  `((schemaVersion . ,(chat-run-intervention-schema-version record))
-    (runId . ,(chat-run-intervention-run-id record))
+  `((runId . ,(chat-run-intervention-run-id record))
     (runtimeInstanceId .
                        ,(chat-run-intervention-runtime-instance-id record))
     (revision . ,(chat-run-intervention-revision record))
@@ -247,9 +245,11 @@
 
 (defun chat-run-intervention-from-alist (data)
   "Decode and validate run intervention DATA."
+  (when (chat-run-intervention--get data 'schemaVersion)
+    (signal 'chat-run-intervention-invalid
+            '("versioned intervention records are not supported")))
   (chat-run-intervention-validate
    (chat-run-intervention-create-record
-    :schema-version (chat-run-intervention--get data 'schemaVersion)
     :run-id (chat-run-intervention--get data 'runId)
     :runtime-instance-id
     (chat-run-intervention--get data 'runtimeInstanceId)
@@ -301,9 +301,6 @@
   "Validate and return RECORD."
   (unless (and
            (chat-run-intervention-p record)
-           (integerp (chat-run-intervention-schema-version record))
-           (= (chat-run-intervention-schema-version record)
-              chat-run-intervention-schema-version)
            (chat-run-intervention--optional-id-p
             (chat-run-intervention-run-id record))
            (chat-run-intervention-run-id record)
@@ -408,9 +405,25 @@
   (chat-run-intervention-from-alist
    (chat-run-intervention-to-alist record)))
 
+(defun chat-run-intervention--compact-terminal-record (record)
+  "Return RECORD without restart-only payload after it becomes terminal.
+
+Stopped and closed runs cannot resume.  Their lifecycle fields remain durable,
+but retaining the execution context makes every later state transition re-encode
+old message histories and capability schemas.  Keep the already bounded tool
+batch because its final call states are the audit evidence for stop and failed
+cancellation."
+  (if (not (memq (chat-run-intervention-state record)
+                 chat-run-intervention-terminal-states))
+      record
+    (let ((copy (copy-chat-run-intervention record)))
+      (setf (chat-run-intervention-execution-context copy) nil)
+      copy)))
+
 (defun chat-run-intervention-list (session)
   "Return detached intervention records stored in SESSION."
-  (let* ((raw (chat-session-metadata-get session 'runInterventionsV1))
+  (let* ((raw (chat-session-metadata-get
+               session chat-run-intervention-metadata-key))
          (_valid-container
           (unless (or (null raw) (vectorp raw) (listp raw))
             (signal 'chat-run-intervention-invalid
@@ -527,14 +540,16 @@
       (signal 'chat-run-intervention-invalid
               '("too many nonterminal intervention records")))
     (setq records
-          (seq-take (append active terminal)
-                    chat-run-intervention-max-records))
+          (mapcar
+           #'chat-run-intervention--compact-terminal-record
+           (seq-take (append active terminal)
+                     chat-run-intervention-max-records)))
     (chat-session-metadata-set
-     session 'runInterventionsV1
+     session chat-run-intervention-metadata-key
      (vconcat (mapcar #'chat-run-intervention-to-alist records)))
     (setf (chat-session-updated-at session) (current-time))
     (when (and (boundp 'chat-session-auto-save) chat-session-auto-save)
-      (chat-session-save session))
+      (chat-session-save-state session))
     records))
 
 (defun chat-run-intervention--replace (session record)
@@ -993,6 +1008,23 @@ BOUNDARY-ID makes repeated delivery idempotent."
          (null (chat-run-intervention--get message 'rawRequest))
          (null (chat-run-intervention--get message 'rawResponse)))))
 
+(defun chat-run-intervention--execution-message-sequence-entry-valid-p (entry)
+  "Return non-nil when ENTRY is one durable message reference or value."
+  (condition-case nil
+      (let* ((normalized (chat-run-intervention--json-value entry))
+             (keys (mapcar #'car normalized))
+             (ref (chat-run-intervention--get normalized 'ref))
+             (message (chat-run-intervention--get normalized 'message)))
+        (and (listp normalized)
+             (= (length keys) 1)
+             (or (and (member "ref" keys)
+                      (stringp ref)
+                      (not (string-empty-p ref)))
+                 (and (member "message" keys)
+                      (chat-run-intervention--execution-message-valid-p
+                       message)))))
+    (error nil)))
+
 (defun chat-run-intervention--pending-model-switch-valid-p (switch)
   "Return non-nil when SWITCH contains only executable non-secret facts."
   (or
@@ -1055,7 +1087,8 @@ BOUNDARY-ID makes repeated delivery idempotent."
              (project-root (chat-run-intervention--get normalized 'projectRoot))
              (target (chat-run-intervention--get normalized
                                                    'contextTargetPath))
-             (messages (chat-run-intervention--get normalized 'messages))
+             (message-sequence
+              (chat-run-intervention--get normalized 'messageSequence))
              (steering-queue
               (chat-run-intervention--get normalized 'steeringQueue))
              (content (chat-run-intervention--get normalized 'content))
@@ -1097,9 +1130,10 @@ BOUNDARY-ID makes repeated delivery idempotent."
                  (and (stringp target) (file-name-absolute-p target)))
              (memq (chat-run-intervention--get normalized 'nativeTools)
                    '(t nil :json-false))
-             (or (vectorp messages) (listp messages))
-             (seq-every-p #'chat-run-intervention--execution-message-valid-p
-                          (append messages nil))
+             (or (vectorp message-sequence) (listp message-sequence))
+             (seq-every-p
+              #'chat-run-intervention--execution-message-sequence-entry-valid-p
+              (append message-sequence nil))
              (or (vectorp steering-queue) (listp steering-queue))
              (seq-every-p #'chat-run-intervention--execution-message-valid-p
                           (append steering-queue nil))
@@ -1276,7 +1310,6 @@ BOUNDARY-ID makes repeated delivery idempotent."
     (batch session-id run-id batch-id)
   "Validate BATCH against SESSION-ID, RUN-ID and BATCH-ID."
   (let* ((normalized (chat-run-intervention--json-value batch))
-         (schema (chat-run-intervention--get normalized 'schemaVersion))
          (stored-id (chat-run-intervention--get normalized 'batchId))
          (stored-run (chat-run-intervention--get normalized 'runId))
          (stored-session (chat-run-intervention--get normalized 'sessionId))
@@ -1292,9 +1325,10 @@ BOUNDARY-ID makes repeated delivery idempotent."
          (updated-at (chat-run-intervention--get normalized 'updatedAt))
          (digest (chat-run-intervention--get normalized 'digest))
          (seen (make-hash-table :test #'equal)))
-    (unless (and (integerp schema)
-                 (= schema chat-run-intervention-tool-batch-schema-version)
-                 (equal stored-id batch-id)
+    (when (chat-run-intervention--get normalized 'schemaVersion)
+      (signal 'chat-run-intervention-invalid
+              '("versioned durable tool batches are not supported")))
+    (unless (and (equal stored-id batch-id)
                  (equal stored-run run-id)
                  (equal stored-session session-id)
                  (chat-run-intervention--optional-id-p response-ref)
@@ -1455,9 +1489,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
        session response-ref calls)
       (let* ((batch
               (chat-run-intervention--tool-batch-with-digest
-               `((schemaVersion .
-                                ,chat-run-intervention-tool-batch-schema-version)
-                 (batchId . ,batch-id)
+               `((batchId . ,batch-id)
                  (runId . ,run-id)
                  (sessionId . ,(chat-session-id session))
                  (responseRef . ,response-ref)
@@ -1751,14 +1783,14 @@ the number of calls changed."
 
 (defun chat-run-intervention--response-records (session)
   "Return validated pending response records from SESSION."
-  (let ((raw (chat-session-metadata-get session 'runPendingResponsesV2)))
+  (let ((raw (chat-session-metadata-get
+              session chat-run-intervention-response-metadata-key)))
     (unless (or (null raw) (vectorp raw) (listp raw))
       (signal 'chat-run-intervention-invalid
               '("invalid pending response container")))
     (mapcar
      (lambda (stored)
        (let* ((record (chat-run-intervention--json-value stored))
-              (schema (chat-run-intervention--get record 'schemaVersion))
               (reference (chat-run-intervention--get record 'responseRef))
               (run-id (chat-run-intervention--get record 'runId))
               (session-id (chat-run-intervention--get record 'sessionId))
@@ -1774,9 +1806,10 @@ the number of calls changed."
               (finish-reason
                (chat-run-intervention--get record 'finishReason))
               (digest (chat-run-intervention--get record 'digest)))
-         (unless (and (integerp schema)
-                      (= schema chat-run-intervention-response-schema-version)
-                      (chat-run-intervention--optional-id-p reference) reference
+         (when (chat-run-intervention--get record 'schemaVersion)
+           (signal 'chat-run-intervention-invalid
+                   '("versioned pending responses are not supported")))
+         (unless (and (chat-run-intervention--optional-id-p reference) reference
                       (chat-run-intervention--optional-id-p run-id) run-id
                       (equal session-id (chat-session-id session))
                       (integerp step) (> step 0)
@@ -1796,10 +1829,11 @@ the number of calls changed."
 
 (defun chat-run-intervention--save-responses (session records)
   "Persist pending response RECORDS in SESSION."
-  (chat-session-metadata-set session 'runPendingResponsesV2 (vconcat records))
+  (chat-session-metadata-set
+   session chat-run-intervention-response-metadata-key (vconcat records))
   (setf (chat-session-updated-at session) (current-time))
   (when (and (boundp 'chat-session-auto-save) chat-session-auto-save)
-    (chat-session-save session))
+    (chat-session-save-state session))
   records)
 
 (defun chat-run-intervention--response-tool-calls (calls)
@@ -1877,8 +1911,7 @@ the number of calls changed."
            (plist-get result :content-parts) content
            (chat-session-id session) run-id))
          (record
-          `((schemaVersion . ,chat-run-intervention-response-schema-version)
-            (responseRef . ,response-ref)
+          `((responseRef . ,response-ref)
             (runId . ,run-id)
             (sessionId . ,(chat-session-id session))
             (step . ,step)
@@ -2089,8 +2122,27 @@ the number of calls changed."
            "unresolved running calls require reconciliation"))))
     (mapcar #'chat-run-intervention--clone changed)))
 
+(defun chat-run-intervention-recover-session-state (session)
+  "Recover current run-control records in SESSION.
+
+Run-control snapshots are rebuildable execution state, not conversation
+history.  A malformed current record remains stored and unusable, but cannot
+prevent the conversation itself from loading."
+  (condition-case error-data
+      (prog1 (chat-run-intervention-recover-after-restart session)
+        (chat-session-metadata-remove
+         session chat-run-intervention-recovery-error-key))
+    (chat-run-intervention-invalid
+     (chat-session-metadata-set
+      session chat-run-intervention-recovery-error-key
+      `((kind . "invalid-current-state")
+        (message . ,(error-message-string error-data))))
+     nil)))
+
+(remove-hook 'chat-session-after-load-functions
+             #'chat-run-intervention-recover-after-restart)
 (add-hook 'chat-session-after-load-functions
-          #'chat-run-intervention-recover-after-restart)
+          #'chat-run-intervention-recover-session-state)
 
 (provide 'chat-run-intervention)
 ;;; chat-run-intervention.el ends here

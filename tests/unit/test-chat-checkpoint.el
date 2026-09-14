@@ -52,6 +52,27 @@
                             "checkpoint-old-2"
                             (chat-checkpoint-id checkpoint))))))))
 
+(ert-deftest chat-checkpoint-bounds-large-untracked-status-observation ()
+  "Checkpoint diagnostics never persist an unbounded porcelain listing."
+  (chat-test-with-temp-dir
+   (chat-checkpoint-test--repository temp-dir)
+   (let* ((chat-checkpoint-directory
+           (expand-file-name "checkpoints/" chat-state-dir))
+          (chat-checkpoint--registry (make-hash-table :test 'equal))
+          (generated (expand-file-name "generated/" temp-dir))
+          (session (chat-checkpoint-test--session temp-dir)))
+     (make-directory generated t)
+     (dotimes (index 100)
+       (with-temp-file (expand-file-name (format "%03d.out" index) generated)
+         (insert (make-string 1024 ?x))))
+     (let* ((checkpoint (chat-checkpoint-create session :turn-id 1))
+            (summary (chat-checkpoint-git-status checkpoint))
+            (sample (alist-get 'sample summary)))
+       (should (= 1 (alist-get 'entryCount summary)))
+       (should (= 64 (length (alist-get 'digest summary))))
+       (should (<= (length sample) chat-checkpoint-git-status-sample-limit))
+       (should (< (string-bytes (json-encode summary)) 4096))))))
+
 (ert-deftest chat-checkpoint-binds-the-managed-workspace-id ()
   "Checkpoint paths remain bound to the exact owned workspace identity."
   (chat-test-with-temp-dir

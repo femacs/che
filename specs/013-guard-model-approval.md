@@ -6,23 +6,19 @@ liuchong
 
 ## 核心问题
 
-spec 012 定了三种模式,中间那个模式当时叫 `auto`,实现主要依赖查表规则:
+spec 012 定了三种模式。`guarded` 的早期实现主要依赖查表规则:
 精确授权快路径、`rule-command-gate`(查内置命令模式表)、
 `rule-read-only`(查 tool 的 effects 字段)、`rule-effects`(还是查 effects 字段),
 四条都没意见就拒。
 
 **全是查表,没有"判"。** 所以它不是一个审批模式,它是 `manual` 的弱化版——把那个人
 换成一张静态表,而且这张表只会说"不":表里有的过,表外的一律拒,连问都不问。名字叫
-`auto` 更是指反了,它一次都没自动**批准**过什么,它只自动**拒绝**。那次 `git log`
+这种实现没有真正做审批判断。那次 `git log`
 卡 8 分钟(spec 011 的起因)正是这个形状:闸门不认识 `git`,于是终局拒绝,模型拿不到
 任何可行的下一步。
 
-`auto` 这个名字还撞了三处已有含义:`/auto` 默认命令、会话文件里的 `autoApprove`、
-`chat-approval-auto-approve-*` 那几个 defcustom——这三个都真的是"自动批准",偏偏这个
-模式不是。
-
-本 spec 要做的是让这个模式名副其实:**有一个 guard 模型代替人做审批决定**,
-模式改名为 `guarded`,原来那套查表行为降级为"没有 guard 时"的兜底。
+本 spec 要求:**有一个 guard 模型代替人做审批决定**。没有 guard 时，查表行为只作为
+明确可见的降级路径。
 
 ## 调研:市面上的做法与研究结论
 
@@ -315,9 +311,8 @@ your agent's setup code."
 
 `auto` 改名 `guarded`。`chat-approval-modes` 为 `(manual guarded dangerous)`。
 
-`auto` 在**读入侧**继续接受,经 `chat-approval-normalize-mode` 归一,来源包括磁盘上
-写着 `approvalMode: "auto"` 的会话、旧的 `autoApprove: true`、以及 `/approve auto`。
-写出侧一律写 `guarded`。不接受就会把那些会话读成默认的 `manual`,悄悄改变它们的权限。
+`guarded` 是唯一名称。配置、命令和持久化数据出现其他名称都直接拒绝，不做别名、
+迁移或降级解释。
 
 改名的理由是原名指反了:三个模式里 `guarded` 是最严的一个——它的拒绝是终局的(本版
 之后是"终局但可绕行"),而 `manual` 下人看过命令之后可以越过闸门。把它叫 `auto` 会让
@@ -859,9 +854,8 @@ spec 012 记过的那个形状("同一条 authorization 生效与否取决于工
 ### 模式与改名
 
 1. `chat-approval-modes` 为 `(manual guarded dangerous)`,默认 `manual`。
-2. `approvalMode: "auto"` 的会话读回来是 `guarded`;`autoApprove: true` 的会话读回来
-   是 `guarded`;写出时写的是 `"guarded"`。
-3. `/approve auto` 与 `/approve guarded` 等效,状态栏都显示 `guarded`。
+2. 持久化只写 `approvalMode: "guarded"`，不写独立的自动审批布尔字段。
+3. `/approve guarded` 生效；未知模式直接报错，不作为别名处理。
 4. `manual` 与 `dangerous` 的既有验收(spec 012 第 1–15 条)全部仍然通过。
 
 ### 分层

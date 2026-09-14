@@ -10,9 +10,8 @@ chat.el contributors
 
 - `shell_execute` 有一份 19 个只读命令的硬白名单，`git` 不在其中。校验在审批之前，
   所以不存在"批准一下就能跑"的路径。
-- `work_task_start` 没有任何校验，直接把模型给的字符串交给 `sh -c`。而子代理会话
-  创建时带 `autoApprove: true`，`chat-session-auto-approve-p` 一旦为真就绕过
-  `chat-approval-auto-approve-tools` 列表，所以这条路上既没有名单也没有弹窗。
+- `work_task_start` 没有任何校验，直接把模型给的字符串交给 `sh -c`，所以这条路
+  没有命令准入边界。
 
 严格的门旁边开着一扇窗，不构成边界，只构成一个形状像边界的不便。一次真实事故里，
 这个不便的代价是 8 分钟：
@@ -49,7 +48,8 @@ Emacs 默认给子进程分配 pty，git 看到终端就起 pager，`less` 在�
 ## 范围与行为边界
 
 本版覆盖：模型提供的 shell 命令的准入判断、拒绝措辞、工具描述生成、子进程的非交互
-环境。不改审批层（谁需要弹窗、什么会被自动批准），那是 spec 001 的范围。
+环境。不改审批层（谁需要弹窗、什么会被自动批准），审批模式由 spec 012 和
+spec 013 定义。
 
 本版验证的判断：把只读 `git` 放进来、并把两条执行路径收到同一个判断上之后，
 发版、review、changelog 这类必须读 commit 区间的工作可以在一次会话内完成，
@@ -239,16 +239,5 @@ Emacs 默认给子进程分配 pty，git 看到终端就起 pager，`less` 在�
 28. `chat-request-diagnostics-live-detail` 在 `tool-loop` 且有 `:running-tool`
     与 `:tool-started-at` 时输出 `Running <tool> (Ns)`。
 
-## 待确认问题
-
-**子代理会话的 auto-approve 越过了 spec 001 自己写下的边界。** spec 001 §1.3 说
-"默认 shell_execute 不纳入自动同意范围（需额外配置）"，但
-`chat-approval--auto-approve-p` 的实现是
-`(or session-auto-approve always-auto-approve (and global-auto-approve in-auto-approve-list))`——
-session 级开关一旦为真就短路，`chat-approval-auto-approve-tools` 列表完全不参与。
-子代理会话创建时带 `autoApprove: true`（见 `~/.chat/sessions/child-session-*.jsonl`
-的 state 行），所以子代理里任何需要审批的工具都自动通过。
-
-本 spec 的硬闸门与审批层无关、在审批之前，所以上述实现已经把这个洞在执行层堵住了：
-现在子代理跑 `sh -c` 也过不了名单。但"什么可以不经人同意就跑"这个问题本身仍然
-悬着，属于 spec 001 的范围，需要单独决定，不在本版处理。
+审批模式只有 `manual`、`guarded`、`dangerous`。子代理继承父会话的明确模式，
+不会通过独立布尔字段绕过审批决策；命令闸门仍在执行层独立生效。

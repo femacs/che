@@ -316,8 +316,6 @@ office tasks, and simple daily work:
 - `work_todo_add`
 - `work_todo_update`
 - `work_todo_list`
-- `work_goal_add`
-- `work_goal_update`
 - `work_goal_list`
 - `work_workflow_start`
 - `work_workflow_resume`
@@ -390,10 +388,8 @@ confirm; no interactive choice reaches it, because approving one command
 must never be a way to turn asking off altogether. The status line names
 the mode whenever it is not `manual`, `dangerous` in a warning face.
 
-`guarded` was called `auto`, which pointed the wrong way: it never
-automatically approved anything, it automatically refused. The old name is
-still accepted wherever a mode is read — `/approve auto`, a session file,
-your configuration — and is written back out as `guarded`.
+`guarded` is the only name for model-mediated approval. Unknown mode names are
+rejected instead of being translated or migrated.
 
 `dangerous` still honours `chat-files-allowed-directories` and the tools a
 session has switched off. Those are limits you configured, not questions

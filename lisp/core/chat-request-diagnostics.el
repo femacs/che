@@ -197,6 +197,31 @@ trace."
               (setq high (1- middle)))))
         (substring text 0 low)))))
 
+(defun chat-request-diagnostics--sample-event-p (trace event-type)
+  "Return non-nil when EVENT-TYPE belongs in TRACE's bounded history.
+
+High-frequency stream progress is represented exactly by counters and the
+latest event.  Retaining one list entry for every chunk only makes snapshots
+copy stale progress; keep the first event and every fiftieth checkpoint."
+  (pcase event-type
+    ('stream-chunk
+     (let ((count (or (chat-request-trace-stream-chunk-count trace) 0)))
+       (or (= count 1) (zerop (% count 50)))))
+    ('stream-reasoning
+     (let ((count (or (chat-request-trace-reasoning-count trace) 0)))
+       (or (= count 1) (zerop (% count 50)))))
+    (_ t)))
+
+(defun chat-request-diagnostics--retain-event (trace event)
+  "Retain EVENT in TRACE without copying the existing bounded history."
+  (let ((limit (max 0 chat-request-diagnostics-max-events)))
+    (if (zerop limit)
+        (setf (chat-request-trace-events trace) nil)
+      (let ((events (cons event (chat-request-trace-events trace))))
+        (when (> (length events) limit)
+          (setcdr (nthcdr (1- limit) events) nil))
+        (setf (chat-request-trace-events trace) events)))))
+
 (defun chat-request-diagnostics-record (id event-type &rest props)
   "Append EVENT-TYPE with PROPS to request trace ID."
   (let ((trace (chat-request-diagnostics-get id)))
@@ -252,11 +277,8 @@ trace."
           (when (zerop (chat-request-trace-tools-in-flight trace))
             (setf (chat-request-trace-tool-started-at trace) nil)
             (setf (chat-request-trace-running-tool trace) nil)))
-        (let ((events (cons event (chat-request-trace-events trace))))
-          (setf (chat-request-trace-events trace)
-                (if (> (length events) chat-request-diagnostics-max-events)
-                    (seq-take events chat-request-diagnostics-max-events)
-                  events)))
+        (when (chat-request-diagnostics--sample-event-p trace event-type)
+          (chat-request-diagnostics--retain-event trace event))
         (dolist (observer (gethash id chat-request-diagnostics--observers))
           (funcall observer id trace event))
         trace))))

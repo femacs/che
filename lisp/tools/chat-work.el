@@ -59,9 +59,6 @@
   :type 'directory
   :group 'chat-work)
 
-(defconst chat-work-task-schema-version 1
-  "Version of the persisted background task document.")
-
 (defcustom chat-work-task-output-max-bytes 20000
   "Maximum background task log bytes returned from one tool call."
   :type 'integer
@@ -224,53 +221,28 @@ something is missing, so the gap says how to close itself."
     (with-temp-file (chat-work--state-file)
       (insert
        (json-encode
-        `((schemaVersion . ,chat-work-task-schema-version)
-          (tasks . ,(vconcat (nreverse tasks)))))))))
+        `((tasks . ,(vconcat (nreverse tasks)))))))))
 
 (defun chat-work-load-tasks ()
   "Load background task state and mark stale running tasks interrupted."
   (chat-work--ensure-directory)
   (clrhash chat-work--tasks)
-  (let ((file (chat-work--state-file))
-        migrated)
+  (let ((file (chat-work--state-file)))
     (when (file-exists-p file)
       (let* ((json-array-type 'list)
              (data (condition-case nil
                        (with-temp-buffer
                          (insert-file-contents file)
                          (json-read-from-string (buffer-string)))
-                     (error nil)))
-             (version (or (cdr (assoc 'schemaVersion data)) 0))
-             (tasks (cdr (assoc 'tasks data))))
-        (when (> version chat-work-task-schema-version)
-          (error "Unsupported background task schema version: %s" version))
-        (dolist (entry tasks)
-          (let ((task (chat-work--task-from-json entry)))
-            (when (eq (chat-work-task-status task) 'running)
-              (setf (chat-work-task-status task) 'interrupted
-                    (chat-work-task-ended-at task) (chat-work--timestamp)))
-            (puthash (chat-work-task-id task) task chat-work--tasks)
-            (unless (chat-task-get (chat-work-task-id task))
-              (setq migrated t)
-              (let ((chat-task-auto-save nil))
-                (chat-task-adopt
-                 :id (chat-work-task-id task)
-                 :kind 'process
-                 :title (chat-work-task-command task)
-                 :status (chat-work--runtime-task-status
-                          (chat-work-task-status task))
-                 :session-id (chat-work-task-session-id task)
-                 :source 'work
-                 :resources
-                 (list (list :key (concat "directory:"
-                                          (chat-work-task-directory task))
-                             :mode 'write))
-                 :payload
-                 `((command . ,(chat-work-task-command task))
-                   (directory . ,(chat-work-task-directory task)))
-                 :result (chat-work-task-exit-code task)))))))
-      (when (and migrated chat-task-auto-save)
-        (chat-task-save)))
+                     (error nil))))
+        (if (assoc 'schemaVersion data)
+            (delete-file file)
+          (dolist (entry (cdr (assoc 'tasks data)))
+            (let ((task (chat-work--task-from-json entry)))
+              (when (eq (chat-work-task-status task) 'running)
+                (setf (chat-work-task-status task) 'interrupted
+                      (chat-work-task-ended-at task) (chat-work--timestamp)))
+              (puthash (chat-work-task-id task) task chat-work--tasks))))))
   (hash-table-count chat-work--tasks)))
 
 (defun chat-work-task-refusal (command)
@@ -830,16 +802,6 @@ policy, so this function cannot assign arbitrary urgency or disposition."
   "List session-local TODO records."
   (chat-work--state-get (chat-work--state) 'todos))
 
-(defun chat-work-goal-add (title)
-  "Refuse legacy goal creation from incomplete TITLE."
-  (ignore title)
-  (error "work_goal_add is retired; use programming_goal_create with success criteria and a stopping condition"))
-
-(defun chat-work-goal-update (id status)
-  "Refuse legacy status mutation for ID and STATUS."
-  (ignore id status)
-  (error "work_goal_update is retired; use the revision-checked Goal lifecycle tools"))
-
 (defun chat-work-goal-list ()
   "List durable Goal records through the canonical Goal store."
   (when-let ((session (chat-work--current-session)))
@@ -1345,17 +1307,6 @@ DECISION is `approve' or `reject' when the workflow awaits approval."
    'work_todo_list "Work Todo List"
    "List session-local TODO records."
    nil #'chat-work-todo-list '(read))
-  (chat-work--register-tool
-   'work_goal_add "Work Goal Add"
-   "Retired compatibility entry; use programming_goal_create."
-   '((:name "title" :type "string" :required t))
-   #'chat-work-goal-add '(write))
-  (chat-work--register-tool
-   'work_goal_update "Work Goal Update"
-   "Retired compatibility entry; use revision-checked Goal lifecycle tools."
-   '((:name "id" :type "string" :required t)
-     (:name "status" :type "string" :required t))
-   #'chat-work-goal-update '(write))
   (chat-work--register-tool
    'work_goal_list "Work Goal List"
    "List session-local goal records."

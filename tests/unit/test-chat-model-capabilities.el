@@ -182,7 +182,7 @@
       (should (= 1 (alist-get 'temperature effective)))
       (should (= 20 (alist-get 'max-tokens effective))))))
 
-(ert-deftest chat-model-discovery-round-trips-versioned-cache ()
+(ert-deftest chat-model-discovery-round-trips-cache ()
   "Discovered model facts survive a cache write and reload."
   (test-chat-model-capabilities--isolated
     (let ((file (make-temp-file "chat-model-cache-")))
@@ -225,8 +225,8 @@
                       (chat-model-capabilities-incompatible-options caps)))))
         (delete-file file)))))
 
-(ert-deftest chat-model-discovery-rejects-future-cache-schema ()
-  "A newer cache schema is rejected without changing live state."
+(ert-deftest chat-model-discovery-discards-versioned-cache ()
+  "A cache from the retired versioned contract is discarded."
   (test-chat-model-capabilities--isolated
     (let ((file (make-temp-file "chat-model-future-")))
       (unwind-protect
@@ -234,11 +234,12 @@
                 (chat-model-discovery--loaded nil))
             (with-temp-file file
               (insert "{\"schemaVersion\":999,\"entries\":[]}"))
-            (should-error (chat-model-discovery-load-cache)
-                          :type 'chat-model-discovery-unsupported-schema)
-            (should-not chat-model-discovery--loaded)
+            (chat-model-discovery-load-cache)
+            (should chat-model-discovery--loaded)
+            (should-not (file-exists-p file))
             (should (= (hash-table-count chat-model-discovery--cache) 0)))
-        (delete-file file)))))
+        (when (file-exists-p file)
+          (delete-file file))))))
 
 (ert-deftest chat-model-discovery-uses-provider-hook-and-cache ()
   "Dynamic discovery stores provider results behind the stable API."

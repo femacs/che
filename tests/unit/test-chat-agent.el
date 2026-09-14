@@ -223,7 +223,7 @@ car collects the messages of every request."
        (car callbacks)
        (chat-model-event-create
         :type 'error
-        :payload '(:message "Connection to api.gateway-api.top closed mid-stream"
+        :payload '(:message "Connection to provider.example closed mid-stream"
                    :class 'mid-stream-close)))
       ;; Not a hard failure: a resume is scheduled and the run continues.
       (should-not (chat-agent-run-state-done run))
@@ -2004,6 +2004,9 @@ steps spent on the question left the correction two."
           (chat-session-wire--sequences (make-hash-table :test 'equal))
           (chat-session-wire--sizes (make-hash-table :test 'equal))
           (session (chat-session-create "Agent budget" 'kimi "k3-256k"))
+          (tools (list (list :name "budget-tool"
+                             :description (make-string 400 ?d))))
+          (tool-cost (chat-context-budget-measure-tool-schemas tools))
           callback sent-messages)
      (cl-letf (((symbol-function 'chat-model-request-events)
                 (lambda (_provider messages receiver _options)
@@ -2015,10 +2018,11 @@ steps spent on the question left the correction two."
                   (and (eq key :context-window) 1000))))
        (chat-agent-start
         (list :provider 'kimi :model "k3-256k" :session session
-              :messages (list (chat-agent-test--user-message))))
+              :messages (list (chat-agent-test--user-message))
+              :request-options (list :tools tools)))
        (let ((estimated (chat-context-budget-current-snapshot session)))
          (should estimated)
-         (should (= (chat-context-total-tokens sent-messages)
+         (should (= (+ (chat-context-total-tokens sent-messages) tool-cost)
                     (chat-context-budget-snapshot-estimated-used estimated)))
          (should (eq 'estimated
                      (chat-context-budget-snapshot-measurement estimated))))
@@ -2036,6 +2040,84 @@ steps spent on the question left the correction two."
                     (chat-context-budget-snapshot-provider-output reported)))
          (should (eq 'provider-reported
                      (chat-context-budget-snapshot-measurement reported))))))))
+
+(ert-deftest chat-agent-compacts-after-request-context-is-selected ()
+  "Dynamic context and native schemas reduce the history budget together."
+  (let ((calls (list nil))
+        (tools (list (list :name "large-tool"
+                           :description (make-string 760 ?d))))
+        (chat-context-reply-reserve-ratio 0.0)
+        (chat-context-compact-at-ratio 0.75))
+    (cl-letf (((symbol-function 'chat-llm-provider-option)
+               (lambda (_provider key)
+                 (and (eq key :context-window) 1000)))
+              ((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport '((:content "done")) calls)))
+      (chat-agent-start
+       (list :provider 'kimi
+             :messages
+             (list
+              (make-chat-message :role :user
+                                 :content (make-string 1200 ?x))
+              (make-chat-message :role :assistant
+                                 :content (make-string 1200 ?y))
+              (make-chat-message :role :user :content "latest request"))
+             :context-fragments
+             (list
+              (chat-context-fragment-create
+               :id "large-context" :kind 'instruction :authority 'project
+               :source-kind 'agents-file :source-id "rules"
+               :scope 'directory :scope-id default-directory :priority 1
+               :residency 'protected :budget-policy 'preserve
+               :payload (make-string 800 ?r) :status 'active))
+             :request-options (list :tools tools)))
+      (let* ((sent (car (car calls)))
+             (used (+ (chat-context-total-tokens sent)
+                      (chat-context-budget-measure-tool-schemas tools))))
+        (should (<= used 1000))
+        (should (seq-some
+                 (lambda (message)
+                   (string-match-p "Earlier conversation summary"
+                                   (or (chat-message-content message) "")))
+                 sent))))))
+
+(ert-deftest chat-agent-refuses-over-window-request-before-provider-dispatch ()
+  "Non-compactable request overhead cannot reach the provider over budget."
+  (let ((requests 0)
+        (chat-context-reply-reserve-ratio 0.0)
+        (chat-context-compact-at-ratio 0.75))
+    (cl-letf (((symbol-function 'chat-llm-provider-option)
+               (lambda (_provider key)
+                 (and (eq key :context-window) 128)))
+              ((symbol-function 'chat-model-request-events)
+               (lambda (&rest _arguments)
+                 (cl-incf requests)))
+              ((symbol-function 'chat-llm-request-async)
+               (lambda (&rest _arguments)
+                 (cl-incf requests))))
+      (let ((run
+             (chat-agent-start
+              (list
+               :provider 'kimi :model "k3-256k"
+               :messages (list (chat-agent-test--user-message))
+               :request-options
+               (list :tools
+                     (list (list :name "oversized-tool"
+                                 :description (make-string 2048 ?t))))
+               :context-fragments
+               (list
+                (chat-context-fragment-create
+                 :id "protected-overhead" :kind 'instruction
+                 :authority 'project :source-kind 'agents-file
+                 :source-id "rules" :scope 'directory
+                 :scope-id default-directory :priority 1
+                 :residency 'protected :budget-policy 'preserve
+                 :payload (make-string 1024 ?r) :status 'active))))))
+        (should (eq 'error (chat-agent-run-state-status run)))
+        (should
+         (string-match-p "exceeds the usable model window"
+                         (chat-agent-run-state-reason run)))))
+    (should (zerop requests))))
 
 (ert-deftest chat-agent-control-api-pauses-and-resumes-exactly-once ()
   "Public controls are idempotent projections over one durable run record."
@@ -2463,9 +2545,11 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-restart-reattaches-in-flight-model-request ()
   "Restart resumes the same task and run by dispatching its open turn once."
   (chat-test-with-temp-dir
-   (let ((session (chat-session-create "Restart model" 'kimi "k3-256k"))
+   (let* ((session (chat-session-create "Restart model" 'kimi "k3-256k"))
+          (user-message (chat-agent-test--user-message))
          receivers
          run)
+     (chat-session-add-message session user-message)
      (cl-letf (((symbol-function 'chat-model-request-events)
                 (lambda (_provider _messages receiver _options)
                   (setq receivers (append receivers (list receiver)))
@@ -2473,11 +2557,19 @@ steps spent on the question left the correction two."
        (setq run
              (chat-agent-start
               (list :provider 'kimi :model "k3-256k" :session session
-                    :messages (list (chat-agent-test--user-message))
+                    :messages (list user-message)
                     :track-task t)))
        (let ((run-id (chat-agent-run-state-run-id run))
              (task-id (chat-agent-run-state-task-id run)))
          (should (= 1 (length receivers)))
+         (let* ((record (chat-run-intervention-current session run-id))
+                (sequence
+                 (chat-run-intervention-execution-context-get
+                  (chat-run-intervention-execution-context record)
+                  'messageSequence)))
+           (should (equal "user-1"
+                          (chat-run-intervention-execution-context-get
+                           (aref sequence 0) 'ref))))
          (chat-run-intervention-unregister-runtime session run-id run)
          (chat-agent-test--reload-durable-tasks)
          (should (eq 'needs-attention
@@ -2507,6 +2599,84 @@ steps spent on the question left the correction two."
            (should (equal "resumed" (chat-agent-run-state-content attached)))
            (should-not
             (chat-run-intervention-runtime-run loaded run-id))))))))
+
+(ert-deftest chat-agent-durable-message-sequence-is-bounded-by-runtime-delta ()
+  "A long session is retained by identity instead of copied into run state."
+  (chat-test-with-temp-dir
+   (let* ((session (chat-session-create "Bounded run state" 'kimi "k3-256k"))
+          (messages
+           (cl-loop for index below 200
+                    collect
+                    (make-chat-message
+                     :id (format "message-%d" index)
+                     :role (if (zerop (% index 2)) :user :assistant)
+                     :content (make-string 2048 (+ ?a (% index 20)))
+                     :timestamp (current-time))))
+          (run
+           (chat-agent--run-create
+            :provider 'kimi :model "k3-256k" :session session
+            :messages messages :run-id "bounded-run" :transport 'stream)))
+     (setf (chat-session-messages session) messages)
+     (let* ((sequence (chat-agent--durable-message-sequence run))
+            (encoded (json-encode sequence)))
+       (should (= 200 (length sequence)))
+       (should
+        (seq-every-p
+         (lambda (entry)
+           (stringp
+            (chat-run-intervention-execution-context-get entry 'ref)))
+         (append sequence nil)))
+       (should (< (string-bytes encoded) 10000))
+       (let ((restored
+              (chat-agent--run-create
+               :provider 'kimi :model "k3-256k" :session session
+               :run-id "bounded-run" :transport 'stream)))
+         (should
+          (equal (mapcar #'chat-message-id messages)
+                 (mapcar #'chat-message-id
+                         (chat-agent--restore-message-sequence
+                          restored sequence)))))))))
+
+(ert-deftest chat-agent-refuses-full-message-execution-context ()
+  "A full-message run snapshot cannot become a second state shape."
+  (chat-test-with-temp-dir
+   (let* ((session (chat-session-create "Invalid run state" 'kimi "k3-256k"))
+          (message (chat-agent-test--user-message))
+          run
+          record
+          context
+          invalid-context
+          stored)
+     (chat-session-add-message session message)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (&rest _args) "model-handle")))
+       (setq run
+             (chat-agent-start
+              (list :provider 'kimi :model "k3-256k" :session session
+                    :messages (list message) :track-task t))))
+     (setq record
+           (chat-run-intervention-current
+            session (chat-agent-run-state-run-id run))
+           context (chat-run-intervention-execution-context record)
+           invalid-context
+           (chat-run-intervention-seal-execution-context
+            (append
+             (cl-remove-if
+              (lambda (entry)
+                (member (car entry) '("messageSequence" "digest")))
+              context)
+             (list
+              (cons "messages"
+                    (vector (chat-agent--durable-message message))))))
+           stored (chat-run-intervention-to-alist record))
+     (setcdr (assq 'executionContext stored) invalid-context)
+     (should-error (chat-run-intervention-from-alist stored)
+                   :type 'chat-run-intervention-invalid)
+     (chat-session-metadata-set session 'runInterventions (vector stored))
+     (should-error (chat-run-intervention-list session)
+                   :type 'chat-run-intervention-invalid)
+     (chat-run-intervention-unregister-runtime
+      session (chat-agent-run-state-run-id run) run))))
 
 (ert-deftest chat-agent-restart-parses-persisted-response-without-request ()
   "A response persisted before parsing resumes without another model call."

@@ -50,6 +50,20 @@ context that fits; it produces a call that fails at the provider, with no
 trace of why. So an oversized tool set is reported and left alone, and the
 remedy belongs to whoever enabled the tools.
 
+The request gate counts the payload that is actually about to cross the wire.
+Request-only dynamic context is selected before conversation compaction, and
+the exact native tool schemas for that request are counted as non-compactable
+overhead.  After compaction the complete request is measured again.  If it
+still exceeds usable context, the run stops locally before opening a provider
+connection; sending an oversized request and waiting for a late stream error
+is never a fallback policy.
+
+The local counter is deliberately conservative across languages.  ASCII text
+uses the usual approximate characters-per-token ratio, while non-ASCII text is
+budgeted at one code point per token.  Provider-reported usage remains the
+authoritative retrospective measurement, but it cannot protect a request that
+has already been rejected.
+
 ## Allocation
 
 Shares are fractions of *usable* context, which is the window minus
@@ -143,11 +157,13 @@ fitting. Disable what is not needed, or move to a window of at least 308824
 tokens.
 ```
 
-Measurements cover the sources that can be counted directly: tool schemas
-by encoded size, memory, the two halves of the project instructions, and
-the conversation. A source that cannot be counted honestly is shown as `-`
-rather than estimated, because a number nobody can trace is worse than an
-admitted gap.
+Measurements cover the sources that can be counted directly: the exact native
+tool schemas selected for the request, memory, both halves of the project
+instructions, request-only dynamic context and the conversation.  Fixed
+request overhead is subtracted before calculating how much compactable history
+may survive. A source that cannot be counted honestly is shown as `-` rather
+than estimated, because a number nobody can trace is worse than an admitted
+gap.
 
 `M-x chat-context-budget-report` gives the one-line version in the echo
 area.

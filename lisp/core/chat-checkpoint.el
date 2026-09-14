@@ -33,6 +33,9 @@
 (defconst chat-checkpoint-schema-version 2
   "Current checkpoint and file entry schema version.")
 
+(defconst chat-checkpoint-git-status-sample-limit 20
+  "Maximum number of porcelain entries retained for checkpoint diagnosis.")
+
 (defcustom chat-checkpoint-directory
   (expand-file-name "checkpoints/" (expand-file-name "~/.chat/"))
   "Directory containing durable checkpoint records and file snapshots."
@@ -186,13 +189,24 @@
                             "-C" root args))
           (string-trim-right (buffer-string)))))))
 
+(defun chat-checkpoint--git-status-summary (status)
+  "Return bounded diagnostic facts for porcelain STATUS."
+  (let* ((lines (split-string (or status "") "\n" t))
+         (sample (seq-take lines chat-checkpoint-git-status-sample-limit)))
+    `((entryCount . ,(length lines))
+      (digest . ,(secure-hash 'sha256 (or status "")))
+      (sample . ,(vconcat sample))
+      (truncated . ,(if (> (length lines) (length sample)) t :json-false)))))
+
 (defun chat-checkpoint--git-observation (root)
-  "Return Git HEAD and porcelain status observed at ROOT."
+  "Return Git HEAD and bounded porcelain status facts observed at ROOT."
   (when (chat-checkpoint--git-output root "rev-parse" "--show-toplevel")
-    (list
-     (chat-checkpoint--git-output root "rev-parse" "--verify" "HEAD")
-     (chat-checkpoint--git-output
-      root "status" "--porcelain=v1" "--untracked-files=all"))))
+    (let ((status
+           (chat-checkpoint--git-output
+            root "status" "--porcelain=v1" "--untracked-files=normal")))
+      (list
+       (chat-checkpoint--git-output root "rev-parse" "--verify" "HEAD")
+       (chat-checkpoint--git-status-summary status)))))
 
 (defun chat-checkpoint--file-digest (file)
   "Return SHA-256 digest for regular FILE bytes."
@@ -468,7 +482,7 @@
       (chat-session-metadata-set session 'checkpoint-ids ids)
       (chat-session-metadata-set session 'latest-checkpoint-id
                                  (chat-checkpoint-id checkpoint)))
-    (chat-session-save session)
+    (chat-session-save-state session)
     (chat-checkpoint--event checkpoint 'checkpoint-created)
     checkpoint))
 

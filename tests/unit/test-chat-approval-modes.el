@@ -147,75 +147,6 @@ reachable."
     (let ((chat-approval-mode 'dangerous))
       (should (eq (chat-approval-effective-mode session) 'guarded)))))
 
-(ert-deftest chat-approval-the-old-auto-name-still-reads-as-guarded ()
-  "`auto' has to be accepted on the way in, and never written back out.
-
-Sessions on disk carry `approvalMode: \"auto\"'.  Dropping the name would
-read them as the default and quietly change what those sessions may do,
-which is the same failure as ignoring `autoApprove'."
-  (should (eq (chat-approval-normalize-mode 'auto) 'guarded))
-  (should (eq (chat-approval-normalize-mode "auto") 'guarded))
-  (should (eq (chat-approval-normalize-mode 'guarded) 'guarded))
-  (should-not (chat-approval-normalize-mode 'nonsense))
-  (should-not (memq 'auto chat-approval-modes))
-  (let ((chat-approval-mode 'manual)
-        (session (make-chat-session :id "s" :name "S")))
-    (setf (chat-session-approval-mode session) 'auto)
-    (should (eq (chat-approval-effective-mode session) 'guarded))
-    ;; Read as an alias, written as the current name.
-    (should (equal (chat-session--approval-mode-wire session) "guarded")))
-  (should (eq (chat-session--approval-mode-from-wire "auto" nil) 'guarded))
-  ;; A global set to the old name behaves as the new one too, because user
-  ;; configuration outlives a rename just as session files do.
-  (let ((chat-approval-mode 'auto))
-    (should (eq (chat-approval-effective-mode nil) 'guarded))))
-
-(ert-deftest chat-approval-an-old-session-with-auto-approve-reads-as-guarded ()
-  "Sessions on disk carry `autoApprove'; it must not read as the default.
-
-A session saved with the flag set was running with approval off.  Reading
-it as `manual' would start asking in a session someone left unattended,
-and reading it as `dangerous' would hand out the one mode that has to be
-chosen on purpose."
-  (let ((chat-approval-mode 'manual)
-        (session (make-chat-session :id "s" :name "S" :auto-approve t)))
-    (should (eq (chat-approval-effective-mode session) 'guarded))
-    (should (eq (chat-session--approval-mode-from-wire nil t) 'guarded))
-    (should (eq (chat-session--approval-mode-from-wire nil :json-false)
-                'inherit))
-    (should (eq (chat-session--approval-mode-from-wire "dangerous" nil)
-                'dangerous))))
-
-(ert-deftest chat-approval-an-old-auto-approve-session-goes-through-the-rules ()
-  "The mode has to be the only route, or it is decoration.
-
-Reading `autoApprove' as `guarded' is not enough on its own: while the flag
-also had its own branch in the decision, such a session approved
-everything without consulting a rule, and the mode it reported was not the
-mode it behaved as."
-  (chat-test-with-authorizations
-   (test-chat-approval-without-a-guard
-     (let ((chat-approval-mode 'manual)
-           (chat-approval-required-tools '(shell_execute))
-           (session (make-chat-session :id "s" :name "S" :auto-approve t))
-           (chat-approval-decision-function
-            (lambda (&rest _args)
-              (ert-fail "a guarded session must not ask"))))
-       (should (eq (chat-approval-effective-mode session) 'guarded))
-       ;; Allowed by the gate, so the rules let it through.
-       (should (chat-approval-authorize
-                (test-chat-approval-tool 'shell_execute)
-                '(:name "shell_execute"
-                  :arguments (("command" . "cat /etc/hosts")))
-                session))
-       ;; Refused by the gate, so the rules refuse it -- it does not sail
-       ;; through on the strength of the flag.
-       (should-not (chat-approval-authorize
-                    (test-chat-approval-tool 'shell_execute)
-                    '(:name "shell_execute"
-                      :arguments (("command" . "git push origin main")))
-                    session))))))
-
 (ert-deftest chat-approval-dangerous-mode-runs-what-the-gate-would-refuse ()
   "Allow everything has to mean the gate too, or it means nothing."
   (chat-test-with-authorizations
@@ -791,10 +722,6 @@ told the program was not on a list."
     ;; command: naming the ordinary case trains the reader to skip it.
     (should-not (chat-ui--status-approval nil)))
   (let ((chat-approval-mode 'guarded))
-    (should (string-match-p "guarded" (chat-ui--status-approval nil))))
-  ;; A configuration still set to the old name shows the current one, so
-  ;; the status line and the mode in force cannot disagree.
-  (let ((chat-approval-mode 'auto))
     (should (string-match-p "guarded" (chat-ui--status-approval nil))))
   (let* ((chat-approval-mode 'dangerous)
          (segment (chat-ui--status-approval nil)))

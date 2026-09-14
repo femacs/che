@@ -1402,12 +1402,11 @@ ON-COMPLETE receives results in execution order and the suite state."
       (chat-coding-eval--suite-next state))
     t))
 
-(defun chat-coding-eval--capability-snapshot-v2 (provider model)
-  "Return capability schema v2 facts for PROVIDER and MODEL."
+(defun chat-coding-eval--capability-snapshot (provider &optional model)
+  "Return bounded resolved capability facts for PROVIDER and MODEL."
   (let ((facts (chat-model-capabilities-resolve provider model)))
     (chat-eval--sanitize-value
-     `((schemaVersion . ,(chat-model-capabilities-schema-version facts))
-       (provider . ,(symbol-name provider))
+     `((provider . ,(symbol-name provider))
        (model . ,model)
        (source . ,(symbol-name (chat-model-capabilities-source facts)))
        (stream . ,(chat-model-capabilities-stream facts))
@@ -1421,14 +1420,6 @@ ON-COMPLETE receives results in execution order and the suite state."
        (contextWindow . ,(chat-model-capabilities-context-window facts))
        (maxOutputTokens .
                         ,(chat-model-capabilities-max-output-tokens facts))))))
-
-(defvar chat-coding-eval-capability-snapshot-function
-  #'chat-coding-eval--capability-snapshot-v2
-  "Function that projects runtime capabilities into campaign evidence.")
-
-(defun chat-coding-eval--capability-snapshot (provider &optional model)
-  "Return bounded resolved capability facts for PROVIDER and MODEL."
-  (funcall chat-coding-eval-capability-snapshot-function provider model))
 
 (defun chat-coding-eval--model-name (provider requested)
   "Resolve REQUESTED model name for PROVIDER."
@@ -2013,18 +2004,6 @@ Return the unique repetition/scenario key."
        "through it.")
     ""))
 
-(defun chat-coding-eval--agent-config-v2 (provider model common-config)
-  "Bind PROVIDER and concrete MODEL to COMMON-CONFIG for Agent protocol v2."
-  (append (list :provider provider :model model) common-config))
-
-(defvar chat-coding-eval-agent-config-function
-  #'chat-coding-eval--agent-config-v2
-  "Function that binds an Eval request to an Agent configuration protocol.
-
-It receives PROVIDER, concrete MODEL and COMMON-CONFIG.  A live campaign may
-bind this to the declared protocol adapter of a frozen implementation;
-ordinary application execution always uses protocol v2.")
-
 (defun chat-coding-eval-agent-executor (provider &optional model-name)
   "Return a live Agent executor using PROVIDER and MODEL-NAME."
   (let ((resolved-model (chat-coding-eval--model-name provider model-name)))
@@ -2169,9 +2148,8 @@ ordinary application execution always uses protocol v2.")
       (setq
        run
        (chat-agent-start
-        (funcall
-         chat-coding-eval-agent-config-function
-         provider resolved-model
+        (append
+         (list :provider provider :model resolved-model)
          (list
          :messages
          (list (make-chat-message
@@ -2186,8 +2164,7 @@ ordinary application execution always uses protocol v2.")
          :task-kind 'evaluation
          :transport 'stream
          :request-options
-         (list :model resolved-model
-               :event-observer model-event-observer)
+         (list :event-observer model-event-observer)
          :on-event
          (lambda (event)
            (when (plist-member event :usage)

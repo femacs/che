@@ -17,6 +17,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'seq)
 (require 'subr-x)
 (require 'chat-log)
 (require 'chat-request-diagnostics)
@@ -99,7 +100,9 @@ Handles format: data: {...} or data:{...} (with or without space)"
   "Grow ACC so INDEX is a valid slot."
   (let ((vec (or acc (vector))))
     (while (<= (length vec) index)
-      (setq vec (vconcat vec (vector (list :id nil :name nil :arguments "")))))
+      (setq vec
+            (vconcat vec
+                     (vector (list :id nil :name nil :argument-parts nil)))))
     vec))
 
 (defun chat-stream--merge-tool-call-delta (acc call)
@@ -119,10 +122,14 @@ Handles format: data: {...} or data:{...} (with or without space)"
       (setq current (plist-put current :id id)))
     (when (and (stringp name) (not (string-empty-p name)))
       (setq current (plist-put current :name name)))
-    (when (stringp arguments)
-      (setq current (plist-put current :arguments
-                               (concat (or (plist-get current :arguments) "")
-                                       arguments))))
+    ;; Keep fragments newest first and join once after the stream ends.
+    ;; Rebuilding the complete immutable argument string for every delta is
+    ;; quadratic; a large apply_patch call can otherwise allocate gigabytes
+    ;; before the model has finished sending a few hundred kilobytes.
+    (when (and (stringp arguments) (not (string-empty-p arguments)))
+      (setq current
+            (plist-put current :argument-parts
+                       (cons arguments (plist-get current :argument-parts)))))
     (aset vec index current)
     vec))
 
@@ -172,6 +179,35 @@ Handles format: data: {...} or data:{...} (with or without space)"
                       (chat-stream--alist-get delta 'thinking))))
         (and (stringp text) text)))))
 
+(defun chat-stream--bounded-error-text (value)
+  "Return bounded single-line error text from VALUE, or nil."
+  (when (and (stringp value) (not (string-empty-p value)))
+    (replace-regexp-in-string
+     "[[:space:]]+" " "
+     (string-trim (substring value 0 (min (length value) 2048))))))
+
+(defun chat-stream--provider-error-message (data)
+  "Return the most specific provider error message in decoded DATA."
+  (let* ((error-data (chat-stream--alist-get data 'error))
+         (payload (chat-stream--alist-get data 'payload))
+         (payload-error (and (listp payload)
+                             (chat-stream--alist-get payload 'error))))
+    (seq-some
+     #'chat-stream--bounded-error-text
+     (list
+      (and (listp error-data) (chat-stream--alist-get error-data 'message))
+      (and (listp error-data) (chat-stream--alist-get error-data 'detail))
+      error-data
+      (chat-stream--alist-get data 'message)
+      (chat-stream--alist-get data 'detail)
+      (and (listp payload-error)
+           (chat-stream--alist-get payload-error 'message))
+      (and (listp payload-error)
+           (chat-stream--alist-get payload-error 'detail))
+      payload-error
+      (and (listp payload) (chat-stream--alist-get payload 'message))
+      (and (listp payload) (chat-stream--alist-get payload 'detail))))))
+
 (defun chat-stream-accumulate-payload (proc json-string)
   "Accumulate native stream metadata from JSON-STRING onto PROC."
   (when (and proc (stringp json-string) (not (string-empty-p json-string)))
@@ -203,7 +239,8 @@ Handles format: data: {...} or data:{...} (with or without space)"
                                 (chat-stream--anthropic-tool-delta data)))
                       (list tool-delta))))
                (reasoning (chat-stream--extract-reasoning-data data))
-               (event-type (chat-stream--alist-get data 'type)))
+               (event-type (or (chat-stream--alist-get data 'type)
+                               (chat-stream--alist-get data 'kind))))
           (when (and (stringp reason) (not (string-empty-p reason)))
             (process-put proc 'chat-stream-finish-reason
                          (chat-stream--normalize-finish-reason reason)))
@@ -215,12 +252,11 @@ Handles format: data: {...} or data:{...} (with or without space)"
                          (cons reasoning
                                (process-get proc
                                             'chat-stream-reasoning-parts))))
-          (when (equal event-type "error")
-            (let ((error-data (chat-stream--alist-get data 'error)))
+          (let ((error-data (chat-stream--alist-get data 'error))
+                (provider-error (chat-stream--provider-error-message data)))
+            (when (or (equal event-type "error") error-data provider-error)
               (process-put proc 'chat-stream-http-error
-                           (or (and (listp error-data)
-                                    (chat-stream--alist-get error-data 'message))
-                               "Provider stream error"))))
+                           (or provider-error "Provider stream error"))))
           (dolist (call (if (listp calls) calls nil))
             (when (listp call)
               (process-put proc 'chat-stream-tool-calls-acc
@@ -258,7 +294,8 @@ Handles format: data: {...} or data:{...} (with or without space)"
       (dotimes (index (length acc))
         (let* ((item (aref acc index))
                (name (plist-get item :name))
-               (raw (plist-get item :arguments)))
+               (raw (apply #'concat
+                           (reverse (plist-get item :argument-parts)))))
           (when (and (stringp name) (not (string-empty-p name)))
             (push (list :id (or (plist-get item :id)
                                 (format "call-%d" (1+ index)))
@@ -444,15 +481,27 @@ Both paths return structured terminal state on the process."
                 (on-terminal
                  (lambda (proc terminal)
                    (unless (process-get proc 'chat-stream-request-settled)
-                     (process-put proc 'chat-stream-request-settled t)
-                     (chat-stream--cancel-response-timer proc)
-                     (process-put proc 'chat-stream-terminal terminal)
-                     (when (eq (plist-get terminal :status) 'error)
-                       (process-put proc 'chat-stream-http-error
-                                    (plist-get terminal :message)))
-                     (let ((process-buffer (process-buffer proc)))
-                       (when (buffer-live-p process-buffer)
-                         (kill-buffer process-buffer)))))))
+                     (let* ((provider-error
+                             (process-get proc 'chat-stream-http-error))
+                            (settled-terminal
+                             (if provider-error
+                                 (list :status 'error :class 'provider
+                                       :message provider-error)
+                               terminal)))
+                       (process-put proc 'chat-stream-request-settled t)
+                       (chat-stream--cancel-response-timer proc)
+                       (process-put proc 'chat-stream-terminal settled-terminal)
+                       (when (eq (plist-get settled-terminal :status) 'error)
+                         (process-put proc 'chat-stream-http-error
+                                      (plist-get settled-terminal :message)))
+                       (chat-log
+                        "[STREAM] Input complete: %d chunks, %d bytes, status %s"
+                        (or (process-get proc 'chat-stream-input-chunks) 0)
+                        (or (process-get proc 'chat-stream-input-bytes) 0)
+                        (or (plist-get settled-terminal :status) 'unknown))
+                       (let ((process-buffer (process-buffer proc)))
+                         (when (buffer-live-p process-buffer)
+                           (kill-buffer process-buffer))))))))
             (setq process
                   (if use-curl
                       (chat-stream--curl-post
@@ -518,7 +567,14 @@ Both paths return structured terminal state on the process."
     (proc string provider callback
           &optional reasoning-callback payload-callback config)
   "Handle output STRING from process PROC."
-  (chat-log "[STREAM] Received %d bytes" (length string))
+  ;; Per-process-filter file writes made a burst of tiny provider chunks do
+  ;; hundreds of synchronous write-region calls on Emacs's UI thread.  Keep
+  ;; counters on the process and emit one bounded terminal summary instead.
+  (process-put proc 'chat-stream-input-chunks
+               (1+ (or (process-get proc 'chat-stream-input-chunks) 0)))
+  (process-put proc 'chat-stream-input-bytes
+               (+ (or (process-get proc 'chat-stream-input-bytes) 0)
+                  (string-bytes string)))
   (condition-case err
       (let ((decoded-str (decode-coding-string string 'utf-8)))
         (with-current-buffer (process-buffer proc)
@@ -533,9 +589,10 @@ Both paths return structured terminal state on the process."
             (unless has-trailing-newline
               (setq complete-lines (butlast complete-lines)))
             (dolist (line complete-lines)
-              (let ((clean-line (string-trim-right line "\r")))
-                (if (chat-stream--parse-sse-line clean-line)
-                    (let ((data (chat-stream--parse-sse-line clean-line)))
+              (let* ((clean-line (string-trim-right line "\r"))
+                     (data (chat-stream--parse-sse-line clean-line)))
+                (if data
+                    (progn
                       (when request-id
                         (chat-request-diagnostics-record-raw
                          request-id 'response data "text/event-stream"))
@@ -599,18 +656,11 @@ Both paths return structured terminal state on the process."
                   ;; Not an SSE data line: an HTTP error body arrives as a
                   ;; plain JSON object, so capture its message for the
                   ;; sentinel to surface.
-                  (when (string-prefix-p "{\"error\"" (string-trim-left clean-line))
+                  (unless (string-empty-p clean-line)
                     (when request-id
                       (chat-request-diagnostics-record-raw
                        request-id 'response clean-line "application/json"))
-                    (let ((message-text
-                           (condition-case nil
-                               (cdr (assoc 'message
-                                           (cdr (assoc 'error
-                                                       (json-read-from-string clean-line)))))
-                             (error nil))))
-                      (process-put proc 'chat-stream-http-error
-                                   (or message-text clean-line))))))))))
+                    (chat-stream-accumulate-payload proc clean-line))))))))
     (error
      (when-let ((request-id (process-get proc 'chat-request-id)))
        (chat-request-diagnostics-record
