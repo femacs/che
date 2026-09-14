@@ -2098,7 +2098,9 @@ written to hand it to them."
   "Counted in columns, or a CJK name is measured at half its width."
   (chat-ui-auto-test--with-session
     (cl-letf (((symbol-function 'chat-llm-get-provider-config)
-               (lambda (_provider) (list :name "Wide" :model "模型名字很长的那个"))))
+               (lambda (_provider)
+                 (list :name "Wide" :protocol 'openai
+                       :model "模型名字很长的那个"))))
       (let* ((chat-ui-prompt-model-width 8)
              (prompt (chat-ui-auto-test--prompt-action-segment))
              (shown (string-remove-suffix "> " (substring prompt 2))))

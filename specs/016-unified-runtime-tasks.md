@@ -1,6 +1,6 @@
 # Unified Runtime Tasks
 
-Status: implemented; schema v2 outcome contract complete
+Status: implemented; canonical outcome contract complete
 Date: 2026-09-08
 Roadmap: M4
 Decision: 0022
@@ -15,11 +15,11 @@ objects so restart recovery never pretends a stale process is still running.
 ## Contract
 
 The task contract owns schedulable lifecycle and parent/child work identity. It
-does not own the ordered TODO steps inside a task; those are the versioned
-`chat-work-plan` projection defined by Spec 022. A task can exist without a plan,
-while governed coding actions may require one.
+does not own the ordered TODO steps inside a task; those belong to the
+revision-controlled `chat-work-plan` projection defined by Spec 022. A task can
+exist without a plan, while governed coding actions may require one.
 
-`chat-task` schema version 2 owns:
+The unversioned `chat-task` record owns:
 
 - stable task and parent ids;
 - canonical state and terminal timestamps;
@@ -70,10 +70,11 @@ as `partial` with an explicit lost-runtime-owner reason. A Task interrupted in
 so safe postconditions can be reconciled independently; it is never resurrected
 as executable work.
 
-Future schemas fail before mutation. An older pre-release unified registry is
-discarded and atomically rebuilt in the current format; no migration reader or
-status alias remains. Current background and workflow stores remain independent
-domain authorities whose adapters publish an explicit unified-task projection.
+Any noncanonical pre-release unified registry is discarded and atomically
+rebuilt in the one current format; no version envelope, migration reader,
+missing-field default or status alias remains. Current background and workflow
+stores remain independent domain authorities whose adapters publish an explicit
+unified-task projection.
 
 ## Composed Closure
 
@@ -143,7 +144,7 @@ load the owning session so restart-time actions update both durable projections.
   satisfied evidence;
 - cancellation follows explicit parent and adapter policy;
 - non-conflicting tasks run in parallel while writes serialize;
-- older pre-release registries rebuild cleanly and future schemas fail closed;
+- noncanonical pre-release registries rebuild cleanly without shape guessing;
 - foreground, workflow, process and subagent work appear in one tree;
 - no live execution object is serialized.
 

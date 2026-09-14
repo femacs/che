@@ -1879,7 +1879,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-scheduler-serializes-write-effects ()
   "Test async writes never overlap even when their targets differ."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-        (chat-approval-enabled nil)
+        (chat-approval-mode 'dangerous)
         callbacks
         (transport-calls (list nil)))
     (chat-tool-forge-register
@@ -2160,7 +2160,7 @@ steps spent on the question left the correction two."
   "A force stop closes the run and ignores callbacks arriving afterward."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (chat-approval-enabled nil)
+         (chat-approval-mode 'dangerous)
          (session (chat-session-create "Force stop" 'kimi "k3-256k"))
          (transport-calls (list nil))
          callbacks
@@ -2258,7 +2258,7 @@ steps spent on the question left the correction two."
   "A failed tool cancellation remains explicit instead of becoming success."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (chat-approval-enabled nil)
+         (chat-approval-mode 'dangerous)
          (session (chat-session-create "Partial stop" 'kimi "k3-256k"))
          (transport-calls (list nil))
          run)
@@ -2359,7 +2359,7 @@ steps spent on the question left the correction two."
   "Pause drains an active write and freezes the next serialized write."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (chat-approval-enabled nil)
+         (chat-approval-mode 'dangerous)
          (session (chat-session-create "Pause tools" 'kimi "k3-256k"))
          (transport-calls (list nil))
          callbacks
@@ -2801,7 +2801,7 @@ steps spent on the question left the correction two."
   "A completed tool effect is retained and never replayed after restart."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (chat-approval-enabled nil)
+         (chat-approval-mode 'dangerous)
          (chat-attachment-directory (expand-file-name "attachments/" temp-dir))
          (session (chat-session-create "Restart tools" 'kimi "k3-256k"))
          (transport-calls (list nil))
@@ -3284,7 +3284,8 @@ nothing to call."
    (let* ((chat-session-directory temp-dir)
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (chat-llm-providers
-           '((kimi :model "test-model" :context-window 100000
+           '((kimi :protocol openai
+                   :model "test-model" :context-window 100000
                    :base-url "https://example.invalid/v1")))
           (chat-approval-required-effects nil)
           (session (chat-session-create "Plan state authority" 'kimi))
@@ -3707,7 +3708,8 @@ per piece for that to stop being true."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-llm-providers
-          '((kimi :model "test-model" :context-window 100000
+          '((kimi :protocol openai
+                  :model "test-model" :context-window 100000
                   :base-url "https://example.invalid/v1")))
          (chat-approval-required-effects nil)
          (session (chat-session-create "Read-only planning" 'kimi))
@@ -3763,7 +3765,8 @@ per piece for that to stop being true."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-llm-providers
-          '((kimi :model "test-model" :context-window 100000
+          '((kimi :protocol openai
+                  :model "test-model" :context-window 100000
                   :base-url "https://example.invalid/v1")))
          (chat-approval-required-effects nil)
          (session (chat-session-create "Planned write" 'kimi))

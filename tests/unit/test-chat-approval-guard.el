@@ -87,6 +87,21 @@
   "Return guard environment facts for SESSION."
   (chat-approval-guard--environment session))
 
+(defun test-chat-guard-model-event (type payload)
+  "Return a normalized model event of TYPE carrying PAYLOAD."
+  (chat-model-event-make
+   type 'test-provider "test-model" "guard-request" 1 payload))
+
+(defun test-chat-guard-complete (callback result)
+  "Deliver a completed model RESULT to CALLBACK."
+  (funcall callback
+           (test-chat-guard-model-event 'completed (list :result result))))
+
+(defun test-chat-guard-fail (callback message)
+  "Deliver a model error with MESSAGE to CALLBACK."
+  (funcall callback
+           (test-chat-guard-model-event 'error (list :message message))))
+
 (defmacro test-chat-guard-with-verdict (verdict &rest body)
   "Run BODY with every guard request answered by VERDICT.
 
@@ -589,7 +604,7 @@ code matches against."
   (let ((chat-approval-guard-provider 'test-provider)
         (chat-approval-guard-timeout 0)
         (verdict nil))
-    (cl-letf (((symbol-function 'chat-model-request-result)
+    (cl-letf (((symbol-function 'chat-model-request-events)
                (lambda (&rest _) 'handle)))
       (chat-approval-guard-request
        (test-chat-guard-tool 'shell_execute)
@@ -607,9 +622,9 @@ code matches against."
   "The reason has to blame the guard, not the command."
   (let ((chat-approval-guard-provider 'test-provider)
         (verdict nil))
-    (cl-letf (((symbol-function 'chat-model-request-result)
-               (lambda (_provider _messages _success error-callback &rest _)
-                 (funcall error-callback "connection refused"))))
+    (cl-letf (((symbol-function 'chat-model-request-events)
+               (lambda (_provider _messages callback &rest _)
+                 (test-chat-guard-fail callback "connection refused"))))
       (chat-approval-guard-request
        (test-chat-guard-tool 'shell_execute)
        (test-chat-guard-shell-call "ls")
@@ -625,12 +640,14 @@ code matches against."
   "Two verdicts for one call would authorise it twice."
   (let ((chat-approval-guard-provider 'test-provider)
         (count 0))
-    (cl-letf (((symbol-function 'chat-model-request-result)
-               (lambda (_provider _messages success error-callback &rest _)
-                 (funcall success '(:content "{\"decision\":\"deny\",\"reason\":\"no\",\"confidence\":\"high\"}"))
+    (cl-letf (((symbol-function 'chat-model-request-events)
+               (lambda (_provider _messages callback &rest _)
+                 (test-chat-guard-complete
+                  callback
+                  '(:content "{\"decision\":\"deny\",\"reason\":\"no\",\"confidence\":\"high\"}"))
                  ;; A provider that reports both is not hypothetical: a
                  ;; timeout racing a late reply produces exactly this.
-                 (funcall error-callback "late failure"))))
+                 (test-chat-guard-fail callback "late failure"))))
       (chat-approval-guard-request
        (test-chat-guard-tool 'shell_execute)
        (test-chat-guard-shell-call "ls")
@@ -642,8 +659,8 @@ code matches against."
   "Thinking models may reject forced calls, so structure is validated here."
   (let ((chat-approval-guard-provider 'test-provider)
         (options nil))
-    (cl-letf (((symbol-function 'chat-model-request-result)
-               (lambda (_provider _messages _success _error &optional opts)
+    (cl-letf (((symbol-function 'chat-model-request-events)
+               (lambda (_provider _messages _callback &optional opts)
                  (setq options opts))))
       (chat-approval-guard-request
        (test-chat-guard-tool 'shell_execute)
@@ -663,7 +680,7 @@ code matches against."
   (let ((chat-approval-guard-provider 'test-provider)
         (chat-approval-guard-allow-command-entries '("make test"))
         (verdict nil))
-    (cl-letf (((symbol-function 'chat-model-request-result)
+    (cl-letf (((symbol-function 'chat-model-request-events)
                (lambda (&rest _)
                  (ert-fail "an exact allow entry must not call the model"))))
       (chat-approval-guard-request
@@ -682,7 +699,7 @@ code matches against."
         (chat-approval-guard-allow-command-entries '("git push"))
         (chat-approval-guard-deny-command-entries '("git push"))
         (verdict nil))
-    (cl-letf (((symbol-function 'chat-model-request-result)
+    (cl-letf (((symbol-function 'chat-model-request-events)
                (lambda (&rest _)
                  (ert-fail "an exact deny entry must not call the model"))))
       (chat-approval-guard-request
@@ -706,7 +723,7 @@ code matches against."
                 (lambda (&optional _session) project))
                ((symbol-function 'chat-tool-caller--execution-directory)
                 (lambda (&optional _session) project))
-               ((symbol-function 'chat-model-request-result)
+               ((symbol-function 'chat-model-request-events)
                 (lambda (&rest _)
                   (ert-fail "an ordinary project write must not call the model"))))
        (chat-approval-guard-request
@@ -741,7 +758,7 @@ code matches against."
                 (lambda (&optional _session) project))
                ((symbol-function 'chat-workspace-inspect)
                 (lambda (&rest _) observation))
-               ((symbol-function 'chat-model-request-result)
+               ((symbol-function 'chat-model-request-events)
                 (lambda (&rest _)
                   (ert-fail "exact owned workspace create must be local"))))
        (chat-approval-guard-request
@@ -780,11 +797,11 @@ code matches against."
                 (lambda (&optional _session) workspace))
                ((symbol-function 'chat-workspace-inspect)
                 (lambda (&rest _) observation))
-               ((symbol-function 'chat-model-request-result)
-                (lambda (_provider _messages success _error &rest _)
+               ((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages callback &rest _)
                   (setq requests (1+ requests))
-                  (funcall
-                   success
+                  (test-chat-guard-complete
+                   callback
                    '(:content
                      "{\"decision\":\"deny\",\"reason\":\"authority mismatch\",\"confidence\":\"high\"}")))))
        (setq observation
@@ -847,7 +864,7 @@ code matches against."
                 (lambda (&optional _session) workspace))
                ((symbol-function 'chat-workspace-inspect)
                 (lambda (&rest _) observation))
-               ((symbol-function 'chat-model-request-result)
+               ((symbol-function 'chat-model-request-events)
                 (lambda (&rest _)
                   (ert-fail "exact owned workspace release must be local"))))
        (chat-approval-guard-request
@@ -880,11 +897,11 @@ code matches against."
        (dolist (path '(".env" ".git/config" ".zshrc" "signing.pem"))
          (let ((requests 0)
                verdict)
-           (cl-letf (((symbol-function 'chat-model-request-result)
-                      (lambda (_provider _messages success _error &rest _)
+           (cl-letf (((symbol-function 'chat-model-request-events)
+                      (lambda (_provider _messages callback &rest _)
                         (setq requests (1+ requests))
-                        (funcall
-                         success
+                        (test-chat-guard-complete
+                         callback
                          '(:content
                            "{\"decision\":\"deny\",\"reason\":\"sensitive path\",\"confidence\":\"high\"}")))))
              (chat-approval-guard-request
@@ -913,7 +930,7 @@ code matches against."
                 (lambda (&optional _session) project))
                ((symbol-function 'chat-tool-caller--execution-directory)
                 (lambda (&optional _session) project))
-               ((symbol-function 'chat-model-request-result)
+               ((symbol-function 'chat-model-request-events)
                 (lambda (&rest _)
                   (ert-fail "a recognized project check must not call the model"))))
        (dolist (command
@@ -962,11 +979,11 @@ code matches against."
                 (lambda (&optional _session) project))
                ((symbol-function 'chat-tool-caller--execution-directory)
                 (lambda (&optional _session) project))
-               ((symbol-function 'chat-model-request-result)
-                (lambda (_provider _messages success _error &rest _)
+               ((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages callback &rest _)
                   (setq requests (1+ requests))
-                  (funcall
-                   success
+                  (test-chat-guard-complete
+                   callback
                    '(:content
                      "{\"decision\":\"deny\",\"reason\":\"contract mismatch\",\"confidence\":\"high\"}")))))
        (let (verdict)
@@ -1042,11 +1059,11 @@ code matches against."
                 (lambda (&optional _session) worktree))
                ((symbol-function 'chat-tool-caller--execution-directory)
                 (lambda (&optional _session) worktree))
-               ((symbol-function 'chat-model-request-result)
-                (lambda (_provider _messages success _error &rest _)
+               ((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages callback &rest _)
                   (setq requests (1+ requests))
-                  (funcall
-                   success
+                  (test-chat-guard-complete
+                   callback
                    '(:content
                      "{\"decision\":\"deny\",\"reason\":\"contract mismatch\",\"confidence\":\"high\"}")))))
        (let (verdict)
@@ -1156,11 +1173,11 @@ code matches against."
                 (lambda (&optional _session) project))
                ((symbol-function 'chat-tool-caller--execution-directory)
                 (lambda (&optional _session) project))
-               ((symbol-function 'chat-model-request-result)
-                (lambda (_provider _messages success _error &rest _)
+               ((symbol-function 'chat-model-request-events)
+                (lambda (_provider _messages callback &rest _)
                   (setq requests (1+ requests))
-                  (funcall
-                   success
+                  (test-chat-guard-complete
+                   callback
                    '(:content
                      "{\"decision\":\"deny\",\"reason\":\"not a bounded check\",\"confidence\":\"high\"}")))))
        (dolist (case
@@ -1187,11 +1204,12 @@ code matches against."
         (chat-approval-guard-allow-command-entries '("make test"))
         (requests 0)
         (verdict nil))
-    (cl-letf (((symbol-function 'chat-model-request-result)
-               (lambda (_provider _messages success _error &rest _)
+    (cl-letf (((symbol-function 'chat-model-request-events)
+               (lambda (_provider _messages callback &rest _)
                  (setq requests (1+ requests))
-                 (funcall success
-                          '(:content "{\"decision\":\"deny\",\"reason\":\"variant needs review\",\"confidence\":\"high\"}")))))
+                 (test-chat-guard-complete
+                  callback
+                  '(:content "{\"decision\":\"deny\",\"reason\":\"variant needs review\",\"confidence\":\"high\"}")))))
       (chat-approval-guard-request
        (test-chat-guard-tool 'shell_execute)
        (test-chat-guard-shell-call "make test ARGS=--network")
@@ -1204,7 +1222,7 @@ code matches against."
   "Tool arguments are evidence, never a second approval prompt."
   (let ((chat-approval-guard-provider 'test-provider)
         (verdict nil))
-    (cl-letf (((symbol-function 'chat-model-request-result)
+    (cl-letf (((symbol-function 'chat-model-request-events)
                (lambda (&rest _)
                  (ert-fail "adjudication instructions must stay local"))))
       (chat-approval-guard-request

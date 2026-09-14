@@ -184,6 +184,7 @@
 (chat-llm-register-provider
  'gemini
  :name "Gemini"
+ :protocol 'gemini
  :base-url "https://generativelanguage.googleapis.com"
  :api-key-fn #'chat-llm-gemini--get-api-key
  :auth-headers-fn #'chat-llm-gemini--auth-headers

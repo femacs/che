@@ -53,9 +53,10 @@
                   (expand-file-name "tasks.json" temp-dir)))
          (with-temp-buffer
            (insert-file-contents (expand-file-name "tasks.json" temp-dir))
-           (let ((data (json-read-from-string (buffer-string))))
-             (should-not (assoc 'schemaVersion data))
-             (should (= (length (alist-get 'tasks data)) 1))))
+           (let* ((json-key-type 'string)
+                  (data (json-read-from-string (buffer-string))))
+             (should (equal (mapcar #'car data) '("tasks")))
+             (should (= (length (cdr (assoc "tasks" data))) 1))))
          (let* ((records (chat-session-wire-read "work-wire"))
                 (kinds (mapcar (lambda (record) (alist-get 'kind record))
                                records)))
@@ -67,6 +68,64 @@
            (should (cl-every
                     (lambda (record) (equal id (alist-get 'task_id record)))
                     records))))))))
+
+(ert-deftest chat-work-task-store-round-trips-one-exact-shape ()
+  "The only task store shape round-trips and interrupts stale work."
+  (chat-test-with-temp-dir
+   (let* ((chat-work-directory temp-dir)
+          (chat-work--tasks (make-hash-table :test 'equal))
+          (task (make-chat-work-task
+                 :id "task-1"
+                 :session-id "session-1"
+                 :command "printf hello"
+                 :directory temp-dir
+                 :status 'running
+                 :started-at "2026-09-15T01:00:00"
+                 :log-file (expand-file-name "task-1.log" temp-dir))))
+     (puthash "task-1" task chat-work--tasks)
+     (chat-work-save-tasks)
+     (clrhash chat-work--tasks)
+     (should (= (chat-work-load-tasks) 1))
+     (let ((loaded (gethash "task-1" chat-work--tasks)))
+       (should (eq (chat-work-task-status loaded) 'interrupted))
+       (should (stringp (chat-work-task-ended-at loaded)))
+       (should (equal (chat-work-task-session-id loaded) "session-1"))
+       (should-not (chat-work-task-exit-code loaded))))))
+
+(ert-deftest chat-work-task-store-rejects-obsolete-shape-transactionally ()
+  "An obsolete store is discarded without destroying live task state."
+  (chat-test-with-temp-dir
+   (let* ((chat-work-directory temp-dir)
+          (chat-work--tasks (make-hash-table :test 'equal))
+          (file (expand-file-name "tasks.json" temp-dir))
+          (live (make-chat-work-task :id "live" :status 'running)))
+     (puthash "live" live chat-work--tasks)
+     (with-temp-file file
+       (insert "{\"schemaVersion\":1,\"tasks\":[]}"))
+     (should (= (chat-work-load-tasks) 1))
+     (should (eq (gethash "live" chat-work--tasks) live))
+     (should-not (file-exists-p file)))))
+
+(ert-deftest chat-work-task-store-rejects-unknown-status-without-interning ()
+  "Persisted status names are closed data, never arbitrary Lisp symbols."
+  (chat-test-with-temp-dir
+   (let* ((chat-work-directory temp-dir)
+          (chat-work--tasks (make-hash-table :test 'equal))
+          (file (expand-file-name "tasks.json" temp-dir))
+          (status "chat-work-test-obsolete-status-91f27"))
+     (should-not (intern-soft status))
+     (with-temp-file file
+       (insert
+        (format
+         (concat "{\"tasks\":[{\"id\":\"task-1\","
+                 "\"sessionId\":null,\"command\":\"pwd\","
+                 "\"directory\":\"/tmp\",\"status\":%S,"
+                 "\"startedAt\":null,\"endedAt\":null,"
+                 "\"exitCode\":null,\"logFile\":\"/tmp/task.log\"}]}")
+         status)))
+     (should (= (chat-work-load-tasks) 0))
+     (should-not (intern-soft status))
+     (should-not (file-exists-p file)))))
 
 (ert-deftest chat-work-background-task-stop-cancels-process ()
   "Test background task stop marks a running process cancelled."

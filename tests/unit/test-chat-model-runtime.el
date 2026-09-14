@@ -29,6 +29,7 @@
   "Register the fixture provider with CAPABILITIES."
   (chat-llm-register-provider
    'model-runtime-fixture
+   :protocol 'openai
    :base-url "https://model-runtime.example/v1"
    :model "fixture-model"
    :capabilities
@@ -377,6 +378,12 @@
            200)))
     (should (equal (plist-get result :reasoning) "why"))
     (should (= (plist-get (plist-get result :usage) :total-tokens) 5))))
+
+(ert-deftest chat-model-runtime-exposes-only-the-event-request-boundary ()
+  "Removed result and chunk request APIs never return as compatibility paths."
+  (should (fboundp 'chat-model-request-events))
+  (should-not (fboundp 'chat-model-request-result))
+  (should-not (fboundp 'chat-model-stream)))
 
 (provide 'test-chat-model-runtime)
 ;;; test-chat-model-runtime.el ends here

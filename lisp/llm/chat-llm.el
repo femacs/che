@@ -149,13 +149,9 @@ what stops it from looking like two companies."
       provider))
 
 (defun chat-llm-provider-protocol (provider)
-  "Return the wire protocol PROVIDER speaks, `openai' or `anthropic'.
-
-Injected by whichever compatibility factory registered it.  A provider
-registered directly is assumed to speak the OpenAI shape, which is what
-every one of them does today."
+  "Return the explicitly declared wire protocol spoken by PROVIDER."
   (or (plist-get (chat-llm-get-provider-config provider) :protocol)
-      'openai))
+      (error "Provider %s does not declare a wire protocol" provider)))
 
 (defun chat-llm-provider-models (provider)
   "Return the model ids PROVIDER offers, its default first if listed alone.
@@ -207,6 +203,7 @@ request, and which wire format carries it is not."
 
 CONFIG is a plist with keys:
   :name - Display name
+  :protocol - Required wire protocol identity at request boundaries
   :base-url - API base URL
   :request-path - API path appended to base URL
   :request-url-fn - Function computing full request URL

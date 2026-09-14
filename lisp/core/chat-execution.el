@@ -26,6 +26,14 @@
   '(read-only idempotent non-idempotent)
   "Retry classifications understood by the execution runtime.")
 
+(defconst chat-execution-record-statuses
+  '(queued running completed failed canceled timed-out interrupted)
+  "Closed set of durable execution record states.")
+
+(defconst chat-execution-attempt-statuses
+  '(running completed failed canceled timed-out interrupted)
+  "Closed set of durable execution attempt states.")
+
 (defcustom chat-execution-directory
   (expand-file-name "executions/" (expand-file-name "~/.chat/"))
   "Directory containing durable execution records."
@@ -156,11 +164,22 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
           (chat-execution--timestamp-ms)
           (cl-incf chat-execution--id-sequence)))
 
-(defun chat-execution--symbol (value &optional fallback)
-  "Return VALUE as a symbol, or FALLBACK when VALUE is empty."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))
-        (t fallback)))
+(defun chat-execution--symbol (value label &optional allowed)
+  "Return exact symbol VALUE for LABEL.
+Strings are decoded without aliases.  When ALLOWED is non-nil, reject names
+outside that closed set instead of interning or substituting a default."
+  (let ((symbol
+         (cond
+          ((symbolp value) value)
+          ((and (stringp value) (not (string-empty-p value)))
+           (if allowed
+               (seq-find (lambda (candidate)
+                           (equal value (symbol-name candidate)))
+                         allowed)
+             (intern value))))))
+    (unless (and symbol (or (null allowed) (memq symbol allowed)))
+      (signal 'chat-execution-invalid-request (list label value)))
+    symbol))
 
 (defun chat-execution--canonical-root (path)
   "Return existing PATH as a canonical directory root."
@@ -234,7 +253,8 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
 (defun chat-execution-prepare-request (request)
   "Normalize policy fields and prove that REQUEST's backend can enforce them."
   (let* ((policy (chat-execution--symbol
-                  (chat-execution-request-policy request) 'local))
+                  (chat-execution-request-policy request)
+                  "policy" chat-execution-policy-ids))
          (backend (chat-execution-get-backend
                    (chat-execution-request-backend request)))
          (directory (or (chat-execution-request-directory request)
@@ -288,9 +308,10 @@ tool, task and extension processes; callers must still classify IDEMPOTENCY."
   (unless (chat-execution-request-p request)
     (signal 'chat-execution-invalid-request (list request)))
   (let ((backend (chat-execution--symbol
-                  (chat-execution-request-backend request) 'local))
+                  (chat-execution-request-backend request) "backend"))
         (idempotency (chat-execution--symbol
-                      (chat-execution-request-idempotency request))))
+                      (chat-execution-request-idempotency request)
+                      "idempotency" chat-execution-idempotency-classes)))
     (unless (and (listp (chat-execution-request-command request))
                  (chat-execution-request-command request)
                  (cl-every #'stringp
@@ -512,10 +533,14 @@ consumes that token before any process starts; retries need a new outer call."
   "Return an execution request decoded from DATA."
   (chat-execution--assert-json-keys
    data chat-execution--request-json-keys "execution request")
+  (unless (and (stringp (alist-get 'id data))
+               (not (string-empty-p (alist-get 'id data))))
+    (signal 'chat-execution-invalid-request (list "request id")))
   (chat-execution--validate-request
    (chat-execution-request-create
     :id (alist-get 'id data)
-    :backend (chat-execution--symbol (alist-get 'backend data) 'local)
+    :backend (chat-execution--symbol
+              (alist-get 'backend data) "backend")
     :command (append (alist-get 'command data) nil)
     :directory (alist-get 'directory data)
     ;; Values are deliberately not durable.  A retry uses the caller's
@@ -526,10 +551,12 @@ consumes that token before any process starts; retries need a new outer call."
     :task-id (alist-get 'taskId data)
     :parent-id (alist-get 'parentId data)
     :idempotency (chat-execution--symbol
-                  (alist-get 'idempotency data) 'non-idempotent)
+                  (alist-get 'idempotency data) "idempotency"
+                  chat-execution-idempotency-classes)
     :timeout (alist-get 'timeout data)
     :metadata (alist-get 'metadata data)
-    :policy (chat-execution--symbol (alist-get 'policy data) 'local)
+    :policy (chat-execution--symbol
+             (alist-get 'policy data) "policy" chat-execution-policy-ids)
     :read-roots (append (alist-get 'readRoots data) nil)
     :write-roots (append (alist-get 'writeRoots data) nil)
     :network (eq (alist-get 'network data) t)
@@ -551,8 +578,13 @@ consumes that token before any process starts; retries need a new outer call."
   "Return an attempt plist decoded from DATA."
   (chat-execution--assert-json-keys
    data chat-execution--attempt-json-keys "execution attempt")
+  (unless (and (integerp (alist-get 'number data))
+               (> (alist-get 'number data) 0))
+    (signal 'chat-execution-invalid-request (list "attempt number")))
   (list :number (alist-get 'number data)
-        :status (chat-execution--symbol (alist-get 'status data) 'interrupted)
+        :status (chat-execution--symbol
+                 (alist-get 'status data) "attempt status"
+                 chat-execution-attempt-statuses)
         :started-at (alist-get 'startedAt data)
         :ended-at (alist-get 'endedAt data)
         :exit-code (alist-get 'exitCode data)
@@ -573,14 +605,24 @@ consumes that token before any process starts; retries need a new outer call."
   "Return an execution record decoded from DATA."
   (chat-execution--assert-json-keys
    data chat-execution--record-json-keys "execution record")
-  (chat-execution-record-create
-   :id (alist-get 'id data)
-   :request (chat-execution--request-from-json (alist-get 'request data))
-   :status (chat-execution--symbol (alist-get 'status data) 'interrupted)
-   :attempts (mapcar #'chat-execution--attempt-from-json
-                     (alist-get 'attempts data))
-   :created-at (alist-get 'createdAt data)
-   :updated-at (alist-get 'updatedAt data)))
+  (let* ((id (alist-get 'id data))
+         (request (chat-execution--request-from-json
+                   (alist-get 'request data))))
+    (unless (and (stringp id) (not (string-empty-p id))
+                 (equal id (chat-execution-request-id request)))
+      (signal 'chat-execution-invalid-request
+              (list "record and request ids" id
+                    (chat-execution-request-id request))))
+    (chat-execution-record-create
+     :id id
+     :request request
+     :status (chat-execution--symbol
+              (alist-get 'status data) "record status"
+              chat-execution-record-statuses)
+     :attempts (mapcar #'chat-execution--attempt-from-json
+                       (alist-get 'attempts data))
+     :created-at (alist-get 'createdAt data)
+     :updated-at (alist-get 'updatedAt data))))
 
 (defun chat-execution--state-file ()
   "Return the durable execution state file."
@@ -896,9 +938,10 @@ contains the transient start options accepted by `chat-execution-start'."
 
 (defun chat-execution-load ()
   "Load execution records and interrupt stale attempts without restarting."
-  (clrhash chat-execution--records)
   (let ((file (chat-execution--state-file))
-        interrupted)
+        interrupted
+        parsed
+        (seen (make-hash-table :test 'equal)))
     (when (file-exists-p file)
       (let* ((json-array-type 'list)
              (data (with-temp-buffer
@@ -908,6 +951,11 @@ contains the transient start options accepted by `chat-execution-start'."
          data chat-execution--state-json-keys "execution state")
         (dolist (entry (alist-get 'records data))
           (let ((record (chat-execution--record-from-json entry)))
+            (when (gethash (chat-execution-record-id record) seen)
+              (signal 'chat-execution-invalid-request
+                      (list "duplicate execution record"
+                            (chat-execution-record-id record))))
+            (puthash (chat-execution-record-id record) t seen)
             (when (eq (chat-execution-record-status record) 'running)
               (let ((attempt (copy-sequence
                               (chat-execution--last-attempt record)))
@@ -919,8 +967,11 @@ contains the transient start options accepted by `chat-execution-start'."
                 (setf (chat-execution-record-status record) 'interrupted
                       (chat-execution-record-updated-at record) now)
                 (push (cons record attempt) interrupted)))
-            (puthash (chat-execution-record-id record)
-                     record chat-execution--records)))))
+            (push record parsed)))))
+    (clrhash chat-execution--records)
+    (dolist (record parsed)
+      (puthash (chat-execution-record-id record)
+               record chat-execution--records))
     (when interrupted
       (chat-execution-save)
       (dolist (entry interrupted)

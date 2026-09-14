@@ -6,9 +6,9 @@
 
 ;;; Commentary:
 
-;; This is the one high-level request boundary.  SSE, asynchronous HTTP and
-;; the compatibility streaming API all project into `chat-model-event'.
-;; Low-level transports remain available to adapters, not application code.
+;; This is the one high-level request boundary.  SSE and asynchronous HTTP
+;; both project into `chat-model-event'.  Low-level transports remain
+;; available to adapters, not application code.
 
 ;;; Code:
 
@@ -373,37 +373,6 @@ failure."
           (error
            (funcall finish-error (error-message-string err))
            nil))))))
-
-(defun chat-model-request-result
-    (provider messages success-callback error-callback &optional options)
-  "Compatibility result API implemented over normalized model events."
-  (chat-model-request-events
-   provider messages
-   (lambda (event)
-     (pcase (chat-model-event-type event)
-       ('completed
-        (funcall success-callback
-                 (plist-get (chat-model-event-payload event) :result)))
-       ('error
-        (funcall error-callback
-                 (plist-get (chat-model-event-payload event) :message)))))
-   (plist-put (copy-tree options) :stream nil)))
-
-(defun chat-model-stream
-    (provider messages callback &optional options)
-  "Compatibility chunk API implemented over normalized model events."
-  (chat-model-request-events
-   provider messages
-   (lambda (event)
-     (pcase (chat-model-event-type event)
-       ('text-delta
-        (funcall callback
-                 (plist-get (chat-model-event-payload event) :delta)))
-       ('completed (funcall callback nil))
-       ('error
-        (funcall callback nil)
-        (error "%s" (plist-get (chat-model-event-payload event) :message)))))
-   (plist-put (copy-tree options) :stream t)))
 
 (provide 'chat-model-runtime)
 ;;; chat-model-runtime.el ends here

@@ -1,4 +1,4 @@
-;;; chat-runtime-hook.el --- Versioned runtime hook declarations -*- lexical-binding: t -*-
+;;; chat-runtime-hook.el --- Runtime hook declarations -*- lexical-binding: t -*-
 
 ;; Copyright (C) 2026 chat.el contributors
 ;; License: 1PL (One Public License) - https://license.pub/1pl/
@@ -16,21 +16,14 @@
 (require 'chat-event)
 (require 'chat-extension-trust)
 
-(defconst chat-runtime-hook-schema-version 1
-  "Current runtime hook declaration schema version.")
-
-(define-error 'chat-runtime-hook-unsupported-schema
-  "Unsupported runtime hook schema")
-
 (cl-defstruct
     (chat-runtime-hook
      (:constructor chat-runtime-hook-create
                    (&key
-                    (schema-version chat-runtime-hook-schema-version)
                     id phase events handler (priority 0) owner description
                     source project-root timeout wrapper)))
   "One named declaration backed by the lifecycle event bus."
-  schema-version id phase events handler priority owner description source
+  id phase events handler priority owner description source
   project-root timeout wrapper)
 
 (defvar chat-runtime-hook--registry (make-hash-table :test 'eq)
@@ -50,8 +43,7 @@
   "Validate and return runtime hook DECLARATION."
   (unless (chat-runtime-hook-p declaration)
     (error "Not a runtime hook declaration: %S" declaration))
-  (let ((version (chat-runtime-hook-schema-version declaration))
-        (id (chat-runtime-hook-id declaration))
+  (let ((id (chat-runtime-hook-id declaration))
         (phase (chat-runtime-hook-phase declaration))
         (events (chat-runtime-hook-events declaration))
         (handler (chat-runtime-hook-handler declaration))
@@ -59,10 +51,6 @@
         (source (chat-runtime-hook-source declaration))
         (project-root (chat-runtime-hook-project-root declaration))
         (timeout (chat-runtime-hook-timeout declaration)))
-    (when (> version chat-runtime-hook-schema-version)
-      (signal 'chat-runtime-hook-unsupported-schema (list version)))
-    (unless (= version chat-runtime-hook-schema-version)
-      (error "Runtime hook schema must be %d" chat-runtime-hook-schema-version))
     (unless (symbolp id)
       (error "Runtime hook id must be a symbol: %S" id))
     (unless (memq phase '(blocker observer))
@@ -160,7 +148,7 @@
     (chat-runtime-hook--install-wrapper declaration)))
 
 (defun chat-runtime-hook-register (declaration)
-  "Register versioned runtime hook DECLARATION."
+  "Register runtime hook DECLARATION."
   (chat-runtime-hook--normalize declaration)
   (let* ((id (chat-runtime-hook-id declaration))
          (old (gethash id chat-runtime-hook--registry))

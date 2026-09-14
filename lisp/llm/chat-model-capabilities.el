@@ -71,6 +71,38 @@ numeric capabilities also use `unknown' when no declaration is available."
     :reasoning :reasoning-effort :thinking :max-tokens)
   "Request tuning keys governed by exact model capability facts.")
 
+(defconst chat-model-capabilities--wire-symbols
+  `(("unknown" . unknown)
+    ("auto" . auto)
+    ("all-assistant" . all-assistant)
+    ("tool-calls" . tool-calls)
+    ("enabled" . enabled)
+    ("disabled" . disabled)
+    ("none" . none)
+    ("minimal" . minimal)
+    ("low" . low)
+    ("medium" . medium)
+    ("high" . high)
+    ("xhigh" . xhigh)
+    ("max" . max)
+    ("ultra" . ultra)
+    ("text" . text)
+    ("image" . image)
+    ("file" . file)
+    ("audio" . audio)
+    ("video" . video)
+    ("json-object" . json-object)
+    ("json-schema" . json-schema)
+    ,@(mapcar (lambda (key) (cons (symbol-name key) key))
+              chat-model-capabilities--tuning-options))
+  "Closed mapping from persisted capability atoms to Lisp symbols.")
+
+(defconst chat-model-capabilities--wire-fields
+  (mapcar (lambda (key)
+            (cons (substring (symbol-name key) 1) key))
+          chat-model-capabilities--fields)
+  "Exact persisted field names for model capability facts.")
+
 (defvar chat-model-capabilities--registry nil
   "Capability declarations before source-priority resolution.")
 
@@ -91,10 +123,20 @@ numeric capabilities also use `unknown' when no declaration is available."
 
 (defun chat-model-capabilities--clean-values (values)
   "Return the supported capability entries from plist VALUES."
-  (let (clean)
-    (dolist (key chat-model-capabilities--fields)
-      (when (plist-member values key)
-        (setq clean (plist-put clean key (plist-get values key)))))
+  (let ((remaining values)
+        seen
+        clean)
+    (while remaining
+      (unless (and (keywordp (car remaining)) (cdr remaining))
+        (error "Capability facts must be a complete keyword plist: %S" values))
+      (let ((key (pop remaining))
+            (value (pop remaining)))
+        (unless (memq key chat-model-capabilities--fields)
+          (error "Unknown model capability: %s" key))
+        (when (memq key seen)
+          (error "Duplicate model capability: %s" key))
+        (push key seen)
+        (setq clean (plist-put clean key value))))
     clean))
 
 (defun chat-model-capabilities-register
@@ -503,17 +545,19 @@ value.  Unknown facts remain visible and never authorize a silent fallback."
   "Decode one persisted capability VALUE."
   (cond ((equal value "unknown") 'unknown)
         ((eq value :json-false) nil)
-        ((vectorp value)
-         (mapcar #'chat-model-capabilities--unwire-value (append value nil)))
-        ((consp value)
+        ((eq value t) t)
+        ((numberp value) value)
+        ((listp value)
          (mapcar #'chat-model-capabilities--unwire-value value))
-        ((stringp value) (intern value))
-        (t value)))
+        ((stringp value)
+         (or (cdr (assoc value chat-model-capabilities--wire-symbols))
+             (error "Unknown persisted capability atom: %s" value)))
+        (t (error "Invalid persisted capability value: %S" value))))
 
 (defun chat-model-capabilities--values-to-wire (values)
   "Encode capability plist VALUES as an alist."
   (mapcar (lambda (key)
-            (cons (symbol-name key)
+            (cons (car (rassq key chat-model-capabilities--wire-fields))
                   (chat-model-capabilities--wire-value
                    (plist-get values key))))
           (seq-filter (lambda (key) (plist-member values key))
@@ -521,16 +565,97 @@ value.  Unknown facts remain visible and never authorize a silent fallback."
 
 (defun chat-model-capabilities--wire-to-values (wire)
   "Decode capability alist WIRE into a plist."
-  (let (values)
-    (dolist (key chat-model-capabilities--fields)
-      (let* ((name (symbol-name key))
-             (cell (or (assoc key wire) (assoc name wire))))
-        (when cell
-          (setq values
-                (plist-put values key
-                           (chat-model-capabilities--unwire-value
-                            (cdr cell)))))))
+  (let (seen
+        values)
+    (unless (listp wire)
+      (error "Discovery capabilities must be an object"))
+    (dolist (cell wire)
+      (unless (and (consp cell) (stringp (car cell)))
+        (error "Discovery capability field is invalid: %S" cell))
+      (unless (assoc (car cell) chat-model-capabilities--wire-fields)
+        (error "Unknown discovery capability field: %s" (car cell)))
+      (when (member (car cell) seen)
+        (error "Duplicate discovery capability field: %s" (car cell)))
+      (push (car cell) seen)
+      (let ((key (cdr (assoc (car cell)
+                             chat-model-capabilities--wire-fields))))
+        (setq values
+              (plist-put values key
+                         (chat-model-capabilities--unwire-value
+                          (cdr cell))))))
     values))
+
+(defun chat-model-discovery--object (value allowed required label)
+  "Validate JSON object VALUE for LABEL and return it.
+
+ALLOWED and REQUIRED are exact string field names."
+  (unless (listp value)
+    (error "%s must be an object" label))
+  (let (seen)
+    (dolist (cell value)
+      (unless (and (consp cell) (stringp (car cell)))
+        (error "%s contains an invalid field" label))
+      (unless (member (car cell) allowed)
+        (error "%s has unknown field: %s" label (car cell)))
+      (when (member (car cell) seen)
+        (error "%s has duplicate field: %s" label (car cell)))
+      (push (car cell) seen))
+    (dolist (field required)
+      (unless (member field seen)
+        (error "%s is missing field: %s" label field))))
+  value)
+
+(defun chat-model-discovery--field (object field)
+  "Return exact string FIELD from validated JSON OBJECT."
+  (cdr (assoc field object)))
+
+(defun chat-model-discovery--provider (name)
+  "Return the registered provider named NAME without interning input."
+  (unless (stringp name)
+    (error "Discovery cache provider must be a string"))
+  (let ((entry
+         (seq-find (lambda (candidate)
+                     (equal name (symbol-name (car candidate))))
+                   (and (boundp 'chat-llm-providers) chat-llm-providers))))
+    (unless entry
+      (error "Discovery cache provider is not registered: %s" name))
+    (car entry)))
+
+(defun chat-model-discovery--decode-model (wire)
+  "Decode one exact discovered model object WIRE."
+  (chat-model-discovery--object
+   wire '("id" "capabilities") '("id") "Discovery model")
+  (let ((id (chat-model-discovery--field wire "id"))
+        (capabilities-cell (assoc "capabilities" wire)))
+    (unless (and (stringp id) (not (string-empty-p id)))
+      (error "Discovery model id must be a non-empty string"))
+    (list :id id
+          :capabilities
+          (when capabilities-cell
+            (chat-model-capabilities--wire-to-values
+             (cdr capabilities-cell))))))
+
+(defun chat-model-discovery--decode-entry (wire)
+  "Decode one exact provider discovery cache object WIRE."
+  (chat-model-discovery--object
+   wire '("provider" "fetchedAt" "expiresAt" "models")
+   '("provider" "fetchedAt" "expiresAt" "models")
+   "Discovery entry")
+  (let ((fetched (chat-model-discovery--field wire "fetchedAt"))
+        (expires (chat-model-discovery--field wire "expiresAt"))
+        (models (chat-model-discovery--field wire "models")))
+    (unless (numberp fetched)
+      (error "Discovery fetchedAt must be numeric"))
+    (unless (numberp expires)
+      (error "Discovery expiresAt must be numeric"))
+    (unless (listp models)
+      (error "Discovery models must be an array"))
+    (list :provider
+          (chat-model-discovery--provider
+           (chat-model-discovery--field wire "provider"))
+          :fetched-at fetched
+          :expires-at expires
+          :models (mapcar #'chat-model-discovery--decode-model models))))
 
 (defun chat-model-discovery--fresh-p (entry)
   "Return non-nil when discovery cache ENTRY is still fresh."
@@ -559,6 +684,9 @@ value.  Unknown facts remain visible and never authorize a silent fallback."
   "Store discovered MODELS for PROVIDER for TTL seconds.
 
 Each model is a string or a plist with `:id' and optional `:capabilities'."
+  (unless (symbolp provider)
+    (error "Discovery provider must be a symbol"))
+  (chat-model-discovery--provider (symbol-name provider))
   (let* ((now (float-time))
          (ttl (or ttl chat-model-discovery-cache-ttl))
          (expires (+ now ttl))
@@ -657,10 +785,16 @@ returned.  A fresh cache wins unless FORCE is non-nil."
                     ,(vconcat
                       (mapcar
                        (lambda (item)
-                         `((id . ,(plist-get item :id))
-                           (capabilities .
-                                         ,(chat-model-capabilities--values-to-wire
-                                           (plist-get item :capabilities)))))
+                         (let ((wire `((id . ,(plist-get item :id))))
+                               (capabilities (plist-get item :capabilities)))
+                           (when capabilities
+                             (setq wire
+                                   (append
+                                    wire
+                                    `((capabilities .
+                                                    ,(chat-model-capabilities--values-to-wire
+                                                      capabilities))))))
+                           wire))
                        (plist-get entry :models)))))
           entries))
        chat-model-discovery--cache)
@@ -680,42 +814,28 @@ returned.  A fresh cache wins unless FORCE is non-nil."
           (delete-file temporary))))))
 
 (defun chat-model-discovery-load-cache ()
-  "Load the current discovery cache once.
-
-Versioned cache files belong to the retired contract and are discarded."
+  "Load the current exact discovery cache once."
   (unless chat-model-discovery--loaded
     (if (not (and chat-model-discovery-cache-file
                   (file-readable-p chat-model-discovery-cache-file)))
         (setq chat-model-discovery--loaded t)
-      (condition-case err
+      (condition-case _err
           (let* ((json-object-type 'alist)
                  (json-array-type 'list)
-                 (json-key-type 'symbol)
+                 (json-key-type 'string)
+                 (json-null :json-null)
+                 (json-false :json-false)
                  (document (json-read-file chat-model-discovery-cache-file))
                  decoded)
-            (if (assq 'schemaVersion document)
-                (delete-file chat-model-discovery-cache-file)
+            (chat-model-discovery--object
+             document '("entries") '("entries") "Discovery cache")
+            (let ((entries (chat-model-discovery--field document "entries")))
+              (unless (listp entries)
+                (error "Discovery cache entries must be an array"))
               ;; Decode completely before changing live state.  A damaged
               ;; cache therefore cannot leave a half-loaded registry.
-              (dolist (wire (alist-get 'entries document))
-                (let* ((provider-name (alist-get 'provider wire))
-                       (fetched (alist-get 'fetchedAt wire))
-                       (expires (alist-get 'expiresAt wire))
-                       (models
-                        (mapcar
-                         (lambda (item)
-                           (list :id (alist-get 'id item)
-                                 :capabilities
-                                 (chat-model-capabilities--wire-to-values
-                                  (alist-get 'capabilities item))))
-                         (alist-get 'models wire))))
-                  (unless (stringp provider-name)
-                    (error "Discovery cache provider is not a string"))
-                  (push (list :provider (intern provider-name)
-                              :fetched-at fetched
-                              :expires-at expires
-                              :models models)
-                        decoded))))
+              (setq decoded
+                    (mapcar #'chat-model-discovery--decode-entry entries)))
             (dolist (entry decoded)
               (let ((provider (plist-get entry :provider))
                     (fetched (plist-get entry :fetched-at))
@@ -732,7 +852,9 @@ Versioned cache files belong to the retired contract and are discarded."
                    'discovered fetched expires))))
             (setq chat-model-discovery--loaded t))
         (error
-         ;; Corrupt local cache is disposable; static declarations remain.
+         ;; Invalid local cache is disposable; static declarations remain.
+         (when (file-exists-p chat-model-discovery-cache-file)
+           (delete-file chat-model-discovery-cache-file))
          (setq chat-model-discovery--loaded t))))))
 
 (provide 'chat-model-capabilities)

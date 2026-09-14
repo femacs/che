@@ -11,11 +11,6 @@
 ;;   guarded    a guard model rules on the call and the user is not asked
 ;;   dangerous  run everything, skip the gate as well as the prompt
 ;;
-;; Six independent switches used to produce that answer between them, and
-;; naming the combinations was not possible: a user who wanted to allow
-;; everything reached for `chat-approval-enabled' and found it insufficient,
-;; because the command gate sits below approval and refuses regardless.
-;;
 ;; The mode also settles what the gate is worth.  Under `manual' a person
 ;; reads the command and decides, so the gate is advice: its reason goes into
 ;; the prompt and a yes overrides it.  Under `guarded' the guard model plays
@@ -24,11 +19,6 @@
 ;; ordering had approval first and the gate second with no way for one to
 ;; inform the other, so a person could approve a command and watch it be
 ;; refused anyway.
-;;
-;; The middle mode was called `auto' and did not deserve the name: it was
-;; four table lookups that could only say no, so it never automatically
-;; approved anything.  `auto' is still accepted on the way in, because
-;; sessions on disk carry it.
 ;;
 ;; See specs/012-approval-modes-and-authorizations.md and
 ;; specs/013-guard-model-approval.md.
@@ -105,14 +95,20 @@
 (defconst chat-approval-modes '(manual guarded dangerous)
   "The three answers to who decides whether a tool call may run.")
 
+(defconst chat-approval--modes-by-name
+  '(("manual" . manual)
+    ("guarded" . guarded)
+    ("dangerous" . dangerous))
+  "Closed mapping from configuration text to approval modes.")
+
 (defun chat-approval-normalize-mode (mode)
   "Return the current name for MODE, or nil when it is not a mode.
 
-Accepts a symbol or a string, so callers reading from disk or from a
-command argument do not each have to intern first."
-  (let ((symbol (cond ((stringp mode) (intern mode))
-                      ((symbolp mode) mode))))
-    (and (memq symbol chat-approval-modes) symbol)))
+Accepts a declared symbol or exact string without interning input."
+  (cond
+   ((and (symbolp mode) (memq mode chat-approval-modes)) mode)
+   ((stringp mode) (cdr (assoc mode chat-approval--modes-by-name)))
+   (t nil)))
 
 (defcustom chat-approval-mode 'manual
   "Who decides whether a tool call may run.
@@ -134,14 +130,6 @@ approving one command must never be a way to turn asking off altogether."
                  (const :tag "Allow everything (dangerous)" dangerous))
   :group 'chat-approval)
 
-(defcustom chat-approval-enabled t
-  "Whether risky tools require explicit approval.
-
-Deprecated by `chat-approval-mode'.  Setting it to nil still skips
-approval, but it never skipped the command gate, so it cannot express
-\"allow everything\"; use `dangerous' for that."
-  :type 'boolean
-  :group 'chat-approval)
 (defcustom chat-approval-required-tools
   '(files_write files_replace apply_patch shell_execute)
   "Tools that require approval before execution."
@@ -177,11 +165,6 @@ approval, but it never skipped the command gate, so it cannot express
   :group 'chat-approval)
 (defcustom chat-approval-tool-creation-required t
   "Whether AI generated tools require explicit approval."
-  :type 'boolean
-  :group 'chat-approval)
-
-(defcustom chat-approval-auto-approve-global nil
-  "Whether sessions without an explicit approval mode use `guarded'."
   :type 'boolean
   :group 'chat-approval)
 
@@ -588,14 +571,6 @@ decide leaves them deciding without it."
   "Return non nil when the current noninteractive policy denies execution."
   (and noninteractive
        (eq chat-approval-noninteractive-policy 'deny)))
-
-(defun chat-approval--auto-approve-p (_tool-id &optional session)
-  "Return non-nil when TOOL-ID would run without asking in SESSION.
-
-A query, not a step in the decision.  Exact authorizations require a prepared
-call identity and therefore cannot be answered from TOOL-ID alone."
-  (and (memq (chat-approval-effective-mode session) '(guarded dangerous))
-       t))
 
 (defun chat-approval--notify (observer event)
   "Send EVENT to OBSERVER."
@@ -1084,7 +1059,6 @@ than the one they are used to tune."
                      :approved t)
                (chat-approval--event-context tool-id arguments session)))
       'dangerous)
-     ((not chat-approval-enabled) 'rule)
      ((not (chat-approval-tool-required-p tool call)) 'rule)
      ((when-let ((record (chat-authorization-match proposal session)))
         (chat-authorization-consume record session)
@@ -1305,8 +1279,7 @@ excluded here -- a tool that needs no approval, an authorization, a command the
 gate itself allows, and a call the floor refuses."
   (let ((tool-id (chat-forged-tool-id tool))
         (arguments (plist-get call :arguments)))
-    (and chat-approval-enabled
-         (chat-approval-tool-required-p tool call)
+    (and (chat-approval-tool-required-p tool call)
          (not (chat-authorization-match
                (chat-approval--authorization-proposal tool call session)
                session))
@@ -1549,13 +1522,6 @@ comes through here so that the guard covers all of it."
                  (unless consent
                    "the user declined this call")))))))
 
-(defalias 'chat-approval-request-tool-call #'chat-approval-authorize
-  "Decide whether a tool call may run.
-
-The older name, kept for callers outside this repository.  Its answer is
-no longer a flag: every non-nil value says how the call was permitted, and
-code that only tests for truth keeps working unchanged.")
-
 (defun chat-approval-request-tool-creation (description spec)
   "Request approval for creating a generated tool from DESCRIPTION and SPEC."
   (let* ((tool-id (plist-get spec :id))
@@ -1566,7 +1532,7 @@ code that only tests for truth keeps working unchanged.")
                   language
                   (chat-approval--summarize-value description))))
     (cond
-     ((not chat-approval-enabled) t)
+     ((eq (chat-approval-effective-mode) 'dangerous) t)
      ((not chat-approval-tool-creation-required) t)
      ((chat-approval--allow-noninteractive-p) t)
      ((chat-approval--deny-noninteractive-p) nil)

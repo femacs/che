@@ -21,11 +21,9 @@
   "Declarative knowledge packs for agent profiles."
   :group 'chat)
 
-(defconst chat-skill-schema-version 1
-  "Current skill manifest schema version.")
-
-(define-error 'chat-skill-unsupported-schema
-  "Unsupported skill manifest schema")
+(defconst chat-skill-manifest-fields
+  '(id revision description instructions tools capabilityRequirements)
+  "Exact fields in one skill manifest.")
 
 (defcustom chat-skill-user-directory
   (expand-file-name "skills/" (expand-file-name "~/.chat/"))
@@ -56,11 +54,10 @@
 (cl-defstruct
     (chat-skill
      (:constructor chat-skill-create
-                   (&key (schema-version chat-skill-schema-version)
-                         id revision description instructions tools
+                   (&key id revision description instructions tools
                          capability-requirements source path digest)))
   "One validated skill declaration."
-  schema-version id revision description instructions tools
+  id revision description instructions tools
   capability-requirements source path digest)
 
 (cl-defstruct (chat-skill--candidate
@@ -83,12 +80,7 @@
   "Validate and return SKILL."
   (unless (chat-skill-p skill)
     (error "Not a skill declaration: %S" skill))
-  (let ((version (chat-skill-schema-version skill))
-        (instructions (or (chat-skill-instructions skill) "")))
-    (when (> version chat-skill-schema-version)
-      (signal 'chat-skill-unsupported-schema (list version)))
-    (unless (= version chat-skill-schema-version)
-      (error "Skill schema must be %d" chat-skill-schema-version))
+  (let ((instructions (or (chat-skill-instructions skill) "")))
     (unless (symbolp (chat-skill-id skill))
       (error "Skill id must be a symbol"))
     (unless (and (or (null (chat-skill-revision skill))
@@ -111,9 +103,30 @@
   skill)
 
 (defun chat-skill--json-get (object key)
-  "Return KEY from parsed JSON OBJECT, accepting symbol or string keys."
-  (or (alist-get key object)
-      (alist-get (symbol-name key) object nil nil #'equal)))
+  "Return declared KEY from parsed JSON OBJECT."
+  (alist-get (symbol-name key) object nil nil #'equal))
+
+(defun chat-skill--exact-json-object-p (object fields)
+  "Return non-nil when JSON OBJECT contains exact declared FIELDS."
+  (chat-skill--json-object-fields-p object fields fields))
+
+(defun chat-skill--json-object-fields-p (object allowed required)
+  "Return non-nil when OBJECT has unique ALLOWED keys and all REQUIRED keys."
+  (let ((allowed-names (mapcar #'symbol-name allowed))
+        (required-names (mapcar #'symbol-name required))
+        seen
+        valid)
+    (setq valid (proper-list-p object))
+    (while (and valid object)
+      (let* ((entry (pop object))
+             (key (and (consp entry) (car entry))))
+        (setq valid
+              (and (stringp key)
+                   (member key allowed-names)
+                   (not (member key seen))))
+        (push key seen)))
+    (and valid
+         (seq-every-p (lambda (name) (member name seen)) required-names))))
 
 (defun chat-skill--false-to-nil (value)
   "Normalize JSON false VALUE to nil."
@@ -237,19 +250,19 @@ No manifest body is parsed by this operation."
     (with-temp-buffer
       (insert-file-contents path)
       (let* ((text (buffer-string))
-             (object (json-parse-string
-                      text :object-type 'alist :array-type 'list
-                      :null-object nil :false-object :json-false))
-             (version (or (chat-skill--json-get object 'schemaVersion) 0))
+             (object (let ((json-object-type 'alist)
+                           (json-array-type 'list)
+                           (json-key-type 'string)
+                           (json-null nil)
+                           (json-false :json-false))
+                       (json-read-from-string text)))
              (id (chat-skill--symbol
                   (chat-skill--json-get object 'id) "id"))
              (instructions
               (or (chat-skill--json-get object 'instructions) "")))
-        (when (> version chat-skill-schema-version)
-          (signal 'chat-skill-unsupported-schema (list version path)))
-        (unless (= version chat-skill-schema-version)
-          (error "Skill manifest schema must be %d: %s"
-                 chat-skill-schema-version path))
+        (unless (chat-skill--exact-json-object-p
+                 object chat-skill-manifest-fields)
+          (error "Skill manifest has invalid fields: %s" path))
         (unless (eq id (chat-skill--candidate-id candidate))
           (error "Skill id %s does not match manifest name %s" id path))
         (unless (and (stringp instructions)

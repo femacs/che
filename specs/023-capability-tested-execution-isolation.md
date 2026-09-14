@@ -13,10 +13,11 @@ separate operating-system enforcement boundary whose claims must be measured.
 
 ## Contracts
 
-Execution request schema version 2 adds `policy`, canonical `read-roots` and
-`write-roots`, `network`, allowed environment keys, required process-tree cleanup
-and a transient network authorization ID. Durable records never store environment
-values or network tokens. Version-one requests migrate to explicit `local`.
+The exact unversioned execution request contains `policy`, canonical
+`read-roots` and `write-roots`, `network`, allowed environment keys, required
+process-tree cleanup and a transient network authorization ID. Durable records
+never store environment values or network tokens. Missing or alternate fields
+are rejected; no request is silently converted to `local`.
 
 Every backend publishes measured facts for filesystem, network, environment,
 timeout, process-tree cleanup, platform and availability. A request starts only
@@ -100,7 +101,7 @@ read an inaccessible implementation path.
 - backend mismatch and missing platform capability fail before process creation;
 - timeout and cancellation remove shell children, listeners and temporary roots;
 - backend preparation failure removes a temporary root created before process start;
-- v1 records load as local without replay;
+- inexact records fail before installation and never become local requests;
 - dangerous mode runs shell commands, background tasks, verification steps and
   REPL processes on the `local` backend;
 - a one-time person approval, Guard approval or matching exact human

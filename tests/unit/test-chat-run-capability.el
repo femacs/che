@@ -208,7 +208,7 @@
    (let* ((session
            (make-chat-session
             :id "snapshot-session"
-            :approval-mode nil
+            :approval-mode 'inherit
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (before (chat-test-run-capability--capture

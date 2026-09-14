@@ -26,11 +26,16 @@
   "Composable role declarations for agent runs."
   :group 'chat)
 
-(defconst chat-agent-profile-schema-version 1
-  "Current agent profile schema version.")
+(defconst chat-agent-profile-manifest-fields
+  '(id revision extends instructions provider model capabilityRequirements
+       skills tools disabledTools approvalMode maxSteps contextBudget
+       subagentLimit background)
+  "Allowed fields in one agent profile manifest.")
 
-(define-error 'chat-agent-profile-unsupported-schema
-  "Unsupported agent profile schema")
+(defconst chat-agent-profile-manifest-required-fields
+  '(id revision instructions)
+  "Required fields in one agent profile manifest.")
+
 (define-error 'chat-agent-profile-cycle
   "Agent profile inheritance cycle")
 (define-error 'chat-agent-profile-capability-mismatch
@@ -71,14 +76,13 @@
     (chat-agent-profile
      (:constructor
       chat-agent-profile-create
-      (&key (schema-version chat-agent-profile-schema-version)
-            id revision extends instructions provider model
+      (&key id revision extends instructions provider model
             required-capabilities skills resolved-skills tools
             tools-specified-p disabled-tools approval-mode max-steps
             context-budget subagent-limit background source path digest
             provenance diagnostics resolved-p)))
   "One declared or resolved agent profile."
-  schema-version id revision extends instructions provider model
+  id revision extends instructions provider model
   required-capabilities skills resolved-skills tools tools-specified-p
   disabled-tools approval-mode max-steps context-budget subagent-limit
   background source path digest provenance diagnostics resolved-p)
@@ -111,13 +115,7 @@ a tool that the resolved profile or session disabled.")
   "Validate and return declared PROFILE."
   (unless (chat-agent-profile-p profile)
     (error "Not an agent profile: %S" profile))
-  (let ((version (chat-agent-profile-schema-version profile))
-        (approval (chat-agent-profile-approval-mode profile)))
-    (when (> version chat-agent-profile-schema-version)
-      (signal 'chat-agent-profile-unsupported-schema (list version)))
-    (unless (= version chat-agent-profile-schema-version)
-      (error "Agent profile schema must be %d"
-             chat-agent-profile-schema-version))
+  (let ((approval (chat-agent-profile-approval-mode profile)))
     (unless (symbolp (chat-agent-profile-id profile))
       (error "Agent profile id must be a symbol"))
     (unless (seq-every-p
@@ -284,21 +282,21 @@ When ALLOW-NIL is non-nil, nil is accepted."
     (with-temp-buffer
       (insert-file-contents path)
       (let* ((text (buffer-string))
-             (object (json-parse-string
-                      text :object-type 'alist :array-type 'list
-                      :null-object nil :false-object :json-false))
-             (version (or (chat-skill--json-get object 'schemaVersion) 0))
+             (object (let ((json-object-type 'alist)
+                           (json-array-type 'list)
+                           (json-key-type 'string)
+                           (json-null nil)
+                           (json-false :json-false))
+                       (json-read-from-string text)))
              (id (chat-agent-profile--symbol
                   (chat-skill--json-get object 'id) "id"))
              (instructions
               (or (chat-skill--json-get object 'instructions) ""))
              (tools-value (chat-skill--json-get object 'tools)))
-        (when (> version chat-agent-profile-schema-version)
-          (signal 'chat-agent-profile-unsupported-schema
-                  (list version path)))
-        (unless (= version chat-agent-profile-schema-version)
-          (error "Agent profile schema must be %d: %s"
-                 chat-agent-profile-schema-version path))
+        (unless (chat-skill--json-object-fields-p
+                 object chat-agent-profile-manifest-fields
+                 chat-agent-profile-manifest-required-fields)
+          (error "Agent profile manifest has invalid fields: %s" path))
         (unless (eq id (chat-agent-profile--candidate-id candidate))
           (error "Agent profile id %s does not match manifest name %s"
                  id path))
@@ -323,9 +321,7 @@ When ALLOW-NIL is non-nil, nil is accepted."
                   (chat-skill--json-get object 'skills) "skills")
          :tools (chat-agent-profile--symbol-list tools-value "tools")
          :tools-specified-p
-         (or tools-value
-             (assoc 'tools object)
-             (assoc "tools" object))
+         (or tools-value (assoc "tools" object))
          :disabled-tools
          (chat-agent-profile--symbol-list
           (chat-skill--json-get object 'disabledTools) "disabledTools")

@@ -2,7 +2,7 @@
 
 ;;; Commentary:
 
-;; A trace is reconstructed from the versioned session wire.  It is a
+;; A trace is reconstructed from the session wire.  It is a
 ;; bounded projection of identifiers, timings and counts, never another
 ;; transcript or event database.
 
@@ -13,9 +13,6 @@
 (require 'seq)
 (require 'subr-x)
 (require 'chat-session-wire)
-
-(defconst chat-trace-schema-version 1
-  "Current derived trace schema.")
 
 (defcustom chat-trace-max-export-items 500
   "Maximum Turn and task rows included in one Trace export."
@@ -50,7 +47,7 @@
     "execution-started" "execution-ended" "execution-interrupted"
     "execution-retry-refused"
     "attachment-added" "artifact-created")
-  "Event kinds understood by Trace schema version 1.")
+  "Event kinds understood by the derived Trace projection.")
 
 (defconst chat-trace--first-output-kinds
   '("stream-chunk" "stream-reasoning" "stream-result"
@@ -60,19 +57,19 @@
 (cl-defstruct (chat-trace-turn
                (:constructor chat-trace-turn-create-record))
   "One derived Turn trace."
-  schema-version id first-seq last-seq started-at ended-at status reason
+  id first-seq last-seq started-at ended-at status reason
   first-output-ms duration-ms tokens counts task-ids record-count)
 
 (cl-defstruct (chat-trace-task
                (:constructor chat-trace-task-create-record))
   "One derived task node."
-  schema-version id parent-id kind status first-seq last-seq
+  id parent-id kind status first-seq last-seq
   started-at ended-at children event-count)
 
 (cl-defstruct (chat-trace
                (:constructor chat-trace-create-record))
   "One reconstructed session trace."
-  schema-version session-id first-seq last-seq started-at ended-at status reason
+  session-id first-seq last-seq started-at ended-at status reason
   first-output-ms duration-ms tokens counts turns tasks diagnostics record-count)
 
 (defun chat-trace--number (value)
@@ -205,7 +202,7 @@
                                (alist-get 'task_id record))
                              records)))))
     (chat-trace-turn-create-record
-     :schema-version chat-trace-schema-version :id turn-id
+     :id turn-id
      :first-seq (plist-get fields :first-seq)
      :last-seq (plist-get fields :last-seq)
      :started-at (plist-get fields :started-at)
@@ -239,7 +236,6 @@
             (unless node
               (setq node
                     (chat-trace-task-create-record
-                     :schema-version chat-trace-schema-version
                      :id id
                      :parent-id (alist-get 'parent_id record)
                      :kind (or (and (alist-get 'kind payload)
@@ -339,7 +335,6 @@
                     `((unknown_kinds . ,unknown)
                       (missing_parents . ,(cdr tasks-and-missing))))))
       (chat-trace-create-record
-       :schema-version chat-trace-schema-version
        :session-id session-id
        :first-seq (plist-get fields :first-seq)
        :last-seq (plist-get fields :last-seq)
@@ -364,8 +359,7 @@
 
 (defun chat-trace--turn-to-json (turn)
   "Return a bounded JSON projection of TURN."
-  `((schemaVersion . ,(chat-trace-turn-schema-version turn))
-    (turnId . ,(chat-trace-turn-id turn))
+  `((turnId . ,(chat-trace-turn-id turn))
     (firstSeq . ,(chat-trace-turn-first-seq turn))
     (lastSeq . ,(chat-trace-turn-last-seq turn))
     (startedAt . ,(chat-trace-turn-started-at turn))
@@ -381,8 +375,7 @@
 
 (defun chat-trace--task-to-json (task)
   "Return a bounded JSON projection of TASK."
-  `((schemaVersion . ,(chat-trace-task-schema-version task))
-    (taskId . ,(chat-trace-task-id task))
+  `((taskId . ,(chat-trace-task-id task))
     (parentId . ,(chat-trace-task-parent-id task))
     (kind . ,(symbol-name (chat-trace-task-kind task)))
     (status . ,(symbol-name (chat-trace-task-status task)))
@@ -399,8 +392,7 @@
          (tasks (chat-trace-tasks trace))
          (kept-turns (seq-take turns chat-trace-max-export-items))
          (kept-tasks (seq-take tasks chat-trace-max-export-items)))
-    `((schemaVersion . ,(chat-trace-schema-version trace))
-      (sessionId . ,(chat-trace-session-id trace))
+    `((sessionId . ,(chat-trace-session-id trace))
       (firstSeq . ,(chat-trace-first-seq trace))
       (lastSeq . ,(chat-trace-last-seq trace))
       (startedAt . ,(chat-trace-started-at trace))
@@ -432,8 +424,7 @@
 
 (defun chat-trace-compare (left right)
   "Return bounded metric deltas from Trace LEFT to RIGHT."
-  `((schemaVersion . ,chat-trace-schema-version)
-    (leftSessionId . ,(chat-trace-session-id left))
+  `((leftSessionId . ,(chat-trace-session-id left))
     (rightSessionId . ,(chat-trace-session-id right))
     (statusChanged
      . ,(not (eq (chat-trace-status left) (chat-trace-status right))))

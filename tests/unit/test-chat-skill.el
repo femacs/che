@@ -14,19 +14,19 @@
          (chat-extension-trusted-project-roots nil))
      ,@body))
 
-(defun chat-skill-test--write (path id instructions &optional version tools)
+(defun chat-skill-test--write (path id instructions &optional tools extra)
   "Write one test manifest at PATH for ID and INSTRUCTIONS."
   (make-directory (file-name-directory path) t)
   (with-temp-file path
     (insert
      (json-encode
-      `((schemaVersion . ,(or version 1))
-        (id . ,id)
+      `((id . ,id)
         (revision . "r1")
         (description . "test")
         (instructions . ,instructions)
         (tools . ,(or tools []))
-        (capabilityRequirements . ((tools . t))))))))
+        (capabilityRequirements . ((tools . t)))
+        ,@extra)))))
 
 (ert-deftest chat-skill-discovery-does-not-parse-manifest-bodies ()
   "Discovery indexes names; malformed content fails only on resolution."
@@ -68,17 +68,16 @@
       (should-not (memq 'local (chat-skill-list project)))
       (should-error (chat-skill-resolve 'local project))))))
 
-(ert-deftest chat-skill-rejects-future-schema-without-evaluating-text ()
-  "Future manifests fail closed and instruction text is never evaluated."
+(ert-deftest chat-skill-rejects-versioned-manifests-without-evaluating-text ()
+  "Versioned manifests fail closed and instruction text is never evaluated."
   (chat-skill-test--isolated
    (chat-test-with-temp-dir
     (let* ((chat-skill-user-directory temp-dir)
            (chat-skill-test-side-effect nil))
       (chat-skill-test--write
        (expand-file-name "future.skill.json" temp-dir)
-       "future" "knowledge" 99)
-      (should-error (chat-skill-resolve 'future)
-                    :type 'chat-skill-unsupported-schema)
+       "future" "knowledge" nil '((schemaVersion . 1)))
+      (should-error (chat-skill-resolve 'future))
       (chat-skill-test--write
        (expand-file-name "data.skill.json" temp-dir)
        "data" "(setq chat-skill-test-side-effect t)")

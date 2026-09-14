@@ -158,6 +158,7 @@ generation, the highspeed one gated behind a higher tier.")
 (chat-llm-register-provider
  'kimi-code
  :name "Kimi Code"
+ :protocol 'openai
  :base-url "https://api.kimi.com/coding/v1"
  :async-transport 'curl
  :api-key-fn #'chat-llm-kimi-code--get-api-key

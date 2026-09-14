@@ -132,14 +132,26 @@
         (make-directory (file-name-directory (car entry)) t)
         (with-temp-file (car entry)
           (insert (json-encode
-                   `((schemaVersion . 1)
-                     (id . "shared")
+                   `((id . "shared")
                      (revision . "1")
                      (instructions . ,(cdr entry)))))))
       (should (equal
                (chat-agent-profile-instructions
                 (chat-agent-profile-resolve 'shared project))
                "project"))))))
+
+(ert-deftest chat-agent-profile-rejects-versioned-manifests ()
+  "An Agent profile has one current unversioned manifest shape."
+  (chat-agent-profile-test--isolated
+   (chat-test-with-temp-dir
+    (let* ((chat-agent-profile-user-directory temp-dir)
+           (path (expand-file-name "old.agent.json" temp-dir)))
+      (with-temp-file path
+        (insert
+         (json-encode
+          '((schemaVersion . 1) (id . "old") (revision . "1")
+            (instructions . "obsolete")))))
+      (should-error (chat-agent-profile-resolve 'old))))))
 
 (ert-deftest chat-agent-profile-selection-preserves-session-overlays ()
   "Selecting and clearing a profile does not erase independent tool policy."

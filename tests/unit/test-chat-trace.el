@@ -138,6 +138,7 @@
     '((message_id . "m1") (content . "DO-NOT-EXPORT")))
    (let ((json (chat-trace-export-json (chat-trace-reconstruct "s1"))))
      (should-not (string-match-p "DO-NOT-EXPORT" json))
+     (should-not (string-match-p "schemaVersion" json))
      (should (string-match-p "recordCount" json)))))
 
 (ert-deftest chat-trace-comparison-reports-token-and-duration-deltas ()
@@ -157,6 +158,7 @@
           (chat-trace-compare (chat-trace-reconstruct "left")
                               (chat-trace-reconstruct "right"))))
      (should (= 100 (alist-get 'durationDeltaMs comparison)))
+     (should-not (assq 'schemaVersion comparison))
      (should (= 6 (alist-get 'total_tokens
                              (alist-get 'tokens comparison)))))))
 

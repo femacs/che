@@ -456,21 +456,28 @@ ERROR-CALLBACK receives transport errors."
                   :role :user
                   :content source
                   :timestamp (current-time)))))
-          (chat-model-request-result
+          (chat-model-request-events
            (chat-session-model-id session)
            messages
-           (lambda (result)
-             (let ((summary
-                    (string-trim (or (plist-get result :content) ""))))
-               (if (string-empty-p summary)
-                   (funcall error-callback
-                            "Compaction returned an empty summary")
-                 (funcall
-                  callback
-                  (chat-context--persist-compaction
-                   session plan summary "llm")))))
-           error-callback
-           (list :temperature 0.1)))))))
+           (lambda (model-event)
+             (pcase (chat-model-event-type model-event)
+               ('completed
+                (let* ((payload (chat-model-event-payload model-event))
+                       (result (plist-get payload :result))
+                       (summary
+                        (string-trim (or (plist-get result :content) ""))))
+                  (if (string-empty-p summary)
+                      (funcall error-callback
+                               "Compaction returned an empty summary")
+                    (funcall
+                     callback
+                     (chat-context--persist-compaction
+                      session plan summary "llm")))))
+               ('error
+                (funcall error-callback
+                         (plist-get (chat-model-event-payload model-event)
+                                    :message)))))
+           (list :temperature 0.1 :stream nil)))))))
 
 ;;;###autoload
 (defun chat-context-compact-current-session ()

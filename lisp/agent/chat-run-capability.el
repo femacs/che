@@ -348,7 +348,6 @@ Symbol and string object keys have the same durable identity."
                                     (symbol-name
                                      (chat-approval-effective-mode
                                       execution-session))))
-             (approvalEnabled . ,(and chat-approval-enabled t))
              (authorizationIds .
                                ,(chat-run-capability--authorization-ids
                                  execution-session))

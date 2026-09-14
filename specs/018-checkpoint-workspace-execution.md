@@ -8,12 +8,12 @@ Decision: 0024
 ## Goal
 
 Make code work recoverable across restart, isolate optional sessions from the
-source checkout and route local processes through one versioned execution
-contract without confusing durable records with live operating-system state.
+source checkout and route local processes through one exact execution contract
+without confusing durable records with live operating-system state.
 
 ## Checkpoint Contract
 
-`chat-checkpoint` schema version 2 contains:
+The unversioned `chat-checkpoint` record contains:
 
 - checkpoint, session and Turn IDs;
 - reason, status and timestamps;
@@ -30,7 +30,7 @@ successful call.
 
 Snapshots live outside session JSONL. Session events carry IDs, counts and
 decisions, not copied file bodies. Checkpoint records and snapshots are
-versioned and reloadable from `chat-checkpoint-directory`.
+revision-controlled and reloadable from `chat-checkpoint-directory`.
 
 ## Recovery Rules
 
@@ -53,11 +53,11 @@ tools are reported as partial coverage.
 
 ## Workspace Contract
 
-`chat-workspace` schema version 2 makes `chat-workspace` the sole owner of
+The unversioned `chat-workspace` record makes `chat-workspace` the sole owner of
 Agent-visible worktree operations. There is no migration, fallback or dual
-write for experimental version-one records. One inspection samples the durable
-registry, filesystem and one `git worktree list --porcelain` result and returns
-a stable observation revision with exactly one state:
+write. One inspection samples the durable registry, filesystem and one
+`git worktree list --porcelain` result and returns a stable observation revision
+with exactly one state:
 
 ```text
 absent | owned-active | foreign-active | missing-path |
@@ -98,8 +98,9 @@ deterministic identity derived from their canonical root.
 
 ## Execution Contract
 
-`chat-execution-request` schema version 1 contains an ID, backend, argv,
-directory, environment, correlation IDs, idempotency, timeout and metadata.
+The unversioned `chat-execution-request` contains an ID, backend, argv,
+directory, environment, correlation IDs, idempotency, timeout, policy,
+canonical roots, network rules and metadata.
 Allowed idempotency classes are:
 
 - `read-only`: no durable external effect is expected;
@@ -111,19 +112,18 @@ process and updates the attempt exactly once. On restart, a running attempt
 becomes `interrupted`; it is not restarted. Retry is always explicit, and a
 non-idempotent retry requires renewed permission.
 
-This is the M6 foundation contract. Spec 023's version 2 execution schema is the
-sole current contract, with policy, canonical roots, network, explicit environment
-and process-tree cleanup requirements. Experimental version-one records are not
-loaded, migrated or dual-written; a pre-1.0 reset may discard them.
+This is the sole current execution contract, with explicit environment and
+process-tree cleanup requirements. Inexact records are rejected without field
+defaults, migration or dual writes.
 
-The initial migration covers shell tools, background process tasks, external
+Supported adapters cover shell tools, background process tasks, external
 subagents, stdio extension clients and code test processes. Model transport
 processes remain in the Model Runtime because they implement request transport,
 not task execution.
 
 ## Lifecycle Events
 
-The runtime publishes versioned events for:
+The runtime publishes correlated events for:
 
 - checkpoint creation, capture, boundary update and rollback;
 - workspace creation, reconciliation and release;
@@ -147,8 +147,8 @@ operation succeeds.
 - new, changed, deleted, binary and executable files restore correctly;
 - equal-path external drift blocks rollback unless force is explicit;
 - conversation rollback creates a branch and does not truncate history;
-- schema-two checkpoint and workspace records survive restart without loading
-  experimental schema-one state;
+- canonical checkpoint and workspace records survive restart without loading
+  alternate record shapes;
 - repeated inspection of unchanged state returns the same observation revision;
 - create preparation freezes the canonical repository and exact base commit;
 - projected execution binds ownership to the durable state session;
@@ -160,7 +160,7 @@ operation succeeds.
 - dirty worktree cleanup refuses by default and forced cleanup is audited;
 - startup interrupts stale attempts without creating a process;
 - non-idempotent retry fails without renewed permission;
-- migrated local execution preserves cancellation and correlation;
+- local execution preserves cancellation and correlation;
 - no recovery path uses destructive repository reset or claims OS isolation;
 - the offline canonical suite passes with no unexpected result.
 
@@ -181,7 +181,7 @@ Turn cannot mutate the prior Turn's checkpoint, a symbolic link is restored as
 the owned object, and a forged relative path cannot escape the workspace.
 
 All touched Lisp files pass `check-parens` and byte compilation with only the
-repository's established warnings. Static scans show that migrated execution
+repository's established warnings. Static scans show that execution
 adapters no longer create private processes and that recovery code contains no
 destructive repository reset path. No background service was started.
 

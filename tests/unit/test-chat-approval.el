@@ -22,7 +22,7 @@
                  (setq prompted t)
                  t)))
       (should
-       (chat-approval-request-tool-call
+       (chat-approval-authorize
         (make-chat-forged-tool
          :id 'files_read
          :name "Read File"
@@ -73,7 +73,6 @@
   "Test that dangerous tools use the decision hook."
   (let ((chat-approval-required-tools '(files_write))
         (chat-approval-noninteractive-policy 'ask)
-        (chat-approval-auto-approve-global nil)
         (chat-approval-decision-function
          (lambda (_tool-id _arguments &optional _session)
            'allow-once)))
@@ -111,7 +110,7 @@
               (setq asked (1+ asked))
               'allow-session)))
       (should
-       (chat-approval-request-tool-call
+       (chat-approval-authorize
         (make-chat-forged-tool
          :id 'shell_execute
          :name "Shell Execute"
@@ -123,7 +122,7 @@
       (should (eq (chat-approval-effective-mode session) 'manual))
       ;; The same command needs no second question.
       (should
-       (chat-approval-request-tool-call
+       (chat-approval-authorize
         (make-chat-forged-tool
          :id 'shell_execute
          :name "Shell Execute"
@@ -135,7 +134,7 @@
       (should (= asked 1))
       ;; A different tool in the same session still asks.
       (should
-       (chat-approval-request-tool-call
+       (chat-approval-authorize
         (make-chat-forged-tool
          :id 'files_write
          :name "Write File"
@@ -156,7 +155,7 @@
            (chat-approval-required-tools '(shell_execute))
            (chat-approval-noninteractive-policy 'ask)
            (chat-approval-decision-function (lambda (&rest _args) 'allow-session)))
-      (chat-approval-request-tool-call
+      (chat-approval-authorize
        (make-chat-forged-tool :id 'shell_execute :name "Shell Execute"
                               :language 'elisp :is-active t)
        '(:name "shell_execute" :arguments (("command" . "rg -n Sticker .")))
@@ -173,7 +172,7 @@
          (chat-approval-decision-function
           (lambda (&rest _args) 'allow-operation)))
      (should
-      (chat-approval-request-tool-call
+      (chat-approval-authorize
        (make-chat-forged-tool
         :id 'files_write
         :name "Write File"
@@ -204,7 +203,7 @@
            'allow-once))
         events)
     (should
-     (chat-approval-request-tool-call
+     (chat-approval-authorize
       (make-chat-forged-tool
        :id 'shell_execute
        :name "Shell Execute"
@@ -245,7 +244,7 @@
              'allow-once))
           events)
      (should
-      (chat-approval-request-tool-call
+      (chat-approval-authorize
        (make-chat-forged-tool
         :id 'files_write
         :name "Write File"
@@ -279,7 +278,7 @@
          (lambda (&rest _args) 'allow-operation))
         events)
     (should
-     (chat-approval-request-tool-call
+     (chat-approval-authorize
       (make-chat-forged-tool
        :id 'shell_execute
        :name "Shell Execute"

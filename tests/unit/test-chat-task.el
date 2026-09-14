@@ -212,5 +212,35 @@
      (should (= 0 (chat-task-load)))
      (should-not (file-exists-p file)))))
 
+(ert-deftest chat-task-persisted-record-requires-exact-values ()
+  "The unversioned task record never fills missing or obsolete values."
+  (let ((record (chat-task--to-json (chat-task-test--task "exact"))))
+    (dolist (mutation '((kind . nil)
+                        (status . "ready")
+                        (attempt . nil)
+                        (priority . nil)
+                        (childPolicy . nil)))
+      (let ((invalid (copy-tree record)))
+        (setf (alist-get (car mutation) invalid) (cdr mutation))
+        (should-error (chat-task--from-json invalid))))
+    (let ((invalid (copy-tree record)))
+      (setf (alist-get 'resources invalid)
+            '(((key . "repo") (mode . nil))))
+      (should-error (chat-task--from-json invalid)))))
+
+(ert-deftest chat-task-invalid-record-discards-whole-registry ()
+  "One malformed task cannot leave a partially loaded registry behind."
+  (chat-task-test--isolated
+   (let* ((file (expand-file-name "tasks.json" temp-dir))
+          (valid (chat-task--to-json (chat-task-test--task "valid")))
+          (invalid (chat-task--to-json (chat-task-test--task "invalid"))))
+     (setf (alist-get 'childPolicy invalid) nil)
+     (with-temp-file file
+       (insert (json-encode `((tasks . ,(vector valid invalid))))))
+     (setq chat-task--loaded-p nil)
+     (should (= 0 (chat-task-load)))
+     (should (= 0 (hash-table-count chat-task--registry)))
+     (should-not (file-exists-p file)))))
+
 (provide 'test-chat-task)
 ;;; test-chat-task.el ends here

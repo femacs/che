@@ -34,8 +34,7 @@
      (should (integerp (chat-event-timestamp-ms event)))
      (let ((record (car (chat-session-wire-read "session-1"))))
        (should (equal (chat-event-id event) (alist-get 'event_id record)))
-       (should (equal chat-event-schema-version
-                      (alist-get 'event_schema_version record)))
+       (should-not (assq 'event_schema_version record))
        (should (equal "agent" (alist-get 'source record)))
        (should (equal 3 (alist-get 'turn_id record)))
        (should (equal "observe" (alist-get 'event_decision record)))))))

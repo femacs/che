@@ -709,8 +709,7 @@ guard 会看到的分布。** 依据在 `chat-approval-authorize` 的那个 `con
 ```elisp
 (cond
  ((eq mode 'dangerous)                       ...)  ; 与本条无关
- ((not chat-approval-enabled)                'rule) ; ↓ 这三步与模式无关
- ((not (chat-approval-tool-required-p ...))  'rule)
+ ((not (chat-approval-tool-required-p ...))  'rule) ; ↓ 这两步与模式无关
  ((chat-authorization-match exact-proposal ...) 'authorization)
  ((eq mode 'guarded)  → guard)                      ; ← 两个分支同一层
  (t                   → 问人))                       ; ←
@@ -719,7 +718,7 @@ guard 会看到的分布。** 依据在 `chat-approval-authorize` 的那个 `con
 所以 `manual` 下送到人面前的那批调用,与 `guarded` 下会送到 guard 的那批是**同一个
 集合**——用 manual 采的样本去调 guarded 的提示词,不存在分布偏移。
 
-**这条性质是可能被破坏的,改动这个 `cond` 时要留意。** 一旦某个模式在前三步里多出
+**这条性质是可能被破坏的,改动这个 `cond` 时要留意。** 一旦某个模式在前两步里多出
 自己的分支(例如"manual 下额外跳过某类工具"),两批调用就不再是同一个集合,manual
 采来的样本也就不能直接用于调 guarded。真要这么改,必须同时在导出的样本里标出它属于
 哪个模式的分支路径。

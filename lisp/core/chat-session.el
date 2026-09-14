@@ -68,7 +68,7 @@
   leaf-message-id       ; Current leaf message ID for branch UIs
   summaries             ; Durable compaction or branch summary records
   recovery-state        ; Computed interrupted-run recovery metadata
-  approval-mode         ; manual, guarded, dangerous, 'inherit, or nil
+  (approval-mode 'inherit) ; manual, guarded, dangerous, or inherit
   authorizations        ; Session-scoped exact authorizations; never persisted
   metadata)             ; Additional metadata alist keyed by symbols
 
@@ -941,15 +941,13 @@ the next run could not see the tools that narrowing hid."
    (t (list value))))
 
 (defun chat-session--approval-mode-wire (session)
-  "Return SESSION's approval mode for the wire format.
-
-Writes the current name only.  A session read as `guarded' from the older
-`auto' is written back as `guarded', so the alias does not outlive the
-files that need it."
-  (if-let ((mode (chat-session--normalize-approval-mode
-                  (chat-session-approval-mode session))))
-      (symbol-name mode)
-    "inherit"))
+  "Return SESSION's approval mode for the wire format."
+  (let* ((mode (chat-session-approval-mode session))
+         (normalized (chat-session--normalize-approval-mode mode)))
+    (cond
+     ((eq mode 'inherit) "inherit")
+     (normalized (symbol-name normalized))
+     (t (error "Invalid Session approval mode: %S" mode)))))
 
 (defun chat-session--normalize-approval-mode (mode)
   "Return MODE as a current mode name symbol, or nil.
@@ -959,9 +957,20 @@ mode names.  Sessions are readable without the approval module, hence the
 fallback."
   (if (fboundp 'chat-approval-normalize-mode)
       (chat-approval-normalize-mode mode)
-    (let ((symbol (cond ((stringp mode) (intern mode))
-                        ((symbolp mode) mode))))
-      (and (memq symbol '(manual guarded dangerous)) symbol))))
+    (cond
+     ((memq mode '(manual guarded dangerous)) mode)
+     ((stringp mode)
+      (cdr (assoc mode '(("manual" . manual)
+                         ("guarded" . guarded)
+                         ("dangerous" . dangerous)))))
+     (t nil))))
+
+(defun chat-session--approval-mode-from-wire (mode)
+  "Decode exact persisted approval MODE without fallback."
+  (cond
+   ((equal mode "inherit") 'inherit)
+   ((chat-session--normalize-approval-mode mode))
+   (t (error "Invalid persisted Session approval mode: %S" mode))))
 
 (defun chat-session--deserialize (data)
   "Convert JSON-parsed DATA to chat-session struct."
@@ -994,9 +1003,8 @@ fallback."
             :leaf-message-id (chat-session--alist-get data 'leafMessageId)
             :summaries (chat-session--normalize-list
                         (chat-session--alist-get data 'summaries))
-            :approval-mode (or (chat-session--normalize-approval-mode
-                                (chat-session--alist-get data 'approvalMode))
-                               'inherit)
+            :approval-mode (chat-session--approval-mode-from-wire
+                            (chat-session--alist-get data 'approvalMode))
             :metadata (chat-session--alist-get data 'metadata))))
       (unless (chat-session-leaf-message-id session)
         (setf (chat-session-leaf-message-id session)
@@ -1216,12 +1224,17 @@ Returns the chat-session struct, or nil if not found."
 
 (defun chat-session-set-approval-mode (session mode)
   "Set SESSION's approval MODE.
-MODE is `manual', `guarded', `dangerous', `inherit' or nil."
-  (setf (chat-session-approval-mode session) mode)
-  (setf (chat-session-updated-at session) (current-time))
-  (when chat-session-auto-save
-    (chat-session-save-state session))
-  mode)
+MODE is `manual', `guarded', `dangerous' or `inherit'."
+  (let ((normalized
+         (if (eq mode 'inherit)
+             'inherit
+           (or (chat-session--normalize-approval-mode mode)
+               (user-error "Unknown Session approval mode: %S" mode)))))
+    (setf (chat-session-approval-mode session) normalized)
+    (setf (chat-session-updated-at session) (current-time))
+    (when chat-session-auto-save
+      (chat-session-save-state session))
+    normalized))
 
 (defun chat-session-set-authorizations (session records)
   "Set SESSION's session-scoped exact authorization RECORDS.

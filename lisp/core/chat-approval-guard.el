@@ -1596,7 +1596,7 @@ than delegated to the schema.")
 
 (defun chat-approval-guard-enabled-p (&optional session)
   "Return non-nil when a verdict could actually be obtained for SESSION."
-  (and (fboundp 'chat-model-request-result)
+  (and (fboundp 'chat-model-request-events)
        (chat-approval-guard--provider session)
        t))
 
@@ -1835,7 +1835,7 @@ will not come is a hung turn."
                                (format "it did not answer within %ss"
                                        chat-approval-guard-timeout)
                                model nil)))))
-            (chat-model-request-result
+            (chat-model-request-events
              provider
              (list (make-chat-message
                     :id "guard-system"
@@ -1848,18 +1848,27 @@ will not come is a hung turn."
                     :content (chat-approval-guard--payload
                               tool call env refusal)
                     :timestamp (current-time)))
-             (lambda (response)
-               (when timer (cancel-timer timer))
-               (funcall finish
-                        (chat-approval-guard--parse response model nil)))
-             (lambda (error-message)
-               (when timer (cancel-timer timer))
-               (funcall finish
-                        (chat-approval-guard--refusal-verdict
-                         (format "the request failed: %s" error-message)
-                         model nil)))
+             (lambda (model-event)
+               (pcase (chat-model-event-type model-event)
+                 ('completed
+                  (when timer (cancel-timer timer))
+                  (funcall
+                   finish
+                   (chat-approval-guard--parse
+                    (plist-get (chat-model-event-payload model-event) :result)
+                    model nil)))
+                 ('error
+                  (when timer (cancel-timer timer))
+                  (funcall
+                   finish
+                   (chat-approval-guard--refusal-verdict
+                    (format "the request failed: %s"
+                            (plist-get (chat-model-event-payload model-event)
+                                       :message))
+                    model nil)))))
              (append
-              (list :temperature 0
+              (list :stream nil
+                    :temperature 0
                     :timeout chat-approval-guard-timeout
                     :tools chat-approval-guard--verdict-tool
                     :tool-choice "auto")

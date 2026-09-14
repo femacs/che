@@ -111,6 +111,20 @@ something is missing, so the gap says how to close itself."
 (defvar chat-work--tasks (make-hash-table :test 'equal)
   "Known background tasks keyed by id.")
 
+(defconst chat-work--task-json-fields
+  '("id" "sessionId" "command" "directory" "status"
+    "startedAt" "endedAt" "exitCode" "logFile")
+  "Exact fields in one persisted background task.")
+
+(defconst chat-work--task-statuses
+  '(("queued" . queued)
+    ("running" . running)
+    ("succeeded" . succeeded)
+    ("failed" . failed)
+    ("cancelled" . cancelled)
+    ("interrupted" . interrupted))
+  "Closed mapping of persisted background task statuses.")
+
 (defvar chat-work--global-state nil
   "Fallback work state when no session is active.")
 
@@ -188,28 +202,69 @@ something is missing, so the gap says how to close itself."
 
 (defun chat-work--task-to-json (task)
   "Convert TASK to JSON-friendly data."
-  `((id . ,(chat-work-task-id task))
-    (sessionId . ,(chat-work-task-session-id task))
-    (command . ,(chat-work-task-command task))
-    (directory . ,(chat-work-task-directory task))
-    (status . ,(symbol-name (chat-work-task-status task)))
-    (startedAt . ,(chat-work-task-started-at task))
-    (endedAt . ,(chat-work-task-ended-at task))
-    (exitCode . ,(chat-work-task-exit-code task))
-    (logFile . ,(chat-work-task-log-file task))))
+  `(("id" . ,(chat-work-task-id task))
+    ("sessionId" . ,(chat-work-task-session-id task))
+    ("command" . ,(chat-work-task-command task))
+    ("directory" . ,(chat-work-task-directory task))
+    ("status" . ,(symbol-name (chat-work-task-status task)))
+    ("startedAt" . ,(chat-work-task-started-at task))
+    ("endedAt" . ,(chat-work-task-ended-at task))
+    ("exitCode" . ,(chat-work-task-exit-code task))
+    ("logFile" . ,(chat-work-task-log-file task))))
+
+(defun chat-work--require-exact-json-object (data fields context)
+  "Return DATA when it has exactly FIELDS, or signal for CONTEXT."
+  (unless (and (listp data) (cl-every #'consp data))
+    (error "%s must be a JSON object" context))
+  (let ((seen (make-hash-table :test 'equal)))
+    (dolist (entry data)
+      (let ((key (car entry)))
+        (unless (and (stringp key) (member key fields))
+          (error "%s contains unknown field %S" context key))
+        (when (gethash key seen)
+          (error "%s repeats field %s" context key))
+        (puthash key t seen)))
+    (dolist (field fields)
+      (unless (gethash field seen)
+        (error "%s is missing field %s" context field))))
+  data)
+
+(defun chat-work--required-json-string (data field)
+  "Return non-empty string FIELD from JSON object DATA."
+  (let ((value (cdr (assoc field data))))
+    (unless (and (stringp value) (not (string-empty-p value)))
+      (error "Background task field %s must be a non-empty string" field))
+    value))
+
+(defun chat-work--nullable-json-string (data field)
+  "Return nullable string FIELD from JSON object DATA."
+  (let ((value (cdr (assoc field data))))
+    (cond
+     ((eq value :json-null) nil)
+     ((stringp value) value)
+     (t (error "Background task field %s must be a string or null" field)))))
 
 (defun chat-work--task-from-json (data)
-  "Convert DATA to a task struct."
-  (make-chat-work-task
-   :id (cdr (assoc 'id data))
-   :session-id (cdr (assoc 'sessionId data))
-   :command (cdr (assoc 'command data))
-   :directory (cdr (assoc 'directory data))
-   :status (intern (or (cdr (assoc 'status data)) "unknown"))
-   :started-at (cdr (assoc 'startedAt data))
-   :ended-at (cdr (assoc 'endedAt data))
-   :exit-code (cdr (assoc 'exitCode data))
-   :log-file (cdr (assoc 'logFile data))))
+  "Decode exact unversioned JSON object DATA into a task struct."
+  (chat-work--require-exact-json-object
+   data chat-work--task-json-fields "Background task")
+  (let* ((status-name (chat-work--required-json-string data "status"))
+         (status (cdr (assoc status-name chat-work--task-statuses)))
+         (exit-code (cdr (assoc "exitCode" data))))
+    (unless status
+      (error "Unknown background task status %S" status-name))
+    (unless (or (eq exit-code :json-null) (integerp exit-code))
+      (error "Background task field exitCode must be an integer or null"))
+    (make-chat-work-task
+     :id (chat-work--required-json-string data "id")
+     :session-id (chat-work--nullable-json-string data "sessionId")
+     :command (chat-work--required-json-string data "command")
+     :directory (chat-work--required-json-string data "directory")
+     :status status
+     :started-at (chat-work--nullable-json-string data "startedAt")
+     :ended-at (chat-work--nullable-json-string data "endedAt")
+     :exit-code (unless (eq exit-code :json-null) exit-code)
+     :log-file (chat-work--required-json-string data "logFile"))))
 
 (defun chat-work-save-tasks ()
   "Persist background task state."
@@ -218,32 +273,52 @@ something is missing, so the gap says how to close itself."
     (maphash (lambda (_id task)
                (push (chat-work--task-to-json task) tasks))
              chat-work--tasks)
+    (setq tasks
+          (sort tasks
+                (lambda (left right)
+                  (string< (cdr (assoc "id" left))
+                           (cdr (assoc "id" right))))))
     (with-temp-file (chat-work--state-file)
       (insert
        (json-encode
-        `((tasks . ,(vconcat (nreverse tasks)))))))))
+        `(("tasks" . ,(vconcat tasks))))))))
 
 (defun chat-work-load-tasks ()
   "Load background task state and mark stale running tasks interrupted."
   (chat-work--ensure-directory)
-  (clrhash chat-work--tasks)
   (let ((file (chat-work--state-file)))
     (when (file-exists-p file)
-      (let* ((json-array-type 'list)
-             (data (condition-case nil
-                       (with-temp-buffer
+      (condition-case _error
+          (let* ((json-object-type 'alist)
+                 (json-array-type 'vector)
+                 (json-key-type 'string)
+                 (json-null :json-null)
+                 (json-false :json-false)
+                 (data (with-temp-buffer
                          (insert-file-contents file)
-                         (json-read-from-string (buffer-string)))
-                     (error nil))))
-        (if (assoc 'schemaVersion data)
-            (delete-file file)
-          (dolist (entry (cdr (assoc 'tasks data)))
-            (let ((task (chat-work--task-from-json entry)))
-              (when (eq (chat-work-task-status task) 'running)
-                (setf (chat-work-task-status task) 'interrupted
-                      (chat-work-task-ended-at task) (chat-work--timestamp)))
-              (puthash (chat-work-task-id task) task chat-work--tasks))))))
-  (hash-table-count chat-work--tasks)))
+                         (json-read-from-string (buffer-string))))
+                 (loaded (make-hash-table :test 'equal)))
+            (chat-work--require-exact-json-object
+             data '("tasks") "Background task store")
+            (let ((entries (cdr (assoc "tasks" data))))
+              (unless (vectorp entries)
+                (error "Background task store field tasks must be an array"))
+              (mapc
+               (lambda (entry)
+                 (let ((task (chat-work--task-from-json entry)))
+                   (when (gethash (chat-work-task-id task) loaded)
+                     (error "Duplicate background task id %s"
+                            (chat-work-task-id task)))
+                   (when (eq (chat-work-task-status task) 'running)
+                     (setf (chat-work-task-status task) 'interrupted
+                           (chat-work-task-ended-at task)
+                           (chat-work--timestamp)))
+                   (puthash (chat-work-task-id task) task loaded)))
+               entries))
+            (setq chat-work--tasks loaded))
+        (error
+         (delete-file file)))))
+  (hash-table-count chat-work--tasks))
 
 (defun chat-work-task-refusal (command)
   "Return why COMMAND may not run as a background task, or nil when it may.

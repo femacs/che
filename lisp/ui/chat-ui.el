@@ -7504,23 +7504,29 @@ This is an ephemeral query - the result is displayed but not persisted."
       (let* ((session chat--current-session)
              (model (chat-session-model-id session))
              (buffer (current-buffer)))
-        (chat-model-request-result
+        (chat-model-request-events
          model
          (list (make-chat-message
                 :id (chat-session-new-message-id "ephemeral")
                 :role :user
                 :content trimmed
                 :timestamp (current-time)))
-         (lambda (result)
+         (lambda (model-event)
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
-               (let ((content (plist-get result :content)))
-                 (chat-ui--insert-ephemeral-response content)))))
-         (lambda (err)
-           (when (buffer-live-p buffer)
-             (with-current-buffer buffer
-               (chat-ui--insert-system-message (chat-i18n 'error-note "❌ Error: %s" err)))))
-         nil)))))
+               (pcase (chat-model-event-type model-event)
+                 ('completed
+                  (let* ((payload (chat-model-event-payload model-event))
+                         (result (plist-get payload :result)))
+                    (chat-ui--insert-ephemeral-response
+                     (plist-get result :content))))
+                 ('error
+                  (chat-ui--insert-system-message
+                   (chat-i18n
+                    'error-note "❌ Error: %s"
+                    (plist-get (chat-model-event-payload model-event)
+                               :message))))))))
+         '(:stream nil))))))
 
 (defun chat-ui--insert-system-message (content)
   "Insert a system message CONTENT into chat buffer."

@@ -1067,11 +1067,11 @@ second turn's results would pair with the first turn's calls."
     (should (eq 'openai (chat-llm-provider-protocol 'oai)))
     (should (eq 'anthropic (chat-llm-provider-protocol 'ant)))))
 
-(ert-deftest chat-llm-a-provider-registered-directly-is-assumed-openai ()
-  "Which is what every one of them speaks today."
+(ert-deftest chat-llm-a-provider-registered-directly-requires-a-protocol ()
+  "A direct registration cannot silently acquire a wire protocol."
   (test-chat-llm--with-own-registry
     (chat-llm-register-provider 'direct :name "Direct" :model "m")
-    (should (eq 'openai (chat-llm-provider-protocol 'direct)))))
+    (should-error (chat-llm-provider-protocol 'direct))))
 
 (ert-deftest chat-llm-one-vendor-over-two-protocols-is-one-vendor ()
   "The reason vendor exists: two registrations, one company.
@@ -1104,8 +1104,10 @@ two-vendor configuration look like four."
 Belonging is still answered, though -- a session already sitting on a
 keyless provider has to be able to see where it is."
   (test-chat-llm--with-own-registry
-    (chat-llm-register-provider 'keyed :name "Keyed" :model "m" :api-key "k")
-    (chat-llm-register-provider 'bare :name "Bare" :model "m")
+    (chat-llm-register-provider
+     'keyed :name "Keyed" :protocol 'openai :model "m" :api-key "k")
+    (chat-llm-register-provider
+     'bare :name "Bare" :protocol 'openai :model "m")
     (should (equal '(keyed) (chat-llm-configured-vendors)))
     (should (eq 'bare (chat-llm-vendor-primary-provider 'bare)))))
 

@@ -30,6 +30,13 @@
       (should (eq (chat-model-capabilities-reasoning-replay caps)
                   'unknown)))))
 
+(ert-deftest chat-model-capabilities-rejects-unknown-registration-fields ()
+  "Capability declarations cannot silently lose unknown fields."
+  (test-chat-model-capabilities--isolated
+    (should-error
+     (chat-model-capabilities-register
+      'caps-unknown "m" '(:invented t) 'static))))
+
 (ert-deftest chat-model-capabilities-resolve-reasoning-replay-mode ()
   "A model-specific continuation mode overlays the provider default."
   (test-chat-model-capabilities--isolated
@@ -188,6 +195,7 @@
     (let ((file (make-temp-file "chat-model-cache-")))
       (unwind-protect
           (let ((chat-model-discovery-cache-file file))
+            (chat-llm-register-provider 'caps-cache :model "static")
             (chat-model-discovery-update
              'caps-cache
              '((:id "dynamic-model"
@@ -225,8 +233,8 @@
                       (chat-model-capabilities-incompatible-options caps)))))
         (delete-file file)))))
 
-(ert-deftest chat-model-discovery-discards-versioned-cache ()
-  "A cache from the retired versioned contract is discarded."
+(ert-deftest chat-model-discovery-discards-inexact-cache ()
+  "A cache outside the current exact contract is discarded."
   (test-chat-model-capabilities--isolated
     (let ((file (make-temp-file "chat-model-future-")))
       (unwind-protect
@@ -234,6 +242,45 @@
                 (chat-model-discovery--loaded nil))
             (with-temp-file file
               (insert "{\"schemaVersion\":999,\"entries\":[]}"))
+            (chat-model-discovery-load-cache)
+            (should chat-model-discovery--loaded)
+            (should-not (file-exists-p file))
+            (should (= (hash-table-count chat-model-discovery--cache) 0)))
+        (when (file-exists-p file)
+          (delete-file file))))))
+
+(ert-deftest chat-model-discovery-rejects-unknown-provider-without-interning ()
+  "Cache loading never interns an unregistered provider name."
+  (test-chat-model-capabilities--isolated
+    (let* ((name "chat-model-cache-never-intern-this-provider")
+           (file (make-temp-file "chat-model-provider-")))
+      (should-not (intern-soft name))
+      (unwind-protect
+          (let ((chat-model-discovery-cache-file file)
+                (chat-model-discovery--loaded nil))
+            (with-temp-file file
+              (insert
+               (format
+                "{\"entries\":[{\"provider\":%S,\"fetchedAt\":1,\"expiresAt\":2,\"models\":[]}]}"
+                name)))
+            (chat-model-discovery-load-cache)
+            (should chat-model-discovery--loaded)
+            (should-not (file-exists-p file))
+            (should-not (intern-soft name)))
+        (when (file-exists-p file)
+          (delete-file file))))))
+
+(ert-deftest chat-model-discovery-discards-unknown-capability-fields ()
+  "Unknown capability fields invalidate the whole disposable cache."
+  (test-chat-model-capabilities--isolated
+    (let ((file (make-temp-file "chat-model-capability-")))
+      (unwind-protect
+          (let ((chat-model-discovery-cache-file file)
+                (chat-model-discovery--loaded nil))
+            (chat-llm-register-provider 'caps-strict-cache :model "static")
+            (with-temp-file file
+              (insert
+               "{\"entries\":[{\"provider\":\"caps-strict-cache\",\"fetchedAt\":1,\"expiresAt\":2,\"models\":[{\"id\":\"m\",\"capabilities\":{\"invented\":true}}]}]}"))
             (chat-model-discovery-load-cache)
             (should chat-model-discovery--loaded)
             (should-not (file-exists-p file))

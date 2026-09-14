@@ -302,7 +302,7 @@ coarse filesystem clock can produce for two writes in the same second."
                                                 :global nil :scope scope
                                                 :scope-id scope-id
                                                 :authority authority)))))))))))))))
-    (list :schema-version 1 :project-root root
+    (list :project-root root
           :fragments (nreverse fragments) :edges (nreverse edges)
           :diagnostics (nreverse diagnostics) :source-files (nreverse source-files)
           :source-bytes bytes)))

@@ -155,8 +155,7 @@ MAX-LINES limits the diff output."
                             (concat (substring diff 0 2000) "\n...")
                           diff)))
          (buffer (current-buffer)))
-    ;; Send to AI
-    (chat-model-request-result
+    (chat-model-request-events
      chat-default-model
      (list (make-chat-message
             :id "system"
@@ -168,13 +167,18 @@ MAX-LINES limits the diff output."
             :role :user
             :content prompt
             :timestamp (current-time)))
-     (lambda (response)
-       (let ((msg (plist-get response :content)))
-         (with-current-buffer buffer
-           (message "Suggested commit message: %s" msg))))
-     (lambda (err)
-       (message "Error: %s" err))
-     '(:temperature 0.3))))
+     (lambda (event)
+       (pcase (chat-model-event-type event)
+         ('completed
+          (let* ((result (plist-get (chat-model-event-payload event) :result))
+                 (msg (plist-get result :content)))
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer
+                (message "Suggested commit message: %s" msg)))))
+         ('error
+          (message "Error: %s"
+                   (plist-get (chat-model-event-payload event) :message)))))
+     '(:temperature 0.3 :stream nil))))
 
 (defun chat-code-git-commit (message)
   "Commit with MESSAGE."
@@ -214,7 +218,7 @@ MAX-LINES limits the diff output."
          (prompt (format "Review these files for issues before committing:\n\n```\n%s\n```\n\nCheck for:\n1. Syntax errors\n2. Style issues\n3. Debug code left in\n4. Missing documentation\n5. Security issues"
                         context)))
     (message "Running pre-commit check...")
-    (chat-model-request-result
+    (chat-model-request-events
      chat-default-model
      (list (make-chat-message
             :id "system"
@@ -226,21 +230,24 @@ MAX-LINES limits the diff output."
             :role :user
             :content prompt
             :timestamp (current-time)))
-     (lambda (response)
-       (let ((msg (plist-get response :content)))
-         (if (string-match-p "no issues\\|looks good\\|LGTM" msg)
-             (message "Pre-commit check passed!")
-           (progn
-             (message "Issues found - see *chat-pre-commit* buffer")
-             (with-current-buffer (get-buffer-create "*chat-pre-commit*")
-               (erase-buffer)
-               (insert "Pre-commit Check Results\n")
-               (insert (make-string 40 ?=) "\n\n")
-               (insert msg))
-             (pop-to-buffer "*chat-pre-commit*")))))
-     (lambda (err)
-       (message "Check failed: %s" err))
-     '(:temperature 0.3))))
+     (lambda (event)
+       (pcase (chat-model-event-type event)
+         ('completed
+          (let* ((result (plist-get (chat-model-event-payload event) :result))
+                 (msg (plist-get result :content)))
+            (if (string-match-p "no issues\\|looks good\\|LGTM" msg)
+                (message "Pre-commit check passed!")
+              (message "Issues found - see *chat-pre-commit* buffer")
+              (with-current-buffer (get-buffer-create "*chat-pre-commit*")
+                (erase-buffer)
+                (insert "Pre-commit Check Results\n")
+                (insert (make-string 40 ?=) "\n\n")
+                (insert msg))
+              (pop-to-buffer "*chat-pre-commit*"))))
+         ('error
+          (message "Check failed: %s"
+                   (plist-get (chat-model-event-payload event) :message)))))
+     '(:temperature 0.3 :stream nil))))
 
 ;; ------------------------------------------------------------------
 ;; Integration with chat-code

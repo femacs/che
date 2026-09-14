@@ -69,6 +69,21 @@ reachable."
   (should (eq chat-approval-mode 'manual))
   (should (eq (chat-approval-effective-mode nil) 'manual)))
 
+(ert-deftest chat-approval-mode-normalization-does-not-intern-unknown-input ()
+  "Configuration text maps only to the three declared approval modes."
+  (let ((unknown "chat-approval-test-obsolete-mode-9f31"))
+    (should-not (intern-soft unknown))
+    (should-not (chat-approval-normalize-mode unknown))
+    (should-not (intern-soft unknown))
+    (should (eq (chat-approval-normalize-mode "guarded") 'guarded))))
+
+(ert-deftest chat-session-rejects-obsolete-persisted-approval-mode ()
+  "Session loading never aliases or guesses an obsolete approval mode."
+  (let* ((session (make-chat-session :id "approval-store" :name "Approval"))
+         (data (chat-session--serialize session)))
+    (setcdr (assq 'approvalMode data) "auto")
+    (should-error (chat-session--deserialize data) :type 'error)))
+
 (ert-deftest chat-approval-outbound-receipt-is-exact-transient-and-one-use ()
   "Only an allowed outbound call receives one exact runtime receipt."
   (let* ((chat-approval-mode 'dangerous)

@@ -439,8 +439,7 @@ answer it."
        (should-not (member "turn-failed" kinds)))
      (dolist (record (chat-session-wire-read (chat-session-id session)))
        (when (member (alist-get 'kind record) '("turn-start" "turn-ended"))
-         (should (equal chat-event-schema-version
-                        (alist-get 'event_schema_version record)))
+         (should-not (assq 'event_schema_version record))
          (should (equal "agent" (alist-get 'source record)))))
      ;; The whole run, including its durable intervention audit trail, stays
      ;; compact.  No individual event can hide an unbounded transcript or tool

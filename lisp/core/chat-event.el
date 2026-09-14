@@ -21,9 +21,6 @@
 (require 'chat-log)
 (require 'chat-session-wire)
 
-(defconst chat-event-schema-version 1
-  "Version of the in-memory lifecycle event contract.")
-
 (defconst chat-event-lifecycle-types
   '(session-started session-ended
     turn-start turn-ended turn-failed
@@ -101,15 +98,14 @@ Each function receives a `chat-event' and returns nil, t, `allow',
   "Process-local suffix used to make event ids unique within a millisecond.")
 
 (defconst chat-event--reserved-wire-context-keys
-  '(event_id event_schema_version source turn_id task_id parent_id
+  '(event_id source turn_id task_id parent_id
     event_decision event_reason event_handler event_failure event_failures)
   "Wire envelope keys owned exclusively by the event runtime.")
 
 (cl-defstruct (chat-event
                (:constructor chat-event-create)
                (:copier nil))
-  "One versioned runtime lifecycle event."
-  (schema-version chat-event-schema-version)
+  "One runtime lifecycle event."
   id
   type
   timestamp-ms
@@ -313,7 +309,6 @@ never receive a malformed event."
      nil
      (append
       (list (cons 'event_id (chat-event-id event))
-            (cons 'event_schema_version (chat-event-schema-version event))
             (cons 'source (format "%s" (chat-event-source event)))
             (when (chat-event-turn-id event)
               (cons 'turn_id (chat-event-turn-id event)))

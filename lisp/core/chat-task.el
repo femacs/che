@@ -119,7 +119,13 @@
 (defun chat-task-normalize-status (status)
   "Return task STATUS as its canonical symbol.
 Task state has no aliases before the first stable release."
-  (if (stringp status) (intern status) status))
+  (cond
+   ((memq status chat-task-statuses) status)
+   ((stringp status)
+    (seq-find (lambda (candidate)
+                (equal status (symbol-name candidate)))
+              chat-task-statuses))
+   (t nil)))
 
 (defun chat-task--metadata-value (metadata key)
   "Return reserved KEY from durable METADATA."
@@ -170,6 +176,9 @@ Task state has no aliases before the first stable release."
     (error "Task title must be text or nil"))
   (unless (numberp (chat-task-priority task))
     (error "Task priority must be numeric"))
+  (unless (and (integerp (chat-task-attempt task))
+               (>= (chat-task-attempt task) 0))
+    (error "Task attempt must be a non-negative integer"))
   (unless (memq (chat-task-child-policy task) '(cancel detach wait))
     (error "Task child policy must be cancel, detach, or wait"))
   (let* ((metadata (chat-task-metadata task))
@@ -312,11 +321,21 @@ with every descendant, while unrelated siblings remain parallel."
     (metadata . ,(chat-task-metadata task))
     (childPolicy . ,(symbol-name (chat-task-child-policy task)))))
 
-(defun chat-task--json-symbol (value fallback)
-  "Return VALUE as a symbol, or FALLBACK."
-  (cond ((symbolp value) value)
-        ((and (stringp value) (not (string-empty-p value))) (intern value))
-        (t fallback)))
+(defun chat-task--json-symbol (value label &optional allowed optional)
+  "Decode exact symbol VALUE for LABEL.
+When ALLOWED is non-nil, VALUE must name one of those symbols.  OPTIONAL
+permits nil; every other missing or malformed value is rejected."
+  (cond
+   ((and optional (null value)) nil)
+   ((not (and (stringp value) (not (string-empty-p value))))
+    (error "Task %s must be non-empty text%s"
+           label (if optional " or null" "")))
+   (allowed
+    (or (seq-find (lambda (candidate)
+                    (equal value (symbol-name candidate)))
+                  allowed)
+        (error "Unknown task %s: %S" label value)))
+   (t (intern value))))
 
 (defconst chat-task--record-keys
   '(id parentId kind title status sessionId source createdAt updatedAt startedAt
@@ -344,7 +363,8 @@ with every descendant, while unrelated siblings remain parallel."
 (defun chat-task--from-json (data)
   "Return a task parsed from JSON DATA."
   (chat-task--assert-json-keys data chat-task--record-keys "task record")
-  (let* ((status (chat-task-normalize-status (alist-get 'status data)))
+  (let* ((status (chat-task--json-symbol
+                  (alist-get 'status data) "status" chat-task-statuses))
          (metadata (alist-get 'metadata data))
          (attachable-p
           (and (eq status 'running)
@@ -358,24 +378,28 @@ with every descendant, while unrelated siblings remain parallel."
      (chat-task-create
       :id (alist-get 'id data)
       :parent-id (alist-get 'parentId data)
-      :kind (chat-task--json-symbol (alist-get 'kind data) 'unknown)
+      :kind (chat-task--json-symbol (alist-get 'kind data) "kind")
       :title (alist-get 'title data)
       :status loaded-status
       :session-id (alist-get 'sessionId data)
-      :source (chat-task--json-symbol (alist-get 'source data) nil)
+      :source (chat-task--json-symbol
+               (alist-get 'source data) "source" nil t)
       :created-at (alist-get 'createdAt data)
       :updated-at (alist-get 'updatedAt data)
       :started-at (alist-get 'startedAt data)
       :ended-at (if (eq loaded-status 'partial)
                     (chat-task--timestamp)
                   (alist-get 'endedAt data))
-      :attempt (or (alist-get 'attempt data) 0)
-      :priority (or (alist-get 'priority data) 0)
+      :attempt (alist-get 'attempt data)
+      :priority (alist-get 'priority data)
       :resources
       (mapcar (lambda (resource)
+                (chat-task--assert-json-keys
+                 resource '(key mode) "task resource")
                 (list :key (alist-get 'key resource)
                       :mode (chat-task--json-symbol
-                             (alist-get 'mode resource) 'write)))
+                             (alist-get 'mode resource) "resource mode"
+                             '(read write))))
               (alist-get 'resources data))
       :payload (alist-get 'payload data)
       :result (alist-get 'result data)
@@ -390,7 +414,8 @@ with every descendant, while unrelated siblings remain parallel."
       :checkpoint (alist-get 'checkpoint data)
       :metadata metadata
       :child-policy (chat-task--json-symbol
-                     (alist-get 'childPolicy data) 'cancel)
+                     (alist-get 'childPolicy data) "child policy"
+                     '(cancel detach wait))
       :cancellation-token
       (chat-cancellation-token-create :id (alist-get 'id data))
       :terminal-event-p (memq loaded-status chat-task-terminal-statuses)))))
@@ -448,20 +473,23 @@ tasks and all stale closing tasks become `partial'."
         (insert-file-contents file)
         (let* ((data (json-parse-buffer
                       :object-type 'alist :array-type 'list
-                      :null-object nil :false-object :json-false)))
-          (if (condition-case nil
-                  (progn
-                    (chat-task--assert-json-keys data '(tasks) "task registry")
-                    t)
-                (error nil))
-              (dolist (entry (alist-get 'tasks data))
-                (when (memq (chat-task-normalize-status
-                             (alist-get 'status entry))
-                            '(running closing))
-                  (setq reconciled t))
-                (let ((task (chat-task--from-json entry)))
+                      :null-object nil :false-object :json-false))
+               parsed)
+          (condition-case nil
+              (progn
+                (chat-task--assert-json-keys data '(tasks) "task registry")
+                (dolist (entry (alist-get 'tasks data))
+                  (when (memq (chat-task-normalize-status
+                               (alist-get 'status entry))
+                              '(running closing))
+                    (setq reconciled t))
+                  (push (chat-task--from-json entry) parsed))
+                (dolist (task parsed)
                   (puthash (chat-task-id task) task chat-task--registry)))
-            (delete-file file)))))
+            (error
+             (setq reconciled nil)
+             (clrhash chat-task--registry)
+             (delete-file file))))))
     (chat-task--rebuild-children)
     (setq chat-task--loaded-p t)
     (when (and reconciled chat-task-auto-save)

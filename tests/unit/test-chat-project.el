@@ -142,6 +142,7 @@ outrank the cap or the declaration means nothing."
             (sibling (chat-context-bundle-build
                       fragments :project-root root
                       :target-path (expand-file-name "sibling/file.el" root))))
+       (should-not (plist-member graph :schema-version))
        (should (= (length (chat-context-bundle-fragments inside)) 2))
        (should (= (length (chat-context-bundle-fragments sibling)) 1))
        (should (string-match-p

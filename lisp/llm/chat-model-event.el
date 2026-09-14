@@ -14,9 +14,6 @@
 
 (require 'cl-lib)
 
-(defconst chat-model-event-schema-version 1
-  "Current normalized model event schema version.")
-
 (defconst chat-model-event-types
   '(started text-delta reasoning-delta tool-call-delta usage completed error)
   "Stable model transport event types.")
@@ -25,11 +22,10 @@
     (chat-model-event
      (:constructor chat-model-event-create
                    (&key
-                    (schema-version chat-model-event-schema-version)
                     id type timestamp-ms request-id provider model sequence
                     payload)))
   "One normalized event emitted by a model request."
-  schema-version id type timestamp-ms request-id provider model sequence payload)
+  id type timestamp-ms request-id provider model sequence payload)
 
 (defun chat-model-event--id ()
   "Return a process-local unique model event id."
