@@ -761,7 +761,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
     :prepare-function #'chat-tool-vcs--prepare
     :async-function #'chat-tool-vcs--run-async
     :resource-function #'chat-tool-vcs--resources
-    :is-active t :version "1.0.0"))
+    :is-active t))
   (chat-tool-forge-register
    (make-chat-forged-tool
     :id 'vcs_remote
@@ -782,7 +782,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
     :prepare-function #'chat-tool-vcs--prepare
     :async-function #'chat-tool-vcs--run-async
     :resource-function #'chat-tool-vcs--resources
-    :is-active t :version "1.0.0")))
+    :is-active t)))
 
 (chat-tool-vcs-register-built-in-tools)
 

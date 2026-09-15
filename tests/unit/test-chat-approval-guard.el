@@ -34,9 +34,10 @@
    :id id
    :name (symbol-name id)
    :language 'elisp
+   :owner 'test
    :is-active t
    :effects (or effects '(write))
-   :sensitivity sensitivity))
+   :sensitivity (or sensitivity 'project)))
 
 (defun test-chat-guard-shell-call (command)
   "Return a `shell_execute' call of COMMAND."
@@ -1426,7 +1427,7 @@ be tuned on the disagreements."
    (test-chat-guard-with-log
      (test-chat-guard-with-verdict (test-chat-guard-allow)
        (let ((chat-approval-guard-shadow t)
-             (chat-approval-required-tools '(publish_thing))
+
              (chat-approval-decision-function (lambda (&rest _) 'deny)))
          (should-not (car (test-chat-guard-authorize
                            'manual
@@ -1452,7 +1453,7 @@ sent anywhere, no added latency."
    (test-chat-guard-with-log
      (test-chat-guard-with-verdict (test-chat-guard-allow)
        (let ((chat-approval-guard-shadow nil)
-             (chat-approval-required-tools '(publish_thing))
+
              (chat-approval-noninteractive-policy 'ask)
              (chat-approval-decision-function (lambda (&rest _) 'allow-once)))
          (should (eq (car (test-chat-guard-authorize
@@ -1474,7 +1475,7 @@ prompt tuned on it would not transfer."
    (test-chat-guard-with-log
      (test-chat-guard-with-verdict (test-chat-guard-allow)
        (let* ((chat-approval-guard-shadow t)
-             (chat-approval-required-tools '(publish_thing))
+
              (session (make-chat-session :id "authorized-session"))
              (tool (test-chat-guard-tool 'publish_thing))
              (call '(:name "publish_thing" :arguments nil))
@@ -1503,8 +1504,7 @@ switch ships off.  Turning it off is what hands the decision back."
   (chat-test-with-authorizations
    (test-chat-guard-with-log
      (test-chat-guard-with-verdict (test-chat-guard-allow)
-       (let ((chat-approval-required-tools '(publish_thing))
-             (chat-approval-decision-function
+       (let ((chat-approval-decision-function
               (lambda (&rest _) (ert-fail "guarded mode must not ask")))
              (call '(:name "publish_thing" :arguments nil))
              (tool (test-chat-guard-tool 'publish_thing '(outbound))))
@@ -1540,7 +1540,7 @@ sample is simply never written."
    (test-chat-guard-with-log
      (let ((chat-approval-guard-shadow t)
            (chat-approval-guard-provider 'test-guard-provider)
-           (chat-approval-required-tools '(publish_thing))
+
            (chat-approval-noninteractive-policy 'ask)
            (chat-approval-decision-function (lambda (&rest _) 'allow-once)))
        (cl-letf (((symbol-function 'chat-approval-guard-request)
@@ -1565,7 +1565,7 @@ measured accuracy without touching the prompt that produces it."
         (let ((chat-approval-guard-shadow nil)
               (chat-files-allowed-directories (list temp-dir))
               (chat-tool-shell-enabled t)
-              (chat-approval-required-tools '(shell_execute))
+
               (chat-approval-decision-function
                (lambda (&rest _) (ert-fail "the floor must not ask"))))
           (let ((answer (test-chat-guard-authorize
@@ -1622,8 +1622,7 @@ would produce."
                     (chat-authorization-file authorizations)
                     (chat-files-allowed-directories (list temp-dir))
                     (chat-tool-shell-enabled t)
-                    (chat-approval-required-tools
-                     '(shell_execute files_write))
+
                     (chat-approval-decision-function
                      (lambda (&rest _) (ert-fail "the floor must not ask"))))
                 (let ((answer (test-chat-guard-authorize
@@ -1650,7 +1649,7 @@ are something a person makes on purpose."
   (chat-test-with-authorizations
    (test-chat-guard-with-log
      (let ((chat-approval-guard-shadow nil)
-           (chat-approval-required-tools '(publish_thing))
+
            (chat-approval-decision-function
             (lambda (&rest _) (ert-fail "guarded mode must not ask"))))
        (test-chat-guard-with-verdict
@@ -1824,17 +1823,19 @@ same name and the same arguments."
        (let* ((chat-approval-mode 'guarded)
               (chat-approval-guard-shadow nil)
               (chat-tool-forge--registry (make-hash-table :test 'eq))
-              (chat-approval-required-tools '(sync_thing async_thing))
+
               (chat-approval-decision-function
                (lambda (&rest _) (ert-fail "guarded mode must not ask"))))
-         (chat-tool-forge-register
+         (chat-test-register-tool
           (make-chat-forged-tool
            :id 'sync_thing :name "sync_thing" :language 'elisp :is-active t
+           :owner 'test :sensitivity 'project
            :effects '(write)
            :compiled-function (lambda (&rest _) "sync ran")))
-         (chat-tool-forge-register
+         (chat-test-register-tool
           (make-chat-forged-tool
            :id 'async_thing :name "async_thing" :language 'elisp :is-active t
+           :owner 'test :sensitivity 'project
            :effects '(write)
            :async-function (lambda (_argv success _error)
                              (funcall success "async ran"))))

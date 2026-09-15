@@ -1893,7 +1893,8 @@ Returns total size, line count, and file type distribution."
 ;; Built In Tool Registration
 ;; ------------------------------------------------------------------
 
-(defun chat-files--register-built-in-tool (id name description parameters function)
+(defun chat-files--register-built-in-tool
+    (id name description parameters effects function)
   "Register one built in file tool."
   (chat-tool-forge-register
    (make-chat-forged-tool
@@ -1902,10 +1903,12 @@ Returns total size, line count, and file type distribution."
     :description description
     :language 'elisp
     :parameters parameters
+    :owner 'files
+    :sensitivity 'project
+    :effects effects
     :compiled-function function
     :is-active t
-    :usage-count 0
-    :version "1.0.0")))
+    :usage-count 0)))
 
 (defun chat-files-open-file (path &optional line column)
   "Open PATH in Emacs and optionally move to LINE and COLUMN."
@@ -1937,6 +1940,7 @@ Returns total size, line count, and file type distribution."
    '((:name "path" :type "string" :required t)
      (:name "offset" :type "integer")
      (:name "limit" :type "integer"))
+   '(read)
    (lambda (path &optional offset limit)
      (chat-files-read path offset limit)))
   (chat-files--register-built-in-tool
@@ -1946,6 +1950,7 @@ Returns total size, line count, and file type distribution."
    '((:name "path" :type "string" :required t)
      (:name "start_line" :type "integer")
      (:name "num_lines" :type "integer"))
+   '(read)
    (lambda (path &optional start-line num-lines)
      (chat-files-read-lines path start-line num-lines)))
   (chat-files--register-built-in-tool
@@ -1955,6 +1960,7 @@ Returns total size, line count, and file type distribution."
    '((:name "path" :type "string" :required t)
      (:name "line" :type "integer")
      (:name "column" :type "integer"))
+   '(read)
    (lambda (path &optional line column)
      (chat-files-open-file path line column)))
   (chat-files--register-built-in-tool
@@ -1964,6 +1970,7 @@ Returns total size, line count, and file type distribution."
    '((:name "directory" :type "string" :required t)
      (:name "pattern" :type "string")
      (:name "recursive" :type "boolean"))
+   '(read)
    (lambda (directory &optional pattern recursive)
      (chat-files-list directory pattern recursive)))
   (chat-files--register-built-in-tool
@@ -1973,6 +1980,7 @@ Returns total size, line count, and file type distribution."
    '((:name "pattern" :type "string" :required t)
      (:name "path" :type "string" :required t)
      (:name "context_lines" :type "integer"))
+   '(read)
    (lambda (pattern path &optional context-lines)
      (chat-files-grep pattern path context-lines)))
   (chat-files--register-built-in-tool
@@ -1982,6 +1990,7 @@ Returns total size, line count, and file type distribution."
    '((:name "directory" :type "string" :required t)
      (:name "pattern" :type "string" :required t)
      (:name "file_pattern" :type "string"))
+   '(read)
    (lambda (directory pattern &optional file-pattern)
      (chat-files-find directory pattern file-pattern)))
   (chat-files--register-built-in-tool
@@ -1992,6 +2001,7 @@ Returns total size, line count, and file type distribution."
      (:name "content" :type "string" :required t)
      (:name "append" :type "boolean")
      (:name "expected_version" :type "string"))
+   '(write)
    (lambda (path content &optional append expected-version)
      (chat-files-write path content append nil expected-version)))
   (chat-files--register-built-in-tool
@@ -2006,6 +2016,7 @@ Returns total size, line count, and file type distribution."
      (:name "regexp" :type "boolean")
      (:name "line_hint" :type "integer")
      (:name "expected_version" :type "string"))
+   '(write)
    (lambda (path search replace &optional all expected-count regexp line-hint expected-version)
      (chat-files-replace path search replace all expected-count regexp line-hint expected-version)))
   (chat-files--register-built-in-tool
@@ -2013,6 +2024,7 @@ Returns total size, line count, and file type distribution."
    "Apply Patch"
    "Apply structured-style patch text for targeted file edits"
    '((:name "patch" :type "string" :required t))
+   '(write)
    (lambda (patch)
      (chat-files-apply-patch patch))))
 

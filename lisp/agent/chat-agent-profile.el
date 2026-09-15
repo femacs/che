@@ -118,6 +118,9 @@ a tool that the resolved profile or session disabled.")
   (let ((approval (chat-agent-profile-approval-mode profile)))
     (unless (symbolp (chat-agent-profile-id profile))
       (error "Agent profile id must be a symbol"))
+    (unless (and (stringp (chat-agent-profile-revision profile))
+                 (not (string-empty-p (chat-agent-profile-revision profile))))
+      (error "Agent profile revision must be nonempty text"))
     (unless (seq-every-p
              #'symbolp
              (append (chat-agent-profile-extends profile)
@@ -305,8 +308,7 @@ When ALLOW-NIL is non-nil, nil is accepted."
         (chat-agent-profile--validate
          (chat-agent-profile-create
           :id id
-         :revision (format "%s"
-                           (or (chat-skill--json-get object 'revision) "1"))
+         :revision (chat-skill--json-get object 'revision)
          :extends (chat-agent-profile--symbol-list
                    (chat-skill--json-get object 'extends) "extends")
          :instructions instructions

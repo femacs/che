@@ -29,6 +29,7 @@
   (chat-llm-register-provider 'test-provider
                               :name "Test"
                               :base-url "https://test.example.com"
+                              :protocol 'openai
                               :api-key-fn (lambda () "test-key"))
   (should (assoc 'test-provider chat-llm-providers))
   (let ((config (cdr (assoc 'test-provider chat-llm-providers))))
@@ -39,6 +40,7 @@
   "Test retrieving provider configuration."
   (chat-llm-register-provider 'another-provider
                               :name "Another"
+                              :protocol 'openai
                               :base-url "https://another.example.com")
   (let ((config (chat-llm-get-provider 'another-provider)))
     (should config)
@@ -51,6 +53,7 @@
 (ert-deftest chat-llm-api-key-from-function ()
   "Test API key retrieval from function."
   (chat-llm-register-provider 'fn-key-provider
+                              :protocol 'openai
                               :api-key-fn (lambda () "secret-key-from-fn"))
   (should (string= (chat-llm--get-api-key 'fn-key-provider)
                    "secret-key-from-fn")))
@@ -58,6 +61,7 @@
 (ert-deftest chat-llm-api-key-from-string ()
   "Test API key retrieval from string."
   (chat-llm-register-provider 'string-key-provider
+                              :protocol 'openai
                               :api-key "secret-key-string")
   (should (string= (chat-llm--get-api-key 'string-key-provider)
                    "secret-key-string")))
@@ -65,6 +69,7 @@
 (ert-deftest chat-llm-api-key-prefers-function ()
   "Test that api-key-fn takes precedence over api-key."
   (chat-llm-register-provider 'mixed-provider
+                              :protocol 'openai
                               :api-key "string-key"
                               :api-key-fn (lambda () "function-key"))
   (should (string= (chat-llm--get-api-key 'mixed-provider)
@@ -164,6 +169,7 @@ catalogue of everything the package was built against."
 (ert-deftest chat-llm-build-request-includes-required-fields ()
   "Test request payload includes all required fields."
   (chat-llm-register-provider 'build-test
+                              :protocol 'openai
                               :model "test-model")
   (let* ((messages (list (make-chat-message :role :user :content "Test")))
          (request (chat-llm--build-request 'build-test messages nil)))
@@ -175,6 +181,7 @@ catalogue of everything the package was built against."
 (ert-deftest chat-llm-build-request-uses-provider-request-hook ()
   "Test request builder hooks override the default payload shape."
   (chat-llm-register-provider 'hook-test
+                              :protocol 'openai
                               :model "ignored"
                               :request-fn (lambda (_messages _options)
                                             '((custom . t))))
@@ -184,6 +191,7 @@ catalogue of everything the package was built against."
 (ert-deftest chat-llm-build-request-uses-provider-build-request-hook ()
   "Test `:build-request-fn' is also honored."
   (chat-llm-register-provider 'build-hook-test
+                              :protocol 'openai
                               :model "ignored"
                               :build-request-fn (lambda (_messages _options)
                                                   '((builder . t))))
@@ -225,7 +233,7 @@ catalogue of everything the package was built against."
   (test-chat-llm--with-own-registry
     (chat-llm-register-provider
      'invalid-sync :base-url "https://invalid.example.com"
-     :api-key "token" :model "model")
+     :api-key "token" :model "model" :protocol 'openai)
     (cl-letf (((symbol-function 'chat-llm--post-sync)
                (lambda (&rest _arguments) nil)))
       (let ((failure
@@ -244,6 +252,7 @@ catalogue of everything the package was built against."
     (chat-llm-register-provider 'async-test
                                 :base-url "https://async.example.com"
                                 :api-key "token"
+                                :protocol 'openai
                                 :response-fn (lambda (_json-data) "async ok"))
     (cl-letf (((symbol-function 'chat-llm--post-async)
                (lambda (_url _headers _body success _error &optional _timeout _config)
@@ -266,7 +275,8 @@ catalogue of everything the package was built against."
   (let (captured-error)
     (chat-llm-register-provider 'async-error-test
                                 :base-url "https://async.example.com"
-                                :api-key "token")
+                                :api-key "token"
+                                :protocol 'openai)
     (cl-letf (((symbol-function 'chat-llm--post-async)
                (lambda (_url _headers _body _success error &optional _timeout _config)
                  (funcall error "network failed")
@@ -286,6 +296,7 @@ catalogue of everything the package was built against."
     (chat-llm-register-provider 'async-curl-test
                                 :base-url "https://async.example.com"
                                 :api-key "token"
+                                :protocol 'openai
                                 :async-transport 'curl)
     (cl-letf (((symbol-function 'chat-llm--post-async-curl)
                (lambda (_url _headers _body success _error &optional _timeout _config)
@@ -495,6 +506,7 @@ catalogue of everything the package was built against."
     (chat-llm-register-provider 'async-diag-test
                                 :base-url "https://async.example.com"
                                 :api-key "token"
+                                :protocol 'openai
                                 :response-fn (lambda (_json-data) "async ok"))
     (cl-letf (((symbol-function 'chat-llm--post-async)
                (lambda (_url _headers _body success _error &optional _timeout _config)
@@ -532,6 +544,7 @@ catalogue of everything the package was built against."
             (chat-llm-register-provider
              'raw-async :base-url "https://async.example.com"
              :api-key "token"
+             :protocol 'openai
              :response-fn (lambda (_json-data) response-secret))
             (cl-letf (((symbol-function 'chat-llm--post-async)
                        (lambda (_url _headers _body success _error
@@ -582,6 +595,7 @@ catalogue of everything the package was built against."
             (chat-llm-register-provider
              'raw-sync :base-url "https://sync.example.com"
              :api-key "token"
+             :protocol 'openai
              :response-fn (lambda (_json-data) response-secret))
             (cl-letf (((symbol-function 'chat-llm--post-sync)
                        (lambda (&rest _arguments)
@@ -633,7 +647,7 @@ catalogue of everything the package was built against."
                          (make-chat-message :role :user :content "Hello")))
          (request (chat-llm-claude--build-request
                    'kimi-code-anthropic messages nil)))
-    (should (equal (plist-get request :model) "kimi-for-coding"))
+    (should (equal (plist-get request :model) "k3-256k"))
     (should (equal (plist-get request :system) "Rule"))))
 
 (ert-deftest chat-llm-kimi-code-builder-does-not-hide-temperature-drift ()
@@ -659,6 +673,47 @@ the endpoint's exact fixed value."
          (options (alist-get 'stream_options request)))
     (should (eq t (alist-get 'stream request)))
     (should (eq t (alist-get 'include_usage options)))))
+
+(ert-deftest chat-llm-kimi-code-sends-the-prepared-reasoning-effort ()
+  "The exact Kimi effort survives capability preflight and serialization."
+  (let* ((prepared
+          (chat-model-capabilities-prepare-options
+           'kimi-code "k3-256k" '(:model "k3-256k")))
+         (request
+          (chat-llm-kimi-code--build-request
+           (list (make-chat-message :role :user :content "Hello"))
+           prepared)))
+    (should (eq 'high (alist-get 'reasoning_effort request)))
+    (should (= 262144 (plist-get prepared :context-window)))))
+
+(ert-deftest chat-llm-deepseek-sends-thinking-and-reasoning-effort ()
+  "DeepSeek receives its official thinking and effort request fields."
+  (let* ((prepared
+          (chat-model-capabilities-prepare-options
+           'deepseek "deepseek-flash"
+           '(:model "deepseek-flash" :thinking enabled)))
+         (request
+          (chat-llm-build-openai-compatible-request
+           'deepseek
+           (list (make-chat-message :role :user :content "Hello"))
+           prepared)))
+    (should (eq 'high (plist-get request :reasoning_effort)))
+    (should (equal '(:type enabled) (plist-get request :thinking)))))
+
+(ert-deftest chat-llm-gemini-sends-the-prepared-thinking-level ()
+  "Gemini receives high in its provider-specific thinking configuration."
+  (let* ((prepared
+          (chat-model-capabilities-prepare-options
+           'gemini "gemini-2.5-flash"
+           '(:model "gemini-2.5-flash")))
+         (request
+          (chat-llm-gemini--build-request
+           (list (make-chat-message :role :user :content "Hello"))
+           prepared))
+         (generation (plist-get request :generationConfig))
+         (thinking (plist-get generation :thinkingConfig)))
+    (should (eq 'high (plist-get thinking :thinkingLevel)))
+    (should (= 262144 (plist-get prepared :context-window)))))
 
 (ert-deftest chat-llm-ark-registers-both-protocols ()
   "Test Ark registers OpenAI and Anthropic compatible providers."
@@ -972,6 +1027,7 @@ one."
 (ert-deftest chat-llm-openai-compatible-request-includes-tools ()
   "Test OpenAI compatible requests advertise provider tools."
   (chat-llm-register-provider 'tools-test
+                              :protocol 'openai
                               :model "test-model"
                               :request-fn (lambda (messages options)
                                             (chat-llm-build-openai-compatible-request
@@ -989,7 +1045,8 @@ one."
 
 (ert-deftest chat-llm-openai-compatible-request-uses-only-effective-tuning ()
   "The wire payload contains exact prepared tuning and no hidden temperature."
-  (chat-llm-register-provider 'tuning-test :model "test-model")
+  (chat-llm-register-provider
+   'tuning-test :model "test-model" :protocol 'openai)
   (let* ((messages
           (list (make-chat-message :role :user :content "Hi")))
          (plain

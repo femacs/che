@@ -98,6 +98,7 @@ Returns the list of files that were loaded."
 (require 'chat-content)
 (require 'chat-message-stage)
 (require 'chat-session)
+(require 'chat-system-prompt)
 (require 'chat-model-selection)
 (require 'chat-session-export)
 (require 'chat-session-wire)
@@ -220,6 +221,7 @@ Returns the list of files that were loaded."
 (require 'chat-task-view)
 (require 'chat-observability-view)
 (require 'chat-settings-view)
+(require 'chat-system-prompt-editor)
 (require 'chat-ui)
 
 ;; Load code capability (optional)
@@ -253,7 +255,7 @@ Returns the list of files that were loaded."
   :group 'applications
   :prefix "chat-")
 
-(defcustom chat-default-model 'kimi
+(defcustom chat-default-model 'kimi-code
   "Default LLM model to use for new sessions."
   :type 'symbol
   :group 'chat)
@@ -297,6 +299,8 @@ size when the user chooses the more-sessions action."
                           a bounded runtime checkpoint would miss it
   /help [topic]         - This help, or only the lines mentioning topic
   /model <name>         - Switch this session's model (C-c C-m, no name prompts)
+  /system-prompt [status|reload|edit]
+                        - Inspect, explicitly reload or edit the root prompt
   /ollama launch        - Start one asynchronously managed local Ollama runtime
   /ollama status        - Report process ownership and API readiness
   /ollama stop          - Stop only the exact Ollama process chat.el owns
@@ -886,6 +890,7 @@ how it is drawn, which is why it does not belong in either display."
   (unless (chat-session-metadata-get session 'root-directory)
     (when-let ((root (chat-session-root-directory session)))
       (chat-session-set-root-directory session root)))
+  (chat-system-prompt-initialize-session session)
   ;; Scratch space is created here rather than on first write so that
   ;; the path named in the system prompt exists by the time the model
   ;; is told about it.  Pruning rides along because this is the moment
@@ -1144,10 +1149,12 @@ the header and in which commands do anything."
   (chat-markdown-setup-buffer)
   (setq-local completion-at-point-functions
               '(chat-ui--model-argument-completion-at-point
+                chat-ui--command-argument-completion-at-point
                 chat-ui--command-completion-at-point
                 chat-ui--path-completion-at-point))
   (setq-local chat-input-hint-providers nil)
   (chat-input-hint-register-provider #'chat-ui--model-argument-hint-model t)
+  (chat-input-hint-register-provider #'chat-ui--command-argument-hint-model t)
   (chat-input-hint-register-provider #'chat-ui--command-hint-model t)
   (setq-local chat-input-hint--last-command-state
               (cons (point) (buffer-chars-modified-tick)))

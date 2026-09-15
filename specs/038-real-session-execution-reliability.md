@@ -222,7 +222,7 @@ Shell launchers are rejected instead of becoming an escape back to command
 strings.
 
 `process_pipeline` declares at least two uniquely named stages and exactly one
-typed `stdout`-to-`stdin` edge between each adjacent pair. Version 1 is linear:
+typed `stdout`-to-`stdin` edge between each adjacent pair. The contract is linear:
 it does not infer a graph, reorder stages or allow a piped stream to also use a
 file handle. Normalization canonicalizes directories and resource paths,
 combines declared and redirection-derived resources into one sorted effect plan,
@@ -585,7 +585,7 @@ item stays explicitly pending.
    classified failure digests. They never persist request IDs, response text,
    provider error bodies, prompts, tool payloads or temporary filesystem paths.
 3. Add private-data classification and retention metadata. **Complete.** Every
-   normal wire envelope declares a compact versioned
+   normal wire envelope declares a compact revision-bound
    policy profile resolving to session-private metadata, bounded-rotating
    retention and allowlisted-summary-only content. Raw diagnostic records
    declare session-private-raw data, request-lifetime retention and bounded
@@ -593,7 +593,7 @@ item stays explicitly pending.
    or response text.
 4. Verify compaction and restart preserve task, plan, workspace, waiter and
    authorization identities. **Complete.** Each durable compaction summary
-   carries one schema-versioned, content-free and size-bounded snapshot of the
+   carries one exact unversioned, content-free and size-bounded snapshot of the
    active identities. Deliberate lifecycle changes in the same runtime refresh
    that snapshot at the next model boundary. A new runtime must reproduce every
    frozen identity before using the summary; tampering, missing records,

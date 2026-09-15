@@ -75,7 +75,7 @@
   (let ((text
          (test-real-session-reliability--contents
           "specs/027-session-collaboration-recall-and-admission.md")))
-    (dolist (required '("schema-version-3"
+    (dolist (required '("one unversioned closed shape"
                         "/deadline <RFC3339-with-zone> <message>"
                         "runtime-authored model-timeout or retry-delay"
                         "no more than one hour"

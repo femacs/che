@@ -45,12 +45,12 @@ memory store.
    is unavailable; it never guesses silently.
 8. No event automatically performs a destructive action merely because a model
    classified it as important.
-9. Unsupported future schemas fail before mutation.
+9. Missing, extra or malformed fields fail before mutation.
 10. The pre-1.0 product has one current schema and no compatibility readers.
 
 ## Subscription Contract
 
-`chat-subscription` schema version 1 contains:
+`chat-subscription` has one unversioned closed shape containing:
 
 - stable subscription ID, revision, owner session ID and optional Goal ID;
 - source adapter kind and immutable source descriptor digest;

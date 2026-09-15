@@ -34,7 +34,7 @@
   "Test that chat-default-model has a default value."
   (should chat-default-model)
   (should (symbolp chat-default-model))
-  (should (eq chat-default-model 'kimi)))
+  (should (eq chat-default-model 'kimi-code)))
 
 (ert-deftest chat-session-list-page-size-defaults-to-five ()
   "Session pickers start with a small, configurable recent page."

@@ -27,9 +27,9 @@ working state, never an instruction merely because an Agent wrote it.
 
 ## Context Fragment Contract
 
-`chat-context-fragment` schema version 1 contains:
+`chat-context-fragment` has one unversioned closed shape containing:
 
-- stable ID, schema version and content digest;
+- stable ID and content digest;
 - kind: `system`, `instruction`, `objective`, `working-note`, `history`,
   `code`, `tool-schema`, `runtime-fact`, `verification` or `artifact`;
 - authority: `system`, `user`, `project`, `runtime`, `agent` or `untrusted`;
@@ -123,7 +123,7 @@ is visible and cannot make a successfully read parent disappear.
 
 ## Working Note Contract
 
-`chat-work-note` schema version 1 contains:
+`chat-work-note` has one unversioned closed shape containing:
 
 - stable ID, key and revision;
 - kind: `fact`, `decision`, `constraint`, `hypothesis`, `artifact`, `blocker`,
@@ -136,7 +136,7 @@ is visible and cannot make a successfully read parent disappear.
 - active, resolved, superseded or archived status;
 - timestamps and bounded metadata.
 
-The store is session-owned, atomic and schema-versioned. It maintains indexes
+The store is session-owned, atomic and structurally exact. It maintains indexes
 for `(scope, key)`, kind and tag. Upsert requires the observed revision when a
 key already exists; stale updates fail with the current revision. Superseding
 preserves both IDs. Delete and archive are explicit and emit events.

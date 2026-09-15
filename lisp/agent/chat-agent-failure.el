@@ -201,8 +201,8 @@
 (defun chat-agent-failure--tool-schema (tool)
   "Return stable schema facts for forged TOOL."
   (if (null tool)
-      '((version . "missing") (parameters))
-    `((version . ,(or (chat-forged-tool-version tool) "unspecified"))
+      '((available . :json-false))
+    `((available . t)
       (parameters . ,(chat-forged-tool-parameters tool)))))
 
 (defun chat-agent-failure--request-facts (call tool accesses)

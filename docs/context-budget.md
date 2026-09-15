@@ -173,15 +173,37 @@ area.
 | Variable | Default | Meaning |
 |---|---|---|
 | `chat-context-allocation` | see above | Per-category share, region and overflow policy |
-| `chat-context-default-window` | 262144 | Window assumed when a provider declares none |
+| `chat-model-default-context-window` | 262144 | Selected request window before an exact model limit is applied |
+| `chat-ui-max-output-tokens` | 65536 | Output tokens requested per turn, still capped by the provider's declared maximum |
+| `chat-model-default-reasoning-effort` | `high` | Implicit effort for models with an exact effort vocabulary; cannot be `max` |
 | `chat-context-reply-reserve-ratio` | 0.15 | Share held back for the reply |
 | `chat-context-protected-max-ratio` | 0.35 | Ceiling on the whole fixed region |
 | `chat-context-compact-at-ratio` | 0.75 | Usage that triggers compaction and the reminder |
 | `chat-context-resident-headings` | see docs | Heading names that imply residency |
 
-`chat-context-default-window` is deliberately not optimistic: overshooting
-gets a request rejected, while undershooting only compacts earlier than
-necessary.
+`chat-model-default-context-window` is a selected budget, not an assumed model
+capability. The exact provider/model must independently declare its maximum.
+Setting the selected budget to 1048576 enables 1M only for models that declare at
+least that much; smaller and unknown models fail locally before dispatch. Any
+future positive integer uses the same path.
+
+Reasoning follows the same exact-model rule. `high` is the configurable default,
+but it is injected only when the model declares an effort vocabulary containing
+that value. `max` is never a valid default; it must be requested explicitly and is
+rejected unless the exact model declares support.
+
+For example, the application defaults can be stated explicitly in Emacs
+configuration:
+
+```elisp
+(setq chat-model-default-context-window 262144
+      chat-model-default-reasoning-effort 'high)
+```
+
+Changing the first value to 1048576 requests 1M from every model that does not
+have a smaller provider override. Selecting a 256K, 200K, 128K or otherwise
+smaller model then reports the mismatch immediately; it never truncates or
+downgrades the request.
 
 See [resident-context.md](resident-context.md) for declaring which
 instructions must never be summarized.

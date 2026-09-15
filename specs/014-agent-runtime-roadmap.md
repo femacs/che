@@ -35,8 +35,9 @@ The final system is successful when:
    handles, buffers or callbacks.
 5. Bounded audit. Keep identifiers, decisions, summaries and measurements;
    keep secrets and unbounded payloads out.
-6. Reversible migration. Each phase has compatibility adapters and can be
-   reviewed or reverted without requiring the next phase.
+6. Clean break before 1.0. Each accepted design replaces obsolete runtime
+   shapes, aliases, fallbacks and adapters completely. Small signed commits keep
+   the work reviewable and Git-revertible without carrying compatibility code.
 7. Safety is a lifecycle boundary. Security hooks fail closed; display and
    telemetry hooks fail open.
 
@@ -63,19 +64,19 @@ not mutate transcripts. Persistence does not receive live runtime objects.
 
 ### M0: Contract Baseline
 
-Goal: freeze names, ownership and migration rules before broad refactoring.
+Goal: freeze names, ownership and clean-break rules before broad refactoring.
 
 Deliverables:
 
 - Decision 0019 for the five contracts;
-- schema version rules for all newly touched persistent formats;
+- exact unversioned shapes for all internal persistent formats;
 - a dependency map showing contract and adapter boundaries;
 - baseline test and performance measurements.
 
 Acceptance:
 
-- every planned contract has an owner and versioning rule;
-- no phase requires an unversioned persistent shape;
+- every planned contract has an owner and one closed current shape;
+- no phase adds a migration, fallback parser, dual write or compatibility shim;
 - the canonical suite passes before and after the documentation-only part.
 
 Status: complete.
@@ -87,7 +88,7 @@ contract.
 
 Deliverables:
 
-- `chat-event` version 1 with identity, correlation and provenance;
+- one unversioned `chat-event` with identity, correlation and provenance;
 - ordered blocker and observer registration;
 - per-event timeout and fail-open/fail-closed policy;
 - session wire persistence with runtime-owned metadata;
@@ -113,7 +114,7 @@ stream, instead of branching on model names or transport implementations.
 
 Deliverables:
 
-- `chat-model-capabilities` version 1 for tools, tool-choice modes, thinking,
+- one unversioned `chat-model-capabilities` contract for tools, tool-choice modes, thinking,
   structured output, streaming, modalities, context limits and options;
 - static declarations, optional provider discovery, a provenance-aware cache
   and deterministic fallback when discovery is unavailable;
@@ -140,10 +141,10 @@ provider-specific prompt branches.
 
 Deliverables:
 
-- versioned hook declarations built on the M1 blocker/observer contract;
+- closed hook declarations built on the M1 blocker/observer contract;
 - discoverable, lazily loaded skills with explicit instructions, tools and
   capability requirements;
-- `chat-agent-profile` version 1 for resolved instructions, model preference,
+- one unversioned `chat-agent-profile` for resolved instructions, model preference,
   tool overlay, approval, context policy and budgets;
 - custom-agent composition and session-level selection;
 - validation, provenance and conflict diagnostics for every resolved overlay.
@@ -165,7 +166,7 @@ work with one durable, parallel and cancellable task contract.
 
 Deliverables:
 
-- `chat-task` version 1 with the state path `queued -> running ->
+- one unversioned `chat-task` with the state path `queued -> running ->
   waiting-approval/needs-attention -> completed/failed/canceled/interrupted`;
 - stable parent/child identity, cancellation tokens and terminal idempotence;
 - bounded parallel scheduling with resource-conflict checks;
@@ -190,7 +191,7 @@ pipeline without collapsing content into strings.
 
 Deliverables:
 
-- `chat-content-part` version 1;
+- one unversioned `chat-content-part`;
 - adapters for current text messages, reasoning and tool records;
 - provider serializers and stream assemblers for supported modalities;
 - native transcript rendering, validation, size limits and artifact references;
@@ -202,10 +203,10 @@ Acceptance:
 - unsupported content is never silently dropped;
 - streamed parts retain order and tool-call identity;
 - large binary data is referenced rather than embedded in session events;
-- old text-only sessions remain readable through the compatibility adapter.
+- current text-only sessions use the same typed content contract directly.
 
 Status: complete. Audio and video remain outside the first typed-input UI and
-can use the same versioned contract in a later phase.
+can use the same content contract in a later phase.
 
 ### M6: Checkpoints, Worktrees And Backends
 
@@ -291,12 +292,12 @@ canonical offline suite.
 Each phase follows the same sequence:
 
 1. Write or update the contract and acceptance tests.
-2. Add the new implementation behind the existing API.
-3. Migrate one producer and one consumer end to end.
+2. Replace the affected implementation in the revised contract's direction.
+3. Convert every affected producer and consumer in the same bounded change.
 4. Run focused tests, then the canonical suite.
 5. Measure persistence size, latency and leak behavior where relevant.
-6. Migrate remaining callers in small ownership groups.
-7. Remove the compatibility adapter only after no production caller uses it.
+6. Delete displaced code, fixtures and documentation before acceptance.
+7. Reject obsolete persisted shapes instead of reading or migrating them.
 8. Record the stage, unresolved risks and the exact verification result.
 
 M2 starts only after M1 event ordering is stable. M3 consumes M2 capability
@@ -311,7 +312,7 @@ Every phase must preserve:
 
 - zero unexpected results in the canonical batch suite;
 - `check-parens` and byte-compilation cleanliness for touched Lisp files;
-- bounded persistent records and explicit schema versions;
+- bounded persistent records with one exact unversioned internal shape;
 - no secrets or live objects in audit data;
 - no orphan processes, timers or temporary buffers from tests;
 - conventional commit messages scoped to the completed phase;

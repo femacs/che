@@ -471,8 +471,7 @@
         :prepare-function #'chat-tool-process--prepare
         :async-function #'chat-tool-process--run-async
         :resource-function #'chat-tool-process--resources
-        :is-active t
-        :version "1.0.0")))))
+        :is-active t)))))
 
 (chat-tool-process-register-built-in-tools)
 

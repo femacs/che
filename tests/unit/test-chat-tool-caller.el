@@ -58,7 +58,7 @@ turn one repeated call into two executions."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq)))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'demo-tool
        :name "Demo Tool"
@@ -81,7 +81,7 @@ turn one repeated call into two executions."
          (hidden-runs 0))
     (dolist (spec `((visible . ,#'identity)
                     (hidden . ,(lambda () (cl-incf hidden-runs) "hidden"))))
-      (chat-tool-forge-register
+      (chat-test-register-tool
        (make-chat-forged-tool
         :id (car spec) :name (symbol-name (car spec)) :language 'elisp
         :compiled-function (cdr spec) :is-active t :usage-count 0)))
@@ -121,7 +121,7 @@ turn one repeated call into two executions."
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq))
          (executions 0))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'validated-tool
        :name "Validated Tool"
@@ -147,7 +147,7 @@ turn one repeated call into two executions."
 (ert-deftest chat-tool-caller-inspection-fails-closed-on-preparation-errors ()
   "Malformed prepared calls retain identity and conservative scheduling facts."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'prepared-tool :name "Prepared Tool" :language 'elisp
       :prepare-function
@@ -419,7 +419,7 @@ turn one repeated call into two executions."
            :id 'declared-tool :name "Declared" :language 'elisp
            :effects '(write) :idempotency 'idempotent
            :compiled-function #'ignore :is-active t)))
-      (chat-tool-forge-register tool))
+      (chat-test-register-tool tool))
     (should
      (eq 'read-only
          (chat-tool-caller-inspection-idempotency
@@ -442,7 +442,7 @@ turn one repeated call into two executions."
         events
         success-result
         error-result)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'prepared-tool :name "Prepared Tool" :language 'elisp
       :prepare-function
@@ -467,7 +467,7 @@ turn one repeated call into two executions."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq)))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'boolean-tool
        :name "Boolean Tool"
@@ -490,7 +490,7 @@ turn one repeated call into two executions."
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq))
          (executed nil))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'zero-tool
        :name "Zero Tool"
@@ -512,7 +512,7 @@ turn one repeated call into two executions."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq)))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'demo-tool
        :name "Demo Tool"
@@ -535,7 +535,7 @@ turn one repeated call into two executions."
           (make-chat-session
            :id "session"
            :tool-config '(:disabled-tools (demo-tool)))))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'demo-tool
        :name "Demo Tool"
@@ -557,7 +557,7 @@ turn one repeated call into two executions."
                    :id "session"
                    :tool-config '(:disabled-tools (demo-tool))))
          events)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'demo-tool
        :name "Demo Tool"
@@ -996,7 +996,7 @@ being a thing the reader could do when the two surfaces merged."
 (ert-deftest chat-tool-caller-provider-tools-are-json-objects ()
   "Test provider tool schemas encode as JSON objects, not arrays."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'demo-tool
       :name "Demo Tool"
@@ -1029,7 +1029,7 @@ being a thing the reader could do when the two surfaces merged."
 (ert-deftest chat-tool-caller-zero-arg-provider-schema-is-empty-object ()
   "Test zero-argument tools use an empty object schema."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq)))
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'no_arg_tool
       :name "No Arg Tool"
@@ -1051,7 +1051,7 @@ being a thing the reader could do when the two surfaces merged."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq)))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'persisted_tool
        :name "Persisted Tool"
@@ -1257,7 +1257,7 @@ being a thing the reader could do when the two surfaces merged."
              (programming_plan_create programming_plan_transition)
              :advertised-tools (programming_plan_transition)))))
     (dolist (id '(programming_plan_create programming_plan_transition))
-      (chat-tool-forge-register
+      (chat-test-register-tool
        (make-chat-forged-tool
         :id id :name (symbol-name id) :language 'elisp
         :compiled-function #'ignore :is-active t)))
@@ -1290,7 +1290,7 @@ being a thing the reader could do when the two surfaces merged."
          observed-enforcement
          observed-observation-context
          result)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'context-tool
        :name "Context Tool"
@@ -1344,7 +1344,7 @@ being a thing the reader could do when the two surfaces merged."
          (executions 0)
          result
          receipt)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'late-tool :name "Late Tool" :language 'elisp
       :compiled-function
@@ -1385,7 +1385,7 @@ being a thing the reader could do when the two surfaces merged."
          decision
          approval-cancelled
          tool-cancelled)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'staged-tool :name "Staged Tool" :language 'elisp
       :async-function
@@ -1410,7 +1410,7 @@ being a thing the reader could do when the two surfaces merged."
   (let* ((chat-tool-forge--registry (make-hash-table :test 'eq))
          approval-cancelled
          tool-cancelled)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'fast-tool :name "Fast Tool" :language 'elisp
       :async-function
@@ -1462,7 +1462,7 @@ being a thing the reader could do when the two surfaces merged."
              (signal 'chat-files-stale-file '("stale-file: demo.txt")))
            :is-active t
            :usage-count 0)))
-    (chat-tool-forge-register tool)
+    (chat-test-register-tool tool)
     (let ((result
            (chat-tool-caller--execute-authorized
             tool '(:name "stale-tool" :arguments nil) nil

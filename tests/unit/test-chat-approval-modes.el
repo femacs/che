@@ -28,8 +28,19 @@
    :id id
    :name (symbol-name id)
    :language 'elisp
+   :owner 'test
+   :sensitivity 'project
    :is-active t
    :effects (or effects '(write))))
+
+(ert-deftest chat-approval-rejects-noncanonical-permission-classes ()
+  "Approval fails closed when a tool bypasses registration with unknown classes."
+  (let ((tool (test-chat-approval-tool 'unknown-permissions '(read))))
+    (setf (chat-forged-tool-sensitivity tool) 'mystery)
+    (should-error (chat-approval-tool-required-p tool))
+    (setf (chat-forged-tool-sensitivity tool) 'project
+          (chat-forged-tool-effects tool) '(teleport))
+    (should-error (chat-approval-tool-required-p tool))))
 
 (defun test-chat-authorization-record (tool call session &optional source uses ttl)
   "Return a complete exact authorization for TOOL, CALL and SESSION."
@@ -249,7 +260,7 @@ reachable."
           (chat-approval-mode 'guarded)
           (chat-approval-guard-shadow nil)
           (chat-approval-guard-provider 'test-provider)
-          (chat-approval-required-tools '(publish_thing))
+
           (session (make-chat-session :id "guard-permission-wire" :name "Wire"))
           (call '(:id "call-guard-1" :name "publish_thing" :arguments nil))
           (consent nil))
@@ -327,7 +338,7 @@ and its verdict is the gate's."
   (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'guarded)
-           (chat-approval-required-tools '(inspect_thing))
+
            (chat-approval-decision-function
             (lambda (&rest _args) (ert-fail "guarded mode must not ask"))))
        (should (eq (chat-approval-authorize
@@ -352,7 +363,7 @@ and its verdict is the gate's."
   (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'guarded)
-           (chat-approval-required-tools '(publish_thing))
+
            (chat-approval-decision-function
             (lambda (&rest _args) (ert-fail "guarded mode must not ask"))))
        (should-not (chat-approval-authorize
@@ -369,7 +380,7 @@ thing read is a credential."
   (chat-test-with-authorizations
    (test-chat-approval-without-a-guard
      (let ((chat-approval-mode 'guarded)
-           (chat-approval-required-tools '(peek_thing))
+
            (chat-approval-decision-function
             (lambda (&rest _args) (ert-fail "guarded mode must not ask")))
            (tool (make-chat-forged-tool
@@ -379,7 +390,7 @@ thing read is a credential."
        (should-not (chat-approval-authorize
                     tool '(:name "peek_thing" :arguments nil)))
        ;; And a read with nothing sensitive behind it still goes through.
-       (setf (chat-forged-tool-sensitivity tool) nil)
+       (setf (chat-forged-tool-sensitivity tool) 'public)
        (should (eq (chat-approval-authorize
                     tool '(:name "peek_thing" :arguments nil))
                    'rule))))))
@@ -394,12 +405,12 @@ visible: the mode would report `guarded' and behave as a whitelist."
   (chat-test-with-authorizations
    (let ((chat-approval-mode 'guarded)
          (chat-approval-guard-provider 'kimi)
-         (chat-approval-required-tools '(publish_thing))
+
          (chat-approval-decision-function
           (lambda (&rest _args) (ert-fail "guarded mode must not ask")))
          events)
      (should-not (chat-approval-authorize
-                  (test-chat-approval-tool 'publish_thing '(read))
+                  (test-chat-approval-tool 'publish_thing '(outbound))
                   '(:name "publish_thing" :arguments nil)
                   nil
                   (lambda (event) (push event events))))
@@ -415,7 +426,7 @@ visible: the mode would report `guarded' and behave as a whitelist."
   "The gate's reason belongs in the question, not instead of it."
   (chat-test-with-authorizations
    (let* ((chat-approval-mode 'manual)
-          (chat-approval-required-tools '(shell_execute))
+
           (chat-approval-noninteractive-policy 'ask)
           (asked-prompt nil)
           (chat-approval-decision-function
@@ -473,7 +484,7 @@ told the program was not on a list."
     (let* ((chat-session-directory temp-dir)
            (session (chat-session-create "Modes"))
            (chat-approval-mode 'manual)
-           (chat-approval-required-tools '(shell_execute))
+
            (chat-approval-noninteractive-policy 'ask))
       (dolist (decision '(allow-once allow-session allow-operation))
         (let ((chat-approval-decision-function
@@ -710,7 +721,7 @@ told the program was not on a list."
   "Remembering a call cannot create shared unbound authority."
   (chat-test-with-authorizations
    (let ((chat-approval-mode 'manual)
-         (chat-approval-required-tools '(files_write))
+
          (chat-approval-noninteractive-policy 'ask)
          (chat-approval-decision-function
           (lambda (&rest _args) 'allow-operation)))

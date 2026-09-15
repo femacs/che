@@ -15,8 +15,12 @@
 (require 'json)
 (require 'subr-x)
 
-(defcustom chat-context-max-tokens 8000
-  "Maximum tokens to send in a request."
+(defcustom chat-context-max-tokens 131072
+  "Fallback token budget when a caller omits an explicit limit.
+
+Agent runs pass the model-window compaction limit instead.  This default
+only applies to manual compact and other direct `chat-context-*'
+callers that do not supply `max-tokens'."
   :type 'integer
   :group 'chat)
 

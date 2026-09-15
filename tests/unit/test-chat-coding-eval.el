@@ -87,6 +87,11 @@
       (cons (copy-tree (car task)) task)
       directory (alist-get 'requiredExecutables manifest)
       (or (alist-get 'taskTimeoutSeconds manifest) 120)))
+    (should-error
+     (chat-coding-eval--task-from-json
+      (assq-delete-all 'revision (copy-tree task))
+      directory (alist-get 'requiredExecutables manifest)
+      (or (alist-get 'taskTimeoutSeconds manifest) 120)))
     (setf (alist-get 'schemaVersion task) 1)
     (should-error
      (chat-coding-eval--task-from-json

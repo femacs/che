@@ -149,7 +149,7 @@
              (or (null (chat-plan-mode-state-plan-id state))
                  (null (chat-plan-mode-state-plan-revision state))))
     (signal 'chat-plan-mode-invalid
-            '("ready Plan Mode needs a versioned plan")))
+            '("ready Plan Mode needs a revision-pinned plan")))
   (when (and (memq (chat-plan-mode-state-status state)
                    '(approved cancelled))
              (chat-plan-mode-state-enabled state))

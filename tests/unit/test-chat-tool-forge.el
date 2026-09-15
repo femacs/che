@@ -46,9 +46,14 @@
                  :id 'my-tool
                  :name "My Tool"
                  :language 'elisp
+                 :owner 'test :sensitivity 'project :effects '(read)
                  :source-code "(lambda () t)")))
        (chat-tool-forge-register tool)
-       (should (chat-tool-forge-get 'my-tool))))))
+       (should (chat-tool-forge-get 'my-tool))
+       (with-temp-buffer
+         (insert-file-contents (expand-file-name "my-tool.el" temp-dir))
+         (should-not (re-search-forward
+                      "^;;; \\(version\\|created\\):" nil t)))))))
 
 (ert-deftest chat-tool-forge-does-not-save-tool-without-source ()
   "Test registering a built in tool does not write an empty file."
@@ -59,13 +64,39 @@
        :id 'built-in-tool
        :name "Built In Tool"
        :language 'elisp
+       :owner 'test :sensitivity 'project :effects '(read)
        :compiled-function (lambda () "ok")
        :is-active t
        :usage-count 0))
      (should-not (file-exists-p (expand-file-name "built-in-tool.el" temp-dir))))))
 
-(ert-deftest chat-tool-forge-loads-tool-with-empty-source ()
-  "Test loading a saved tool that has no source body."
+(ert-deftest chat-tool-forge-register-requires-canonical-permissions ()
+  "Registration refuses incomplete, unknown, or ambiguous permissions."
+  (dolist (tool
+           (list
+            (make-chat-forged-tool
+             :id 'missing-owner :name "Missing Owner" :language 'elisp
+             :sensitivity 'project :effects '(read))
+            (make-chat-forged-tool
+             :id 'missing-sensitivity :name "Missing Sensitivity"
+             :language 'elisp :owner 'test :effects '(read))
+            (make-chat-forged-tool
+             :id 'missing-effects :name "Missing Effects" :language 'elisp
+             :owner 'test :sensitivity 'project)
+            (make-chat-forged-tool
+             :id 'unknown-sensitivity :name "Unknown Sensitivity"
+             :language 'elisp :owner 'test :sensitivity 'mystery
+             :effects '(read))
+            (make-chat-forged-tool
+             :id 'unknown-effect :name "Unknown Effect" :language 'elisp
+             :owner 'test :sensitivity 'project :effects '(teleport))
+            (make-chat-forged-tool
+             :id 'duplicate-effect :name "Duplicate Effect" :language 'elisp
+             :owner 'test :sensitivity 'project :effects '(read read))))
+    (should-error (chat-tool-forge-register tool))))
+
+(ert-deftest chat-tool-forge-rejects-incomplete-permission-declaration ()
+  "A persisted tool without canonical permissions is not registered."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq)))
@@ -74,12 +105,37 @@
        (insert ";;; name: Empty Tool\n")
        (insert ";;; description: Empty tool\n")
        (insert ";;; language: elisp\n")
-       (insert ";;; version: 1.0.0\n")
-       (insert ";;; created: 2026-03-25T00:00:00\n"))
+       (insert ";;; parameters: []\n")
+       (insert ";;; permissions: {\"owner\":null,\"sensitivity\":null,")
+       (insert "\"effects\":[],\"idempotency\":null,")
+       (insert "\"capabilityFields\":[]}\n\n"))
      (chat-tool-forge-load-all)
-     (let ((tool (chat-tool-forge-get 'empty-tool)))
-       (should tool)
-       (should (null (chat-forged-tool-source-code tool)))))))
+     (should-not (chat-tool-forge-get 'empty-tool)))))
+
+(ert-deftest chat-tool-forge-rejects-versioned-persistence-header ()
+  "An obsolete versioned forged tool is not migrated or guessed."
+  (chat-test-with-temp-dir
+   (let ((file (expand-file-name "old-tool.el" temp-dir)))
+     (with-temp-file file
+       (insert ";;; chat-tool: old-tool\n")
+       (insert ";;; name: Old Tool\n")
+       (insert ";;; description: Old tool\n")
+       (insert ";;; language: elisp\n")
+       (insert ";;; version: 1.0.0\n"))
+     (should-error (chat-tool-forge--load-from-file file)))))
+
+(ert-deftest chat-tool-forge-rejects-malformed-persistence-json ()
+  "Malformed current-shape metadata fails instead of becoming nil defaults."
+  (chat-test-with-temp-dir
+   (let ((file (expand-file-name "bad-tool.el" temp-dir)))
+     (with-temp-file file
+       (insert ";;; chat-tool: bad-tool\n")
+       (insert ";;; name: Bad Tool\n")
+       (insert ";;; description: Bad tool\n")
+       (insert ";;; language: elisp\n")
+       (insert ";;; parameters: not-json\n")
+       (insert ";;; permissions: {}\n\n"))
+     (should-error (chat-tool-forge--load-from-file file)))))
 
 (ert-deftest chat-tool-forge-persists-capability-transition-fields ()
   "A stateful tool keeps its exact snapshot transition declaration on reload."
@@ -92,6 +148,8 @@
        :name "Stateful Tool"
        :language 'elisp
        :source-code "(lambda () t)"
+       :owner 'test
+       :sensitivity 'project
        :effects '(state)
        :idempotency 'idempotent
        :capability-fields '(toolMenuVersion toolSchemas plan)
@@ -112,6 +170,7 @@
                  :id 'temp-tool
                  :name "Temp"
                  :language 'elisp
+                 :owner 'test :sensitivity 'project :effects '(read)
                  :source-code "(lambda () t)")))
        (chat-tool-forge-register tool)
        (should (chat-tool-forge-get 'temp-tool))
@@ -192,9 +251,11 @@ from the omission and reads as the tool being broken."
    (let ((chat-tool-forge-directory temp-dir)
          (tool-a (make-chat-forged-tool
                  :id 'tool-a :name "A" :language 'elisp
+                 :owner 'test :sensitivity 'project :effects '(read)
                  :source-code "(lambda () t)"))
          (tool-b (make-chat-forged-tool
                  :id 'tool-b :name "B" :language 'elisp
+                 :owner 'test :sensitivity 'project :effects '(read)
                  :source-code "(lambda () t)")))
      (chat-tool-forge-register tool-a)
      (chat-tool-forge-register tool-b)

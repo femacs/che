@@ -23,8 +23,10 @@
       (chat-llm-register-provider
        'fixture :name "Fixture" :base-url "https://registered.example/v1"
        :request-path "/chat/completions" :protocol 'openai
+       :context-window 262144
        :model "fixture-model" :api-key "must-not-reach-profile-store"
        :capabilities '(:stream t :tools t :reasoning t
+                       :context-window 262144
                        :input-modalities (text)))
       ,@body)))
 

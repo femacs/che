@@ -264,6 +264,13 @@ commands in this order:
 3. deterministic adapters whose required project marker is present;
 4. no step, reported as `not-run`, when no authority is sufficient.
 
+The project file has one unversioned, closed structure. Its top-level fields
+are `id`, `steps` and optional `repairLimit`; each step uses only the declared
+verification-step vocabulary. `id` and `steps` are required. Unknown,
+duplicate or historical version fields are errors, not migration or fallback
+inputs. Runtime profiles and durable verification results use the same
+unversioned identity rule.
+
 The deterministic adapters use the following minimum evidence:
 
 | Ecosystem | Required authority | Generated step |

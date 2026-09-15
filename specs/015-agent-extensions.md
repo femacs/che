@@ -21,14 +21,14 @@ their canonical project root appears in
 
 Manifest files are JSON data. Discovery records filenames and precedence only;
 the body is parsed when an identifier is resolved. Readers reject oversized,
-malformed or future-schema manifests and never evaluate text from them.
+malformed or structurally inexact manifests and never evaluate text from them.
 
 ## Runtime Hooks
 
-`chat-runtime-hook` version 1 is a named declaration over `chat-event`, not a
+`chat-runtime-hook` is one unversioned named declaration over `chat-event`, not a
 second event bus. A declaration states:
 
-- stable id, schema version, owner and source;
+- stable id, owner and source;
 - blocker or observer phase and accepted event types;
 - deterministic priority;
 - handler and optional local timeout;
@@ -41,7 +41,7 @@ plugin rollback stack and are removed or restored when their owner stops.
 
 ## Skills
 
-`chat-skill` version 1 contains an id, revision, description, instructions,
+`chat-skill` has one unversioned shape containing an id, revision, description, instructions,
 requested tools and model capability requirements. The id must match the
 manifest filename. Explicit registrations outrank files; trusted project files
 outrank user files.
@@ -52,7 +52,7 @@ a tool outside the authority already granted by the session and profile.
 
 ## Agent Profiles
 
-`chat-agent-profile` version 1 can declare ordered parents, instructions,
+`chat-agent-profile` has one unversioned shape and can declare ordered parents, instructions,
 provider and model preferences, required capabilities, skills, enabled and
 disabled tools, approval mode, maximum steps, context budget, subagent limit
 and background intent.
@@ -80,7 +80,7 @@ it never inherits the previous provider's model. The resulting pair is frozen
 on the Agent Run before dispatch. Profiles, follow-up options, retries and child
 execution cannot replace the model after the Run starts.
 
-Context-budget and background fields are part of the versioned shape so later
+Context-budget and background fields are part of the closed shape so later
 task and context stages can consume them. M3 resolves and snapshots these
 fields; it does not claim task scheduling or a new context compaction policy.
 
@@ -89,6 +89,11 @@ fields; it does not claim task scheduling or a new context compaction policy.
 Built-in code, office and daily capability commands register current-schema
 profiles. Session tool overlays and runtime extensions use the same profile and
 named `chat-runtime-hook` contracts without an alternate hook path.
+
+Forged tools use one unversioned, closed persistence header containing exactly
+`chat-tool`, `name`, `description`, `language`, `parameters` and `permissions`.
+Readers reject old version headers, missing or extra fields and malformed JSON;
+there is no migration, fallback reader or inferred default shape.
 
 ## User Settings Boundary
 

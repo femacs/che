@@ -89,9 +89,10 @@
            (chat-authorization--receipts (make-hash-table :test 'equal))
            (chat-session-auto-save t)
            (chat-runtime-identity-runtime-id "runtime-before-restart")
-           (session (make-chat-session
-                     :id "identity-session" :name "Identity replay"
-                     :model-id 'test)))
+           (session
+            (cl-letf (((symbol-function 'chat-session--generate-id)
+                       (lambda () "identity-session")))
+              (chat-session-create "Identity replay" 'test))))
       (chat-runtime-identity-test--install-state session temp-dir)
       ,@body)))
 

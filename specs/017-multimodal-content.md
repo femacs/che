@@ -13,7 +13,7 @@ history and provider differences at the transport boundary.
 
 ## Content Contract
 
-`chat-content-part` schema version 1 contains a type plus the fields required by
+`chat-content-part` has one unversioned closed shape containing a type plus the fields required by
 that type. Text owns `text`. Image and file parts own a durable attachment id,
 display name, MIME type, byte size and SHA-256 digest. Reasoning, tool-call and
 tool-result are reserved in the same vocabulary so later runtime projections do
@@ -21,7 +21,7 @@ not invent another content shape.
 
 `chat-message.content-parts` is the canonical ordered content vector. Text access is
 a derived projection from its text parts, not a second stored source of truth. A
-missing or unsupported schema fails explicitly. The pre-1.0 format has no runtime
+missing, extra or unsupported field fails explicitly. The pre-1.0 format has no runtime
 compatibility reader or dual write.
 
 ## Attachment Store

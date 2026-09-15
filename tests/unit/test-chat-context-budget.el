@@ -36,20 +36,17 @@
 
 (ert-deftest chat-context-budget-prefers-the-window-the-model-declares ()
   "A provider that states its window is believed over the default."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key)
-               (and (eq key :context-window) 262144))))
-    (should (equal (chat-context-window-for-model 'kimi-code) 262144))))
+  (should (equal (chat-context-window-for-model
+                  'kimi-code "k3-256k")
+                 262144)))
 
-(ert-deftest chat-context-budget-falls-back-to-a-conservative-window ()
-  "With nothing declared the assumed window is used.
-
-Undershooting only compacts early; overshooting gets the request
-rejected, so the fallback leans small."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (&rest _) nil)))
-    (should (equal (chat-context-window-for-model 'whatever)
-                   chat-context-default-window))))
+(ert-deftest chat-context-budget-rejects-an-unknown-model-window ()
+  "Budgeting cannot guess a window the selected model never declared."
+  (let ((chat-llm-providers nil)
+        (chat-model-capabilities--registry nil)
+        (chat-model-discovery--loaded t))
+    (chat-llm-register-provider 'whatever :model "m")
+    (should-error (chat-context-window-for-model 'whatever "m"))))
 
 (ert-deftest chat-context-budget-holds-back-room-for-the-reply ()
   "Usable context is smaller than the window, since the reply shares it."
@@ -142,7 +139,8 @@ that fails at the provider, so the fix belongs to whoever enabled them."
 
 Compaction refuses to cut leading system messages, so the budget has to
 count the same span or the two will disagree about what can be freed."
-  (cl-letf (((symbol-function 'chat-llm-provider-option) (lambda (&rest _) nil)))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) chat-model-default-context-window)))
     (let* ((messages
             (list (test-chat-context-budget--message
                    :system (test-chat-context-budget--filler 100))
@@ -150,7 +148,7 @@ count the same span or the two will disagree about what can be freed."
                    :user (test-chat-context-budget--filler 200))
                   (test-chat-context-budget--message
                    :assistant (test-chat-context-budget--filler 300))))
-           (state (chat-context-budget-state messages 'model)))
+           (state (chat-context-budget-state messages 'provider "model")))
       (should (> (plist-get state :protected) 90))
       (should (< (plist-get state :protected) 120))
       (should (> (plist-get state :compactable) 480))
@@ -160,13 +158,14 @@ count the same span or the two will disagree about what can be freed."
 
 (ert-deftest chat-context-budget-state-counts-native-schema-overhead ()
   "Tool schemas consume the window but are not compactable history."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 1000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 1000)))
     (let* ((chat-context-reply-reserve-ratio 0.0)
            (chat-context-compact-at-ratio 0.75)
            (message (test-chat-context-budget--message
                      :user (test-chat-context-budget--filler 100)))
-           (state (chat-context-budget-state (list message) 'model 700)))
+           (state (chat-context-budget-state
+                   (list message) 'provider "model" nil 700)))
       (should (= (plist-get state :overhead) 700))
       (should (> (plist-get state :used) 800))
       (should (< (plist-get state :compactable) 120))
@@ -174,28 +173,29 @@ count the same span or the two will disagree about what can be freed."
 
 (ert-deftest chat-context-budget-state-counts-only-leading-system-messages ()
   "A system message later in the history is compactable, not fixed."
-  (cl-letf (((symbol-function 'chat-llm-provider-option) (lambda (&rest _) nil)))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) chat-model-default-context-window)))
     (let* ((messages
             (list (test-chat-context-budget--message :user "hello")
                   (test-chat-context-budget--message
                    :system (test-chat-context-budget--filler 100))))
-           (state (chat-context-budget-state messages 'model)))
+           (state (chat-context-budget-state messages 'provider "model")))
       (should (< (plist-get state :protected) 10)))))
 
 (ert-deftest chat-context-budget-reports-when-compaction-is-due ()
   "Crossing the configured share marks the session for compaction."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 1000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 1000)))
     (let* ((chat-context-reply-reserve-ratio 0.0)
            (chat-context-compact-at-ratio 0.75)
            (small (chat-context-budget-state
                    (list (test-chat-context-budget--message
                           :user (test-chat-context-budget--filler 100)))
-                   'model))
+                   'provider "model"))
            (large (chat-context-budget-state
                    (list (test-chat-context-budget--message
                           :user (test-chat-context-budget--filler 900)))
-                   'model)))
+                   'provider "model")))
       (should-not (plist-get small :should-compact))
       (should (plist-get large :should-compact)))))
 
@@ -204,24 +204,25 @@ count the same span or the two will disagree about what can be freed."
 
 Callers assemble a context from several sources, and an estimate that can
 raise is an estimate that can abort a request."
-  (cl-letf (((symbol-function 'chat-llm-provider-option) (lambda (&rest _) nil)))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) chat-model-default-context-window)))
     (let ((state (chat-context-budget-state
                   (list 'not-a-message
                         (test-chat-context-budget--message :user "hello")
                         nil)
-                  'model)))
+                  'provider "model")))
       (should (> (plist-get state :used) 0))
       (should-not (chat-context-budget-reminder state)))))
 
 (ert-deftest chat-context-budget-remaining-never-goes-negative ()
   "An over-full context reports zero room, not a negative amount."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 100))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 100)))
     (let* ((chat-context-reply-reserve-ratio 0.0)
            (state (chat-context-budget-state
                    (list (test-chat-context-budget--message
                           :user (test-chat-context-budget--filler 500)))
-                   'model)))
+                   'provider "model")))
       (should (equal (plist-get state :remaining) 0)))))
 
 ;; ------------------------------------------------------------------
@@ -233,40 +234,40 @@ raise is an estimate that can abort a request."
 
 The fixed region grows through ordinary use and never shrinks on its
 own, so without a ceiling it crowds out the room a run works in."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 1000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 1000)))
     (let* ((chat-context-reply-reserve-ratio 0.0)
            (chat-context-protected-max-ratio 0.35)
            (state (chat-context-budget-state
                    (list (test-chat-context-budget--message
                           :system (test-chat-context-budget--filler 600)))
-                   'model)))
+                   'provider "model")))
       (should (chat-context-budget-protected-overflow-p state))
       (should (> (plist-get state :protected-overflow) 200))
       (should (equal (plist-get state :protected-cap) 350)))))
 
 (ert-deftest chat-context-budget-accepts-a-fixed-region-within-its-share ()
   "Instructions inside the cap raise no complaint."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 1000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 1000)))
     (let* ((chat-context-reply-reserve-ratio 0.0)
            (chat-context-protected-max-ratio 0.35)
            (state (chat-context-budget-state
                    (list (test-chat-context-budget--message
                           :system (test-chat-context-budget--filler 100)))
-                   'model)))
+                   'provider "model")))
       (should-not (chat-context-budget-protected-overflow-p state))
       (should-not (chat-context-budget-overflow-warning state)))))
 
 (ert-deftest chat-context-budget-overflow-warning-names-the-remedy ()
   "The warning is addressed to whoever can actually fix it."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 1000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 1000)))
     (let* ((chat-context-reply-reserve-ratio 0.0)
            (state (chat-context-budget-state
                    (list (test-chat-context-budget--message
                           :system (test-chat-context-budget--filler 600)))
-                   'model))
+                   'provider "model"))
            (warning (chat-context-budget-overflow-warning state)))
       (should (string-match-p "Standing instructions" warning))
       (should (string-match-p "chat-context-protected-max-ratio" warning)))))
@@ -277,10 +278,11 @@ own, so without a ceiling it crowds out the room a run works in."
 
 (ert-deftest chat-context-budget-note-states-usage-and-the-policy ()
   "The standing note reports usage and says what happens when it fills."
-  (cl-letf (((symbol-function 'chat-llm-provider-option) (lambda (&rest _) nil)))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) chat-model-default-context-window)))
     (let* ((state (chat-context-budget-state
                    (list (test-chat-context-budget--message :user "hi"))
-                   'model))
+                   'provider "model"))
            (note (chat-context-budget-note state)))
       (should (string-match-p "usable tokens" note))
       (should (string-match-p "summarized rather than deleted" note))
@@ -295,11 +297,11 @@ own, so without a ceiling it crowds out the room a run works in."
 
 (ert-deftest chat-context-budget-stays-quiet-while-there-is-room ()
   "No reminder is spent until compaction is actually near."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 100000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 100000)))
     (let ((state (chat-context-budget-state
                   (list (test-chat-context-budget--message :user "hi"))
-                  'model)))
+                  'provider "model")))
       (should-not (chat-context-budget-reminder state)))))
 
 (ert-deftest chat-context-budget-reminder-asks-for-conclusions-first ()
@@ -307,13 +309,13 @@ own, so without a ceiling it crowds out the room a run works in."
 
 Reporting the shortage alone invites hoarding; the useful instruction is
 to write down conclusions while the raw material is still in view."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 1000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 1000)))
     (let* ((chat-context-reply-reserve-ratio 0.0)
            (state (chat-context-budget-state
                    (list (test-chat-context-budget--message
                           :user (test-chat-context-budget--filler 900)))
-                   'model))
+                   'provider "model"))
            (reminder (chat-context-budget-reminder state)))
       (should reminder)
       (should (string-match-p "summarized soon" reminder))
@@ -360,25 +362,29 @@ expensive, which is backwards for filling a window."
 The limit is the usable window scaled by `chat-context-compact-at-ratio',
 so history is summarized while there is still working room rather than
 only after the window has filled."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 200000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 200000)))
     (let ((chat-context-reply-reserve-ratio 0.15))
       ;; usable = 200000 * 0.85 = 170000; ahead-of-fill trigger = * 0.75.
-      (should (equal (chat-context-budget-compaction-limit 'model) 127500))
-      (should (< (chat-context-budget-compaction-limit 'model)
+      (should (equal (chat-context-budget-compaction-limit
+                      'provider "model")
+                     127500))
+      (should (< (chat-context-budget-compaction-limit 'provider "model")
                  (chat-context-budget-usable 200000))))))
 
 (ert-deftest chat-context-budget-compaction-limit-reserves-schema-overhead ()
   "Compaction leaves room for request material outside message history."
-  (cl-letf (((symbol-function 'chat-llm-provider-option)
-             (lambda (_model key) (and (eq key :context-window) 1000))))
+  (cl-letf (((symbol-function 'chat-context-window-for-model)
+             (lambda (&rest _) 1000)))
     (let ((chat-context-reply-reserve-ratio 0.0)
           (chat-context-compact-at-ratio 0.75))
-      (should (= (chat-context-budget-compaction-limit 'model 200) 550)))))
+      (should (= (chat-context-budget-compaction-limit
+                  'provider "model" nil 200)
+                 550)))))
 
 (ert-deftest chat-context-budget-default-window-is-256k ()
-  "The un-declared fallback window is 256k, not 128k."
-  (should (equal chat-context-default-window 262144))
+  "The selected application default is 256k, not maximum effort or 128k."
+  (should (equal chat-model-default-context-window 262144))
   (should (= (chat-context-budget-usable 262144)
              (floor (* 262144 (- 1 chat-context-reply-reserve-ratio))))))
 

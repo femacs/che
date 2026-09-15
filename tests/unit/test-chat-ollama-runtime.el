@@ -197,7 +197,7 @@
           result)
      (with-temp-file script
        (insert "#!/bin/sh\necho fake-ready\n"
-               "trap 'exit 0' TERM INT\nwhile :; do sleep 1; done\n"))
+               "trap 'exit 0' TERM INT\nwhile :; do sleep 0.05; done\n"))
      (set-file-modes script #o700)
      (unwind-protect
          (progn

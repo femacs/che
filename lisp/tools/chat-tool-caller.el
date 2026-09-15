@@ -289,9 +289,11 @@ so crowds out the conversation it was meant to recover."
             (not (fboundp 'chat-context-allocation-tokens))
             (not (fboundp 'chat-context-count-tokens)))
         full
-      (let* ((model (and session (chat-session-model-id session)))
-             (window (and (fboundp 'chat-context-window-for-model)
-                          (chat-context-window-for-model model)))
+      (let* ((provider (and session (chat-session-model-id session)))
+             (model (and session (chat-session-model-name session)))
+             (window (and provider model
+                          (fboundp 'chat-context-window-for-model)
+                          (chat-context-window-for-model provider model)))
              (share (and window
                          (chat-context-allocation-tokens
                           'system-prompt window))))

@@ -417,7 +417,7 @@ answer it."
                        '(:content "done"))
                  calls)))
        (chat-agent-start
-        (list :provider 'kimi
+        (list :provider 'kimi-code
               :session session
               :messages (list (chat-agent-test--user-message)))))
      (let ((kinds (mapcar (lambda (r) (alist-get 'kind r))
@@ -467,7 +467,7 @@ answer it."
                 (chat-agent-test--stub-transport
                  '((:content "answer")) calls)))
        (chat-agent-start
-        (list :provider 'kimi
+        (list :provider 'kimi-code
               :session session
               :messages (list (chat-agent-test--user-message)))))
      (let ((turns (delq nil
@@ -487,7 +487,7 @@ answer it."
                   (funcall error "transport unavailable")
                   'stub-handle)))
        (chat-agent-start
-        (list :provider 'kimi
+        (list :provider 'kimi-code
               :session session
               :messages (list (chat-agent-test--user-message)))))
      (let* ((records (chat-session-wire-read (chat-session-id session)))
@@ -511,7 +511,7 @@ answer it."
                 (lambda (&rest _args) 'stub-handle)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi
+              (list :provider 'kimi-code
                     :session session
                     :messages (list (chat-agent-test--user-message))))))
      (should (chat-agent-cancel run))

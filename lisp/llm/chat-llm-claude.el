@@ -272,8 +272,10 @@ OPTIONS are appended to the provider plist; useful keys include
  "https://api.anthropic.com"
  chat-llm-claude-default-model
  :api-key-fn #'chat-llm-claude--get-api-key
+ :context-window 200000
  :model-capabilities
  (list (cons chat-llm-claude-default-model
-             '(:input-modalities (text image file)))))
+             '(:context-window 200000
+               :input-modalities (text image file)))))
 (provide 'chat-llm-claude)
 ;;; chat-llm-claude.el ends here

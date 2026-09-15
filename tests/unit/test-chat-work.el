@@ -273,7 +273,7 @@
           (chat-tool-caller-current-session
            (chat-session-create "Workflow execution" 'kimi))
           calls)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'work_test_echo :name "Work Test Echo"
        :description "Echo a value."
@@ -310,7 +310,7 @@
           (chat-tool-caller-current-session
            (chat-session-create "Workflow approval" 'kimi))
           called)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'work_test_finish :name "Work Test Finish"
        :description "Finish a test workflow."
@@ -342,7 +342,7 @@
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (chat-tool-caller-current-session
            (chat-session-create "Workflow retry" 'kimi)))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'work_test_retry :name "Work Test Retry"
        :description "Fail before replacement."

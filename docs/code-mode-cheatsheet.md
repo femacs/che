@@ -132,7 +132,7 @@ p         上一个修改
 
 ;; 流式响应、输出上限和超时都归统一界面，不再分代码/非代码
 (setq chat-ui-use-streaming t)
-(setq chat-ui-max-output-tokens 4096)
+(setq chat-ui-max-output-tokens 65536)
 (setq chat-ui-request-timeout 180)
 
 ;; 快捷键

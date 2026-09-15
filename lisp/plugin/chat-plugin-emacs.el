@@ -104,6 +104,7 @@
     :description description
     :language 'elisp
     :parameters parameters
+    :owner 'emacs
     :sensitivity 'project
     :effects '(read)
     :approval-predicate approval-predicate

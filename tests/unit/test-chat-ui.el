@@ -200,7 +200,7 @@ The help text has always advertised this command."
                       '(:content "done"
                         :raw-request "{\"step\":2}"
                         :raw-response "{\"done\":true}"))))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'demo_tool
        :name "Demo Tool"
@@ -281,7 +281,7 @@ The help text has always advertised this command."
   "Test that non streaming UI requests go through the async LLM API."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Async Session" 'kimi))
+          (session (chat-session-create "Async Session" 'kimi-code))
           (chat-ui--messages-end nil)
           requested)
      (chat-session-add-message
@@ -570,7 +570,7 @@ The help text has always advertised this command."
   "Test chat UI passes a request id into the async request path."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Diag Session" 'kimi))
+          (session (chat-session-create "Diag Session" 'kimi-code))
           (chat-ui--messages-end nil)
           captured-options)
      (chat-session-add-message
@@ -896,7 +896,7 @@ from wherever the buffer happens to sit."
      (make-directory doc-dir t)
      (with-temp-file (expand-file-name "guide.md" doc-dir) (insert "hello"))
      (chat-session-metadata-set session 'code-enabled t)
-     (chat-session-metadata-set session 'project-root temp-dir)
+     (chat-session-set-root-directory session temp-dir)
      (with-temp-buffer
        (setq-local chat--current-session session)
        (setq-local default-directory "/")
@@ -1405,7 +1405,8 @@ is answering a different question."
            (model (chat-ui--command-hint-model))
            (names (mapcar #'chat-input-hint-candidate-display
                           (chat-input-hint-visible-candidates model))))
-      (should (equal names '("/save" "/send" "/stage" "/stop"))))
+      (should (equal names '("/save" "/send" "/stage" "/stop"
+                              "/system-prompt"))))
     (insert " argument")
     (should-not (chat-ui--command-hint-model))))
 
@@ -1427,7 +1428,8 @@ is answering a different question."
               (model (chat-ui--command-hint-model))
               (names (mapcar #'chat-input-hint-candidate-display
                              (chat-input-hint-visible-candidates model))))
-         (should (equal names '("/send" "/stage" "/save" "/stop"))))))))
+         (should (equal names '("/send" "/stage" "/save" "/stop"
+                                "/system-prompt"))))))))
 
 (ert-deftest chat-ui-command-usage-discards-invalid-rebuildable-state ()
   (chat-test-with-temp-dir
@@ -2100,7 +2102,10 @@ written to hand it to them."
     (cl-letf (((symbol-function 'chat-llm-get-provider-config)
                (lambda (_provider)
                  (list :name "Wide" :protocol 'openai
-                       :model "模型名字很长的那个"))))
+                       :model "模型名字很长的那个")))
+              ((symbol-function
+                'chat-model-capabilities-validate-configuration)
+               (lambda (&rest _) nil)))
       (let* ((chat-ui-prompt-model-width 8)
              (prompt (chat-ui-auto-test--prompt-action-segment))
              (shown (string-remove-suffix "> " (substring prompt 2))))
@@ -2310,9 +2315,9 @@ companies."
 A prompt naming something other than what the request carries stops
 preventing mistakes and starts causing them."
   (chat-ui-auto-test--with-session
-   (chat-set-model 'kimi-code "k3-256k")
+   (chat-set-model 'kimi-code "k3")
    (let ((prompt (chat-ui-auto-test--drawn-prompt)))
-     (should (string-match-p "k3-256k" prompt))
+     (should (string-match-p "k3" prompt))
      ;; And not the default it was pinned away from.
      (should-not
       (string-match-p

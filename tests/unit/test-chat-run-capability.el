@@ -27,6 +27,11 @@
    :request-options request-options
    :tool-definitions (chat-test-run-capability--tool-definitions session)))
 
+(defun chat-test-run-capability--declare-model (provider model)
+  "Declare an exact 256K context limit for a synthetic test model."
+  (chat-model-capabilities-register
+   provider model '(:context-window 262144) 'user))
+
 (ert-deftest chat-run-capability-freezes-exact-effective-model-profile ()
   "The immutable snapshot preserves exact tuning, limits and provenance."
   (chat-test-with-temp-dir
@@ -38,6 +43,7 @@
          (chat-llm-enabled-providers nil))
      (chat-llm-register-provider
       'profile-provider :protocol 'openai :model "profile-model"
+      :context-window 200
       :capabilities
       '(:context-window 200 :max-output-tokens 50
         :supported-options (:temperature :max-tokens)
@@ -76,11 +82,11 @@
    (let* ((session
            (make-chat-session
             :id "snapshot-session"
-            :model-id 'kimi :model-name "kimi-k2.5"
+            :model-id 'kimi-code :model-name "k3-256k"
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (snapshot (chat-test-run-capability--capture
-                     session 'kimi "kimi-k2.5" "run-json" 1))
+                     session 'kimi-code "k3-256k" "run-json" 1))
           (json-object-type 'alist)
           (json-array-type 'vector)
           (json-key-type 'symbol)
@@ -100,7 +106,7 @@
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (snapshot (chat-test-run-capability--capture
-                     session 'kimi "kimi-k2.5" "run-shape" 1))
+                     session 'kimi-code "k3-256k" "run-shape" 1))
           (stored (chat-run-capability-to-alist snapshot)))
      (should-error
       (chat-run-capability-from-alist
@@ -114,7 +120,8 @@
          (copy-tree chat-model-capabilities--registry)))
     (chat-llm-register-provider
      'schema-provider :model "schema-model" :protocol 'openai
-     :capabilities '(:input-modalities (text)))
+     :context-window 262144
+     :capabilities '(:context-window 262144 :input-modalities (text)))
     (chat-files-register-built-in-tools)
     (chat-capability-register-tools)
     (let* ((snapshot
@@ -172,11 +179,11 @@
    (let* ((session
            (make-chat-session
             :id "snapshot-session"
-            :model-id 'kimi :model-name "kimi-k2.5"
+            :model-id 'kimi-code :model-name "k3-256k"
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (snapshot (chat-test-run-capability--capture
-                     session 'kimi "kimi-k2.5" "run-string-keys" 1))
+                     session 'kimi-code "k3-256k" "run-string-keys" 1))
           (json-object-type 'alist)
           (json-array-type 'vector)
           (json-key-type 'string)
@@ -196,7 +203,7 @@
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (snapshot (chat-test-run-capability--capture
-                     session 'kimi "kimi-k2.5" "run-tamper" 1))
+                     session 'kimi-code "k3-256k" "run-tamper" 1))
           (stored (chat-run-capability-to-alist snapshot))
           (facts (alist-get 'facts stored)))
      (setcdr (assq 'model facts) "changed-model")
@@ -212,21 +219,26 @@
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (before (chat-test-run-capability--capture
-                   session 'kimi "kimi-k2.5" "run-approval" 1)))
+                   session 'kimi-code "k3-256k" "run-approval" 1)))
      (setf (chat-session-approval-mode session) 'inherit)
      (let ((after (chat-test-run-capability--capture
-                   session 'kimi "kimi-k2.5" "run-approval" 1)))
+                   session 'kimi-code "k3-256k" "run-approval" 1)))
        (should-not (chat-run-capability-diff before after))))))
 
 (ert-deftest chat-run-capability-is-deterministic-and-keeps-secrets-private ()
   "Equal facts produce one id and public projection contains no secret/path."
   (chat-test-with-temp-dir
    (let* ((secret "test-secret-that-must-never-be-projected")
+          (chat-model-capabilities--registry
+           (copy-tree chat-model-capabilities--registry))
           (chat-llm-providers
            (cons (cons 'snapshot-provider
                        (list :model "snapshot-model" :protocol 'openai
                              :api-key secret))
                  chat-llm-providers))
+          (_declared
+           (chat-test-run-capability--declare-model
+            'snapshot-provider "snapshot-model"))
           (session
            (make-chat-session
             :id "snapshot-session"
@@ -255,10 +267,15 @@
   "Using exact authority changes facts even while its id remains live."
   (chat-test-with-authorizations
    (chat-test-with-temp-dir
-    (let* ((chat-llm-providers
+    (let* ((chat-model-capabilities--registry
+            (copy-tree chat-model-capabilities--registry))
+           (chat-llm-providers
             (cons '(snapshot-provider
                     :model "snapshot-model" :protocol openai)
                   chat-llm-providers))
+           (_declared
+            (chat-test-run-capability--declare-model
+             'snapshot-provider "snapshot-model"))
            (session
             (make-chat-session
              :id "snapshot-session"
@@ -290,11 +307,16 @@
    (let* ((other (make-temp-file "chat-capability-other-" t))
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (chat-workspace--registry (make-hash-table :test 'equal))
+          (chat-model-capabilities--registry
+           (copy-tree chat-model-capabilities--registry))
           (chat-llm-providers
            (cons (cons 'snapshot-provider
                        '(:model "snapshot-model" :protocol openai
                          :api-key "configured"))
                  chat-llm-providers))
+          (_declared
+           (chat-test-run-capability--declare-model
+            'snapshot-provider "snapshot-model"))
           (session
            (make-chat-session
             :id "snapshot-session"
@@ -305,9 +327,10 @@
           expected)
      (unwind-protect
          (progn
-           (chat-tool-forge-register
+           (chat-test-register-tool
             (make-chat-forged-tool
              :id 'snapshot-tool :name "Snapshot Tool" :language 'elisp
+             :owner 'test :sensitivity 'project :effects '(read)
              :parameters '((:name "value" :type "string" :required t))
              :compiled-function #'identity :is-active t))
            (setq expected
@@ -348,20 +371,11 @@
              :id "workspace-1" :session-id (chat-session-id session)
              :source-root temp-dir :path other :base-revision "base-1")
             chat-workspace--registry)
-           (chat-session-metadata-set session 'activeWorkPlanId "plan-1")
-           (chat-session-metadata-set
-            session 'workPlans
-            (vector
-             (chat-work-plan-to-alist
-              (chat-work-plan-create-record
-               :id "plan-1" :revision 2
-               :session-id (chat-session-id session)
-               :task-id "task-1" :objective "test"
-               :items
-               (list
-                (chat-work-plan-item-create
-                 :id "item-1" :title "Test item" :order 0
-                 :status 'in-progress :acceptance "It passes"))))))
+           (chat-work-plan-create
+            session "test"
+            '(((title . "Test item")
+               (acceptance . "It passes")))
+            :task-id "task-1")
            (let ((changed
                   (chat-run-capability-diff
                    expected
@@ -383,7 +397,7 @@
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (session
            (make-chat-session
-            :id "snapshot-session" :model-id 'kimi :model-name "kimi-k2.5"
+            :id "snapshot-session" :model-id 'kimi-code :model-name "k3-256k"
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (executions 0)
@@ -392,15 +406,16 @@
           result)
      (unwind-protect
          (progn
-           (chat-tool-forge-register
+           (chat-test-register-tool
             (make-chat-forged-tool
              :id 'snapshot-tool :name "Snapshot Tool" :language 'elisp
+             :owner 'test :sensitivity 'project :effects '(read)
              :compiled-function
              (lambda () (cl-incf executions) "ran")
              :is-active t))
            (let ((snapshot
                   (chat-test-run-capability--capture
-                   session 'kimi "kimi-k2.5" "run-1" 1)))
+                   session 'kimi-code "k3-256k" "run-1" 1)))
              (chat-session-metadata-set session 'working-directory other)
              (cl-letf (((symbol-function 'chat-approval-authorize-async)
                         (lambda (&rest _args)
@@ -413,7 +428,7 @@
                 (lambda (value) (setq result value))
                 #'ert-fail
                 (list :run-id "run-1" :task-id "task-1"
-                      :provider 'kimi :model "kimi-k2.5"
+                      :provider 'kimi-code :model "k3-256k"
                       :project-root temp-dir
                       :capability-snapshot snapshot
                       :capability-snapshot-id
@@ -437,9 +452,10 @@
   "The request advertises the exact definitions stored on its snapshot."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
         events options run)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'snapshot-tool :name "Snapshot Tool" :language 'elisp
+      :owner 'test :sensitivity 'project :effects '(read)
       :parameters nil :compiled-function #'ignore :is-active t))
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (lambda (_provider _messages success _error request-options)
@@ -448,7 +464,7 @@
                  'stub-handle)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi :model "kimi-k2.5"
+             (list :provider 'kimi-code :model "k3-256k"
                    :messages
                    (list (make-chat-message
                           :id "user-1" :role :user :content "test"
@@ -480,8 +496,8 @@
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (session
            (make-chat-session
-            :id "restart-plan-session" :model-id 'kimi
-            :model-name "kimi-k2.5"
+            :id "restart-plan-session" :model-id 'kimi-code
+            :model-name "k3-256k"
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir)
                         (activeTaskId . "old-task"))))
@@ -497,9 +513,10 @@
            (chat-work-plan-transition-item
             session (chat-work-plan-id plan) 1 "change" 'in-progress))
      (let ((chat-work-plan--runtime-id "runtime-after-restart"))
-       (chat-tool-forge-register
+       (chat-test-register-tool
         (make-chat-forged-tool
          :id 'snapshot-tool :name "Snapshot Tool" :language 'elisp
+         :owner 'test :sensitivity 'project :effects '(read)
          :parameters nil
          :compiled-function (lambda () (cl-incf executions) "observed")
          :is-active t))
@@ -516,7 +533,7 @@
                     'stub-handle)))
          (setq run
                (chat-agent-start
-                (list :provider 'kimi :model "kimi-k2.5"
+                (list :provider 'kimi-code :model "k3-256k"
                       :session session :task-id "new-task"
                       :messages
                       (list
@@ -544,7 +561,7 @@
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (session
            (make-chat-session
-            :id "drift-session" :model-id 'kimi :model-name "kimi-k2.5"
+            :id "drift-session" :model-id 'kimi-code :model-name "k3-256k"
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (requests 0)
@@ -552,9 +569,10 @@
           run)
      (unwind-protect
          (progn
-           (chat-tool-forge-register
+           (chat-test-register-tool
             (make-chat-forged-tool
              :id 'drift-tool :name "Drift Tool" :language 'elisp
+             :owner 'test :sensitivity 'project
              :effects '(read)
              :compiled-function
              (lambda ()
@@ -572,7 +590,7 @@
                         'stub-handle)))
              (setq run
                    (chat-agent-start
-                    (list :provider 'kimi :model "kimi-k2.5"
+                    (list :provider 'kimi-code :model "k3-256k"
                           :session session
                           :messages
                           (list
@@ -601,27 +619,29 @@
   (let* ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (session
           (make-chat-session
-           :id "revision-session" :model-id 'kimi :model-name "kimi-k2.5"))
+           :id "revision-session" :model-id 'kimi-code :model-name "k3-256k"))
          (run
           (chat-agent--run-create
-           :provider 'kimi :model "kimi-k2.5"
+           :provider 'kimi-code :model "k3-256k"
            :session session :execution-session session
            :run-id "revision-run" :task-id "revision-task"
            :native-tools t))
          events)
     (setf (chat-agent-run-state-on-event run)
           (lambda (event) (push event events)))
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'snapshot-tool :name "Snapshot Tool" :language 'elisp
+      :owner 'test :sensitivity 'project :effects '(read)
       :compiled-function #'ignore :is-active t))
     (setf (chat-session-tool-config session)
           '(:advertised-tools (snapshot-tool)))
     (should (chat-agent--synchronize-capability-snapshot run))
     (let ((first (chat-agent-run-state-capability-snapshot run)))
-      (chat-tool-forge-register
+      (chat-test-register-tool
        (make-chat-forged-tool
         :id 'second-tool :name "Second Tool" :language 'elisp
+        :owner 'test :sensitivity 'project :effects '(read)
         :compiled-function #'ignore
         :capability-fields '(toolMenuVersion toolSchemas)
         :is-active t))

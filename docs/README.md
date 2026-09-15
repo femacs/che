@@ -50,6 +50,7 @@ use that behavior and must not silently redefine it.
 | Personalization and Agent rules | [Spec 047](../specs/047-user-personalization-and-agent-rule-settings.md) |
 | Independent computer use | [Spec 048](../specs/048-independent-computer-use-app.md) |
 | Multi-session delegation | [Spec 049](../specs/049-multi-session-delegation-and-transfer.md) |
+| Session custom system prompt | [Spec 050](../specs/050-session-custom-system-prompt.md) |
 
 ## Documentation Boundaries
 

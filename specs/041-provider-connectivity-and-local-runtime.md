@@ -109,6 +109,53 @@ translate a supported option but cannot invent an unknown effort, weaken authori
 or silently route to a different model. UI controls show effective value and
 provenance. Unsupported values fail before dispatch rather than being ignored.
 
+The application-selected defaults are `262144` context tokens and `high` reasoning
+effort. `high` is intentionally the strongest implicit default: `max` is never an
+application or provider default and is accepted only as an explicit request value
+for an exact model whose declared vocabulary contains `max`. A model with no exact
+reasoning-effort vocabulary receives no invented effort field; explicitly setting
+one fails locally.
+
+Context selection is a positive integer rather than a `256K`/`1M` enum. This keeps
+the contract open to future verified sizes without adding protocol branches. The
+precedence is:
+
+```text
+request :context-window > provider :context-window >
+chat-model-default-context-window
+```
+
+The selected value and the exact model maximum are separate facts. The default
+selection is 262144, 1M is 1048576, and larger values require no code change once an
+exact model capability declares them. Unknown model maxima, invalid values and a
+selection above the declared maximum all fail during model selection or request
+preflight, before a connection is opened. There is no clipping, aliasing, fallback
+model or delayed provider-side rejection.
+
+### Verified Built-in Capability Matrix
+
+| Provider/model | Maximum context | Reasoning effort vocabulary |
+|---|---:|---|
+| Kimi Code `k3` | 1048576 | `low`, `high`, `max` |
+| Kimi Code `k3-256k` | 262144 | `low`, `high`, `max` |
+| Kimi Code `kimi-for-coding` | 1048576 | `low`, `high`, `max` |
+| Kimi Code `kimi-for-coding-highspeed` | 262144 | unknown; no effort is invented |
+| DeepSeek `deepseek-flash` | 1048576 | `none`, `low`, `high`, `max` |
+| DeepSeek `deepseek-v4-pro` | 1048576 | `none`, `low`, `high`, `max` |
+| Gemini `gemini-2.5-flash` | 1048576 | `low`, `medium`, `high` |
+| OpenAI `gpt-4o` | 128000 | unsupported |
+| Anthropic `claude-sonnet-4-5` | 200000 | no provider-neutral effort vocabulary declared |
+
+Sources are the vendors' current model and request documentation: [Kimi model
+configuration](https://www.kimi.com/code/docs/en/kimi-code/models.html), [DeepSeek
+Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/),
+[DeepSeek models and pricing](https://api-docs.deepseek.com/quick_start/pricing/),
+[Gemini 2.5 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash),
+[Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking), [GPT-4o](https://developers.openai.com/api/docs/models/gpt-4o)
+and [Claude Sonnet 4.5](https://platform.claude.com/docs/es/models/sonnet-4-5/overview).
+An entry remains unknown when a source does not define the exact portable control;
+similar marketing words are not treated as an API contract.
+
 ## Ollama Runtime
 
 Ollama is available in two explicit modes:
@@ -144,6 +191,10 @@ thread.
   an object-valued parameter schema;
 - unsupported reasoning effort and incompatible thinking options fail before
   transport start;
+- the implicit effort is `high`, never `max`; explicit `max` passes only for a
+  model that declares it;
+- 262144, 1048576 and a synthetic future larger context value use the same integer
+  selection path, while unknown or oversized selections fail before dispatch;
 - exact model identity and effective context/reasoning settings are visible in run
   evidence and survive restart;
 - an external Ollama endpoint is never stopped by chat.el;

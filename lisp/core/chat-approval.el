@@ -35,6 +35,7 @@
 (declare-function chat-forged-tool-p "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-sensitivity "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-effects "chat-tool-forge" (tool))
+(declare-function chat-tool-forge-permissions-valid-p "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-resource-function "chat-tool-forge" (tool))
 (declare-function chat-forged-tool-approval-predicate "chat-tool-forge" (tool))
 (declare-function chat-session-approval-mode "chat-session" (session))
@@ -112,13 +113,8 @@ approving one command must never be a way to turn asking off altogether."
                  (const :tag "Allow everything (dangerous)" dangerous))
   :group 'chat-approval)
 
-(defcustom chat-approval-required-tools
-  '(files_write files_replace apply_patch shell_execute)
-  "Tools that require approval before execution."
-  :type '(repeat symbol)
-  :group 'chat-approval)
 (defcustom chat-approval-required-sensitivities
-  '(personal correspondence credential network)
+  '(personal correspondence credential network restricted)
   "Data sensitivity classes that require explicit approval."
   :type '(repeat symbol)
   :group 'chat-approval)
@@ -477,17 +473,19 @@ approvals use the normal host environment only for the command they cover."
     (chat-approval--common-directory
      (chat-approval--tool-target-directories tool-id arguments session))))
 
-(defun chat-approval-tool-required-p (tool-or-id &optional call)
-  "Return non-nil when TOOL-OR-ID requires approval for CALL.
-Forged tools are governed by their sensitivity, effects, and optional
-dynamic approval predicate in addition to the legacy tool id list."
-  (let* ((tool (and (chat-forged-tool-p tool-or-id) tool-or-id))
-         (tool-id (if tool (chat-forged-tool-id tool) tool-or-id))
-         (sensitivity (and tool (chat-forged-tool-sensitivity tool)))
-         (effects (and tool (chat-forged-tool-effects tool)))
-         (predicate (and tool (chat-forged-tool-approval-predicate tool))))
-    (or (memq tool-id chat-approval-required-tools)
-        (memq sensitivity chat-approval-required-sensitivities)
+(defun chat-approval-tool-required-p (tool &optional call)
+  "Return non-nil when TOOL requires approval for CALL.
+TOOL must carry the canonical sensitivity, effects, and optional dynamic
+approval predicate used by every approval path."
+  (unless (chat-forged-tool-p tool)
+    (error "Approval requires a complete forged tool"))
+  (let ((sensitivity (chat-forged-tool-sensitivity tool))
+        (effects (chat-forged-tool-effects tool))
+        (predicate (chat-forged-tool-approval-predicate tool)))
+    (unless (and (fboundp 'chat-tool-forge-permissions-valid-p)
+                 (chat-tool-forge-permissions-valid-p tool))
+      (error "Approval requires declared tool permissions"))
+    (or (memq sensitivity chat-approval-required-sensitivities)
         (seq-some (lambda (effect)
                     (memq effect chat-approval-required-effects))
                   effects)

@@ -92,10 +92,10 @@ history or silently truncates domain facts.
 
 ## Durable Contract
 
-`chat-roadmap` schema version 1 contains at least:
+`chat-roadmap` has one unversioned closed shape containing at least:
 
 ```text
-schema-version, id, revision, title
+id, revision, title
 objective, success-criteria, constraints, non-goals
 owner-kind(session|group), owner-id, member-session-ids
 status(draft|active|paused|blocked|needs-attention|completed|cancelled)

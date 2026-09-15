@@ -64,7 +64,12 @@ Called with no arguments, should return the API key string."
  "https://api.moonshot.cn/v1"
  chat-llm-kimi-default-model
  :api-key-fn #'chat-llm-kimi--get-api-key
- :max-output-tokens 2048)
+ :context-window 8192
+ :max-output-tokens 4096
+ :model-capabilities
+ (list (cons chat-llm-kimi-default-model
+             '(:context-window 8192
+               :max-output-tokens 4096))))
 
 ;; Parser functions are available directly via provide
 

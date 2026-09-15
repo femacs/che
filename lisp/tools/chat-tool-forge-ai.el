@@ -121,9 +121,10 @@ The code should be a single lambda expression like:
           :description description
           :language 'elisp
           :source-code code
-          :version "1.0.0"
-          :created-at (current-time)
-          :updated-at (current-time)
+          :owner 'tool-forge
+          :sensitivity 'restricted
+          :effects '(read write execute outbound destructive)
+          :idempotency 'non-idempotent
           :usage-count 0
           :is-active t)))
 

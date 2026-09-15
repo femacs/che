@@ -20,7 +20,7 @@
                           (chat-verification-step-directory (car steps)))
                      default-directory)
    :source 'test
-   :revision "test" :steps steps :repair-limit 2))
+   :steps steps :repair-limit 2))
 
 (defun chat-code-verify-test--install-execution-backends ()
   "Install local plus a deterministic restricted backend test double."
@@ -206,6 +206,35 @@
           (steps (chat-verification-profile-steps profile)))
      (should (eq (chat-verification-profile-source profile) 'project-config))
      (should (equal (mapcar #'chat-verification-step-id steps) '("chosen"))))))
+
+(ert-deftest chat-code-verify-rejects-versioned-project-config ()
+  "Project verification has one current configuration shape."
+  (chat-test-with-temp-dir
+   (with-temp-file (expand-file-name ".chat-verification.json" temp-dir)
+     (insert
+      "{\"id\":\"old\",\"revision\":\"1\",\"steps\":[{\"id\":\"test\",\"kind\":\"test\",\"argv\":[\"true\"],\"required\":true}]}"))
+   (should-error (chat-code-verify-plan temp-dir nil))))
+
+(ert-deftest chat-code-verify-rejects-unknown-project-step-fields ()
+  "Configured verification steps never guess obsolete field meanings."
+  (chat-test-with-temp-dir
+   (with-temp-file (expand-file-name ".chat-verification.json" temp-dir)
+     (insert
+      "{\"id\":\"project\",\"steps\":[{\"id\":\"test\",\"kind\":\"test\",\"argv\":[\"true\"],\"required\":true,\"command\":\"true\"}]}"))
+   (should-error (chat-code-verify-plan temp-dir nil))))
+
+(ert-deftest chat-code-verify-rejects-versioned-durable-results ()
+  "Durable verification results cannot revive the removed revision layer."
+  (let* ((result
+          (chat-code-verify-result-create
+           :id "verification" :profile-id "profile" :project-root "/tmp/"
+           :source 'test :status 'not-run :step-results nil :repair-round 0))
+         (task
+          (chat-task-create
+           :id "verification" :kind 'verification
+           :result (append (chat-code-verify-result-data result)
+                           '((revision . "1"))))))
+    (should-error (chat-code-verify--result-from-task task))))
 
 (ert-deftest chat-code-verify-clojure-cli-requires-explicit-project-config ()
   "A Clojure CLI test command is accepted only as explicit project authority."

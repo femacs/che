@@ -37,6 +37,26 @@
   :type 'integer
   :group 'chat-model-capabilities)
 
+(defcustom chat-model-default-context-window 262144
+  "Default selected context window in tokens.
+
+This is a request budget, not a claim about model capability.  The selected
+provider/model must declare an exact maximum at least this large or request
+preflight fails.  Provider config or request option `:context-window' may
+select a different positive integer, which leaves room for 1M and future
+larger windows without adding size-specific branches."
+  :type '(integer :tag "Tokens")
+  :group 'chat-model-capabilities)
+
+(defcustom chat-model-default-reasoning-effort 'high
+  "Default reasoning effort for models with an exact effort vocabulary.
+
+The default deliberately cannot be `max'.  `max' remains available as an
+explicit request choice when the selected model declares it."
+  :type '(choice (const none) (const minimal) (const low) (const medium)
+                 (const high) (const xhigh) (const ultra))
+  :group 'chat-model-capabilities)
+
 (cl-defstruct
     (chat-model-capabilities
      (:constructor
@@ -70,6 +90,10 @@ numeric capabilities also use `unknown' when no declaration is available."
   '(:temperature :top-p :presence-penalty :frequency-penalty
     :reasoning :reasoning-effort :thinking :max-tokens)
   "Request tuning keys governed by exact model capability facts.")
+
+(defconst chat-model-capabilities--configuration-options
+  (append chat-model-capabilities--tuning-options '(:context-window))
+  "Model configuration keys recorded in effective request facts.")
 
 (defconst chat-model-capabilities--wire-symbols
   `(("unknown" . unknown)
@@ -174,10 +198,6 @@ with the same provider, model and source replaces the earlier one."
          chat-model-capabilities--registry))
   (let* ((source (or (plist-get config :capabilities-source) 'fallback))
          (values (copy-tree (or (plist-get config :capabilities) nil))))
-    (when (and (plist-get config :context-window)
-               (not (plist-member values :context-window)))
-      (setq values (plist-put values :context-window
-                              (plist-get config :context-window))))
     (when (and (plist-get config :max-output-tokens)
                (not (plist-member values :max-output-tokens)))
       (setq values (plist-put values :max-output-tokens
@@ -353,6 +373,57 @@ LABEL names the setting in diagnostics."
         (error "Model %s on %s does not support %s %s"
                model provider label requested))))))
 
+(defun chat-model-capabilities-effective-context-window
+    (provider model &optional options)
+  "Return the validated selected context window for PROVIDER MODEL.
+
+OPTIONS `:context-window' overrides provider configuration, which overrides
+`chat-model-default-context-window'.  The model's `:context-window'
+capability is its exact maximum.  Unknown maxima and oversize selections fail
+locally before any provider request is started."
+  (let* ((config (chat-llm-get-provider-config provider))
+         (selected
+          (cond
+           ((plist-member options :context-window)
+            (plist-get options :context-window))
+           ((plist-member config :context-window)
+            (plist-get config :context-window))
+           (t chat-model-default-context-window)))
+         (capabilities (chat-model-capabilities-resolve provider model))
+         (maximum (chat-model-capabilities-context-window capabilities)))
+    (unless (and (integerp selected) (> selected 0))
+      (error "Context window for %s/%s must be a positive integer"
+             provider model))
+    (unless (and (integerp maximum) (> maximum 0))
+      (error "Exact context-window capability is unknown for %s/%s"
+             provider model))
+    (when (> selected maximum)
+      (error "Requested context window %d exceeds %s/%s limit %d"
+             selected provider model maximum))
+    selected))
+
+(defun chat-model-capabilities--inject-default-reasoning-effort
+    (provider model prepared vocabulary)
+  "Inject the configured non-max effort into PREPARED for PROVIDER MODEL.
+
+VOCABULARY must be exact before a default is injected.  An explicit request
+value, including `max', always wins and is validated separately."
+  (if (plist-member prepared :reasoning-effort)
+      prepared
+    (let* ((config (chat-llm-get-provider-config provider))
+           (configured-p (plist-member config :reasoning-effort))
+           (effort (if configured-p
+                       (plist-get config :reasoning-effort)
+                     chat-model-default-reasoning-effort)))
+      (when (eq (chat-model-capabilities--requested-mode effort) 'max)
+        (error "Default reasoning effort must not be max for %s/%s"
+               provider model))
+      (if (listp vocabulary)
+          (plist-put prepared :reasoning-effort effort)
+        (if configured-p
+            (plist-put prepared :reasoning-effort effort)
+          prepared)))))
+
 (defun chat-model-capabilities--apply-fixed-options
     (provider model prepared fixed)
   "Apply exact FIXED options to PREPARED for PROVIDER MODEL.
@@ -428,6 +499,13 @@ value.  Unknown facts remain visible and never authorize a silent fallback."
     (setq prepared
           (chat-model-capabilities--apply-fixed-options
            provider model prepared fixed))
+    (setq prepared
+          (chat-model-capabilities--inject-default-reasoning-effort
+           provider model prepared reasoning-efforts))
+    (setq prepared
+          (plist-put prepared :context-window
+                     (chat-model-capabilities-effective-context-window
+                      provider model prepared)))
     (when (and (plist-get prepared :stream) (null stream))
       (error "Model %s on %s does not support streaming" model provider))
     (when (and (plist-get prepared :tools) (null tools))
@@ -488,10 +566,21 @@ value.  Unknown facts remain visible and never authorize a silent fallback."
      provider model prepared incompatible)
     prepared))
 
+(defun chat-model-capabilities-validate-configuration (provider model)
+  "Validate the configured defaults for PROVIDER MODEL and return t.
+
+This runs the same strict preflight used by requests, with no per-request
+overrides.  Model-selection UIs use it so an unsupported effort or context
+window is rejected while configuring the target, before it can become a
+pending Session choice."
+  (chat-model-capabilities-prepare-options provider model nil)
+  t)
+
 (defun chat-model-capabilities--option-facts (options)
   "Return bounded JSON-safe tuning facts from OPTIONS."
   (let (facts)
-    (dolist (key chat-model-capabilities--tuning-options (nreverse facts))
+    (dolist (key chat-model-capabilities--configuration-options
+                 (nreverse facts))
       (when (plist-member options key)
         (push (cons (intern (substring (symbol-name key) 1))
                     (chat-model-capabilities--wire-value
@@ -509,9 +598,10 @@ value.  Unknown facts remain visible and never authorize a silent fallback."
                    (chat-model-capabilities-source capabilities)))
       (updatedAt . ,(chat-model-capabilities-updated-at capabilities))
       (expiresAt . ,(chat-model-capabilities-expires-at capabilities))
-      (contextWindow . ,(chat-model-capabilities--wire-value
-                          (chat-model-capabilities-context-window
-                           capabilities)))
+      (contextWindow . ,(plist-get prepared :context-window))
+      (maxContextWindow . ,(chat-model-capabilities--wire-value
+                             (chat-model-capabilities-context-window
+                              capabilities)))
       (maxOutputTokens . ,(chat-model-capabilities--wire-value
                             (chat-model-capabilities-max-output-tokens
                              capabilities)))

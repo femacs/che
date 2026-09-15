@@ -15,8 +15,7 @@
 (require 'chat-tool-shell)
 (ert-deftest chat-approval-allows-safe-tool-without-prompt ()
   "Test that safe tools do not prompt for approval."
-  (let ((chat-approval-required-tools '(files_write))
-        prompted)
+  (let (prompted)
     (cl-letf (((symbol-function 'y-or-n-p)
                (lambda (_prompt)
                  (setq prompted t)
@@ -27,31 +26,34 @@
          :id 'files_read
          :name "Read File"
          :language 'elisp
+         :sensitivity 'project
+         :effects '(read)
          :is-active t)
         '(:name "files_read" :arguments (("path" . "/tmp/demo.txt")))))
       (should-not prompted))))
 
 (ert-deftest chat-approval-requires-metadata-declared-effects-and-sensitivity ()
   "Test permission metadata drives the shared approval gate."
-  (let ((chat-approval-required-tools nil))
-    (should
-     (chat-approval-tool-required-p
-      (make-chat-forged-tool
-       :id 'write-record
-       :sensitivity 'project
-       :effects '(write))))
-    (should
-     (chat-approval-tool-required-p
-      (make-chat-forged-tool
-       :id 'read-mail
-       :sensitivity 'correspondence
-       :effects '(read))))
-    (should-not
-     (chat-approval-tool-required-p
-      (make-chat-forged-tool
-       :id 'read-project
-       :sensitivity 'project
-       :effects '(read))))))
+  (should
+   (chat-approval-tool-required-p
+    (make-chat-forged-tool
+     :id 'write-record
+     :sensitivity 'project
+     :effects '(write))))
+  (should
+   (chat-approval-tool-required-p
+    (make-chat-forged-tool
+     :id 'read-mail
+     :sensitivity 'correspondence
+     :effects '(read))))
+  (should-not
+   (chat-approval-tool-required-p
+    (make-chat-forged-tool
+     :id 'read-project
+     :sensitivity 'project
+     :effects '(read))))
+  (should-error (chat-approval-tool-required-p 'write-record)
+                :type 'error))
 
 (ert-deftest chat-approval-supports-call-specific-predicates ()
   "Test tools can require approval only for sensitive call targets."
@@ -71,8 +73,7 @@
       tool '(:arguments (("scope" . "personal")))))))
 (ert-deftest chat-approval-prompts-for-dangerous-tool ()
   "Test that dangerous tools use the decision hook."
-  (let ((chat-approval-required-tools '(files_write))
-        (chat-approval-noninteractive-policy 'ask)
+  (let ((chat-approval-noninteractive-policy 'ask)
         (chat-approval-decision-function
          (lambda (_tool-id _arguments &optional _session)
            'allow-once)))
@@ -102,7 +103,7 @@
    (chat-test-with-authorizations
     (let* ((chat-session-directory temp-dir)
            (session (chat-session-create "Approval Session"))
-           (chat-approval-required-tools '(files_write shell_execute))
+
            (chat-approval-noninteractive-policy 'ask)
            (asked 0)
            (chat-approval-decision-function
@@ -115,6 +116,8 @@
          :id 'shell_execute
          :name "Shell Execute"
          :language 'elisp
+         :sensitivity 'project
+         :effects '(write)
          :is-active t)
         '(:name "shell_execute"
           :arguments (("command" . "rg -n Sticker .")))
@@ -127,6 +130,8 @@
          :id 'shell_execute
          :name "Shell Execute"
          :language 'elisp
+         :sensitivity 'project
+         :effects '(write)
          :is-active t)
         '(:name "shell_execute"
           :arguments (("command" . "rg -n Sticker .")))
@@ -139,6 +144,8 @@
          :id 'files_write
          :name "Write File"
          :language 'elisp
+         :sensitivity 'project
+         :effects '(write)
          :is-active t)
         '(:name "files_write"
           :arguments (("path" . "/tmp/demo.txt")
@@ -152,12 +159,13 @@
    (chat-test-with-authorizations
     (let* ((chat-session-directory temp-dir)
            (session (chat-session-create "Approval Session"))
-           (chat-approval-required-tools '(shell_execute))
+
            (chat-approval-noninteractive-policy 'ask)
            (chat-approval-decision-function (lambda (&rest _args) 'allow-session)))
       (chat-approval-authorize
        (make-chat-forged-tool :id 'shell_execute :name "Shell Execute"
-                              :language 'elisp :is-active t)
+                              :language 'elisp :sensitivity 'project
+                              :effects '(write) :is-active t)
        '(:name "shell_execute" :arguments (("command" . "rg -n Sticker .")))
        session)
       (should (chat-session-authorizations session))
@@ -167,7 +175,7 @@
   "Remembered approval records the complete exact operation identity."
   (chat-test-with-authorizations
    (let* ((session (make-chat-session :id "session-1" :name "S"))
-          (chat-approval-required-tools '(files_write))
+
          (chat-approval-noninteractive-policy 'ask)
          (chat-approval-decision-function
           (lambda (&rest _args) 'allow-operation)))
@@ -177,6 +185,8 @@
         :id 'files_write
         :name "Write File"
         :language 'elisp
+        :sensitivity 'project
+        :effects '(write)
         :is-active t)
        '(:name "files_write"
          :arguments (("path" . "/tmp/demo.txt")
@@ -196,8 +206,7 @@
 (ert-deftest chat-approval-observer-receives-pending-options-and-command-context ()
   "Test approval observers receive structured pending context."
   (chat-test-with-authorizations
-   (let ((chat-approval-required-tools '(shell_execute))
-        (chat-approval-noninteractive-policy 'ask)
+   (let ((chat-approval-noninteractive-policy 'ask)
         (chat-approval-decision-function
          (lambda (&rest _args)
            'allow-once))
@@ -208,6 +217,8 @@
        :id 'shell_execute
        :name "Shell Execute"
        :language 'elisp
+       :sensitivity 'project
+       :effects '(write)
        :is-active t)
       '(:name "shell_execute"
         :arguments (("command" . "rg -n StickerManager .")))
@@ -237,7 +248,7 @@
    (let* ((target-file (expand-file-name "docs/guide.md" temp-dir))
           (target-dir (chat-approval--normalize-directory
                        (file-name-directory target-file)))
-          (chat-approval-required-tools '(files_write))
+
           (chat-approval-noninteractive-policy 'ask)
           (chat-approval-decision-function
            (lambda (&rest _args)
@@ -249,6 +260,8 @@
         :id 'files_write
         :name "Write File"
         :language 'elisp
+        :sensitivity 'project
+        :effects '(write)
         :is-active t)
        `(:name "files_write"
          :arguments (("path" . ,target-file)
@@ -272,7 +285,7 @@
   "Remembered approval emits the bounded authorization identity."
   (chat-test-with-authorizations
    (let ((session (make-chat-session :id "remember-session" :name "S"))
-         (chat-approval-required-tools '(shell_execute))
+
         (chat-approval-noninteractive-policy 'ask)
         (chat-approval-decision-function
          (lambda (&rest _args) 'allow-operation))
@@ -283,6 +296,8 @@
        :id 'shell_execute
        :name "Shell Execute"
        :language 'elisp
+       :sensitivity 'project
+       :effects '(write)
        :is-active t)
       '(:name "shell_execute"
         :arguments (("command" . "rg -n StickerManager .")))

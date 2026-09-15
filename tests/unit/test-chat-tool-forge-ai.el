@@ -46,11 +46,12 @@
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir))
      ;; Register a sample tool
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'existing-tool
        :name "Existing Tool"
        :language 'elisp
+       :owner 'test :sensitivity 'project :effects '(read)
        :source-code "(lambda () t)"))
      ;; Check prompt includes it
      (let ((prompt (chat-tool-forge-ai--build-prompt "Create new tool")))
@@ -61,6 +62,11 @@
   (let* ((response '(:content "```elisp\n(lambda (input) input)\n```"))
          (spec (chat-tool-forge-ai--parse-response response "Echo input")))
     (should (eq (plist-get spec :language) 'elisp))
+    (should (eq (plist-get spec :owner) 'tool-forge))
+    (should (eq (plist-get spec :sensitivity) 'restricted))
+    (should (equal (plist-get spec :effects)
+                   '(read write execute outbound destructive)))
+    (should (eq (plist-get spec :idempotency) 'non-idempotent))
     (should (string= (plist-get spec :source-code) "(lambda (input) input)"))))
 
 (ert-deftest chat-tool-forge-ai-create-and-register-needs-approval ()
@@ -75,7 +81,6 @@
                     :description "Denied"
                     :language elisp
                     :source-code "(lambda () t)"
-                    :version "1.0.0"
                     :is-active t)))
                ((symbol-function 'chat-approval-request-tool-creation)
                 (lambda (_description _spec)

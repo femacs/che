@@ -42,6 +42,7 @@
 (ert-deftest chat-stream-extract-content-uses-provider-stream-hook ()
   "Test stream extraction honors provider specific parser hooks."
   (chat-llm-register-provider 'stream-hook-test
+                              :protocol 'openai
                               :stream-fn (lambda (json-data)
                                            (cdr (assoc 'text json-data))))
   (should (string=

@@ -65,9 +65,6 @@
   prepare-function      ; Optional (TOOL CALL) normalization before approval
   async-function        ; Optional (ARGS SUCCESS ERROR) asynchronous runner
   resource-function     ; Optional function mapping a call to resource accesses
-  version               ; Tool version
-  created-at            ; Creation timestamp
-  updated-at            ; Last update timestamp
   ;; Counted from zero here rather than at each construction site.  Twenty
   ;; of them write `:usage-count 0' and the twenty-first would not fail on
   ;; registration but on execution, where the counter is incremented and nil
@@ -81,6 +78,59 @@
 
 (defvar chat-tool-forge--registry (make-hash-table :test 'eq)
   "Registry of loaded forged tools.")
+
+(defconst chat-tool-forge-idempotency-classes
+  '(read-only idempotent non-idempotent)
+  "Allowed restart classifications for a forged tool declaration.")
+
+(defconst chat-tool-forge-sensitivity-classes
+  '(public project personal correspondence credential network restricted)
+  "Allowed data sensitivity classes for a forged tool declaration.")
+
+(defconst chat-tool-forge-effect-classes
+  '(read write state execute outbound destructive)
+  "Allowed effect classes for a forged tool declaration.")
+
+(defun chat-tool-forge-permissions-valid-p (tool)
+  "Return non-nil when TOOL has canonical sensitivity and effects."
+  (and (chat-forged-tool-p tool)
+       (memq (chat-forged-tool-sensitivity tool)
+             chat-tool-forge-sensitivity-classes)
+       (consp (chat-forged-tool-effects tool))
+       (cl-every (lambda (effect)
+                   (memq effect chat-tool-forge-effect-classes))
+                 (chat-forged-tool-effects tool))
+       (= (length (chat-forged-tool-effects tool))
+          (length (delete-dups
+                   (copy-sequence (chat-forged-tool-effects tool)))))))
+
+(defun chat-tool-forge--validate-declaration (tool)
+  "Reject TOOL unless it has one complete canonical declaration."
+  (unless (chat-forged-tool-p tool)
+    (error "Invalid forged tool declaration"))
+  (unless (and (symbolp (chat-forged-tool-id tool))
+               (not (keywordp (chat-forged-tool-id tool)))
+               (stringp (chat-forged-tool-name tool))
+               (not (string-empty-p (chat-forged-tool-name tool)))
+               (assoc (chat-forged-tool-language tool)
+                      chat-tool-forge-languages))
+    (error "Invalid forged tool identity"))
+  (unless (and (chat-forged-tool-owner tool)
+               (symbolp (chat-forged-tool-owner tool))
+               (not (keywordp (chat-forged-tool-owner tool)))
+               (chat-tool-forge-permissions-valid-p tool))
+    (error "Invalid forged tool permission declaration: %s"
+           (chat-forged-tool-id tool)))
+  (let ((idempotency (chat-forged-tool-idempotency tool)))
+    (when (and idempotency
+               (not (memq idempotency
+                          chat-tool-forge-idempotency-classes)))
+      (error "Invalid forged tool idempotency: %s" idempotency)))
+  (unless (cl-every #'symbolp
+                    (or (chat-forged-tool-capability-fields tool) nil))
+    (error "Invalid forged tool capability fields: %s"
+           (chat-forged-tool-id tool)))
+  tool)
 
 (defun chat-tool-forge-get (id)
   "Get tool by ID from registry."
@@ -97,6 +147,7 @@
 
 (defun chat-tool-forge-register (tool)
   "Register TOOL in the forge."
+  (chat-tool-forge--validate-declaration tool)
   ;; Compile elisp tools immediately
   (when (eq (chat-forged-tool-language tool) 'elisp)
     (chat-tool-forge--compile-elisp tool))
@@ -220,43 +271,94 @@
 
 (defun chat-tool-forge--parameter-from-json (param)
   "Convert decoded PARAM alist to the internal parameter plist."
-  (let ((name (or (cdr (assoc "name" param))
-                  (cdr (assoc 'name param))))
-        (type (or (cdr (assoc "type" param))
-                  (cdr (assoc 'type param))))
-        (description (or (cdr (assoc "description" param))
-                         (cdr (assoc 'description param))))
-        (required (or (cdr (assoc "required" param))
-                      (cdr (assoc 'required param))))
-        (enum (or (cdr (assoc "enum" param))
-                  (cdr (assoc 'enum param))))
-        (items (or (cdr (assoc "items" param))
-                   (cdr (assoc 'items param))))
-        (min-items (or (cdr (assoc "minItems" param))
-                       (cdr (assoc 'minItems param))))
-        (schema (or (cdr (assoc "schema" param))
-                    (cdr (assoc 'schema param)))))
-    (append
-     (list :name name :type type)
-     (when (and description (not (string-empty-p description)))
-       (list :description description))
-     (when enum
-       (list :enum (if (vectorp enum) (append enum nil) enum)))
-     (when items
-       (list :items items))
-     (when min-items
-       (list :min-items min-items))
-     (when schema
-       (list :schema schema))
-     (list :required (and required (not (eq required :json-false)))))))
+  (let* ((allowed '("name" "type" "description" "required"
+                    "enum" "items" "minItems" "schema"))
+         (required-fields '("name" "type" "description" "required"))
+         (keys (and (listp param) (mapcar #'car param))))
+    (unless (and keys
+                 (= (length keys) (length (delete-dups (copy-sequence keys))))
+                 (cl-every (lambda (key) (member key allowed)) keys)
+                 (cl-every (lambda (key) (assoc key param)) required-fields))
+      (error "Invalid forged tool parameter object"))
+    (let ((name (cdr (assoc "name" param)))
+          (type (cdr (assoc "type" param)))
+          (description (cdr (assoc "description" param)))
+          (required (cdr (assoc "required" param)))
+          (enum (cdr (assoc "enum" param)))
+          (items (cdr (assoc "items" param)))
+          (min-items (cdr (assoc "minItems" param)))
+          (schema (cdr (assoc "schema" param))))
+      (unless (and (stringp name) (not (string-empty-p name))
+                   (stringp type) (not (string-empty-p type))
+                   (stringp description)
+                   (memq required '(t :json-false)))
+        (error "Invalid forged tool parameter values"))
+      (append
+       (list :name name :type type)
+       (when (not (string-empty-p description))
+         (list :description description))
+       (when enum
+         (list :enum (if (vectorp enum) (append enum nil) enum)))
+       (when items
+         (list :items items))
+       (when min-items
+         (list :min-items min-items))
+       (when schema
+         (list :schema schema))
+       (list :required (eq required t))))))
 
 (defun chat-tool-forge--parameters-from-json (parameters)
   "Convert decoded PARAMETERS into internal parameter plists."
-  (mapcar #'chat-tool-forge--parameter-from-json
-          (cond
-           ((vectorp parameters) (append parameters nil))
-           ((listp parameters) parameters)
-           (t nil))))
+  (unless (vectorp parameters)
+    (error "Forged tool parameters must be a JSON array"))
+  (mapcar #'chat-tool-forge--parameter-from-json (append parameters nil)))
+
+(defconst chat-tool-forge--header-fields
+  '(chat-tool name description language parameters permissions)
+  "The only accepted forged tool persistence header.")
+
+(defun chat-tool-forge--read-header ()
+  "Read and return the canonical forged tool header at point."
+  (let (header)
+    (dolist (field chat-tool-forge--header-fields)
+      (let ((pattern (format ";;; %s: \\(.*\\)$" field)))
+        (unless (looking-at pattern)
+          (error "Expected forged tool header field: %s" field))
+        (push (cons field (match-string-no-properties 1)) header)
+        (forward-line 1)))
+    (when (looking-at ";;; ")
+      (error "Unexpected forged tool header field"))
+    (unless (looking-at "^[[:space:]]*$")
+      (error "Forged tool header must end with a blank line"))
+    (forward-line 1)
+    (nreverse header)))
+
+(defun chat-tool-forge--decode-json (text label &optional key-type)
+  "Decode canonical JSON TEXT for LABEL using optional KEY-TYPE."
+  (let ((json-array-type 'vector)
+        (json-object-type 'alist)
+        (json-key-type (or key-type 'symbol))
+        (json-false :json-false)
+        (json-null nil))
+    (condition-case err
+        (json-read-from-string text)
+      (error (error "Invalid forged tool %s JSON: %s"
+                    label (error-message-string err))))))
+
+(defun chat-tool-forge--permissions-from-json (text)
+  "Decode the canonical forged tool permissions JSON TEXT."
+  (let* ((permissions (chat-tool-forge--decode-json text "permissions"))
+         (fields '(owner sensitivity effects idempotency capabilityFields))
+         (keys (and (listp permissions) (mapcar #'car permissions))))
+    (unless (and keys
+                 (= (length keys) (length fields))
+                 (= (length keys) (length (delete-dups (copy-sequence keys))))
+                 (cl-every (lambda (key) (memq key fields)) keys)
+                 (cl-every (lambda (key) (assq key permissions)) fields)
+                 (vectorp (alist-get 'effects permissions))
+                 (vectorp (alist-get 'capabilityFields permissions)))
+      (error "Invalid forged tool permissions object"))
+    permissions))
 
 (defun chat-tool-forge--save (tool)
   "Save TOOL to disk."
@@ -273,7 +375,6 @@
       (insert (format ";;; name: %s\n" (chat-forged-tool-name tool)))
       (insert (format ";;; description: %s\n" (chat-forged-tool-description tool)))
       (insert (format ";;; language: %s\n" lang))
-      (insert (format ";;; version: %s\n" (or (chat-forged-tool-version tool) "1.0.0")))
       (insert (format ";;; parameters: %s\n"
                       (json-encode
                        (chat-tool-forge--parameters-to-json
@@ -301,7 +402,7 @@
                 (mapcar #'symbol-name
                         (or (chat-forged-tool-capability-fields tool)
                             nil))))))))
-      (insert (format ";;; created: %s\n\n" (format-time-string "%Y-%m-%dT%H:%M:%S")))
+      (insert "\n")
       (when (chat-forged-tool-source-code tool)
         (insert (chat-forged-tool-source-code tool))))))
 
@@ -317,48 +418,30 @@
   "Load tool from FILEPATH."
   (with-temp-buffer
     (insert-file-contents filepath)
-    ;; Parse header
-    (let ((id nil) (name nil) (desc nil) (lang 'elisp)
-          (parameters nil) (permissions nil) (source nil))
-      (goto-char (point-min))
-      (while (looking-at ";;; ")
-        (let ((line (buffer-substring (point) (line-end-position))))
-          (cond
-           ((string-match "chat-tool: \\(.*\\)" line)
-            (setq id (intern (match-string 1 line))))
-           ((string-match "name: \\(.*\\)" line)
-            (setq name (match-string 1 line)))
-           ((string-match "description: \\(.*\\)" line)
-            (setq desc (match-string 1 line)))
-           ((string-match "language: \\(.*\\)" line)
-            (setq lang (intern (match-string 1 line))))
-           ((string-match "parameters: \\(.*\\)" line)
-            (setq parameters
-                  (let ((json-array-type 'list)
-                        (json-object-type 'alist)
-                        (json-key-type 'string))
-                    (condition-case nil
-                        (chat-tool-forge--parameters-from-json
-                         (json-read-from-string (match-string 1 line)))
-                      (error nil)))))
-           ((string-match "permissions: \\(.*\\)" line)
-            (setq permissions
-                  (let ((json-array-type 'list)
-                        (json-object-type 'alist)
-                        (json-key-type 'symbol))
-                    (condition-case nil
-                        (json-read-from-string (match-string 1 line))
-                      (error nil)))))))
-        (forward-line 1))
-      ;; Rest is source code
-      (setq source (string-trim (buffer-substring (point) (point-max))))
+    (goto-char (point-min))
+    (let* ((header (chat-tool-forge--read-header))
+           (id-text (alist-get 'chat-tool header))
+           (name (alist-get 'name header))
+           (desc (alist-get 'description header))
+           (lang-text (alist-get 'language header))
+           (lang (intern lang-text))
+           (parameters
+            (chat-tool-forge--parameters-from-json
+             (chat-tool-forge--decode-json
+              (alist-get 'parameters header) "parameters" 'string)))
+           (permissions
+            (chat-tool-forge--permissions-from-json
+             (alist-get 'permissions header)))
+           (source (string-trim (buffer-substring (point) (point-max)))))
+      (unless (and (not (string-empty-p id-text))
+                   (not (string-empty-p name))
+                   (assoc lang chat-tool-forge-languages))
+        (error "Invalid forged tool identity"))
       (when (string-empty-p source)
         (setq source nil))
-      ;; Create and register tool
-      (when (and id name)
-        (chat-tool-forge-register
-         (make-chat-forged-tool
-          :id id
+      (chat-tool-forge-register
+       (make-chat-forged-tool
+          :id (intern id-text)
           :name name
           :description desc
           :language lang
@@ -376,12 +459,9 @@
             (intern idempotency))
           :capability-fields
           (mapcar #'intern
-                  (or (cdr (assoc 'capabilityFields permissions)) nil))
-          :version "1.0.0"
-          :created-at (current-time)
-          :updated-at (current-time)
+                  (append (alist-get 'capabilityFields permissions) nil))
           :usage-count 0
-          :is-active t))))))
+          :is-active t)))))
 
 ;; ------------------------------------------------------------------
 ;; Tool Generation Interface

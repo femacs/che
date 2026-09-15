@@ -43,16 +43,16 @@
   (let* ((chat-tool-caller-current-session session)
          (snapshot
           (chat-run-capability-capture
-           :revision 1 :run-id run-id :provider 'kimi
-           :model "kimi-k2.5" :execution-session session
+           :revision 1 :run-id run-id :provider 'kimi-code
+           :model "k3-256k" :execution-session session
            :state-session session :task-id "target-task"
            :project-root root
            :connection-profile
            (chat-connection-profile-resolve
-            'kimi "kimi-k2.5" nil session)
+            'kimi-code "k3-256k" nil session)
            :tool-definitions (chat-tool-caller-provider-tools))))
     (chat-agent--run-create
-     :provider 'kimi :model "kimi-k2.5"
+     :provider 'kimi-code :model "k3-256k"
      :session session :execution-session session
      :run-id run-id :task-id "target-task"
      :send-mode 'append :transport 'stream
@@ -74,7 +74,7 @@
   "An explicit Session root cannot freeze as an unusable target topology."
   (chat-work-target-test--with-session
     (let* ((root (chat-work-target-test--project temp-dir "root" "go.mod"))
-           (session (chat-session-create "Target repair" 'kimi)))
+           (session (chat-session-create "Target repair" 'kimi-code)))
       (chat-session-set-root-directory session root)
       (chat-session-set-working-directory session root)
       (let ((target (chat-work-target-ensure-active session)))
@@ -91,7 +91,7 @@
   "A working directory alone never repairs a missing Session root."
   (chat-work-target-test--with-session
     (let* ((work (chat-work-target-test--project temp-dir "work" "go.mod"))
-           (session (chat-session-create "No implicit target" 'kimi)))
+           (session (chat-session-create "No implicit target" 'kimi-code)))
       (chat-session-set-working-directory session work)
       (should-not (chat-work-target-ensure-active session))
       (should-not (chat-session-root-directory session))
@@ -132,7 +132,7 @@
   (chat-work-target-test--with-session
     (let* ((alpha-root (chat-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (chat-work-target-test--project temp-dir "beta" "build.zig"))
-           (session (chat-session-create "Targets" 'kimi))
+           (session (chat-session-create "Targets" 'kimi-code))
            (alpha (chat-work-target-register session alpha-root)))
       (should (= 1 (chat-work-target-registry-revision session)))
       (should (equal (chat-work-target-id alpha)
@@ -164,7 +164,7 @@
   (chat-work-target-test--with-session
     (let* ((alpha-root (chat-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (chat-work-target-test--project temp-dir "beta" "build.zig"))
-           (session (chat-session-create "Target hook" 'kimi))
+           (session (chat-session-create "Target hook" 'kimi-code))
            observed)
       (let ((chat-work-target-before-change-functions
              (list
@@ -190,7 +190,7 @@
   (chat-work-target-test--with-session
     (let* ((alpha-root (chat-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (chat-work-target-test--project temp-dir "beta" "build.zig"))
-           (session (chat-session-create "Live target switch" 'kimi))
+           (session (chat-session-create "Live target switch" 'kimi-code))
            (alpha (chat-work-target-register session alpha-root))
            (beta (chat-work-target-register session beta-root)))
       (chat-work-target-select session (chat-work-target-id alpha))
@@ -244,7 +244,7 @@
   (chat-work-target-test--with-session
     (let* ((alpha-root (chat-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (chat-work-target-test--project temp-dir "beta" "build.zig"))
-           (session (chat-session-create "Detached target switch" 'kimi))
+           (session (chat-session-create "Detached target switch" 'kimi-code))
            (alpha (chat-work-target-register session alpha-root))
            (beta (chat-work-target-register session beta-root)))
       (chat-work-target-select session (chat-work-target-id alpha))
@@ -261,7 +261,7 @@
                (stored (chat-run-intervention-execution-context record))
                (restored
                 (chat-agent--run-create
-                 :provider 'kimi :model "kimi-k2.5"
+                 :provider 'kimi-code :model "k3-256k"
                  :session session :execution-session session
                  :run-id "detached-target-run" :task-id "target-task"
                  :transport 'stream)))
@@ -289,13 +289,13 @@
   (chat-work-target-test--with-session
     (let* ((alpha-root (chat-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (chat-work-target-test--project temp-dir "beta" "build.zig"))
-           (session (chat-session-create "Target dependencies" 'kimi))
+           (session (chat-session-create "Target dependencies" 'kimi-code))
            (alpha (chat-work-target-register session alpha-root))
            (beta (chat-work-target-register session beta-root)))
       (chat-work-target-select session (chat-work-target-id alpha))
       (let ((task
              (chat-agent--create-task
-              (list :session session :provider 'kimi :model "kimi-k2.5"
+              (list :session session :provider 'kimi-code :model "k3-256k"
                     :run-id "target-dependency-run"
                     :task-id "target-dependency-task"))))
         (should (equal (chat-work-target-id alpha)
@@ -335,7 +335,7 @@
     (let* ((root (expand-file-name "workspace" temp-dir))
            (_alpha (chat-work-target-test--project root "alpha" "Cargo.toml"))
            (_beta (chat-work-target-test--project root "beta" "package.json"))
-           (session (chat-session-create "Discover" 'kimi)))
+           (session (chat-session-create "Discover" 'kimi-code)))
       (make-directory root t)
       (chat-session-set-root-directory session root)
       (let ((detected (chat-work-target-detect-session session)))
@@ -352,7 +352,7 @@
            (outside (chat-work-target-test--project
                      temp-dir "outside" "Cargo.toml"))
            (link (expand-file-name "linked" root))
-           (session (chat-session-create "Symlink discovery" 'kimi)))
+           (session (chat-session-create "Symlink discovery" 'kimi-code)))
       (make-directory root t)
       (make-symbolic-link outside link)
       (chat-session-set-root-directory session root)
@@ -362,7 +362,7 @@
   "The frozen registry, not a live directory guess, enters Agent context."
   (chat-work-target-test--with-session
     (let* ((root (chat-work-target-test--project temp-dir "alpha" "Cargo.toml"))
-           (session (chat-session-create "Runtime target" 'kimi "kimi-k2.5"))
+           (session (chat-session-create "Runtime target" 'kimi-code "k3-256k"))
            (target (chat-work-target-register session root)))
       (chat-session-set-root-directory session temp-dir)
       (chat-session-set-working-directory session temp-dir)
@@ -386,14 +386,14 @@
   "A persisted target whose directory vanished fails with a typed condition."
   (chat-work-target-test--with-session
     (let* ((root (chat-work-target-test--project temp-dir "gone" "go.mod"))
-           (session (chat-session-create "Gone target" 'kimi))
+           (session (chat-session-create "Gone target" 'kimi-code))
            (target (chat-work-target-register session root)))
       (chat-work-target-select session (chat-work-target-id target))
       (delete-directory root t)
       (should-error
        (chat-run-capability-capture
-        :revision 1 :run-id "missing-target-run" :provider 'kimi
-        :model "kimi-k2.5" :execution-session session
+        :revision 1 :run-id "missing-target-run" :provider 'kimi-code
+        :model "k3-256k" :execution-session session
         :state-session session :task-id "target-task"
         :project-root temp-dir :tool-definitions nil)
        :type 'chat-work-target-path-missing))))
@@ -402,7 +402,7 @@
   "Duplicate identities and dangling active ids never become run facts."
   (chat-work-target-test--with-session
     (let* ((root (chat-work-target-test--project temp-dir "valid" "go.mod"))
-           (session (chat-session-create "Corrupt registry" 'kimi))
+           (session (chat-session-create "Corrupt registry" 'kimi-code))
            (target (chat-work-target-register session root))
            (record (chat-work-target-to-alist target)))
       (chat-session-metadata-set session 'workTargets
@@ -417,7 +417,7 @@
 (ert-deftest chat-work-target-runtime-projection-is-bounded-and-keeps-active-detail ()
   "A large registry projects summaries while preserving active target detail."
   (chat-work-target-test--with-session
-    (let ((session (chat-session-create "Many targets" 'kimi "kimi-k2.5"))
+    (let ((session (chat-session-create "Many targets" 'kimi-code "k3-256k"))
           targets)
       (dotimes (index 17)
         (let ((root

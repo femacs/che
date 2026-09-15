@@ -577,7 +577,7 @@ Historical implementations without context-indexed profiles return nil."
     (chat-coding-eval--validate-task
      (chat-coding-eval-task-create-record
     :id (chat-coding-eval--json-value data 'id)
-    :revision (or (chat-coding-eval--json-value data 'revision) 1)
+    :revision (chat-coding-eval--json-value data 'revision)
     :category (chat-coding-eval--json-value data 'category)
     :language (chat-coding-eval--json-value data 'language)
     :description (chat-coding-eval--json-value data 'description)

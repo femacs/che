@@ -40,6 +40,11 @@
     (when (and (chat-llm-provider-models provider)
                (not (member model (chat-llm-provider-models provider))))
       (user-error "Provider %s does not serve model %s" provider model))
+    (condition-case err
+        (chat-model-capabilities-validate-configuration provider model)
+      (error
+       (user-error "Invalid configuration for %s/%s: %s"
+                   provider model (error-message-string err))))
     (make-chat-model-target :provider provider :model model)))
 
 (defun chat-model-selection-target-equal-p (left right)

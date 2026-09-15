@@ -27,15 +27,22 @@
 
 (defun test-chat-model-runtime--register (&optional capabilities)
   "Register the fixture provider with CAPABILITIES."
-  (chat-llm-register-provider
-   'model-runtime-fixture
-   :protocol 'openai
-   :base-url "https://model-runtime.example/v1"
-   :model "fixture-model"
-   :capabilities
-   (or capabilities
-       '(:stream t :tools t :tool-choice (auto) :reasoning t
-         :input-modalities (text) :structured-output (json-object)))))
+  (let* ((capabilities
+          (or capabilities
+              '(:stream t :tools t :tool-choice (auto) :reasoning t
+                :input-modalities (text)
+                :structured-output (json-object))))
+         (window (or (plist-get capabilities :context-window) 262144)))
+    (unless (plist-member capabilities :context-window)
+      (setq capabilities
+            (plist-put capabilities :context-window window)))
+    (chat-llm-register-provider
+     'model-runtime-fixture
+     :protocol 'openai
+     :base-url "https://model-runtime.example/v1"
+     :model "fixture-model"
+     :context-window window
+     :capabilities capabilities)))
 
 (ert-deftest chat-model-runtime-normalizes-async-result-events ()
   "One async result becomes ordered deltas, usage and one completion."

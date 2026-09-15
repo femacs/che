@@ -18,8 +18,8 @@
   "Return a session, immutable snapshot and run using optional SECRET.
 LONG-NAME, when non-nil, is used as the session display name.
 PROVIDER and MODEL default to the suite's configured Kimi fixture."
-  (let* ((provider (or provider 'kimi))
-         (model (or model "kimi-k2.5"))
+  (let* ((provider (or provider 'kimi-code))
+         (model (or model "k3-256k"))
          (chat-llm-providers
           (cons (cons provider
                       (list :model model :protocol 'openai :api-key secret
@@ -67,13 +67,13 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
 (ert-deftest chat-session-runtime-projects-exact-bounded-run-facts ()
   "The request projection names its exact durable owners and controls."
   (chat-test-with-temp-dir
-   (let* ((chat-model-capabilities--registry nil)
-          (fixture (chat-session-runtime-test--fixture))
-          (run (nth 2 fixture)))
+   (let ((chat-model-capabilities--registry nil))
      (chat-model-capabilities-register
-      'kimi "kimi-k2.5"
-      '(:input-modalities (text image file)) 'user)
-     (let* ((data (chat-session-runtime-data run))
+      'kimi-code "k3-256k"
+      '(:context-window 262144 :input-modalities (text image file)) 'user)
+     (let* ((fixture (chat-session-runtime-test--fixture))
+            (run (nth 2 fixture))
+            (data (chat-session-runtime-data run))
             (session (alist-get 'session data))
             (run-data (alist-get 'run data))
             (model (alist-get 'model data))
@@ -95,7 +95,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
        (should (= 0 (alist-get 'queueCount input)))
        (should (equal ["text" "image" "file"]
                       (alist-get 'attachmentModalities input)))
-       (should (equal "kimi" (alist-get 'provider model)))
+       (should (equal "kimi-code" (alist-get 'provider model)))
        (should (= 6 (alist-get 'count tools)))
        (should (eq :json-false (alist-get 'truncated tools)))
        (should (member "session_log" (append (alist-get 'names tools) nil)))))))
@@ -106,8 +106,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
    (let* ((secret "runtime-secret-that-must-not-escape")
           (fixture
            (chat-session-runtime-test--fixture
-            secret (make-string 600 ?x)
-            'runtime-test-provider "runtime-test-model"))
+            secret (make-string 600 ?x)))
           (run (nth 2 fixture))
           (fragment (chat-session-runtime-context-fragment run))
           (payload (chat-context-fragment-payload fragment))
@@ -136,7 +135,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
             (chat-run-capability-to-alist snapshot)))
           (after
            (chat-agent--run-create
-            :provider 'kimi :model "kimi-k2.5"
+            :provider 'kimi-code :model "k3-256k"
             :session session :execution-session session
             :run-id "runtime-run" :task-id "runtime-task"
             :send-mode 'append :transport 'stream
@@ -174,7 +173,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
   "The input mode remains an exact fact after durable Agent restoration."
   (chat-test-with-temp-dir
    (let ((chat-llm-providers
-          (cons '(kimi :model "kimi-k2.5" :protocol openai
+          (cons '(kimi-code :model "k3-256k" :protocol openai
                        :base-url "https://runtime.example/v1")
                 chat-llm-providers)))
      (let* ((fixture (chat-session-runtime-test--fixture))
@@ -185,7 +184,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
        (let* ((context (chat-agent--execution-context run))
               (restored
                (chat-agent--run-create
-                :provider 'kimi :model "kimi-k2.5"
+                :provider 'kimi-code :model "k3-256k"
                 :session session :execution-session session
                 :run-id "runtime-run" :task-id "runtime-task"
                 :transport 'stream))

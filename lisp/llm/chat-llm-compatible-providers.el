@@ -70,15 +70,22 @@ identity shared with another protocol, or the model list it serves."
  :vendor 'deepseek
  :models '("deepseek-flash"
            "deepseek-v4-pro")
+ :max-output-tokens 393216
  :model-capabilities
  '(("deepseek-flash" .
-    (:reasoning t :reasoning-replay all-assistant :tool-choice (auto)
+    (:context-window 1048576
+     :reasoning t :reasoning-replay all-assistant :tool-choice (auto)
+     :thinking-options (enabled disabled)
+     :reasoning-efforts (none low high max)
      :structured-output (json-object)
-     :supported-options (:max-tokens)))
+     :supported-options (:thinking :reasoning-effort :max-tokens)))
    ("deepseek-v4-pro" .
-    (:reasoning t :reasoning-replay all-assistant :tool-choice (auto)
+    (:context-window 1048576
+     :reasoning t :reasoning-replay all-assistant :tool-choice (auto)
+     :thinking-options (enabled disabled)
+     :reasoning-efforts (none low high max)
      :structured-output (json-object)
-     :supported-options (:max-tokens)))))
+     :supported-options (:thinking :reasoning-effort :max-tokens)))))
 
 ;; The same host also speaks the Anthropic Messages protocol, under a
 ;; path of its own.  Kept out of menus, reachable by name -- see
@@ -91,6 +98,9 @@ identity shared with another protocol, or the model list it serves."
  :vendor 'deepseek
  :models '("deepseek-flash"
            "deepseek-v4-pro")
+ :model-capabilities
+ '(("deepseek-flash" . (:context-window 1048576))
+   ("deepseek-v4-pro" . (:context-window 1048576)))
  :api-key-fn (lambda ()
                (chat-llm-compatible--api-key
                 'deepseek

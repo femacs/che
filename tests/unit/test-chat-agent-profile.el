@@ -28,6 +28,13 @@
    (apply #'chat-agent-profile-create
           :id id :revision "1" :source 'test fields)))
 
+(ert-deftest chat-agent-profile-requires-explicit-revision ()
+  "Programmatic profiles have the same explicit identity as manifests."
+  (chat-agent-profile-test--isolated
+   (should-error
+    (chat-agent-profile-register
+     (chat-agent-profile-create :id 'missing :source 'test)))))
+
 (ert-deftest chat-agent-profile-advertisement-narrows-without-changing-authority ()
   "A runtime tool menu can narrow, but cannot widen, profile authority."
   (chat-agent-profile-test--isolated
@@ -94,7 +101,7 @@
    (chat-agent-profile-test--register 'other :provider 'deepseek)
    (let ((prepared
           (chat-agent-profile-prepare-config
-           (list :profile 'other :provider 'kimi :model "k3" :messages nil
+           (list :profile 'other :provider 'kimi-code :model "k3" :messages nil
                  :request-options '(:timeout 10)))))
      (should (eq (plist-get prepared :provider) 'deepseek))
      (should (equal
@@ -109,7 +116,7 @@
   "A provider override in an inheritance chain clears the parent model."
   (chat-agent-profile-test--isolated
    (chat-agent-profile-test--register
-    'base-model :provider 'kimi :model "k3")
+    'base-model :provider 'kimi-code :model "k3")
    (chat-agent-profile-test--register
     'other-provider :extends '(base-model) :provider 'deepseek)
    (let ((profile (chat-agent-profile-resolve 'other-provider)))
@@ -217,7 +224,7 @@
    (chat-agent-profile-test--register 'shallow :subagent-limit 1)
    (let* ((prepared
            (chat-agent-profile-prepare-config
-            (list :profile 'shallow :provider 'kimi :messages nil)))
+            (list :profile 'shallow :provider 'kimi-code :messages nil)))
           (execution (plist-get prepared :execution-session)))
      (should (= (plist-get (chat-session-tool-config execution)
                            :subagent-max-depth)
@@ -268,7 +275,8 @@
 (ert-deftest chat-agent-profile-run-is-reproducible-and-does-not-persist-prompt ()
   "A run receives one resolved snapshot while session history stays clean."
   (chat-agent-profile-test--isolated
-   (chat-model-capabilities-register 'kimi nil '(:tools nil) 'user)
+   (chat-model-capabilities-register
+    'kimi-code "k3-256k" '(:tools nil :context-window 262144) 'user)
    (chat-agent-profile-test--register
     'review :instructions "Review objectively" :max-steps 4)
    (let* ((user (make-chat-message :id "u" :role :user :content "inspect"))
@@ -282,7 +290,7 @@
                   'stub)))
        (setq run
              (chat-agent-start
-              (list :profile 'review :provider 'kimi :session session
+              (list :profile 'review :provider 'kimi-code :session session
                     :messages (list user) :max-steps 10
                     :on-event (lambda (event) (push event events))))))
      (should (= (chat-agent-run-state-max-steps run) 4))

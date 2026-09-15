@@ -74,9 +74,9 @@ configuration and deterministic detection."
 (cl-defstruct
     (chat-verification-profile
      (:constructor chat-verification-profile-create
-                   (&key id project-root source revision steps repair-limit)))
-  "Resolved verification policy for one project revision."
-  id project-root source revision steps repair-limit)
+                   (&key id project-root source steps repair-limit)))
+  "Resolved verification policy for one project."
+  id project-root source steps repair-limit)
 
 (cl-defstruct
     (chat-verification-step-result
@@ -90,13 +90,13 @@ configuration and deterministic detection."
 (cl-defstruct
     (chat-code-verify-result
      (:constructor chat-code-verify-result--create
-                   (&key id profile-id project-root source revision status
+                   (&key id profile-id project-root source status
                          step-results preflight-fingerprints repair-round
                          stop-reason session-id turn-id task-id parent-task-id
                          checkpoint-id
                          changed-files created-at updated-at)))
   "Overall verification conclusion and trace identifiers."
-  id profile-id project-root source revision status step-results
+  id profile-id project-root source status step-results
   preflight-fingerprints repair-round stop-reason session-id turn-id task-id
   parent-task-id checkpoint-id changed-files created-at updated-at)
 
@@ -113,6 +113,24 @@ configuration and deterministic detection."
 
 (defvar chat-code-verify-executor #'chat-code-verify--execute-step
   "Function that executes a step and calls CALLBACK with a result plist.")
+
+(defconst chat-code-verify--project-fields '(id steps repairLimit)
+  "The complete field vocabulary of a project verification configuration.")
+
+(defconst chat-code-verify--project-step-fields
+  '(id kind argv directory timeoutSeconds maxOutputBytes trigger required
+    approvalClass)
+  "The complete field vocabulary of one configured verification step.")
+
+(defconst chat-code-verify--result-fields
+  '(id profileId projectRoot source status sessionId turnId taskId parentTaskId
+    repairRound stopReason checkpointId changedFiles steps)
+  "The exact durable field set of a verification result.")
+
+(defconst chat-code-verify--result-step-fields
+  '(id stepId kind status exitCode reason output executionId fingerprint
+    classification)
+  "The exact durable field set of one verification step result.")
 
 (defun chat-code-verification-status-p (status)
   "Return non-nil when STATUS is a public verification status."
@@ -213,6 +231,26 @@ configuration and deterministic detection."
       (insert-file-contents path nil 0 (or limit 262144))
       (buffer-string))))
 
+(defun chat-code-verify--validate-object-fields
+    (data allowed required label)
+  "Require DATA to use ALLOWED fields and contain REQUIRED fields at LABEL."
+  (unless (proper-list-p data)
+    (error "%s must be a JSON object" label))
+  (let (seen)
+    (dolist (entry data)
+      (unless (and (consp entry) (symbolp (car entry)))
+        (error "%s contains an invalid field" label))
+      (let ((field (car entry)))
+        (unless (memq field allowed)
+          (error "%s contains unknown field %s" label field))
+        (when (memq field seen)
+          (error "%s repeats field %s" label field))
+        (push field seen)))
+    (dolist (field required)
+      (unless (memq field seen)
+        (error "%s is missing field %s" label field))))
+  data)
+
 (defun chat-code-verify--step
     (root id kind argv &optional required trigger directory)
   "Create one detected step under ROOT."
@@ -241,7 +279,7 @@ configuration and deterministic detection."
       (error "Runtime verification contract requires bounded argv commands"))
     (chat-verification-profile-create
      :id (chat-code-verify--new-id "verification-profile")
-     :project-root root :source 'runtime-contract :revision "1"
+     :project-root root :source 'runtime-contract
      :steps
      (cl-loop for argv in commands
               for index from 1
@@ -499,13 +537,20 @@ STEPS prevents a manifest-declared TypeScript check from being duplicated."
   "Read a declarative verification profile below ROOT, or nil."
   (let ((path (expand-file-name chat-code-verify-project-file root)))
     (when (file-readable-p path)
-      (let* ((data (json-parse-string
-                    (chat-code-verify--read-small-file path)
-                    :object-type 'alist :array-type 'list
-                    :null-object nil :false-object :json-false))
+      (let* ((data
+              (chat-code-verify--validate-object-fields
+               (json-parse-string
+                (chat-code-verify--read-small-file path)
+                :object-type 'alist :array-type 'list
+                :null-object nil :false-object :json-false)
+               chat-code-verify--project-fields '(id steps)
+               "Verification project configuration"))
              (steps
               (mapcar
                (lambda (entry)
+                 (chat-code-verify--validate-object-fields
+                  entry chat-code-verify--project-step-fields
+                  '(id kind argv required) "Verification project step")
                  (chat-verification-step-create
                   :id (alist-get 'id entry)
                   :kind (intern (alist-get 'kind entry))
@@ -525,8 +570,8 @@ STEPS prevents a manifest-declared TypeScript check from being duplicated."
                   (intern (or (alist-get 'approvalClass entry) "inspect"))))
                (alist-get 'steps data))))
         (chat-verification-profile-create
-         :id (or (alist-get 'id data) "project") :project-root root
-         :source 'project-config :revision (or (alist-get 'revision data) "1")
+         :id (alist-get 'id data) :project-root root
+         :source 'project-config
          :steps steps :repair-limit
          (or (alist-get 'repairLimit data)
              chat-code-verify-default-repair-limit))))))
@@ -543,7 +588,7 @@ STEPS prevents a manifest-declared TypeScript check from being duplicated."
               (chat-code-verify--profile-from-file root)
               (chat-verification-profile-create
                :id (chat-code-verify--new-id "verification-profile")
-               :project-root root :source 'detected :revision "1"
+               :project-root root :source 'detected
                :steps (chat-code-verify--detected-steps root changed)
                :repair-limit chat-code-verify-default-repair-limit))))
     ;; A project profile id names configuration, while the provider needs an
@@ -826,7 +871,6 @@ decisions keep the build sandbox."
     (profileId . ,(chat-code-verify-result-profile-id result))
     (projectRoot . ,(chat-code-verify-result-project-root result))
     (source . ,(symbol-name (chat-code-verify-result-source result)))
-    (revision . ,(chat-code-verify-result-revision result))
     (status . ,(symbol-name (chat-code-verify-result-status result)))
     (sessionId . ,(chat-code-verify-result-session-id result))
     (turnId . ,(chat-code-verify-result-turn-id result))
@@ -924,15 +968,13 @@ absent."
                                  (chat-verification-profile-project-root profile))
                          :mode 'read))
              :payload
-             `((profileId . ,(chat-verification-profile-id profile))
-               (revision . ,(chat-verification-profile-revision profile)))
+             `((profileId . ,(chat-verification-profile-id profile)))
              :replace t)))
          (result
           (chat-code-verify-result-create
            :id id :profile-id (chat-verification-profile-id profile)
            :project-root (chat-verification-profile-project-root profile)
            :source (chat-verification-profile-source profile)
-           :revision (chat-verification-profile-revision profile)
            :status (if (chat-verification-profile-steps profile)
                        'failed 'not-run)
            :step-results nil :preflight-fingerprints preflight-fingerprints
@@ -1140,7 +1182,6 @@ ROLLBACK-FUNCTION and make the result blocked."
                          :project-root
                          (chat-verification-profile-project-root profile)
                          :source (chat-verification-profile-source profile)
-                         :revision (chat-verification-profile-revision profile)
                          :steps rerun :repair-limit limit)))))))))))))))
     (funcall run profile)))
 
@@ -1154,12 +1195,18 @@ ROLLBACK-FUNCTION and make the result blocked."
   "Rebuild a typed verification projection from durable TASK."
   (when-let* ((data (chat-task-result task))
               (id (alist-get 'id data)))
+    (chat-code-verify--validate-object-fields
+     data chat-code-verify--result-fields chat-code-verify--result-fields
+     "Durable verification result")
+    (dolist (item (alist-get 'steps data))
+      (chat-code-verify--validate-object-fields
+       item chat-code-verify--result-step-fields
+       chat-code-verify--result-step-fields "Durable verification step result"))
     (let ((result
            (chat-code-verify-result-create
             :id id :profile-id (alist-get 'profileId data)
             :project-root (alist-get 'projectRoot data)
             :source (chat-code-verify--symbol (alist-get 'source data))
-            :revision (alist-get 'revision data)
             :status (chat-code-verify--symbol (alist-get 'status data))
             :repair-round (or (alist-get 'repairRound data) 0)
             :stop-reason (alist-get 'stopReason data)
@@ -1314,7 +1361,6 @@ through `chat-code-verify-get' and `chat-code-verify-list'."
   `((id . ,(chat-verification-profile-id profile))
     (projectRoot . ,(chat-verification-profile-project-root profile))
     (source . ,(symbol-name (chat-verification-profile-source profile)))
-    (revision . ,(chat-verification-profile-revision profile))
     (repairLimit . ,(chat-verification-profile-repair-limit profile))
     (steps .
            ,(mapcar

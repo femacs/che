@@ -27,7 +27,7 @@
   "Return one minimal durable Session for settings tests."
   (make-chat-session
    :id "settings-session" :name "Settings session"
-   :model-id 'kimi :model-name "kimi-k2.5"
+   :model-id 'kimi-code :model-name "k3-256k"
    :created-at (current-time) :updated-at (current-time)
    :messages nil
    :metadata `((root-directory . ,default-directory)
@@ -38,7 +38,7 @@
 (defun chat-settings-test--run (session)
   "Return a minimal Agent run for SESSION."
   (chat-agent--run-create
-   :provider 'kimi :model "kimi-k2.5" :session session
+   :provider 'kimi-code :model "k3-256k" :session session
    :execution-session session :run-id "settings-run" :task-id "settings-task"
    :turn 1 :step 1 :max-steps 8 :step-budget 8 :phase 'preparing
    :project-root default-directory :context-target-path default-directory

@@ -7,7 +7,7 @@
 (defun chat-agent-failure-test--tool ()
   "Return one stable forged tool for failure tests."
   (make-chat-forged-tool
-   :id 'demo-tool :name "Demo" :version 2
+   :id 'demo-tool :name "Demo"
    :parameters '((:name "input" :type "string" :required t))
    :effects '(read) :is-active t))
 

@@ -54,7 +54,7 @@ they define available capability rather than whether to ask.
 
 ## Exact Authorization Record
 
-Version 1 contains exactly these authority-bearing fields:
+The unversioned authorization record contains exactly these authority-bearing fields:
 
 ```text
 id
@@ -71,8 +71,9 @@ remaining_uses
 decision_evidence_id
 ```
 
-The implementation also carries `schema_version` so incompatible records are
-rejected before use.
+The runtime and persistent representation contains exactly those fields. An
+absent, duplicate, unknown, or malformed field is rejected instead of guessed
+or migrated.
 
 ### Identity
 
@@ -143,15 +144,26 @@ outer tool call and decision, but never an inner approval prompt.
 
 ### Storage
 
-The persistent file is a versioned ELD value with an atomic temporary-file
-rename. Loading rejects an absent version, unknown version, malformed field or
-old broad record shape. There is no fallback parser and no dual read/write.
+The persistent file is one unversioned ELD value with an atomic temporary-file
+rename. Loading requires the exact current store and record fields and rejects
+every other shape. There is no fallback parser and no dual read/write.
 
 Tests always bind a private authorization file and disable persistence unless
 the test explicitly verifies disk behavior. Running the suite must not alter a
 developer's live authority.
 
 ## Decision Flow
+
+Every registered tool declares one canonical permission description:
+`sensitivity`, `effects`, and an optional call-specific approval predicate.
+There is no parallel tool-ID allowlist or denylist that can disagree with that
+description. Sensitivity is one of `public`, `project`, `personal`,
+`correspondence`, `credential`, `network`, or `restricted`; effects are a
+non-empty unique subset of `read`, `write`, `state`, `execute`, `outbound`, and
+`destructive`. Registration rejects missing or unknown permission values,
+unknown idempotency classes, and malformed capability-field declarations.
+Approval entry points require the complete registered tool and reject bare IDs
+or invalid permission metadata.
 
 One prepared call follows this order:
 

@@ -25,6 +25,15 @@
 (require 'chat-i18n)
 (setq chat-language 'en)
 
+;; Character widths are as machine-dependent as the language.  Under a
+;; Chinese locale Emacs treats ambiguous-width characters (a horizontal
+;; ellipsis, ambiguous dashes, circled glyphs) as two columns, so the
+;; mark, Markdown-table and title fixtures measure differently than they
+;; were written and fail on the machine that also uses the interface in
+;; Chinese.  The assertions use the narrow convention, so it is pinned
+;; here the same way the language is.
+(set-language-environment "English")
+
 ;; Persistent authorizations are written to disk in normal use.  The suite runs
 ;; on a developer's machine, so it is pointed away from their file and
 ;; persistence is off unless a test asks for it: a run of the tests must not
@@ -33,6 +42,21 @@
 (setq chat-authorization-file
       (expand-file-name "chat-test-authorizations.eld" temporary-file-directory))
 (setq chat-authorization-persist nil)
+
+(declare-function chat-tool-forge-register "chat-tool-forge" (tool))
+(declare-function chat-forged-tool-owner "chat-tool-forge" (tool))
+(declare-function chat-forged-tool-sensitivity "chat-tool-forge" (tool))
+(declare-function chat-forged-tool-effects "chat-tool-forge" (tool))
+
+(defun chat-test-register-tool (tool)
+  "Register TOOL after completing its neutral test-only permissions."
+  (unless (chat-forged-tool-owner tool)
+    (setf (chat-forged-tool-owner tool) 'test))
+  (unless (chat-forged-tool-sensitivity tool)
+    (setf (chat-forged-tool-sensitivity tool) 'project))
+  (unless (chat-forged-tool-effects tool)
+    (setf (chat-forged-tool-effects tool) '(read)))
+  (chat-tool-forge-register tool))
 
 (defmacro chat-test-with-authorizations (&rest body)
   "Execute BODY with an empty, non-persistent authorization store."

@@ -172,7 +172,7 @@
            :compiled-function (lambda (&rest _) "original")
            :is-active t
            :usage-count 0)))
-    (chat-tool-forge-register original-tool)
+    (chat-test-register-tool original-tool)
     (puthash 'shared-service 'original chat-plugin--services)
     (add-hook 'chat-plugin-post-turn-functions original-hook)
     (chat-plugin-define
@@ -184,6 +184,8 @@
          :id 'shared-tool
          :name "Replacement"
          :language 'elisp
+         :sensitivity 'project
+         :effects '(read)
          :compiled-function (lambda (&rest _) "replacement")
          :is-active t
          :usage-count 0))

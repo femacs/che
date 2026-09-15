@@ -39,22 +39,22 @@ copy these authorities into a universal remote-session record.
 3. Disconnect is not cancellation, completion or failure.
 4. Every mutating protocol operation has a caller-generated idempotency key.
 5. Reconnect refreshes authoritative state and never replays mutation blindly.
-6. Remote capability is explicit, versioned, identity-bound and non-widening.
+6. Remote capability is explicit, revision-bound, identity-bound and non-widening.
 7. Message, event and task ordering is monotonic per authority stream; wall-clock
    time is display metadata, not the ordering authority.
 8. A machine never reads session content merely because it can discover session
    metadata.
 9. Durable records contain no process handles, callbacks, sockets or credentials.
 10. The runtime protocol is language-neutral and the pre-1.0 product keeps one
-    current version without compatibility shims.
+    current contract without compatibility shims.
 
 ## Runtime Identity
 
-`chat-runtime-instance` schema version 1 contains:
+`chat-runtime-instance` has one unversioned closed shape containing:
 
 - stable runtime instance ID and authenticated principal ID;
 - host identity, installation identity and process generation;
-- supported protocol versions and versioned capability facts;
+- supported external protocol identities and revision-bound capability facts;
 - runtime kind: `embedded`, `headless-local` or `remote`;
 - state: `starting`, `ready`, `draining`, `disconnected`, `failed` or `stopped`;
 - bounded resource limits and placement labels;

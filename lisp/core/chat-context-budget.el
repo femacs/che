@@ -38,21 +38,13 @@
 (require 'chat-context)
 (require 'chat-event)
 (require 'chat-session)
+(require 'chat-model-capabilities)
 (require 'json)
 (require 'subr-x)
 
 (defgroup chat-context-budget nil
   "How much context a run may use, and what it is told about that."
   :group 'chat)
-
-(defcustom chat-context-default-window 262144
-  "Context window in tokens assumed when a provider does not declare one.
-
-Set to 256k so modern long-context models are actually used rather than
-compacted as if the window were 128k.  A provider that declares its own
-`:context-window' wins over this default."
-  :type 'integer
-  :group 'chat-context-budget)
 
 (defcustom chat-context-reply-reserve-ratio 0.15
   "Fraction of the window held back for the model's own reply.
@@ -262,12 +254,16 @@ own."
 ;; Measuring
 ;; ------------------------------------------------------------------
 
-(defun chat-context-window-for-model (model)
-  "Return the context window MODEL declares, or the assumed default."
-  (or (and model
-           (fboundp 'chat-llm-provider-option)
-           (chat-llm-provider-option model :context-window))
-      chat-context-default-window))
+(defun chat-context-window-for-model (provider &optional model options)
+  "Return the validated selected window for PROVIDER, MODEL and OPTIONS.
+
+MODEL defaults to PROVIDER's configured model.  Capability validation is
+shared with request preflight, so budgeting cannot assume a larger window
+than the selected model declares."
+  (let* ((config (and provider (chat-llm-get-provider-config provider)))
+         (model (or model (plist-get config :model))))
+    (chat-model-capabilities-effective-context-window
+     provider model options)))
 
 (defun chat-context-budget-usable (window)
   "Return how much of WINDOW a request may fill.
@@ -292,15 +288,17 @@ refuses to cut, so measuring the same span keeps the two in agreement."
    (car (chat-context--partition-system-messages
          (chat-context-budget-measurable messages)))))
 
-(defun chat-context-budget-state (messages &optional model overhead-tokens)
-  "Return the context budget of MESSAGES against MODEL as a plist.
+(defun chat-context-budget-state
+    (messages provider &optional model options overhead-tokens)
+  "Return the context budget of MESSAGES for PROVIDER and MODEL as a plist.
 
 Keys are `:window', `:usable', `:used', `:remaining', `:ratio',
 `:message-used', `:overhead', `:protected', `:protected-cap',
 `:protected-overflow', `:compactable' and `:should-compact'.
-OVERHEAD-TOKENS counts request material outside MESSAGES, such as native tool
-schemas.  It consumes the window but cannot be reclaimed by compaction."
-  (let* ((window (chat-context-window-for-model model))
+OPTIONS carries the exact request-level model configuration.  OVERHEAD-TOKENS
+counts request material outside MESSAGES, such as native tool schemas.  It
+consumes the window but cannot be reclaimed by compaction."
+  (let* ((window (chat-context-window-for-model provider model options))
          (usable (chat-context-budget-usable window))
          (message-used (chat-context-total-tokens
                         (chat-context-budget-measurable messages)))
@@ -755,12 +753,13 @@ sources that can be counted directly.  A category with no measurement is
 shown as unmeasured rather than guessed at."
   (interactive)
   (let* ((session (and (boundp 'chat--current-session) chat--current-session))
-         (model (and session (chat-session-model-id session)))
-         (window (chat-context-window-for-model model))
+         (provider (and session (chat-session-model-id session)))
+         (model (and session (chat-session-model-name session)))
+         (window (chat-context-window-for-model provider model))
          (measured (chat-context-budget-measurements session))
          (state (and session
                      (chat-context-budget-state
-                      (chat-session-messages session) model))))
+                      (chat-session-messages session) provider model))))
     (with-current-buffer (get-buffer-create "*chat context budget*")
       (let ((inhibit-read-only t))
         (erase-buffer)
@@ -808,7 +807,8 @@ can act on: history compacts itself, standing instructions do not."
       (user-error "No chat session in this buffer"))
     (let* ((state (chat-context-budget-state
                    (chat-session-messages session)
-                   (chat-session-model-id session)))
+                   (chat-session-model-id session)
+                   (chat-session-model-name session)))
            (warning (chat-context-budget-overflow-warning state)))
       (message
        "Context: %d/%d usable (%d%%), %d left. Fixed %d of %d allowed.%s"
@@ -820,8 +820,9 @@ can act on: history compacts itself, standing instructions do not."
        (plist-get state :protected-cap)
        (if warning (concat "\n" warning) "")))))
 
-(defun chat-context-budget-compaction-limit (model &optional overhead-tokens)
-  "Return the message budget compaction should trigger at for MODEL.
+(defun chat-context-budget-compaction-limit
+    (provider &optional model options overhead-tokens)
+  "Return the message compaction threshold for PROVIDER and MODEL.
 
 Compaction fires ahead of the usable ceiling, so history is summarized
 while there is still working room instead of after the window has filled.
@@ -831,7 +832,7 @@ compaction reminder, so remind and compact agree.  OVERHEAD-TOKENS is removed
 because native schemas and other request overhead cannot be compacted."
   (max 1
        (- (floor (* (chat-context-budget-usable
-                     (chat-context-window-for-model model))
+                     (chat-context-window-for-model provider model options))
                     chat-context-compact-at-ratio))
           (max 0 (or overhead-tokens 0)))))
 

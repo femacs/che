@@ -55,7 +55,7 @@ called `status` is allowed to collapse these distinct state machines.
    scoped authorization.
 8. No model output can silently acquire instruction authority through a note,
    event, message or imported history record.
-9. All durable schemas reject unsupported future versions before mutation.
+9. All durable records reject missing, extra or malformed fields before mutation.
 10. Pre-1.0 implementation is a clean current-schema implementation with no
     aliases, dual reads, migration branches or compatibility fallback.
 
@@ -64,7 +64,7 @@ called `status` is allowed to collapse these distinct state machines.
 ### Admission Record
 
 Every user input that adds, changes or cancels work may create a
-`chat-requirement-intake` schema-version-3 record containing:
+`chat-requirement-intake` record with one unversioned closed shape containing:
 
 - stable intake ID and optimistic revision;
 - source user-input ID, session ID, topic ID and turn ID when one exists;
@@ -235,7 +235,7 @@ not an independently editable source of conversation truth.
 
 ### Entry Schema
 
-`chat-user-input-entry` schema version 1 contains:
+`chat-user-input-entry` has one unversioned closed shape containing:
 
 - stable input ID, session sequence and content SHA-256;
 - session, topic, turn, task, Goal, plan and intake IDs when applicable;
@@ -252,7 +252,7 @@ not an independently editable source of conversation truth.
   refused, failed, cancelled or superseded;
 - related prior input IDs for edit, resend, correction and replacement;
 - policy, checkpoint, request and error event IDs;
-- bounded metadata and schema version.
+- bounded metadata.
 
 Exact user text is never normalized in storage. Parsed command syntax is a
 separate projection. Staged input receives an entry when submitted and later

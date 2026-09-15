@@ -1443,6 +1443,15 @@ base64 data-URL images and base64 data-URL files."
           (setq payload
                 (plist-put payload (cdr mapping)
                            (plist-get options (car mapping))))))
+      (when (plist-member options :thinking)
+        (let ((mode (plist-get options :thinking)))
+          (setq payload
+                (plist-put
+                 payload :thinking
+                 (list :type
+                       (cond ((eq mode t) 'enabled)
+                             ((null mode) 'disabled)
+                             (t mode)))))))
       (if tools
           (append payload
                   (list :tools tools

@@ -23,6 +23,23 @@
        (should (eq 'deepseek (chat-model-target-provider prepared)))
        (should (chat-model-selection-dirty-p reloaded))))))
 
+(ert-deftest chat-model-selection-rejects-invalid-context-before-preparation ()
+  "An unsupported configured window cannot become a pending model target."
+  (let ((chat-llm-providers nil)
+        (chat-llm-enabled-providers nil)
+        (chat-model-capabilities--registry nil)
+        (chat-model-discovery--cache (make-hash-table :test 'eq))
+        (chat-model-discovery--loaded t)
+        (chat-model-discovery-cache-file nil))
+    (chat-llm-register-provider
+     'small-context :protocol 'openai :model "small-model"
+     :models '("small-model") :context-window 1048576
+     :model-capabilities
+     '(("small-model" . (:context-window 262144))))
+    (should-error
+     (chat-model-selection-target 'small-context "small-model")
+     :type 'user-error)))
+
 (ert-deftest chat-model-selection-pending-operation-is-consumed-once ()
   "A matching request boundary consumes one pending switch exactly once."
   (chat-test-with-temp-dir

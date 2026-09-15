@@ -22,7 +22,7 @@ car collects the messages of every request."
 
 (defun chat-agent-test--register-demo-tool (counter)
   "Register a demo tool counting executions into the car of COUNTER."
-  (chat-tool-forge-register
+  (chat-test-register-tool
    (make-chat-forged-tool
     :id 'demo-tool
     :name "Demo Tool"
@@ -63,7 +63,7 @@ car collects the messages of every request."
                 '((:content "最终回答" :raw-request "r" :raw-response "s"))
                 calls)))
       (setq run (chat-agent-start
-                 (list :provider 'kimi
+                 (list :provider 'kimi-code
                        :messages (list (chat-agent-test--user-message))
                        :on-event (lambda (event) (setq events (append events (list event)))))))
       (let ((end (car (last events))))
@@ -80,7 +80,7 @@ car collects the messages of every request."
         (transport-calls (list nil))
         captured-context
         run)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'capture-context
       :name "Capture Context"
@@ -105,7 +105,7 @@ car collects the messages of every request."
                 transport-calls)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi :model "k3-256k" :track-task t
+             (list :provider 'kimi-code :model "k3-256k" :track-task t
                    :messages (list (chat-agent-test--user-message))))))
     (let ((task (chat-task-get (chat-agent-run-state-task-id run))))
       (should (equal (alist-get 'runId (chat-task-payload task))
@@ -126,14 +126,14 @@ car collects the messages of every request."
    (let* ((chat-task-directory temp-dir)
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
-          (session (chat-session-create "Owned metadata" 'kimi "k3-256k"))
+          (session (chat-session-create "Owned metadata" 'kimi-code "k3-256k"))
           run)
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (chat-agent-test--stub-transport
                  '((:content "done")) (list nil))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :track-task t
                     :task-metadata
                     '((runId . "caller-run")
@@ -163,7 +163,7 @@ car collects the messages of every request."
 (ert-deftest chat-agent-final-answer-appends-current-turn-verification-facts ()
   "A coding verification conclusion is projected from runtime evidence."
   (let ((events nil)
-        (session (make-chat-session :id "verified-session" :model-id 'kimi)))
+        (session (make-chat-session :id "verified-session" :model-id 'kimi-code)))
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
                 '((:content "Work complete")) (list nil)))
@@ -177,7 +177,7 @@ car collects the messages of every request."
                  (should (eq result 'verification-evidence))
                  "Verification: failed (0/1 steps passed)")))
       (chat-agent-start
-       (list :provider 'kimi :session session
+       (list :provider 'kimi-code :session session
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (push event events)))))
     (let ((end (seq-find (lambda (event)
@@ -211,7 +211,7 @@ car collects the messages of every request."
                  'retry-timer)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :transport 'stream
                    :messages (list (chat-agent-test--user-message))
                    :on-event (lambda (event) (push event events)))))
@@ -258,7 +258,7 @@ car collects the messages of every request."
       (let ((chat-agent-model-stream-resume-retries 1))
         (setq run
               (chat-agent-start
-               (list :provider 'kimi
+               (list :provider 'kimi-code
                      :transport 'stream
                      :messages (list (chat-agent-test--user-message))
                      :on-event (lambda (event) (push event events)))))
@@ -308,7 +308,7 @@ car collects the messages of every request."
                  'retry-timer)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :transport 'stream
                    :messages (list (chat-agent-test--user-message))
                    :on-event (lambda (event) (push event events)))))
@@ -351,7 +351,7 @@ car collects the messages of every request."
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
           (chat-agent-model-transport-retry-delays '(120))
-          (session (chat-session-create "Deadline retry" 'kimi))
+          (session (chat-session-create "Deadline retry" 'kimi-code))
           callbacks scheduled events run)
      (cl-letf (((symbol-function 'chat-model-request-events)
                 (lambda (_provider _messages callback _options)
@@ -363,7 +363,7 @@ car collects the messages of every request."
                   'retry-timer)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :transport 'stream :session session
+              (list :provider 'kimi-code :transport 'stream :session session
                     :track-task t
                     :messages (list (chat-agent-test--user-message))
                     :on-event (lambda (event) (push event events)))))
@@ -420,7 +420,7 @@ car collects the messages of every request."
                (lambda (value) (setq timer-cancelled value))))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :transport 'stream
                    :messages (list (chat-agent-test--user-message)))))
       (funcall callback
@@ -451,7 +451,7 @@ car collects the messages of every request."
                  'retry-timer)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :transport 'stream
                    :messages (list (chat-agent-test--user-message)))))
       (should scheduled)
@@ -466,7 +466,7 @@ car collects the messages of every request."
                  'reasoning-handle)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :transport 'stream
                    :messages (list (chat-agent-test--user-message))
                    :on-event (lambda (event) (push event events)))))
@@ -496,13 +496,13 @@ car collects the messages of every request."
                (chat-agent-test--stub-transport '((:content "done")) calls-a)))
       (setq run-a
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :messages (list (chat-agent-test--user-message))))))
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport '((:content "done")) calls-b)))
       (setq run-b
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :messages (list (chat-agent-test--user-message))))))
     (let ((read-set-a (chat-agent-run-state-read-set run-a))
           (read-set-b (chat-agent-run-state-read-set run-b)))
@@ -524,14 +524,14 @@ car collects the messages of every request."
           (chat-task-auto-save t)
           (session (make-chat-session :id "tracked-session"
                                       :name "Tracked run"
-                                      :model-id 'kimi))
+                                      :model-id 'kimi-code))
           run)
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (chat-agent-test--stub-transport
                  '((:content "done")) (list nil))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi
+              (list :provider 'kimi-code
                     :messages (list (chat-agent-test--user-message))
                     :session session
                     :track-task t))))
@@ -553,7 +553,7 @@ car collects the messages of every request."
                 (chat-agent-test--stub-transport '((:content "")) (list nil))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :track-task t
+              (list :provider 'kimi-code :track-task t
                     :messages (list (chat-agent-test--user-message))
                     :on-event (lambda (event) (push event events))))))
      (let* ((task (chat-task-get (chat-agent-run-state-task-id run)))
@@ -591,7 +591,7 @@ car collects the messages of every request."
           (chat-task-directory temp-dir)
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
-          (session (chat-session-create "Requirement task" 'kimi))
+          (session (chat-session-create "Requirement task" 'kimi-code))
           (input (chat-user-input-record
                   session "finish this" :message-id "msg-linked"
                   :outcome 'recorded))
@@ -604,7 +604,7 @@ car collects the messages of every request."
        (setq run
              (chat-agent-start
               (list
-               :provider 'kimi :session session :track-task t
+               :provider 'kimi-code :session session :track-task t
                :task-metadata
                `((sourceInputId . ,(chat-user-input-entry-id input))
                  (requirementIntakeId . ,(chat-requirement-intake-id intake)))
@@ -627,7 +627,7 @@ car collects the messages of every request."
           (chat-task-directory temp-dir)
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
-          (session (chat-session-create "Multiple requirements" 'kimi))
+          (session (chat-session-create "Multiple requirements" 'kimi-code))
           (input (chat-user-input-record
                   session "initial" :message-id "msg-initial"))
           (intake (chat-requirement-admit
@@ -640,7 +640,7 @@ car collects the messages of every request."
        (setq run
              (chat-agent-start
               (list
-               :provider 'kimi :session session :track-task t
+               :provider 'kimi-code :session session :track-task t
                :task-metadata
                `((requirementIntakeId . ,(chat-requirement-intake-id intake)))
                :messages (list (chat-agent-test--user-message))))))
@@ -674,7 +674,7 @@ car collects the messages of every request."
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
           (chat-tool-forge--registry (make-hash-table :test 'eq))
-          (session (chat-session-create "Return boundary" 'kimi))
+          (session (chat-session-create "Return boundary" 'kimi-code))
           (input (chat-user-input-record
                   session "Initial work" :message-id "return-boundary-input"))
           (intake (chat-requirement-admit
@@ -693,7 +693,7 @@ car collects the messages of every request."
                   'pending-model-request)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :session session :track-task t
+              (list :provider 'kimi-code :session session :track-task t
                     :task-metadata
                     `((requirementIntakeId .
                                            ,(chat-requirement-intake-id intake)))
@@ -733,14 +733,14 @@ car collects the messages of every request."
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
           (chat-tool-forge--registry (make-hash-table :test 'eq))
-          (session (chat-session-create "Tool boundary" 'kimi))
+          (session (chat-session-create "Tool boundary" 'kimi-code))
           (input (chat-user-input-record
                   session "Run two writes" :message-id "tool-boundary-input"))
           (intake (chat-requirement-admit
                    session input :active-run nil :model-dispatch-p t))
           (starts 0)
           completions run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'deferred-write :name "Deferred Write" :language 'elisp
        :parameters nil :effects '(read)
@@ -761,7 +761,7 @@ car collects the messages of every request."
                  (list nil))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :session session :track-task t
+              (list :provider 'kimi-code :session session :track-task t
                     :task-metadata
                     `((requirementIntakeId .
                                            ,(chat-requirement-intake-id intake)))
@@ -793,7 +793,7 @@ car collects the messages of every request."
           (chat-task-directory temp-dir)
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
-          (session (chat-session-create "Closeout conflict" 'kimi))
+          (session (chat-session-create "Closeout conflict" 'kimi-code))
           (input (chat-user-input-record
                   session "finish this" :message-id "msg-conflict"
                   :outcome 'recorded))
@@ -807,7 +807,7 @@ car collects the messages of every request."
        (setq run
              (chat-agent-start
               (list
-               :provider 'kimi :session session :track-task t
+               :provider 'kimi-code :session session :track-task t
                :task-metadata
                `((requirementIntakeId . ,(chat-requirement-intake-id intake)))
                :messages (list (chat-agent-test--user-message))
@@ -896,14 +896,14 @@ car collects the messages of every request."
    (let* ((chat-task-directory temp-dir)
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
-          (session (chat-session-create "Invalid closeout" 'kimi))
+          (session (chat-session-create "Invalid closeout" 'kimi-code))
           (requests 0))
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (lambda (&rest _arguments)
                   (cl-incf requests))))
        (should-error
         (chat-agent-start
-         (list :provider 'kimi :session session :track-task t
+         (list :provider 'kimi-code :session session :track-task t
                :task-id "invalid-closeout-task"
                :closeout-postconditions
                '(((name . "agent-termination") (scope . "remote")))
@@ -920,14 +920,14 @@ car collects the messages of every request."
    (let* ((chat-task-directory temp-dir)
           (chat-task--registry (make-hash-table :test 'equal))
           (chat-task--loaded-p nil)
-          (session (chat-session-create "Missing intake" 'kimi))
+          (session (chat-session-create "Missing intake" 'kimi-code))
           (requests 0))
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (lambda (&rest _arguments)
                   (cl-incf requests))))
        (should-error
         (chat-agent-start
-         (list :provider 'kimi :session session :track-task t
+         (list :provider 'kimi-code :session session :track-task t
                :task-metadata '((requirementIntakeId . "missing-intake"))
                :messages (list (chat-agent-test--user-message))))))
      (should (zerop requests))
@@ -943,13 +943,13 @@ car collects the messages of every request."
           (chat-task--loaded-p nil)
           (session (make-chat-session :id "cancel-session"
                                       :name "Cancelable run"
-                                      :model-id 'kimi))
+                                      :model-id 'kimi-code))
           run)
      (cl-letf (((symbol-function 'chat-llm-request-async)
                 (chat-agent-test--stub-transport nil (list nil))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi
+              (list :provider 'kimi-code
                     :messages (list (chat-agent-test--user-message))
                     :session session
                     :track-task t))))
@@ -971,7 +971,7 @@ car collects the messages of every request."
           (calls (list nil))
           (session (make-chat-session :id "evidence-session"
                                       :name "Evidence run"
-                                      :model-id 'kimi))
+                                      :model-id 'kimi-code))
           run)
      (chat-agent-test--register-demo-tool exec-counter)
      (cl-letf (((symbol-function 'chat-llm-request-async)
@@ -981,7 +981,7 @@ car collects the messages of every request."
                  calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi
+              (list :provider 'kimi-code
                     :messages (list (chat-agent-test--user-message))
                     :session session
                     :track-task t))))
@@ -1013,7 +1013,7 @@ car collects the messages of every request."
                       '(:content "工具结果已收到"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (setq events (append events (list event))))))
       (let ((end (car (last events))))
@@ -1075,7 +1075,7 @@ car collects the messages of every request."
                   (:content "修复后的回答"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (setq events (append events (list event))))))
       (should (= (length (car calls)) 2))
@@ -1097,7 +1097,7 @@ car collects the messages of every request."
                                (list :content chat-agent-test--tool-call-mdp)))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :max-steps 3
              :on-event (lambda (event) (setq events (append events (list event))))))
@@ -1117,7 +1117,7 @@ car collects the messages of every request."
                  (setq saved-success success)
                  'stub-handle)))
       (setq run (chat-agent-start
-                 (list :provider 'kimi
+                 (list :provider 'kimi-code
                        :messages (list (chat-agent-test--user-message))
                        :on-event (lambda (event) (setq events (append events (list event)))))))
       (should (chat-agent-active-p run))
@@ -1147,7 +1147,7 @@ car collects the messages of every request."
                       '(:content "重新发出的回答"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (setq events (append events (list event))))))
       (should (= (car exec-counter) 0))
@@ -1172,7 +1172,7 @@ car collects the messages of every request."
                 '((:content "回答"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :steering-fn (lambda (_run)
                             (unless steered
@@ -1202,7 +1202,7 @@ left the model unable to say which was the correction."
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport '((:content "回答")) calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :steering-fn
              (lambda (_run)
@@ -1233,7 +1233,7 @@ when it arrived is noise."
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport '((:content "回答")) calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :steering-fn (lambda (_run)
                             (unless steered
@@ -1262,7 +1262,7 @@ steps spent on the question left the correction two."
                 (list (list :content chat-agent-test--tool-call-mdp))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :should-stop-fn (lambda (_run _processed) t)
              :on-event (lambda (event) (setq events (append events (list event))))))
@@ -1300,21 +1300,21 @@ steps spent on the question left the correction two."
                  'stub-handle)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
-                   :model "pinned-model"
+             (list :provider 'kimi-code
+                   :model "k3-256k"
                    :messages (list (chat-agent-test--user-message))
                    :request-options
-                   '(:model "wrong-first" :timeout 60 :temperature 0.7)
+                   '(:model "wrong-first" :timeout 60 :temperature 1)
                    :followup-request-options
                    '(:model "wrong-followup" :timeout 300))))
-      (should (eq 'kimi (chat-agent-run-state-provider run)))
-      (should (equal "pinned-model" (chat-agent-run-state-model run)))
+      (should (eq 'kimi-code (chat-agent-run-state-provider run)))
+      (should (equal "k3-256k" (chat-agent-run-state-model run)))
       (should (= (plist-get (car seen-options) :timeout) 300))
       (should (= (plist-get (cadr seen-options) :timeout) 60))
-      (should (equal (plist-get (car seen-options) :temperature) 0.7))
+      (should (equal (plist-get (car seen-options) :temperature) 1))
       (should (cl-every
                (lambda (options)
-                 (equal "pinned-model" (plist-get options :model)))
+                 (equal "k3-256k" (plist-get options :model)))
                seen-options)))))
 
 (ert-deftest chat-agent-persists-exact-model-tuning-options ()
@@ -1322,7 +1322,8 @@ steps spent on the question left the correction two."
   (let* ((options
           '(:temperature 0.2 :top-p 0.8 :presence-penalty 0.1
             :frequency-penalty 0.3 :reasoning t :reasoning-effort high
-            :thinking enabled :max-tokens 200 :timeout 60
+            :thinking enabled :context-window 1048576
+            :max-tokens 200 :timeout 60
             :connection-profile-id "profile-1"
             :api-key "must-not-persist"))
          (stored (chat-agent--durable-request-options options))
@@ -1349,7 +1350,7 @@ steps spent on the question left the correction two."
                 '((:content "ok"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :transform-context-fn
              (lambda (_run messages)
@@ -1376,7 +1377,7 @@ steps spent on the question left the correction two."
                       '(:content "done"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :prepare-next-turn-fn
              (lambda (_run processed)
@@ -1402,7 +1403,7 @@ steps spent on the question left the correction two."
                  'stub-handle)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :messages (list (chat-agent-test--user-message))
                    :queue-mode 'lifo)))
       (chat-agent-steer
@@ -1435,7 +1436,7 @@ steps spent on the question left the correction two."
                  (setq saved-success success)
                  'stub-handle)))
       (setq run (chat-agent-start
-                 (list :provider 'kimi
+                 (list :provider 'kimi-code
                        :messages (list (chat-agent-test--user-message)))))
       (chat-agent-add-cancel-function
        run
@@ -1452,7 +1453,7 @@ steps spent on the question left the correction two."
         (second-count 0)
         (calls (list nil))
         run)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'first-tool
       :name "First Tool"
@@ -1463,7 +1464,7 @@ steps spent on the question left the correction two."
                            "first")
       :is-active t
       :usage-count 0))
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'second-tool
       :name "Second Tool"
@@ -1492,7 +1493,7 @@ steps spent on the question left the correction two."
                   calls)))
         (setq run
               (chat-agent-start
-               (list :provider 'kimi
+               (list :provider 'kimi-code
                      :messages (list (chat-agent-test--user-message)))))))
     (should (= first-count 1))
     (should (= second-count 0))
@@ -1514,7 +1515,7 @@ steps spent on the question left the correction two."
                       '(:content "native done"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (setq events (append events (list event))))))
       (should (= (car exec-counter) 1))
@@ -1541,11 +1542,12 @@ steps spent on the question left the correction two."
         (session (make-chat-session
                   :id "retry-refusal-session"
                   :name "Retry refusal"
-                  :model-id 'kimi))
+                  :model-id 'kimi-code))
         run)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
-      :id 'failing-tool :name "Failing Tool" :version 1
+      :id 'failing-tool :name "Failing Tool"
+      :language 'elisp
       :parameters '((:name "input" :type "string" :required t))
       :effects '(read)
       :async-function
@@ -1567,7 +1569,7 @@ steps spent on the question left the correction two."
                  (chat-agent-test--stub-transport responses transport-calls)))
         (setq run
               (chat-agent-start
-               (list :provider 'kimi
+               (list :provider 'kimi-code
                      :session session
                      :messages (list (chat-agent-test--user-message))
                      :max-steps 8
@@ -1616,7 +1618,7 @@ steps spent on the question left the correction two."
                   (:content "after follow-up"))
                 calls)))
       (setq run (chat-agent-start
-                 (list :provider 'kimi
+                 (list :provider 'kimi-code
                        :messages (list (chat-agent-test--user-message))
                        :on-event
                        (lambda (event)
@@ -1643,7 +1645,7 @@ steps spent on the question left the correction two."
                (chat-agent-test--stub-transport
                 '((:content "checkpoint") (:content "done")) calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :followup-fn
              (lambda (_processed)
@@ -1670,7 +1672,7 @@ steps spent on the question left the correction two."
        run
        (chat-agent-start
         (list
-         :provider 'kimi
+         :provider 'kimi-code
          :messages (list (chat-agent-test--user-message))
          :on-event
          (lambda (event)
@@ -1705,7 +1707,7 @@ steps spent on the question left the correction two."
                       '(:content "blocked noted"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))))
       (should (= (car exec-counter) 0))
       (let ((tool (car (last (cadr (car calls))))))
@@ -1719,7 +1721,7 @@ steps spent on the question left the correction two."
         callbacks
         (transport-calls (list nil))
         run)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'async-read
       :name "Async Read"
@@ -1750,7 +1752,7 @@ steps spent on the question left the correction two."
                 transport-calls)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :messages (list (chat-agent-test--user-message)))))
       (should (= (length callbacks) 2))
       (funcall (cdr (assoc "two" callbacks)) "second")
@@ -1768,7 +1770,7 @@ steps spent on the question left the correction two."
          (executions 0)
          events
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'revision-tool :name "Revision Tool" :language 'elisp
        :parameters '((:name "revision" :type "string" :required nil))
@@ -1780,12 +1782,12 @@ steps spent on the question left the correction two."
        :compiled-function
        (lambda (_revision) (cl-incf executions) "mutated")
        :effects '(write) :is-active t))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'healthy-read :name "Healthy Read" :language 'elisp
        :compiled-function (lambda () (cl-incf executions) "observed")
        :effects '(read) :is-active t))
-     (let ((session (chat-session-create "Preparation boundary" 'kimi)))
+     (let ((session (chat-session-create "Preparation boundary" 'kimi-code)))
        (cl-letf (((symbol-function 'chat-llm-request-async)
                   (chat-agent-test--stub-transport
                    '((:content "" :tool-calls
@@ -1797,7 +1799,7 @@ steps spent on the question left the correction two."
                    transport-calls)))
          (setq run
                (chat-agent-start
-                (list :provider 'kimi :session session
+                (list :provider 'kimi-code :session session
                       :messages (list (chat-agent-test--user-message))
                       :on-event (lambda (event) (push event events))))))
        (should (chat-agent-run-state-done run))
@@ -1846,14 +1848,14 @@ steps spent on the question left the correction two."
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (transport-calls (list nil))
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'invalid-before-effects :name "Invalid Before Effects"
        :language 'elisp
        :prepare-function (lambda (_tool _call) (error "invalid call"))
        :compiled-function #'ert-fail
        :effects '(write) :is-active t))
-     (let ((session (chat-session-create "Preflight ordering" 'kimi)))
+     (let ((session (chat-session-create "Preflight ordering" 'kimi-code)))
        (cl-letf (((symbol-function 'chat-llm-request-async)
                   (chat-agent-test--stub-transport
                    '((:content "" :tool-calls
@@ -1870,7 +1872,7 @@ steps spent on the question left the correction two."
                     (ert-fail "preflight failure reached checkpoint"))))
          (setq run
                (chat-agent-start
-                (list :provider 'kimi :session session
+                (list :provider 'kimi-code :session session
                       :messages (list (chat-agent-test--user-message)))))))
      (should (chat-agent-run-state-done run))
      (should (equal (chat-agent-run-state-content run) "continued"))
@@ -1882,7 +1884,7 @@ steps spent on the question left the correction two."
         (chat-approval-mode 'dangerous)
         callbacks
         (transport-calls (list nil)))
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'async-write
       :name "Async Write"
@@ -1908,7 +1910,7 @@ steps spent on the question left the correction two."
                  '(:content "done"))
                 transport-calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))))
       (should (equal (mapcar #'car callbacks) '("one")))
       (funcall (cdr (car callbacks)) "first")
@@ -1920,7 +1922,7 @@ steps spent on the question left the correction two."
   (chat-test-with-temp-dir
    (let ((chat-attachment-directory
           (expand-file-name "attachments/" temp-dir))
-         (session (chat-session-create "Pause response" 'kimi "k3-256k"))
+         (session (chat-session-create "Pause response" 'kimi-code "k3-256k"))
          callback
          run)
      (cl-letf (((symbol-function 'chat-model-request-events)
@@ -1929,12 +1931,12 @@ steps spent on the question left the correction two."
                   'model-handle)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message)))))
        (funcall callback
                 (chat-model-event-create
                  :type 'started :request-id "request-pause"
-                 :provider 'kimi :model "k3-256k"))
+                 :provider 'kimi-code :model "k3-256k"))
        (let ((record (chat-run-intervention-current
                       session (chat-agent-run-state-run-id run))))
          (chat-run-intervention-request
@@ -2003,7 +2005,7 @@ steps spent on the question left the correction two."
    (let* ((chat-session-directory temp-dir)
           (chat-session-wire--sequences (make-hash-table :test 'equal))
           (chat-session-wire--sizes (make-hash-table :test 'equal))
-          (session (chat-session-create "Agent budget" 'kimi "k3-256k"))
+          (session (chat-session-create "Agent budget" 'kimi-code "k3-256k"))
           (tools (list (list :name "budget-tool"
                              :description (make-string 400 ?d))))
           (tool-cost (chat-context-budget-measure-tool-schemas tools))
@@ -2013,11 +2015,10 @@ steps spent on the question left the correction two."
                   (setq callback receiver
                         sent-messages messages)
                   'model-handle))
-               ((symbol-function 'chat-llm-provider-option)
-                (lambda (_provider key)
-                  (and (eq key :context-window) 1000))))
+               ((symbol-function 'chat-context-window-for-model)
+                (lambda (&rest _) 1000)))
        (chat-agent-start
-        (list :provider 'kimi :model "k3-256k" :session session
+        (list :provider 'kimi-code :model "k3-256k" :session session
               :messages (list (chat-agent-test--user-message))
               :request-options (list :tools tools)))
        (let ((estimated (chat-context-budget-current-snapshot session)))
@@ -2048,13 +2049,12 @@ steps spent on the question left the correction two."
                            :description (make-string 760 ?d))))
         (chat-context-reply-reserve-ratio 0.0)
         (chat-context-compact-at-ratio 0.75))
-    (cl-letf (((symbol-function 'chat-llm-provider-option)
-               (lambda (_provider key)
-                 (and (eq key :context-window) 1000)))
+    (cl-letf (((symbol-function 'chat-context-window-for-model)
+               (lambda (&rest _) 1000))
               ((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport '((:content "done")) calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages
              (list
               (make-chat-message :role :user
@@ -2086,9 +2086,8 @@ steps spent on the question left the correction two."
   (let ((requests 0)
         (chat-context-reply-reserve-ratio 0.0)
         (chat-context-compact-at-ratio 0.75))
-    (cl-letf (((symbol-function 'chat-llm-provider-option)
-               (lambda (_provider key)
-                 (and (eq key :context-window) 128)))
+    (cl-letf (((symbol-function 'chat-context-window-for-model)
+               (lambda (&rest _) 128))
               ((symbol-function 'chat-model-request-events)
                (lambda (&rest _arguments)
                  (cl-incf requests)))
@@ -2098,7 +2097,7 @@ steps spent on the question left the correction two."
       (let ((run
              (chat-agent-start
               (list
-               :provider 'kimi :model "k3-256k"
+               :provider 'kimi-code :model "k3-256k"
                :messages (list (chat-agent-test--user-message))
                :request-options
                (list :tools
@@ -2122,7 +2121,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-control-api-pauses-and-resumes-exactly-once ()
   "Public controls are idempotent projections over one durable run record."
   (chat-test-with-temp-dir
-   (let ((session (chat-session-create "Control API" 'kimi "k3-256k"))
+   (let ((session (chat-session-create "Control API" 'kimi-code "k3-256k"))
          callback
          cancelled
          run)
@@ -2132,7 +2131,7 @@ steps spent on the question left the correction two."
                   (lambda () (setq cancelled t)))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message)))))
        (let ((first (chat-agent-pause run)))
          (should (eq 'pause-pending
@@ -2144,7 +2143,7 @@ steps spent on the question left the correction two."
        (funcall callback
                 (chat-model-event-create
                  :type 'started :request-id "request-control"
-                 :provider 'kimi :model "k3-256k"))
+                 :provider 'kimi-code :model "k3-256k"))
        (funcall callback
                 (chat-model-event-create
                  :type 'completed :payload '(:result (:content "done"))))
@@ -2161,12 +2160,12 @@ steps spent on the question left the correction two."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-approval-mode 'dangerous)
-         (session (chat-session-create "Force stop" 'kimi "k3-256k"))
+         (session (chat-session-create "Force stop" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          callbacks
          cancellations
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'stoppable-write :name "Stoppable Write" :language 'elisp
        :parameters '((:name "key" :type "string" :required t))
@@ -2188,7 +2187,7 @@ steps spent on the question left the correction two."
                  transport-calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))))))
      (should (equal '("one") (mapcar #'car callbacks)))
      (should (chat-agent-stop run 'user-force-stop))
@@ -2210,7 +2209,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-force-stop-cancels-an-in-flight-model-request ()
   "Force stop invokes the event transport cancellation handle exactly once."
   (chat-test-with-temp-dir
-   (let ((session (chat-session-create "Stop model" 'kimi "k3-256k"))
+   (let ((session (chat-session-create "Stop model" 'kimi-code "k3-256k"))
          receiver
          (cancel-count 0)
          run)
@@ -2220,7 +2219,7 @@ steps spent on the question left the correction two."
                   (lambda () (cl-incf cancel-count)))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))))))
      (should (chat-agent-stop run 'user-force-stop))
      (should (= 1 cancel-count))
@@ -2234,7 +2233,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-force-stop-preserves-model-cancellation-failure ()
   "A structured transport cancellation failure remains reconciliation work."
   (chat-test-with-temp-dir
-   (let ((session (chat-session-create "Stop model failure" 'kimi "k3-256k"))
+   (let ((session (chat-session-create "Stop model failure" 'kimi-code "k3-256k"))
          run)
      (cl-letf (((symbol-function 'chat-model-request-events)
                 (lambda (_provider _messages _callback _options)
@@ -2242,7 +2241,7 @@ steps spent on the question left the correction two."
                     '(:status failed :reason "transport owns request")))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))))))
      (should (chat-agent-stop run 'user-force-stop))
      (should (member "model-request"
@@ -2259,10 +2258,10 @@ steps spent on the question left the correction two."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-approval-mode 'dangerous)
-         (session (chat-session-create "Partial stop" 'kimi "k3-256k"))
+         (session (chat-session-create "Partial stop" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'uncancellable-write :name "Uncancellable Write" :language 'elisp
        :parameters '((:name "key" :type "string" :required t))
@@ -2283,7 +2282,7 @@ steps spent on the question left the correction two."
                  transport-calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))))))
      (should (chat-agent-stop run 'user-force-stop))
      (let* ((record (chat-run-intervention-current
@@ -2305,7 +2304,7 @@ steps spent on the question left the correction two."
   "A pause requested during parsing prevents tools until resume."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (session (chat-session-create "Pause parse" 'kimi "k3-256k"))
+         (session (chat-session-create "Pause parse" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          (executions (list 0))
          pause-requested
@@ -2339,7 +2338,7 @@ steps spent on the question left the correction two."
          ;; run through the event that precedes transport dispatch.
          (setq run
                (chat-agent-start
-                (list :provider 'kimi :model "k3-256k" :session session
+                (list :provider 'kimi-code :model "k3-256k" :session session
                       :messages (list (chat-agent-test--user-message))
                       :on-event
                       (lambda (event)
@@ -2360,11 +2359,11 @@ steps spent on the question left the correction two."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-approval-mode 'dangerous)
-         (session (chat-session-create "Pause tools" 'kimi "k3-256k"))
+         (session (chat-session-create "Pause tools" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          callbacks
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'pause-write :name "Pause Write" :language 'elisp
        :parameters '((:name "key" :type "string" :required t))
@@ -2387,7 +2386,7 @@ steps spent on the question left the correction two."
                  transport-calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))))))
      (should (equal (mapcar #'car callbacks) '("one")))
      (let* ((run-id (chat-agent-run-state-run-id run))
@@ -2434,11 +2433,11 @@ steps spent on the question left the correction two."
   "Hold waits at dispatch and leaves queued steering untouched."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (session (chat-session-create "Hold next request" 'kimi "k3-256k"))
+         (session (chat-session-create "Hold next request" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          tool-success
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'hold-read :name "Hold Read" :language 'elisp
        :effects '(read)
@@ -2456,7 +2455,7 @@ steps spent on the question left the correction two."
                  transport-calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message)))))
        (chat-agent-steer
         run
@@ -2492,11 +2491,11 @@ steps spent on the question left the correction two."
   "Append records its queue and removes a held gate before one continuation."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (session (chat-session-create "Append from hold" 'kimi "k3-256k"))
+         (session (chat-session-create "Append from hold" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          tool-success
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'append-hold-read :name "Append Hold Read" :language 'elisp
        :effects '(read)
@@ -2515,7 +2514,7 @@ steps spent on the question left the correction two."
                  transport-calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message)))))
        (let* ((run-id (chat-agent-run-state-run-id run))
               (record (chat-run-intervention-current session run-id)))
@@ -2545,7 +2544,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-restart-reattaches-in-flight-model-request ()
   "Restart resumes the same task and run by dispatching its open turn once."
   (chat-test-with-temp-dir
-   (let* ((session (chat-session-create "Restart model" 'kimi "k3-256k"))
+   (let* ((session (chat-session-create "Restart model" 'kimi-code "k3-256k"))
           (user-message (chat-agent-test--user-message))
          receivers
          run)
@@ -2556,7 +2555,7 @@ steps spent on the question left the correction two."
                   (format "model-handle-%d" (length receivers)))))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list user-message)
                     :track-task t)))
        (let ((run-id (chat-agent-run-state-run-id run))
@@ -2603,7 +2602,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-durable-message-sequence-is-bounded-by-runtime-delta ()
   "A long session is retained by identity instead of copied into run state."
   (chat-test-with-temp-dir
-   (let* ((session (chat-session-create "Bounded run state" 'kimi "k3-256k"))
+   (let* ((session (chat-session-create "Bounded run state" 'kimi-code "k3-256k"))
           (messages
            (cl-loop for index below 200
                     collect
@@ -2614,7 +2613,7 @@ steps spent on the question left the correction two."
                      :timestamp (current-time))))
           (run
            (chat-agent--run-create
-            :provider 'kimi :model "k3-256k" :session session
+            :provider 'kimi-code :model "k3-256k" :session session
             :messages messages :run-id "bounded-run" :transport 'stream)))
      (setf (chat-session-messages session) messages)
      (let* ((sequence (chat-agent--durable-message-sequence run))
@@ -2629,7 +2628,7 @@ steps spent on the question left the correction two."
        (should (< (string-bytes encoded) 10000))
        (let ((restored
               (chat-agent--run-create
-               :provider 'kimi :model "k3-256k" :session session
+               :provider 'kimi-code :model "k3-256k" :session session
                :run-id "bounded-run" :transport 'stream)))
          (should
           (equal (mapcar #'chat-message-id messages)
@@ -2640,7 +2639,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-refuses-full-message-execution-context ()
   "A full-message run snapshot cannot become a second state shape."
   (chat-test-with-temp-dir
-   (let* ((session (chat-session-create "Invalid run state" 'kimi "k3-256k"))
+   (let* ((session (chat-session-create "Invalid run state" 'kimi-code "k3-256k"))
           (message (chat-agent-test--user-message))
           run
           record
@@ -2652,7 +2651,7 @@ steps spent on the question left the correction two."
                 (lambda (&rest _args) "model-handle")))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list message) :track-task t))))
      (setq record
            (chat-run-intervention-current
@@ -2681,7 +2680,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-restart-parses-persisted-response-without-request ()
   "A response persisted before parsing resumes without another model call."
   (chat-test-with-temp-dir
-   (let ((session (chat-session-create "Restart response" 'kimi "k3-256k"))
+   (let ((session (chat-session-create "Restart response" 'kimi-code "k3-256k"))
          receiver
          (request-count 0)
          run)
@@ -2692,7 +2691,7 @@ steps spent on the question left the correction two."
                   'model-handle)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))
                     :track-task t)))
        (let* ((run-id (chat-agent-run-state-run-id run))
@@ -2728,7 +2727,7 @@ steps spent on the question left the correction two."
 (ert-deftest chat-agent-restart-attach-failure-restores-recoverable-task ()
   "A failed runtime attachment cannot leave its durable Task running."
   (chat-test-with-temp-dir
-   (let ((session (chat-session-create "Restart attach failure" 'kimi "k3-256k"))
+   (let ((session (chat-session-create "Restart attach failure" 'kimi-code "k3-256k"))
          (request-count 0)
          run)
      (cl-letf (((symbol-function 'chat-model-request-events)
@@ -2737,7 +2736,7 @@ steps spent on the question left the correction two."
                   'model-handle)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))
                     :track-task t))))
      (let ((run-id (chat-agent-run-state-run-id run))
@@ -2763,7 +2762,7 @@ steps spent on the question left the correction two."
   (chat-test-with-temp-dir
    (let ((chat-model-capabilities--registry
           (copy-tree chat-model-capabilities--registry))
-         (session (chat-session-create "Restart model drift" 'kimi "k3-256k"))
+         (session (chat-session-create "Restart model drift" 'kimi-code "k3-256k"))
          (request-count 0)
          run)
      (cl-letf (((symbol-function 'chat-model-request-events)
@@ -2772,7 +2771,7 @@ steps spent on the question left the correction two."
                   'model-handle)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))
                     :track-task t))))
      (let ((run-id (chat-agent-run-state-run-id run))
@@ -2780,7 +2779,7 @@ steps spent on the question left the correction two."
        (chat-run-intervention-unregister-runtime session run-id run)
        (chat-agent-test--reload-durable-tasks)
        (chat-model-capabilities-register
-        'kimi "k3-256k" '(:max-output-tokens 123) 'user 1 nil)
+        'kimi-code "k3-256k" '(:max-output-tokens 123) 'user 1 nil)
        (let* ((chat-run-intervention-runtime-instance-id
                "runtime-restart-model-drift")
               (loaded (chat-session-load (chat-session-id session))))
@@ -2803,11 +2802,11 @@ steps spent on the question left the correction two."
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (chat-approval-mode 'dangerous)
          (chat-attachment-directory (expand-file-name "attachments/" temp-dir))
-         (session (chat-session-create "Restart tools" 'kimi "k3-256k"))
+         (session (chat-session-create "Restart tools" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          callbacks
          run)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'restart-write :name "Restart Write" :language 'elisp
        :parameters '((:name "key" :type "string" :required t))
@@ -2829,7 +2828,7 @@ steps spent on the question left the correction two."
                  transport-calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :model "k3-256k" :session session
+              (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message))
                     :track-task t)))
      (let* ((run-id (chat-agent-run-state-run-id run))
@@ -2921,7 +2920,7 @@ steps spent on the question left the correction two."
                 calls)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :messages (list (chat-agent-test--user-message))))))
     (should (= 0 (car exec-counter)))
     (should (equal '("test policy refused")
@@ -2944,7 +2943,7 @@ steps spent on the question left the correction two."
                                  '(("key" . "shared")))))))))
         callbacks
         (transport-calls (list nil)))
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'async-read :name "Async Read" :language 'elisp
       :parameters '((:name "key" :type "string" :required t))
@@ -2971,7 +2970,7 @@ steps spent on the question left the correction two."
                  '(:content "done"))
                 transport-calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message)))))
     (should (equal (mapcar #'car callbacks) '("shared")))
     (funcall (cdr (car callbacks)) "first")
@@ -2984,7 +2983,7 @@ steps spent on the question left the correction two."
         (cancel-count 0)
         (transport-calls (list nil))
         run)
-    (chat-tool-forge-register
+    (chat-test-register-tool
      (make-chat-forged-tool
       :id 'cancellable-read
       :name "Cancellable Read"
@@ -3013,7 +3012,7 @@ steps spent on the question left the correction two."
                 transport-calls)))
       (setq run
             (chat-agent-start
-             (list :provider 'kimi
+             (list :provider 'kimi-code
                    :messages (list (chat-agent-test--user-message)))))
       (should (chat-agent-cancel run))
       (should (= cancel-count 2))
@@ -3054,7 +3053,7 @@ OPTIONS collects the options plist of every request in its car."
                 '((:content "done" :raw-request "r" :raw-response "s"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :max-steps 300
              :on-event #'ignore))
@@ -3071,7 +3070,7 @@ the one the model skips."
                 '((:content "done" :raw-request "r" :raw-response "s"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :max-steps 1
              :on-event #'ignore))
@@ -3096,7 +3095,7 @@ nothing to call."
               ((symbol-function 'chat-tool-caller-provider-tools)
                (lambda () '((:name "demo")))))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :max-steps 1
              :on-event #'ignore))
@@ -3113,7 +3112,7 @@ nothing to call."
               ((symbol-function 'chat-tool-caller-provider-tools)
                (lambda () '((:name "demo")))))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :max-steps 10
              :on-event #'ignore))
@@ -3135,10 +3134,10 @@ nothing to call."
            :timestamp (current-time)
            :metadata '(:tool-system-prompt-base "Base contract")))
          (run (chat-agent--run-create
-               :provider 'kimi :execution-session execution
+               :provider 'kimi-code :execution-session execution
                :max-steps 20 :messages (list message))))
     (dolist (id '(programming_plan_create programming_plan_transition))
-      (chat-tool-forge-register
+      (chat-test-register-tool
        (make-chat-forged-tool
         :id id :name (symbol-name id) :language 'elisp
         :compiled-function #'ignore :is-active t)))
@@ -3156,9 +3155,9 @@ nothing to call."
   "A prose answer schedules plan settlement instead of reporting success."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Plan barrier" 'kimi))
+          (session (chat-session-create "Plan barrier" 'kimi-code))
           (run (chat-agent--run-create
-                :provider 'kimi :session session :execution-session session
+                :provider 'kimi-code :session session :execution-session session
                 :messages (list (chat-agent-test--user-message))
                 :step 2 :max-steps 6))
           continued events)
@@ -3191,9 +3190,9 @@ nothing to call."
   "The final no-tools step cannot pretend an active plan was completed."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Plan budget" 'kimi))
+          (session (chat-session-create "Plan budget" 'kimi-code))
           (run (chat-agent--run-create
-                :provider 'kimi :session session :execution-session session
+                :provider 'kimi-code :session session :execution-session session
                 :messages (list (chat-agent-test--user-message))
                 :step 4 :max-steps 5)))
      (chat-work-plan-create
@@ -3209,9 +3208,9 @@ nothing to call."
   "A blocked plan is a truthful stop, not a completed Agent run."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Blocked plan" 'kimi))
+          (session (chat-session-create "Blocked plan" 'kimi-code))
           (run (chat-agent--run-create
-                :provider 'kimi :session session :execution-session session
+                :provider 'kimi-code :session session :execution-session session
                 :messages (list (chat-agent-test--user-message))
                 :step 2 :max-steps 8))
           plan)
@@ -3235,9 +3234,9 @@ nothing to call."
   "A completed plan no longer holds the Agent completion barrier open."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Completed plan" 'kimi))
+          (session (chat-session-create "Completed plan" 'kimi-code))
           (run (chat-agent--run-create
-                :provider 'kimi :session session :execution-session session
+                :provider 'kimi-code :session session :execution-session session
                 :messages (list (chat-agent-test--user-message))
                 :step 2 :max-steps 8))
           (chat-work-plan-evidence-resolver-functions
@@ -3283,12 +3282,8 @@ nothing to call."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (chat-tool-forge--registry (make-hash-table :test 'eq))
-          (chat-llm-providers
-           '((kimi :protocol openai
-                   :model "test-model" :context-window 100000
-                   :base-url "https://example.invalid/v1")))
           (chat-approval-required-effects nil)
-          (session (chat-session-create "Plan state authority" 'kimi))
+          (session (chat-session-create "Plan state authority" 'kimi-code))
           (execution (copy-chat-session session))
           (events nil)
           (calls (list nil))
@@ -3296,7 +3291,7 @@ nothing to call."
      (setf (chat-session-tool-config execution)
            '(:enabled-tools (create-test-plan)
              :advertised-tools (create-test-plan)))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'create-test-plan :name "Create test plan" :language 'elisp
        :compiled-function
@@ -3318,7 +3313,7 @@ nothing to call."
                  calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :session session
+              (list :provider 'kimi-code :session session
                     :execution-session execution
                     :messages (list (chat-agent-test--user-message))
                     :max-steps 3
@@ -3350,7 +3345,7 @@ budget chatter in the saved history."
                 '((:content "done" :raw-request "r" :raw-response "s"))
                 calls)))
       (setq run (chat-agent-start
-                 (list :provider 'kimi
+                 (list :provider 'kimi-code
                        :messages (list (chat-agent-test--user-message))
                        :max-steps 1
                        :on-event #'ignore)))
@@ -3363,7 +3358,7 @@ budget chatter in the saved history."
   (chat-test-with-temp-dir
    (let* ((chat-work-context-directory (expand-file-name "context/" temp-dir))
           (chat-work-context--stores (make-hash-table :test 'equal))
-          (session (make-chat-session :id "context-session" :model-id 'kimi))
+          (session (make-chat-session :id "context-session" :model-id 'kimi-code))
           (instruction
            (chat-context-fragment-create
             :id "rule-1" :kind 'instruction :authority 'project
@@ -3384,7 +3379,7 @@ budget chatter in the saved history."
                 (chat-agent-test--stub-transport '((:content "done")) calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :session session
+              (list :provider 'kimi-code :session session
                     :messages (list (chat-agent-test--user-message))
                     :project-root temp-dir :context-target-path temp-dir
                     :context-fragments (list instruction)))))
@@ -3426,7 +3421,7 @@ budget chatter in the saved history."
    (let* ((chat-work-context-directory (expand-file-name "context/" temp-dir))
           (chat-work-context--stores (make-hash-table :test 'equal))
           (session (make-chat-session :id "goal-context-session"
-                                      :model-id 'kimi))
+                                      :model-id 'kimi-code))
           (calls (list nil))
           run)
      (chat-session-set-working-directory session temp-dir)
@@ -3441,7 +3436,7 @@ budget chatter in the saved history."
                 (chat-agent-test--stub-transport '((:content "done")) calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :session session
+              (list :provider 'kimi-code :session session
                     :messages (list (chat-agent-test--user-message))
                     :project-root temp-dir :context-target-path temp-dir))))
      (let* ((fragments
@@ -3473,7 +3468,7 @@ budget chatter in the saved history."
                 '((:content "done" :raw-request "r" :raw-response "s"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :max-steps 'unlimited
              :on-event (lambda (event) (setq events (append events (list event))))))
@@ -3505,7 +3500,7 @@ budget chatter in the saved history."
                 '((:content "最终回答" :raw-request "r" :raw-response "s"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (setq events (append events (list event))))))
       (let ((message (car (chat-agent-test--appended events))))
@@ -3529,7 +3524,7 @@ budget chatter in the saved history."
                             :raw-request "r2" :raw-response "s2"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (setq events (append events (list event))))))
       (let* ((messages (chat-agent-test--appended events))
@@ -3553,7 +3548,7 @@ budget chatter in the saved history."
 
 The number is counted from the session's user messages, so recounting
 after a steer would file the rest of this turn under the next one."
-  (let* ((session (chat-session-create "stamp" 'kimi))
+  (let* ((session (chat-session-create "stamp" 'kimi-code))
          (run (chat-agent--run-create :session session)))
     (chat-session-add-message
      session (make-chat-message :id "u1" :role :user :content "one"
@@ -3566,7 +3561,7 @@ after a steer would file the rest of this turn under the next one."
 
 (ert-deftest chat-agent-numbers-the-second-turn-second ()
   "A fresh run over a session with one exchange answers turn two."
-  (let ((session (chat-session-create "stamp" 'kimi)))
+  (let ((session (chat-session-create "stamp" 'kimi-code)))
     (dolist (id '("u1" "u2"))
       (chat-session-add-message
        session (make-chat-message :id id :role :user :content id
@@ -3585,7 +3580,7 @@ after a steer would file the rest of this turn under the next one."
                             :raw-request "r" :raw-response "s"))
                 calls)))
       (chat-agent-start
-       (list :provider 'kimi
+       (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
              :on-event (lambda (event) (setq events (append events (list event))))))
       (let ((message (car (chat-agent-test--appended events))))
@@ -3663,7 +3658,7 @@ per piece for that to stop being true."
           (chat-tool-forge--registry (make-hash-table :test 'eq))
           (session (make-chat-session :id "checkpoint-agent"
                                       :name "Checkpoint agent"
-                                      :model-id 'kimi))
+                                      :model-id 'kimi-code))
           (calls (list nil))
           (before-count 0)
           (complete-count 0)
@@ -3694,7 +3689,7 @@ per piece for that to stop being true."
                    (funcall success tool-result)
                    'done)))
         (chat-agent-start
-         (list :provider 'kimi
+         (list :provider 'kimi-code
                :session session
                :messages (list (chat-agent-test--user-message)))))
       (should (= before-count 1))
@@ -3707,12 +3702,8 @@ per piece for that to stop being true."
   "Plan Mode is an execution boundary even when a work-plan item is active."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (chat-llm-providers
-          '((kimi :protocol openai
-                  :model "test-model" :context-window 100000
-                  :base-url "https://example.invalid/v1")))
          (chat-approval-required-effects nil)
-         (session (chat-session-create "Read-only planning" 'kimi))
+         (session (chat-session-create "Read-only planning" 'kimi-code))
          (calls (list nil))
          (executions 0)
          run)
@@ -3726,7 +3717,7 @@ per piece for that to stop being true."
         session (chat-work-plan-id plan) (chat-work-plan-revision plan)
         "change" 'in-progress))
      (chat-plan-mode-enter session)
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'mutating-demo :name "Mutating Demo" :language 'elisp
        :effects '(write)
@@ -3741,7 +3732,7 @@ per piece for that to stop being true."
                  calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :session session
+              (list :provider 'kimi-code :session session
                     :messages (list (chat-agent-test--user-message))
                     :max-steps 2))))
      (should (= executions 0))
@@ -3764,12 +3755,8 @@ per piece for that to stop being true."
   "An active plan admits the write and appears only in request context."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (chat-llm-providers
-          '((kimi :protocol openai
-                  :model "test-model" :context-window 100000
-                  :base-url "https://example.invalid/v1")))
          (chat-approval-required-effects nil)
-         (session (chat-session-create "Planned write" 'kimi))
+         (session (chat-session-create "Planned write" 'kimi-code))
          (calls (list nil))
          (executions 0)
          run)
@@ -3782,7 +3769,7 @@ per piece for that to stop being true."
        (chat-work-plan-transition-item
         session (chat-work-plan-id plan) (chat-work-plan-revision plan)
         "change" 'in-progress))
-     (chat-tool-forge-register
+     (chat-test-register-tool
       (make-chat-forged-tool
        :id 'mutating-demo :name "Mutating Demo" :language 'elisp
        :effects '(write)
@@ -3797,7 +3784,7 @@ per piece for that to stop being true."
                  calls)))
        (setq run
              (chat-agent-start
-              (list :provider 'kimi :session session
+              (list :provider 'kimi-code :session session
                     :messages (list (chat-agent-test--user-message))
                     :max-steps 2)))
        (should-not

@@ -28,6 +28,13 @@
         (capabilityRequirements . ((tools . t)))
         ,@extra)))))
 
+(ert-deftest chat-skill-requires-explicit-revision ()
+  "Programmatic skills cannot bypass the manifest identity contract."
+  (chat-skill-test--isolated
+   (should-error
+    (chat-skill-register
+     (chat-skill-create :id 'missing :instructions "missing" :source 'test)))))
+
 (ert-deftest chat-skill-discovery-does-not-parse-manifest-bodies ()
   "Discovery indexes names; malformed content fails only on resolution."
   (chat-skill-test--isolated

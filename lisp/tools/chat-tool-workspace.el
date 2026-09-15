@@ -224,8 +224,7 @@
     :prepare-function #'chat-tool-workspace--prepare
     :compiled-function #'chat-tool-workspace-run
     :resource-function #'chat-tool-workspace--resources
-    :is-active t
-    :version "1.0.0")))
+    :is-active t)))
 
 (chat-tool-workspace-register-built-in-tool)
 

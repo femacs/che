@@ -37,7 +37,7 @@ Get your key from: https://www.kimi.com/code"
   :type '(choice (const nil) function)
   :group 'chat-llm-kimi-code)
 
-(defcustom chat-llm-kimi-code-default-model "kimi-for-coding"
+(defcustom chat-llm-kimi-code-default-model "k3-256k"
   "Default model for Kimi Code China."
   :type 'string
   :group 'chat-llm-kimi-code)
@@ -73,6 +73,8 @@ Uses OpenAI-compatible format."
       ;; builder.  The fallback keeps direct internal builder calls valid.
       (temperature . ,temperature)
       (max_tokens . ,max-tokens)
+      ,@(when (plist-member options :reasoning-effort)
+          `((reasoning_effort . ,(plist-get options :reasoning-effort))))
       ,@(when stream
           `((stream . ,stream)
             (stream_options . ((include_usage . t)))))
@@ -153,7 +155,37 @@ UA 是验证不了的），再走反馈渠道申请把 chat.el 纳入可识别�
 `k3' carries a million tokens of context for members who have unlocked
 it, `k3-256k' is the same model at a quarter of that and about half the
 consumption, and the two `kimi-for-coding' ids are the previous
-generation, the highspeed one gated behind a higher tier.")
+   generation, the highspeed one gated behind a higher tier.")
+
+(defconst chat-llm-kimi-code-model-capabilities
+  '(("k3" .
+     (:context-window 1048576
+      :reasoning-replay all-assistant
+      :reasoning-efforts (low high max)
+      :supported-options (:temperature :reasoning-effort :max-tokens)))
+    ("k3-256k" .
+     (:context-window 262144
+      :reasoning-replay all-assistant
+      :reasoning-efforts (low high max)
+      :supported-options (:temperature :reasoning-effort :max-tokens)))
+    ("kimi-for-coding" .
+     (:context-window 1048576
+      :reasoning-replay all-assistant
+      :reasoning-efforts (low high max)
+      :supported-options (:temperature :reasoning-effort :max-tokens)))
+    ("kimi-for-coding-highspeed" .
+     (:context-window 262144
+      :reasoning-replay all-assistant)))
+  "Verified Kimi Code model limits and exact OpenAI effort vocabularies.")
+
+(defconst chat-llm-kimi-code-anthropic-model-capabilities
+  (mapcar
+   (lambda (entry)
+     (cons (car entry)
+           (list :context-window (plist-get (cdr entry) :context-window)
+                 :reasoning-replay 'all-assistant)))
+   chat-llm-kimi-code-model-capabilities)
+  "Verified Kimi limits without inventing Anthropic effort serialization.")
 
 (chat-llm-register-provider
  'kimi-code
@@ -165,17 +197,13 @@ generation, the highspeed one gated behind a higher tier.")
  :model chat-llm-kimi-code-default-model
  :vendor 'kimi-code
  :models chat-llm-kimi-code-models
- :context-window 262144
  :max-output-tokens 32768
  :capabilities '(:stream t :tools t :tool-choice (auto)
                  :reasoning t :input-modalities (text)
                  :structured-output unknown
                  :supported-options (:temperature :max-tokens)
                  :fixed-options (:temperature 1))
- :model-capabilities
- (mapcar (lambda (model)
-           (cons model '(:reasoning-replay all-assistant)))
-         chat-llm-kimi-code-models)
+ :model-capabilities chat-llm-kimi-code-model-capabilities
  :headers #'chat-llm-kimi-code--headers
  :build-request-fn #'chat-llm-kimi-code--build-request
  :response-fn #'chat-llm-kimi-code--parse-response
@@ -193,12 +221,12 @@ generation, the highspeed one gated behind a higher tier.")
  :api-key-fn #'chat-llm-kimi-code--get-api-key
  :vendor 'kimi-code
  :models chat-llm-kimi-code-models
- :context-window 262144
  :max-output-tokens 32768
  :capabilities '(:stream t :tools t :tool-choice nil
                  :reasoning t :input-modalities (text)
                  :structured-output nil
-                 :supported-options (:max-tokens)))
+                 :supported-options (:max-tokens))
+ :model-capabilities chat-llm-kimi-code-anthropic-model-capabilities)
 
 (provide 'chat-llm-kimi-code)
 ;;; chat-llm-kimi-code.el ends here

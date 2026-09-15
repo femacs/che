@@ -74,6 +74,7 @@
      'caps-strict :model "m"
      :capabilities
      '(:stream nil :tools nil :tool-choice nil :reasoning nil
+       :context-window 262144
        :input-modalities (text) :structured-output nil
        :max-output-tokens 100))
     (dolist (options
@@ -93,7 +94,8 @@
   (test-chat-model-capabilities--isolated
     (chat-llm-register-provider
      'caps-options :model "m"
-     :capabilities '(:supported-options (:max-tokens)))
+     :capabilities '(:context-window 262144
+                     :supported-options (:max-tokens)))
     (should-error
      (chat-model-capabilities-prepare-options
       'caps-options "m" '(:temperature 0 :max-tokens 20)))
@@ -118,7 +120,8 @@
     (chat-llm-register-provider
      'caps-fixed :model "m"
      :capabilities
-     '(:supported-options (:temperature :max-tokens)
+     '(:context-window 262144
+       :supported-options (:temperature :max-tokens)
        :fixed-options (:temperature 1)))
     (let ((prepared
            (chat-model-capabilities-prepare-options
@@ -140,7 +143,7 @@
     (chat-llm-register-provider
      'caps-reasoning :model "m"
      :capabilities
-     '(:reasoning t
+     '(:reasoning t :context-window 262144
        :supported-options (:thinking :reasoning-effort)
        :thinking-options (enabled disabled)
        :reasoning-efforts (low high)
@@ -164,7 +167,8 @@
     (chat-llm-register-provider
      'caps-unknown-effort :model "m"
      :capabilities
-     '(:reasoning t :supported-options (:reasoning-effort)))
+     '(:reasoning t :context-window 262144
+       :supported-options (:reasoning-effort)))
     (should-error
      (chat-model-capabilities-prepare-options
       'caps-unknown-effort "m" '(:reasoning-effort high)))))
@@ -180,14 +184,128 @@
      'user 100 200)
     (let* ((facts
             (chat-model-capabilities-effective-facts
-             'caps-facts "m" '(:max-tokens 20)))
+             'caps-facts "m" '(:context-window 200 :max-tokens 20)))
            (effective (alist-get 'effectiveOptions facts)))
       (should (equal "caps-facts" (alist-get 'provider facts)))
       (should (equal "m" (alist-get 'model facts)))
       (should (equal "user" (alist-get 'source facts)))
       (should (= 200 (alist-get 'contextWindow facts)))
+      (should (= 200 (alist-get 'maxContextWindow facts)))
       (should (= 1 (alist-get 'temperature effective)))
       (should (= 20 (alist-get 'max-tokens effective))))))
+
+(ert-deftest chat-model-capabilities-defaults-to-high-not-max ()
+  "Exact reasoning models receive the configured safe default."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider
+     'caps-default-effort :model "m"
+     :capabilities
+     '(:reasoning t :context-window 262144
+       :reasoning-efforts (low high max)
+       :supported-options (:reasoning-effort)))
+    (let ((prepared
+           (chat-model-capabilities-prepare-options
+            'caps-default-effort "m" nil)))
+      (should (eq 'high (plist-get prepared :reasoning-effort)))
+      (should-not (eq 'max (plist-get prepared :reasoning-effort))))))
+
+(ert-deftest chat-model-capabilities-never-allows-max-as-a-default ()
+  "Global and provider defaults cannot silently select maximum effort."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider
+     'caps-no-max-default :model "m"
+     :capabilities
+     '(:reasoning t :context-window 262144
+       :reasoning-efforts (low high max)
+       :supported-options (:reasoning-effort)))
+    (let ((chat-model-default-reasoning-effort 'max))
+      (should-error
+       (chat-model-capabilities-prepare-options
+        'caps-no-max-default "m" nil)))
+    (chat-llm-register-provider
+     'caps-provider-max :model "m" :reasoning-effort 'max
+     :capabilities
+     '(:reasoning t :context-window 262144
+       :reasoning-efforts (low high max)
+       :supported-options (:reasoning-effort)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-provider-max "m" nil))))
+
+(ert-deftest chat-model-capabilities-allows-only-explicit-supported-max ()
+  "Maximum effort is opt-in and must belong to the model vocabulary."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider
+     'caps-explicit-max :model "m"
+     :capabilities
+     '(:reasoning t :context-window 262144
+       :reasoning-efforts (low high max)
+       :supported-options (:reasoning-effort)))
+    (should
+     (eq 'max
+         (plist-get
+          (chat-model-capabilities-prepare-options
+           'caps-explicit-max "m" '(:reasoning-effort max))
+          :reasoning-effort)))
+    (chat-llm-register-provider
+     'caps-no-explicit-max :model "m"
+     :capabilities
+     '(:reasoning t :context-window 262144
+       :reasoning-efforts (low high)
+       :supported-options (:reasoning-effort)))
+    (should-error
+     (chat-model-capabilities-prepare-options
+      'caps-no-explicit-max "m" '(:reasoning-effort max)))))
+
+(ert-deftest chat-model-capabilities-validates-256k-and-1m-locally ()
+  "Selected context cannot exceed the exact model maximum."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider
+     'caps-context :model "small" :models '("small" "large" "future")
+     :model-capabilities
+     '(("small" . (:context-window 262144))
+       ("large" . (:context-window 1048576))
+       ("future" . (:context-window 2097152))))
+    (should
+     (= 262144
+        (chat-model-capabilities-effective-context-window
+         'caps-context "small")))
+    (should-error
+     (chat-model-capabilities-effective-context-window
+      'caps-context "small" '(:context-window 1048576)))
+    (should
+     (= 1048576
+        (chat-model-capabilities-effective-context-window
+         'caps-context "large" '(:context-window 1048576))))
+    (should
+     (= 2097152
+        (chat-model-capabilities-effective-context-window
+         'caps-context "future" '(:context-window 2097152))))))
+
+(ert-deftest chat-model-capabilities-global-context-selects-1m-without-a-size-branch ()
+  "The configurable default reaches capable models and rejects smaller ones."
+  (test-chat-model-capabilities--isolated
+    (let ((chat-model-default-context-window 1048576))
+      (chat-llm-register-provider
+       'caps-context :model "large" :models '("large" "small")
+       :model-capabilities
+       '(("large" . (:context-window 1048576))
+         ("small" . (:context-window 262144))))
+      (should
+       (= 1048576
+          (chat-model-capabilities-effective-context-window
+           'caps-context "large")))
+      (should-error
+       (chat-model-capabilities-effective-context-window
+        'caps-context "small")))))
+
+(ert-deftest chat-model-capabilities-rejects-unknown-context-capability ()
+  "An undeclared maximum is not treated as an assumed safe window."
+  (test-chat-model-capabilities--isolated
+    (chat-llm-register-provider 'caps-no-context :model "m")
+    (should-error
+     (chat-model-capabilities-effective-context-window
+      'caps-no-context "m"))))
 
 (ert-deftest chat-model-discovery-round-trips-cache ()
   "Discovered model facts survive a cache write and reload."

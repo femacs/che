@@ -13,7 +13,7 @@
 
 (defun chat-plan-mode-test--register-tool (id effects)
   "Register test tool ID with EFFECTS."
-  (chat-tool-forge-register
+  (chat-test-register-tool
    (make-chat-forged-tool
     :id id :name (symbol-name id) :description "Plan Mode test tool"
     :language 'elisp :parameters nil :owner 'test :sensitivity 'project
@@ -77,7 +77,6 @@
      (chat-plan-mode-test--register-tool 'test_write '(write))
      (chat-plan-mode-test--register-tool 'test_state '(state))
      (chat-plan-mode-test--register-tool 'test_destructive '(destructive))
-     (chat-plan-mode-test--register-tool 'test_unknown nil)
      (chat-plan-mode-enter session)
      (should-not (chat-plan-mode-check-call
                   session (chat-plan-mode-test--call 'test_read)))

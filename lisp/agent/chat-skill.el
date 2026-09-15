@@ -83,12 +83,13 @@
   (let ((instructions (or (chat-skill-instructions skill) "")))
     (unless (symbolp (chat-skill-id skill))
       (error "Skill id must be a symbol"))
-    (unless (and (or (null (chat-skill-revision skill))
-                     (stringp (chat-skill-revision skill)))
+    (unless (and (stringp (chat-skill-revision skill))
+                 (not (string-empty-p (chat-skill-revision skill)))
                  (or (null (chat-skill-description skill))
                      (stringp (chat-skill-description skill)))
                  (stringp instructions))
-      (error "Skill revision, description, and instructions must be text"))
+      (error (concat "Skill revision must be nonempty text; "
+                     "description and instructions must be text")))
     (when (> (length instructions) chat-skill-instructions-max-chars)
       (error "Skill instructions exceed the configured limit: %s"
              (chat-skill-id skill)))
@@ -272,8 +273,7 @@ No manifest body is parsed by this operation."
         (chat-skill--validate
          (chat-skill-create
           :id id
-          :revision (format "%s"
-                            (or (chat-skill--json-get object 'revision) "1"))
+          :revision (chat-skill--json-get object 'revision)
           :description (or (chat-skill--json-get object 'description) "")
           :instructions instructions
           :tools (chat-skill--symbol-list

@@ -67,9 +67,18 @@ casing."
     (should (eq (chat-i18n-language) 'zh-CN))))
 
 (ert-deftest chat-i18n-an-unknown-locale-is-english ()
-  "A language with no catalog reads as English, not as nothing."
+  "A language with no catalog reads as English, not as nothing.
+
+The locale is pinned rather than inherited: `LANG=zh_CN.UTF-8' on the
+machine would otherwise decide this test's result."
   (let ((chat-language 'auto)
-        (current-language-environment "Klingon"))
+        (current-language-environment "Klingon")
+        (process-environment
+         (cons "LANG=Klingon.UTF-8"
+               (cl-remove-if
+                (lambda (entry)
+                  (string-match-p "\\`LC_\\(ALL\\|MESSAGES\\)=" entry))
+                process-environment))))
     (should (eq (chat-i18n-language) 'en))))
 
 ;; ------------------------------------------------------------------

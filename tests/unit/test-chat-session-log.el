@@ -48,7 +48,8 @@
     (make-chat-session
      :id "log-test"
      :name "Log Test"
-     :model-id 'kimi
+     :model-id 'kimi-code
+     :model-name "k3-256k"
      :created-at (current-time)
      :updated-at (current-time)
      :messages messages

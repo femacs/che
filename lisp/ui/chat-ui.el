@@ -33,6 +33,8 @@
 (declare-function ansi-color-apply "ansi-color" (string))
 (require 'chat-session)
 (require 'chat-session-title)
+(require 'chat-system-prompt)
+(require 'chat-system-prompt-editor)
 (require 'chat-user-input)
 (require 'chat-requirement)
 (require 'chat-model-selection)
@@ -1171,6 +1173,8 @@ design was.")
     (:name "deadline" :handler chat-ui--command-deadline :while-busy t)
     (:name "help"     :handler chat-ui--command-help   :while-busy t)
     (:name "model"    :handler chat-ui--command-model  :while-busy t)
+    (:name "system-prompt" :handler chat-ui--command-system-prompt
+     :arguments ("edit" "reload" "status"))
     (:name "ollama"   :handler chat-ui--command-ollama :while-busy t)
     (:name "send"     :handler chat-ui--command-send   :default sticky :while-busy t)
     (:name "quick"    :handler chat-ui--command-quick  :default reset)
@@ -1387,6 +1391,54 @@ whoever is reading it."
                :annotation (chat-ui--command-annotation canonical)
                :frequency (chat-ui--command-usage-count canonical))))
           chat-ui--command-table))))))
+
+(defun chat-ui--command-argument-context ()
+  "Return completion context for one declared slash-command argument."
+  (when (and (chat-ui--point-in-input-p)
+             (= (point) (point-max)))
+    (let* ((input-start (marker-position chat-ui--input-overlay))
+           (text (buffer-substring-no-properties input-start (point))))
+      (when (string-match
+             "\\`[/／]\\([^[:space:]]+\\)[[:space:]]+\\([^[:space:]]*\\)\\'"
+             text)
+        (let* ((name (downcase (chat-command-fold-name (match-string 1 text))))
+               (entry (chat-ui--command-entry name))
+               (arguments (plist-get entry :arguments)))
+          (when arguments
+            (list :start (+ input-start (match-beginning 2))
+                  :end (+ input-start (match-end 2))
+                  :prefix (downcase
+                           (chat-command-fold-name (match-string 2 text)))
+                  :arguments arguments)))))))
+
+(defun chat-ui--command-argument-completion-at-point ()
+  "Complete a declared slash-command argument without selecting a row."
+  (when-let ((context (chat-ui--command-argument-context)))
+    (let ((arguments (plist-get context :arguments)))
+      (list (plist-get context :start)
+            (plist-get context :end)
+            (lambda (string predicate action)
+              (complete-with-action
+               action arguments
+               (downcase (chat-command-fold-name string)) predicate))
+            :exclusive 'no
+            :company-kind (lambda (_candidate) 'value)))))
+
+(defun chat-ui--command-argument-hint-model ()
+  "Return passive hints for a declared slash-command argument."
+  (when-let ((context (chat-ui--command-argument-context)))
+    (make-chat-input-hint-model
+     :source 'command-argument
+     :prefix (plist-get context :prefix)
+     :anchor-start (plist-get context :start)
+     :anchor-end (plist-get context :end)
+     :candidates
+     (mapcar
+      (lambda (argument)
+        (make-chat-input-hint-candidate
+         :key argument :completion argument :display argument
+         :annotation "" :frequency 0))
+      (plist-get context :arguments)))))
 
 (defun chat-ui--model-argument-bounds ()
   "Return bounds of a `/model' target being typed at point, or nil."
@@ -4573,6 +4625,32 @@ is what lets the display group them instead of guessing from position."
                (chat-model-target-provider target)
                (chat-model-target-model target)))))
 
+(defun chat-ui--system-prompt-status (session)
+  "Return a compact custom system prompt status for SESSION."
+  (let ((content (chat-system-prompt-current session)))
+    (format "Custom system prompt: %s. Source: %s"
+            (if content
+                (format "loaded (%d characters)" (length content))
+              "not configured")
+            (or (chat-system-prompt-file-path session) "no stable root"))))
+
+(defun chat-ui--command-system-prompt (arg)
+  "Inspect, reload or edit the custom system prompt selected by ARG."
+  (let ((action (downcase (chat-command-fold-name (or arg "")))))
+    (pcase action
+      ((or "" "status")
+       (chat-ui--insert-system-message
+        (chat-ui--system-prompt-status chat--current-session)))
+      ("reload"
+       (chat-system-prompt-reload chat--current-session)
+       (chat-ui--insert-system-message
+        (concat (chat-ui--system-prompt-status chat--current-session)
+                "; the new snapshot applies at the next request boundary.")))
+      ("edit"
+       (chat-system-prompt-edit chat--current-session))
+      (_
+       (user-error "Usage: /system-prompt status | reload | edit")))))
+
 (defun chat-ui--ollama-result-callback (buffer)
   "Return a callback that writes an Ollama result into chat BUFFER."
   (lambda (text)
@@ -5568,7 +5646,7 @@ context remain typed fragments until request projection."
            chat-ui--current-request-id
            'code-context-built
            :diagnostics diagnostics
-           :summary "Prepared versioned coding context"))
+           :summary "Prepared revision-pinned coding context"))
         (list
          (chat-context-fragment-create
           :id (format "code-context:%s"
@@ -5582,7 +5660,10 @@ context remain typed fragments until request projection."
 
 (defun chat-ui--standing-context (session)
   "Return attributable standing context fragments for SESSION."
-  (append (chat-ui--project-context session)
+  (append (when-let ((fragment
+                      (chat-system-prompt-context-fragment session)))
+            (list fragment))
+          (chat-ui--project-context session)
           (chat-ui--code-context session)))
 
 (defun chat-ui--current-model-supports-tools-p ()
@@ -6274,8 +6355,12 @@ Set this only to hold this display to a tighter limit than
   "Return the step ceiling in force for this display."
   (chat-agent-budget-effective-limit chat-ui-tool-loop-max-steps))
 
-(defcustom chat-ui-max-output-tokens 4096
-  "Output tokens to ask for, capped by what the provider allows."
+(defcustom chat-ui-max-output-tokens 65536
+  "Output tokens to ask for, capped by what the provider allows.
+
+The provider's declared `:max-output-tokens' remains the hard ceiling.
+A low default here truncates long agent turns even when the model can
+continue, so the application asks for a substantial budget by default."
   :type 'integer
   :group 'chat-ui)
 

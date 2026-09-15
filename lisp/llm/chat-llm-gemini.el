@@ -102,6 +102,11 @@
         (setq generation-config
               (plist-put generation-config :maxOutputTokens
                          (plist-get options :max-tokens))))
+      (when (plist-member options :reasoning-effort)
+        (setq generation-config
+              (plist-put generation-config :thinkingConfig
+                         (list :thinkingLevel
+                               (plist-get options :reasoning-effort)))))
       (when generation-config
         (setq request
               (plist-put request :generationConfig generation-config)))
@@ -190,13 +195,18 @@
  :auth-headers-fn #'chat-llm-gemini--auth-headers
  :request-url-fn #'chat-llm-gemini--request-url
  :model chat-llm-gemini-default-model
+ :max-output-tokens 65536
  :capabilities '(:stream t :tools nil :tool-choice nil
-                 :reasoning nil :input-modalities (text)
+                 :reasoning t :input-modalities (text)
                  :structured-output nil
-                 :supported-options (:temperature :max-tokens))
+                 :supported-options (:temperature :reasoning-effort
+                                     :max-tokens))
  :model-capabilities
  (list (cons chat-llm-gemini-default-model
-             '(:input-modalities (text image file))))
+             '(:context-window 1048576
+               :max-output-tokens 65536
+               :reasoning-efforts (low medium high)
+               :input-modalities (text image file))))
  :request-fn #'chat-llm-gemini--build-request
  :response-fn #'chat-llm-gemini--parse-response
  :content-parts-fn #'chat-llm-gemini--parse-content-parts

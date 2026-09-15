@@ -78,7 +78,7 @@
 
 (defconst chat-agent--durable-request-option-keys
   '(:temperature :top-p :presence-penalty :frequency-penalty
-    :reasoning :reasoning-effort :thinking :max-tokens :timeout
+    :reasoning :reasoning-effort :thinking :context-window :max-tokens :timeout
     :connection-profile-id)
   "Transport options safe and meaningful to retain across restart.")
 
@@ -101,7 +101,8 @@
             (value (pop stored)))
         (unless (member key '("temperature" "top-p" "presence-penalty"
                               "frequency-penalty" "reasoning"
-                              "reasoning-effort" "thinking" "max-tokens"
+                              "reasoning-effort" "thinking" "context-window"
+                              "max-tokens"
                               "timeout" "connection-profile-id"))
           (error "Unsupported durable request option: %s" key))
         (setq result (plist-put result (intern (concat ":" key)) value))))
@@ -1019,8 +1020,11 @@ direction can overwrite a Plan or Goal that the tool just committed."
                (chat-agent-run-state-capability-snapshot run)
                (chat-session-runtime-context-fragment run)))
          (settings-fragments (chat-settings-context-fragments))
-         (window (chat-context-window-for-model
-                  (chat-agent-run-state-provider run)))
+         (window
+          (chat-context-window-for-model
+           (chat-agent-run-state-provider run)
+           (chat-agent-run-state-model run)
+           (chat-agent--options-for-turn run)))
          (max-chars
           (* 4 (+ (chat-context-allocation-tokens 'resident-rules window)
                   (chat-context-allocation-tokens 'project-notes window))))
@@ -1139,6 +1143,8 @@ state and are rebuilt after compaction instead of entering the transcript."
                uncompacted-base
                (chat-context-budget-compaction-limit
                 (chat-agent-run-state-provider run)
+                (chat-agent-run-state-model run)
+                (chat-agent--options-for-turn run)
                 (+ context-overhead tool-overhead))
                (chat-agent-run-state-session run))
             (chat-log-timing-mark "budget-compact")))
@@ -1149,7 +1155,11 @@ state and are rebuilt after compaction instead of entering the transcript."
          (context
           (prog1
               (chat-context-budget-state
-               messages (chat-agent-run-state-provider run) tool-overhead)
+               messages
+               (chat-agent-run-state-provider run)
+               (chat-agent-run-state-model run)
+               (chat-agent--options-for-turn run)
+               tool-overhead)
             (chat-log-timing-mark "budget-base")))
          (reminders
           (delq nil
@@ -1178,7 +1188,10 @@ state and are rebuilt after compaction instead of entering the transcript."
               messages))
            (request-state
             (chat-context-budget-state
-             request-messages (chat-agent-run-state-provider run)
+             request-messages
+             (chat-agent-run-state-provider run)
+             (chat-agent-run-state-model run)
+             (chat-agent--options-for-turn run)
              tool-overhead)))
       (chat-log-timing-mark "budget-final")
       (chat-context-budget-record-snapshot

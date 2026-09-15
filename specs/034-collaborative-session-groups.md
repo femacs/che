@@ -45,7 +45,7 @@ copies their full content.
 
 ## Group Contract
 
-`chat-session-group` schema version 1 contains:
+`chat-session-group` has one unversioned closed shape containing:
 
 - stable group ID, revision, display name and bounded purpose;
 - owner principal and explicit project/workspace scope;

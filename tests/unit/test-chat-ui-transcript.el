@@ -29,7 +29,7 @@
 
 (defun chat-ui-transcript-test--register-tool ()
   "Register the tool the stubbed run calls."
-  (chat-tool-forge-register
+  (chat-test-register-tool
    (make-chat-forged-tool
     :id 'demo_tool
     :name "Demo Tool"

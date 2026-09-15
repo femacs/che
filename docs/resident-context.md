@@ -122,6 +122,6 @@ cap.
 |---|---|
 | `chat-context-resident-headings` | Heading names that imply residency |
 | `chat-context-protected-max-ratio` | Largest share of usable context the fixed region may hold |
-| `chat-context-default-window` | Window assumed when a provider declares none |
+| `chat-model-default-context-window` | Selected window, validated against the exact model maximum |
 | `chat-context-reply-reserve-ratio` | Share of the window held back for the reply |
 | `chat-context-compact-at-ratio` | Usage that triggers compaction |
