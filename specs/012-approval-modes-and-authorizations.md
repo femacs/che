@@ -1,6 +1,6 @@
 # 012: Approval Modes And Exact Authorizations
 
-Status: active; exact authorization runtime complete, live qualification pending
+Status: active; exact authorization runtime complete, live qualification pending; `dangerous` widened to unrestricted filesystem reach on 2026-09-17
 Owner: chat.el contributors
 Roadmap: M22.3
 
@@ -41,7 +41,7 @@ obsolete names fail closed instead of selecting a nearby mode.
 |---|---|---|---|
 | `manual` | person | ask | local for the exact approved proposal; otherwise retained |
 | `guarded` | guard model, then deterministic fallback if unavailable | allow or deny with evidence | local for Guard consent; retained for deterministic rules |
-| `dangerous` | explicit operator mode | run without approval | unrestricted execution backend |
+| `dangerous` | explicit operator mode | run without approval, without file containment | unrestricted execution backend and unrestricted filesystem reach |
 
 `manual` is the default. A session may explicitly override the global mode;
 subsessions inherit the mode but never inherit exact authorizations.
@@ -49,8 +49,41 @@ subsessions inherit the mode but never inherit exact authorizations.
 No approval choice may enter `dangerous`. Entering it is a separate explicit
 mode change with confirmation and visible state.
 
-File containment and disabled-tool checks still apply in `dangerous`, because
-they define available capability rather than whether to ask.
+### What `dangerous` Removes
+
+`dangerous` means the operator has stopped being protected. It removes the
+approval prompt, the command gate and every capability boundary that exists to
+keep the run inside a working scope:
+
+- file containment is removed: the allowed roots become the filesystem, and a
+  declared write outside the working directory is no longer a route or
+  ownership refusal;
+- the working directory keeps one role only: it is the entry point for
+  relative paths, instruction discovery such as `AGENTS.md`, and the default
+  directory of a process. It is not a boundary, a permission scope or a limit on
+  which directory a call may reach.
+
+Exactly two things still apply, and neither of them is a question about
+permission:
+
+- **credential and secret patterns.** `chat-files-deny-patterns` still refuses
+  reads and writes of key material, private keys and environment files. This is
+  the one retained boundary, and it is retained deliberately: it protects the
+  operator's credentials rather than asking the operator's opinion, and a
+  `dangerous` session should not be able to exfiltrate them by accident. Removing
+  it is a separate explicit design change.
+- **tool contracts.** A tool's own contract is not a boundary: a typed process
+  still requires an executable and arguments rather than a shell launcher, an
+  edit still requires an anchor that matches, and a write still requires the file
+  to have been read in this run. These refusals are named with the `contract`
+  class of Spec 029 and are unchanged by the mode. Disabled tools likewise stay
+  disabled: that is session configuration, not containment.
+
+Containment the operator has explicitly configured elsewhere — a remote or
+isolated execution backend, a registered work target used as an entry point, a
+Guard scope — keeps its own contract. `dangerous` widens the local filesystem
+reach of the local backend; it does not silently rewrite another layer's
+configuration.
 
 ## Exact Authorization Record
 

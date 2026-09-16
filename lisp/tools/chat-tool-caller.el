@@ -80,7 +80,80 @@ tail away threw them all away with the output they described."
     ('chat-files-file-not-read 'file-not-read)
     ('chat-files-stale-file 'stale-file)
     ('chat-files-version-mismatch 'version-mismatch)
+    ('chat-files-refused 'file-refused)
     ('chat-tool-route-invalid 'tool-route-invalid)
+    ('chat-process-plan-invalid 'process-plan-invalid)
+    ('chat-checkpoint-workspace-mismatch 'checkpoint-workspace-mismatch)
+    (_ nil)))
+
+(defconst chat-tool-caller-refusal-classes
+  '(contract boundary authorization timeout)
+  "The closed set of refusal classes (Spec 029).
+
+A refusal is a decision this runtime made before any effect: the model can always
+act differently, and repeating the same refusal is a loop.  An error raised while
+a tool is running is an execution outcome, not a refusal, and carries no class.")
+
+(defun chat-tool-caller--refusal (class reason &optional text)
+  "Return a structured refusal record of CLASS with REASON and bounded TEXT."
+  (unless (memq class chat-tool-caller-refusal-classes)
+    (error "Unknown refusal class: %S" class))
+  (list :class class :reason reason :text text))
+
+(defun chat-tool-caller--refusal-text (err)
+  "Return the model-visible text for refusal ERR.
+
+The readable sentence is built here, from the structured reason, so no consumer
+has to recover a refusal by matching prose in a result."
+  (pcase (car-safe err)
+    ('chat-files-refused
+     (let ((reason (car-safe (cdr-safe err)))
+           (path (car-safe (cdr-safe (cdr-safe err)))))
+       (format "Access denied: %s%s"
+               (pcase reason
+                 ('sensitive-pattern "path matches sensitive file pattern")
+                 ('outside-allowed-roots "path outside allowed directories")
+                 (_ (format "%s" reason)))
+               (if path (format " (%s)" path) ""))))
+    (_ (error-message-string err))))
+
+(defun chat-tool-caller--condition-refusal (err)
+  "Return the structured refusal represented by ERR, or nil.
+
+Only conditions this runtime raises to decline a call carry a class.  Anything
+else reached the tool, so the tool's own failure is an execution outcome."
+  (pcase (car-safe err)
+    ('chat-files-refused
+     (chat-tool-caller--refusal
+      'boundary (car-safe (cdr-safe err)) (chat-tool-caller--refusal-text err)))
+    ('chat-tool-route-invalid
+     (chat-tool-caller--refusal
+      'boundary 'work-target (chat-tool-caller--refusal-text err)))
+    ('chat-checkpoint-workspace-mismatch
+     (chat-tool-caller--refusal
+      'boundary 'checkpoint-ownership (chat-tool-caller--refusal-text err)))
+    ('chat-process-plan-invalid
+     (chat-tool-caller--refusal
+      'contract 'process-plan (chat-tool-caller--refusal-text err)))
+    ('chat-files-file-not-read
+     (chat-tool-caller--refusal
+      'contract 'file-not-read (chat-tool-caller--refusal-text err)))
+    ('chat-files-version-mismatch
+     (chat-tool-caller--refusal
+      'boundary 'version-mismatch (chat-tool-caller--refusal-text err)))
+    ('chat-files-stale-file
+     (chat-tool-caller--refusal
+      'boundary 'stale-file (chat-tool-caller--refusal-text err)))
+    (_ nil)))
+
+(defun chat-tool-caller--error-type-refusal (error-type text)
+  "Return the refusal for a preparation ERROR-TYPE with model-visible TEXT."
+  (pcase error-type
+    ((or 'tool-route-invalid 'capability-snapshot-stale
+         'capability-snapshot-invalid)
+     (chat-tool-caller--refusal 'boundary error-type text))
+    ('tool-preparation-failed
+     (chat-tool-caller--refusal 'contract 'preparation text))
     (_ nil)))
 
 ;; Bound buffer-locally by the chat surface, which loads after this.
@@ -969,19 +1042,25 @@ to that target or its matching owned workspace."
           :workspace-id (plist-get route :workspace-id))))
 
 (defun chat-tool-caller--allowed-directories ()
-  "Return effective file roots for the current tool execution."
-  (let ((project-root (chat-tool-caller--code-project-root))
-        (route chat-tool-caller-current-route))
-    (delete-dups
-     (if route
-         (if-let* ((effect-root (plist-get route :effect-root)))
-             (list effect-root)
-           (append (plist-get route :registered-roots)
-                   (when-let* ((effective-directory
-                                (plist-get route :effective-directory)))
-                     (list effective-directory))))
-       (append (when project-root (list project-root))
-               chat-files-allowed-directories)))))
+  "Return effective file roots for the current tool execution.
+
+The roots bound a read or write.  Under `dangerous` (Spec 012) the boundary is
+removed and the filesystem is the root; credential and secret patterns are
+enforced separately and are not part of this list."
+  (if (chat-tool-caller--unbounded-mode-p)
+      (list "/")
+    (let ((project-root (chat-tool-caller--code-project-root))
+          (route chat-tool-caller-current-route))
+      (delete-dups
+       (if route
+           (if-let* ((effect-root (plist-get route :effect-root)))
+               (list effect-root)
+             (append (plist-get route :registered-roots)
+                     (when-let* ((effective-directory
+                                  (plist-get route :effective-directory)))
+                       (list effective-directory))))
+         (append (when project-root (list project-root))
+                 chat-files-allowed-directories))))))
 
 (defun chat-tool-caller--execution-directory (&optional session)
   "Return the working directory for the current tool execution.
@@ -1027,12 +1106,15 @@ A routing refusal is a boundary of this session, and the text says so the first
 time rather than after a count has grown: a model that reads a refusal as an
 invitation to try another path tries the next path, and the next, and the run
 then has to be ended from the outside."
-  (let ((routed (eq (car-safe err) 'chat-tool-route-invalid)))
+  (let ((routed (and (chat-tool-caller--condition-refusal err)
+                     (eq (plist-get (chat-tool-caller--condition-refusal err)
+                                    :class)
+                         'boundary))))
     (concat
      (format "Error: Tool '%s' %s failed: %s"
              (or (plist-get call :name) "unknown")
              (if routed "routing" "preparation")
-             (error-message-string err))
+             (chat-tool-caller--refusal-text err))
      (when routed
        (concat "\nThis is a boundary of the current session, not a temporary"
                " failure: the same tool is refused for every other path or"
@@ -1093,39 +1175,56 @@ then has to be ended from the outside."
       (chat-tool-process-call-paths call)))))
 
 (defun chat-tool-caller--validate-routed-path (path)
-  "Return canonical PATH after validating the current frozen route."
+  "Return canonical PATH after validating the current frozen route.
+
+The refusal keeps the readable sentence of the underlying boundary so the model
+reads one sentence, not two nested ones."
   (condition-case err
       (chat-files--safe-path-p path)
     (error
      (signal 'chat-tool-route-invalid
-             (list (error-message-string err)
+             (list (chat-tool-caller--refusal-text err)
                    (chat-files--resolved-path path))))))
 
 (defun chat-tool-caller--route-prepared-call (route tool call)
-  "Attach ROUTE to prepared CALL and validate precise filesystem effects."
+  "Attach ROUTE to prepared CALL and validate precise filesystem effects.
+
+The route is always attached: it carries target identity, the effective
+directory and the capability snapshot every effect records.  Whether it also
+bounds a path is a question about the mode, and `dangerous` (Spec 012) answers
+it with no: the working directory and the active target stay the entry point for
+relative paths and instruction discovery, and they stop bounding what a call may
+reach."
   (let* ((tool-id (and tool (chat-forged-tool-id tool)))
          (process-tool-p (memq tool-id '(process_run process_pipeline)))
          (access-paths (chat-tool-caller--filesystem-access-paths tool call))
          (write-paths (chat-tool-caller--filesystem-write-paths tool call))
          (effect-root (and route (plist-get route :effect-root)))
+         (unbounded (chat-tool-caller--unbounded-mode-p))
          (routed-call (copy-sequence call)))
-    (when (and route write-paths (null effect-root) (not process-tool-p))
-      (signal 'chat-tool-route-invalid
-              '("filesystem writes require an active work target")))
-    (when (and route (not process-tool-p))
-      (dolist (path write-paths)
-        (let ((resolved (chat-files--resolved-path path)))
-          (unless (chat-tool-caller--route-directory-inside-p
-                   (file-name-directory resolved) effect-root)
-            (signal 'chat-tool-route-invalid
-                    (list "write is outside the active work target" resolved
-                          effect-root))))))
-    (when (and route (not process-tool-p))
-      (dolist (path access-paths)
-        (chat-tool-caller--validate-routed-path path)))
+    (unless unbounded
+      (when (and route write-paths (null effect-root) (not process-tool-p))
+        (signal 'chat-tool-route-invalid
+                '("filesystem writes require an active work target")))
+      (when (and route (not process-tool-p))
+        (dolist (path write-paths)
+          (let ((resolved (chat-files--resolved-path path)))
+            (unless (chat-tool-caller--route-directory-inside-p
+                     (file-name-directory resolved) effect-root)
+              (signal 'chat-tool-route-invalid
+                      (list "write is outside the active work target" resolved
+                            effect-root))))))
+      (when (and route (not process-tool-p))
+        (dolist (path access-paths)
+          (chat-tool-caller--validate-routed-path path))))
     (when route
       (setq routed-call (plist-put routed-call :route (copy-tree route))))
     routed-call))
+
+(defun chat-tool-caller--unbounded-mode-p ()
+  "Return non-nil when the current mode removes the filesystem boundary."
+  (and (fboundp 'chat-approval-dangerous-mode-p)
+       (chat-approval-dangerous-mode-p)))
 
 (defun chat-tool-caller-inspect-call
     (call &optional execution-context session state-session)
@@ -1174,6 +1273,12 @@ callback or process sentinel."
            (if (eq (car-safe err) 'chat-tool-route-invalid)
                'tool-route-invalid
              'tool-preparation-failed)
+           :refusal
+           (chat-tool-caller--error-type-refusal
+            (if (eq (car-safe err) 'chat-tool-route-invalid)
+                'tool-route-invalid
+              'tool-preparation-failed)
+            (chat-tool-caller--preparation-error-text call err))
            :error-text (chat-tool-caller--preparation-error-text call err)))))
 
 (defun chat-tool-caller-inspection-idempotency (inspection)
@@ -1456,23 +1561,42 @@ the call from authorization into asynchronous execution."
                        (chat-tool-caller--permission-metadata tool))))
             (cond
              ((null tool)
-              (funcall success (format "Error: Tool '%s' not found" name)))
-             ((not (chat-session-tool-enabled-p actual-session tool-id))
-              (let ((text
-                     (format "Error: Tool '%s' is disabled for this session"
-                             name)))
+              (let* ((text (format "Error: Tool '%s' not found" name))
+                     (refusal (chat-tool-caller--refusal
+                               'contract 'unknown-tool text)))
                 (chat-tool-caller--notify
                  observer
-                 (list :type 'tool-error :tool name :result-summary text))
+                 (list :type 'tool-error
+                       :tool name
+                       :refusal refusal
+                       :result-summary text))
+                (funcall success text)))
+             ((not (chat-session-tool-enabled-p actual-session tool-id))
+              (let* ((text
+                      (format "Error: Tool '%s' is disabled for this session"
+                              name))
+                     (refusal (chat-tool-caller--refusal
+                               'authorization 'tool-disabled text)))
+                (chat-tool-caller--notify
+                 observer
+                 (list :type 'tool-error
+                       :tool name
+                       :result-summary text
+                       :refusal refusal))
                 (funcall success text)))
              ((not (chat-tool-caller--tool-available-in-session-p
                     tool actual-session))
-              (let ((text
-                     (format "Error: Tool '%s' is unavailable for this turn"
-                             name)))
+              (let* ((text
+                      (format "Error: Tool '%s' is unavailable for this turn"
+                              name))
+                     (refusal (chat-tool-caller--refusal
+                               'authorization 'tool-unavailable text)))
                 (chat-tool-caller--notify
                  observer
-                 (list :type 'tool-error :tool name :result-summary text))
+                 (list :type 'tool-error
+                       :tool name
+                       :result-summary text
+                       :refusal refusal))
                 (funcall success text)))
              (t
               (let* ((inspection
@@ -1481,7 +1605,10 @@ the call from authorization into asynchronous execution."
                        (or state-session actual-session)))
                      (preparation-error (plist-get inspection :error)))
                 (if preparation-error
-                    (let ((text (plist-get inspection :error-text)))
+                    (let* ((text (plist-get inspection :error-text))
+                           (refusal
+                            (chat-tool-caller--error-type-refusal
+                             (plist-get inspection :error-type) text)))
                       (chat-tool-caller--notify
                        observer
                        (list :type 'tool-error
@@ -1492,6 +1619,7 @@ the call from authorization into asynchronous execution."
                              (plist-get inspection :snapshot-id)
                              :changed-fields
                              (plist-get inspection :changed-fields)
+                             :refusal refusal
                              :result-summary
                              (chat-tool-caller--compact-text text)))
                       (if (eq (plist-get inspection :error-type)
@@ -1520,13 +1648,17 @@ the call from authorization into asynchronous execution."
                                 actual-session
                               (cond
                                ((not consent)
-                                (let ((text
-                                       (chat-tool-caller--denial-text
-                                        name reason)))
+                                (let* ((text
+                                        (chat-tool-caller--denial-text
+                                         name reason))
+                                       (refusal
+                                        (chat-tool-caller--refusal
+                                         'authorization 'approval-denied text)))
                                   (chat-tool-caller--notify
                                    observer
                                    (list :type 'tool-error
                                          :tool name
+                                         :refusal refusal
                                          :result-summary
                                          (chat-tool-caller--compact-text
                                           text)))
@@ -1550,13 +1682,15 @@ the call from authorization into asynchronous execution."
                       (setq active-handle authorization-handle))))))))
           stable-handle)
       (error
-       (let ((text (format "Error executing tool '%s': %s"
-                           name (error-message-string err)))
-             (error-type (chat-tool-caller--condition-error-type err)))
+       (let* ((refusal (chat-tool-caller--condition-refusal err))
+              (text (format "Error executing tool '%s': %s"
+                            name (chat-tool-caller--refusal-text err)))
+              (error-type (chat-tool-caller--condition-error-type err)))
          (chat-tool-caller--notify
           observer
           (append (list :type 'tool-error
                         :tool name
+                        :refusal refusal
                         :result-summary (chat-tool-caller--compact-text text))
                   (when error-type (list :error-type error-type))))
          (funcall error-callback text))))))
@@ -1592,16 +1726,18 @@ The caller has re-established the execution context."
                  (chat-tool-caller--tool-result-summary result)))
           result)
       (error
-       (let ((error-type (chat-tool-caller--condition-error-type err))
-             (result
-              (format "Error executing tool '%s': %s"
-                      name
-                      (chat-tool-caller--access-denied-hint
-                       tool-id (error-message-string err)))))
+       (let* ((refusal (chat-tool-caller--condition-refusal err))
+              (error-type (chat-tool-caller--condition-error-type err))
+              (result
+               (format "Error executing tool '%s': %s"
+                       name
+                       (chat-tool-caller--access-denied-hint
+                        tool-id (chat-tool-caller--refusal-text err)))))
          (chat-tool-caller--notify
           observer
           (append (list :type 'tool-error
                         :tool name
+                        :refusal refusal
                         :result-summary (chat-tool-caller--compact-text result))
                   (when error-type (list :error-type error-type))))
          result)))))

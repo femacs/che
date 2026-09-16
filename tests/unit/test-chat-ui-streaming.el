@@ -534,3 +534,77 @@ paints and reports no window worth painting into."
 
 (provide 'test-chat-ui-streaming)
 ;;; test-chat-ui-streaming.el ends here
+
+(ert-deftest chat-ui-stagnation-stop-is-visible ()
+  "A run that stops for stagnation says so instead of ending silently.
+
+On 2026-09-16 a real session stopped with a reason the wire record carried and
+the screen never drew: the event type had no branch here."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (chat-session-create "Stagnation" 'deepseek))
+          (request-id
+           (chat-request-diagnostics-create 'chat 'deepseek "model")))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq chat-ui--current-request-id request-id
+             chat-ui--request-start-time (current-time))
+       (chat-request-diagnostics-record request-id 'stream-started)
+       (let ((handler (chat-ui--make-agent-event-handler
+                       session (current-buffer)
+                       chat-ui--live-start request-id 'deepseek "model")))
+         (funcall handler '(:type stagnation-detected
+                            :tool "process_run"
+                            :refusal-class boundary
+                            :reason "Checkpoint belongs to another workspace"))
+         (should (string-match-p "process_run" chat-ui--last-outcome))
+         (should (string-match-p "boundary" chat-ui--last-outcome))
+         (funcall handler '(:type stagnation-recovered))
+         (should-not chat-ui--last-outcome)
+         (funcall handler '(:type stagnation-stopped
+                            :tool "process_run"
+                            :refusal-class boundary
+                            :reason "Checkpoint belongs to another workspace"))
+         (should (string-match-p "Stagnation" chat-ui--last-outcome))
+         (should (string-match-p "another workspace" chat-ui--last-outcome))
+         (should (eq (plist-get (chat-request-trace-last-event
+                                 (chat-request-diagnostics-get request-id))
+                                :type)
+                     'stagnation-stopped)))))))
+
+(ert-deftest chat-ui-error-ends-the-turn-in-the-runs-session ()
+  "The ending belongs to the run's session, not to whatever is current.
+
+Reading the ambient session let a finishing run record its terminal row
+somewhere else, or fail with no session at all -- which is how a deliberate stop
+left a tool result as the last thing in the conversation."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (chat-session-create "Ending" 'deepseek))
+          (other (chat-session-create "Other" 'deepseek))
+          (request-id
+           (chat-request-diagnostics-create 'chat 'deepseek "model")))
+     (with-temp-buffer
+       ;; Deliberately another session (and not the run's) as the ambient one.
+       (setq-local chat--current-session other)
+       (chat-ui-setup-buffer session)
+       (setq chat-ui--current-request-id request-id
+             chat-ui--request-start-time (current-time))
+       (chat-request-diagnostics-record request-id 'stream-started)
+       (funcall
+        (chat-ui--make-agent-event-handler
+         session (current-buffer)
+         chat-ui--live-start request-id 'deepseek "model")
+        '(:type agent-end :status error
+          :reason "Agent kept having the same refusal 4 times without changing approach (process_run: boundary)"))
+       (let ((marker (car (last (chat-session-messages session)))))
+         (should (eq (chat-transcript-category marker) 'turn-outcome))
+         (should (eq (plist-get (chat-message-metadata marker) :terminal-state)
+                     'failed))
+         (should (string-match-p
+                  "same refusal"
+                  (chat-message-content marker))))
+       (should-not (chat-session-messages other))))))

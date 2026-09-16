@@ -1,6 +1,6 @@
 # Checkpoint, Workspace And Execution Runtime
 
-Status: active; M22.3 workspace convergence complete, execution convergence active
+Status: active; M22.3 workspace convergence complete, execution convergence active; a declared write outside the workspace is recorded, not refused, 2026-09-17
 Date: 2026-09-08
 Roadmap: M6
 Decision: 0024
@@ -32,6 +32,30 @@ Snapshots live outside session JSONL. Session events carry IDs, counts and
 decisions, not copied file bodies. Checkpoint records and snapshots are
 revision-controlled and reloadable from `chat-checkpoint-directory`.
 
+## Ownership Boundary And Declared Writes
+
+A checkpoint owns exactly the paths inside its frozen workspace root. That is a
+statement about what the runtime can restore and attribute, not a permission the
+runtime grants or withholds.
+
+A call may declare the paths it will write. Those declarations are capture
+instructions, not requests for permission, so a declared path outside the
+workspace root is never a refusal:
+
+- paths inside the root are captured before the call as owned entries;
+- paths outside the root are recorded on the checkpoint as an `unowned-write`
+  coverage limitation naming the exact path, and the call still runs.
+
+The record keeps the gap visible instead of trading the model's task for a
+capability the checkpoint never had. Rollback and coverage reporting list every
+`unowned-write` path so a restored workspace cannot silently claim to have
+covered changes it never observed.
+
+Integrity checks inside the checkpoint module stay strict: an entry path that
+does not round-trip through the workspace root, or an absolute path where a
+relative entry path is required, remains a hard error. Only a model-declared
+write target is downgraded from refusal to recorded limitation.
+
 ## Recovery Rules
 
 Code rollback:
@@ -48,8 +72,9 @@ conversation, so a failed file safety check cannot create a misleading branch.
 
 Code rollback never changes the Git index, branch, HEAD or unowned paths. Git
 status captured at checkpoint time is observational. Changes made by shell
-commands, terminal processes, ignored files or programs outside direct file
-tools are reported as partial coverage.
+commands, terminal processes, ignored files, declared `unowned-write` targets or
+programs outside direct file tools are reported as partial coverage, each named
+path included.
 
 ## Workspace Contract
 

@@ -379,7 +379,13 @@ watching a run must not be able to change what the run does.")
                              :run run)
                        props)))
     (when-let ((on-event (chat-agent-run-state-on-event run)))
-      (condition-case nil (funcall on-event event) (error nil)))
+      ;; A handler failure used to be discarded here, which is how a deliberate
+      ;; stagnation stop turned into a screen that never drew an outcome.
+      (condition-case err
+          (funcall on-event event)
+        (error
+         (chat-log "Agent event handler failed for %s: %s"
+                   type (error-message-string err)))))
     (dolist (observe chat-agent-event-functions)
       (condition-case nil (funcall observe event) (error nil)))))
 
@@ -1777,6 +1783,12 @@ need approval carry exclusive accesses and therefore remain serialized."
          (content-parts
           (vconcat (or (plist-get continuation :tool-content-parts)
                        (make-list count nil))))
+         (refusals (vconcat (or (plist-get continuation :tool-refusals)
+                                (make-list count nil))))
+         ;; Whether the call succeeded is a fact about the run; the refusal
+         ;; class is a fact about why the runtime declined.  The display, the
+         ;; failure ledger and the checkpoint guards read the first; only
+         ;; stagnation reads the second.
          (failures (vconcat (or (plist-get continuation :tool-failures)
                                 (make-list count nil))))
          (progresses (make-vector count 'untracked))
@@ -1832,7 +1844,8 @@ need approval carry exclusive accesses and therefore remain serialized."
          (funcall callback
                   (list :results (append results nil)
                         :content-parts (append content-parts nil)
-                        :failures (append failures nil)
+                        :tool-refusals (append refusals nil)
+                        :tool-failures (append failures nil)
                         :progresses (append progresses nil)
                         :cancelled cancelled
                         :blocked blocked))))
@@ -1847,8 +1860,14 @@ need approval carry exclusive accesses and therefore remain serialized."
           running)
          conflict))
      complete-fn
-     (lambda (index call result &optional failed retry-refused)
-       (let ((completed-job (gethash index running)))
+     (lambda (index call result &optional refusal reported-error retry-refused)
+       (let* ((completed-job (gethash index running))
+              ;; `failed' is the display and failure-ledger outcome: it covers a
+              ;; refusal and an execution outcome alike.  Only `refusal' counts
+              ;; toward stagnation, and it is structured, never matched from
+              ;; result text.
+              (failed (or refusal reported-error
+                          (chat-agent--result-failed-p result))))
          (unless (or failed
                      (null (chat-agent-run-state-session run)))
            (condition-case err
@@ -1858,7 +1877,8 @@ need approval carry exclusive accesses and therefore remain serialized."
                       (chat-agent-run-state-turn run)
                       call))
              (error
-              (setq failed t
+              (setq refusal (chat-agent--refusal
+                             'boundary 'progress-observation)
                     result
                     (format "Tool progress observation failed: %s"
                             (error-message-string err))))))
@@ -1870,7 +1890,8 @@ need approval carry exclusive accesses and therefore remain serialized."
                 (chat-agent-run-state-turn run)
                 call)
              (error
-              (setq failed t
+              (setq refusal (chat-agent--refusal
+                             'boundary 'checkpoint-ownership)
                     result
                     (format "Tool changed files but checkpoint ownership failed: %s"
                             (error-message-string err))))))
@@ -1881,6 +1902,7 @@ need approval carry exclusive accesses and therefore remain serialized."
                    (chat-content-tool-output-parts result))
              (setq result (chat-content-tool-output-text result)))
            (aset results index result)
+           (aset refusals index refusal)
            (aset failures index (and failed t))
            (remhash index running)
            (cl-incf finished)
@@ -1968,12 +1990,17 @@ need approval carry exclusive accesses and therefore remain serialized."
                   running)
          (cond
           ((not (chat-event-allowed-p lifecycle-outcome))
-           (funcall complete-fn index call
-                    (or (plist-get lifecycle-outcome :reason)
-                        "Tool execution was blocked by runtime policy")
-                    t))
+           (let ((text (or (plist-get lifecycle-outcome :reason)
+                           "Tool execution was blocked by runtime policy")))
+             (funcall complete-fn index call text
+                      (chat-agent--refusal
+                       'authorization 'runtime-policy text)
+                      t)))
           (preparation-error
-           (let ((text (plist-get effective-inspection :error-text)))
+           (let* ((text (plist-get effective-inspection :error-text))
+                  (refusal
+                   (chat-tool-caller--error-type-refusal
+                    (plist-get effective-inspection :error-type) text)))
              (funcall observer
                       (list :type 'tool-error
                             :tool (plist-get call :name)
@@ -1981,19 +2008,22 @@ need approval carry exclusive accesses and therefore remain serialized."
                             :call-id (chat-agent-tool-call-id call)
                             :error-type
                             (plist-get effective-inspection :error-type)
+                            :refusal refusal
                             :result-summary
                             (chat-tool-caller--compact-text text)))
-             (funcall complete-fn index call text t)))
+             (funcall complete-fn index call text refusal t)))
           ((and (listp
                  (setq blocked
                        (chat-agent--hook-until
                         'chat-plugin-before-tool-call-functions
                         run call)))
                 (plist-get blocked :block))
-           (funcall complete-fn index call
-                    (or (plist-get blocked :reason)
-                        "Tool execution was blocked")
-                    t))
+           (let ((text (or (plist-get blocked :reason)
+                           "Tool execution was blocked")))
+             (funcall complete-fn index call text
+                      (chat-agent--refusal
+                       'authorization 'plugin-block text)
+                      t)))
           ((setq retry-refusal
                  (chat-agent-failure-check-retry
                   (chat-agent--failure-state run)
@@ -2005,12 +2035,18 @@ need approval carry exclusive accesses and therefore remain serialized."
              (setf (chat-agent-progress-state-reminder
                     (chat-agent-run-state-progress-state run))
                    (concat "[unchanged retry recovery required]\n" hint)))
-           (funcall complete-fn index call
-                    (plist-get retry-refusal :text) t t))
+           (let ((text (plist-get retry-refusal :text)))
+             (funcall complete-fn index call text
+                      (chat-agent--refusal
+                       'authorization 'unchanged-retry text)
+                      t t)))
           ((setq plan-mode-refusal
                  (chat-plan-mode-check-call
                   (chat-agent-run-state-session run) call))
-           (funcall complete-fn index call plan-mode-refusal t))
+           (funcall complete-fn index call plan-mode-refusal
+                    (chat-agent--refusal
+                     'authorization 'plan-mode plan-mode-refusal)
+                    t))
           (t
            (condition-case err
                (progn
@@ -2038,17 +2074,23 @@ need approval carry exclusive accesses and therefore remain serialized."
                                (setq indexed
                                      (plist-put indexed :call-id
                                                 (chat-agent-tool-call-id call)))
+                               ;; The refusing layer reports the class with the
+                               ;; call it refused; the completion callback then
+                               ;; reads it instead of classifying result text.
+                               (when-let ((refusal
+                                           (plist-get event :refusal)))
+                                 (aset refusals index refusal))
                                (funcall observer indexed))))
                          (lambda (result)
                            (unless (chat-agent-run-state-done run)
-                             (funcall
-                              complete-fn index call result
-                              (and (stringp result)
-                                   (string-match-p
-                                    "\\`\\(?:Error\\|Denied\\):" result)))))
+                             (funcall complete-fn
+                                      index call result
+                                      (aref refusals index))))
                          (lambda (result)
                            (unless (chat-agent-run-state-done run)
-                             (funcall complete-fn index call result t)))
+                             (funcall complete-fn
+                                      index call result
+                                      (aref refusals index) t)))
                          (chat-agent--tool-execution-context run)
                          (chat-agent-run-state-session run))))
                    (when-let* ((job (gethash index running)))
@@ -2067,6 +2109,9 @@ need approval carry exclusive accesses and therefore remain serialized."
               (funcall complete-fn index call
                        (format "Tool checkpoint failed: %s"
                                (error-message-string err))
+                       (chat-agent--refusal
+                        'boundary 'checkpoint-capture
+                        (error-message-string err))
                        t)))))))
      pump-fn
      (lambda ()
@@ -2155,29 +2200,21 @@ need approval carry exclusive accesses and therefore remain serialized."
         (funcall report-fn)
       (funcall pump-fn))))
 
-(defun chat-agent--progress-failure-key (call result)
-  "Return a coarse key for failed CALL, without keeping its arguments.
+(defun chat-agent--progress-refusal-key (call refusal)
+  "Return the counting key for refused CALL and its structural REFUSAL.
 
-The class of the refusal is what matters, not the path: a tool this session may
-not reach is refused for every path, and counting exact calls is what let a denied
-tool be retried with a new directory until the run looped."
-  (let* ((name (or (plist-get call :name) "tool"))
-         (text (downcase (format "%s" (or result ""))))
-         (class (cond ((string-match-p
-                       (concat "access denied\\|outside allowed"
-                               "\\|permission\\|not permitted"
-                               "\\|routing failed\\|invalid tool work-target")
-                       text)
-                      "denied")
-                      ((string-match-p "timed out\\|timeout" text) "timeout")
-                      (t "failed"))))
-    (format "%s:%s" name class)))
+The key is the tool plus the refusal class, never the arguments: a boundary that
+refuses one path refuses every path, and counting exact calls is what let a
+refused tool be retried with a new directory until the run looped."
+  (format "%s:%s"
+          (or (plist-get call :name) "tool")
+          (or (plist-get refusal :class) "unknown")))
 
-(defun chat-agent--progress-tool-kind (call failed change-status)
-  "Return semantic progress kind for CALL, FAILED and CHANGE-STATUS."
+(defun chat-agent--progress-tool-kind (call refusal change-status)
+  "Return semantic progress kind for CALL, REFUSAL and CHANGE-STATUS."
   (let ((name (or (plist-get call :name) "")))
     (cond
-     (failed 'error)
+     (refusal 'refusal)
      ((string-match-p
        "\\`\\(?:programming_plan_\\|goal_\\|work_note_\\|todo_\\)"
        name)
@@ -2208,43 +2245,68 @@ tool be retried with a new directory until the run looped."
      (concat (or (plist-get call :name) "unknown") "\0"
              (string-join resources "\0")))))
 
-(defun chat-agent--tool-result-failed-p (result)
-  "Return non-nil when RESULT is an explicit failed tool observation."
+(defun chat-agent--result-failed-p (result)
+  "Return non-nil when RESULT reports a failed tool observation.
+
+This is the display and failure-ledger outcome, and it deliberately covers an
+execution outcome as well as a refusal.  Stagnation counting never reads it: it
+uses the structured refusal record the refusing layer produced (Spec 029)."
   (or (and (stringp result)
            (string-match-p "\\`\\(?:Error\\|Denied\\)\\b" result))
       (and (listp result)
            (memq (plist-get result :status) '(error failed denied)))))
 
-(defun chat-agent--observe-progress (run calls results failures progresses)
-  "Update RUN progress from ordered tool observations."
+(defun chat-agent--refusal (class reason &optional text)
+  "Return a structured refusal of CLASS with REASON and bounded TEXT.
+
+The class set and its validation live with the tool caller, which is the layer
+that refuses; the Agent loop only names a refusal it made itself."
+  (chat-tool-caller--refusal class reason text))
+
+(defun chat-agent--observe-progress
+    (run calls results refusals failures progresses)
+  "Update RUN progress from ordered tool observations.
+
+REFUSALS carries one structured refusal record per call, or nil when the runtime
+did not refuse it, and only that reaches a stagnation threshold.  FAILURES
+carries whether the call succeeded at all, which is what the failure ledger
+records: an execution outcome advances no stagnation count but is still a
+failure the loop may not repeat unchanged."
   (let ((state (chat-agent-run-state-progress-state run)))
     (while calls
       (let* ((call (car calls))
-             (failed (or (car failures)
-                         (chat-agent--tool-result-failed-p (car results))))
+             (refusal (car refusals))
              (kind (chat-agent--progress-tool-kind
-                    call failed (car progresses)))
+                    call refusal (car progresses)))
              (event
               (chat-agent-progress-observe
                state kind
                (pcase kind
+                 ('refusal (chat-agent--progress-refusal-key call refusal))
                  ('inspection (chat-agent--progress-inspection-key call))
-                 ('error (chat-agent--progress-failure-key call (car results)))
-                 (_ nil)))))
+                 (_ nil))
+               (and refusal (plist-get refusal :text)))))
         (when event
           (chat-agent--emit
            run (plist-get event :event)
            :inspection-count (plist-get event :inspection-count)
            :repeat-count (plist-get event :repeat-count)
-           :warning-count (plist-get event :warning-count)))
+           :warning-count (plist-get event :warning-count)
+           :refusal-count (plist-get event :refusal-count)
+           :refusal-class (plist-get event :refusal-class)
+           :tool (plist-get event :tool)
+           :reason (plist-get event :reason)))
         (chat-agent-failure-observe
-         (chat-agent--failure-state run) kind)
+         (chat-agent--failure-state run)
+         (cond (refusal 'refusal)
+               ((car failures) 'execution-failure)
+               (t kind)))
         (setq calls (cdr calls)
               results (cdr results)
+              refusals (cdr refusals)
               failures (cdr failures)
               progresses (cdr progresses))))
     state))
-
 (cl-defun chat-agent--complete-result (run result processed truncated)
   "Commit PROCESSED transport RESULT for RUN.
 TRUNCATED is non-nil when tool calls were refused for length."
@@ -2294,6 +2356,9 @@ TRUNCATED is non-nil when tool calls were refused for length."
   (let ((calls (plist-get processed :tool-calls))
         (results (plist-get processed :tool-results))
         (content-parts (plist-get processed :tool-content-parts))
+        (refusals (or (plist-get processed :tool-refusals)
+                      (make-list
+                       (length (plist-get processed :tool-calls)) nil)))
         (failures (or (plist-get processed :tool-failures)
                       (make-list
                        (length (plist-get processed :tool-calls)) nil)))
@@ -2301,7 +2366,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
                         (make-list
                          (length (plist-get processed :tool-calls))
                          'untracked))))
-    (chat-agent--observe-progress run calls results failures progresses)
+    (chat-agent--observe-progress
+     run calls results refusals failures progresses)
     (while (and calls results)
       (chat-agent--append-message
        run
@@ -2379,7 +2445,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
              (mapcar (lambda (_call) chat-agent-truncated-tool-result-text)
                      calls)
              :tool-content-parts (make-list (length calls) nil)
-             :tool-failures (make-list (length calls) t)
+             :tool-refusals (make-list (length calls) nil)
              :tool-events nil
              :parse-error nil
              :truncated-tool-calls t)
@@ -2407,7 +2473,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
                       :tool-results (plist-get execution :results)
                       :tool-content-parts
                       (plist-get execution :content-parts)
-                      :tool-failures (plist-get execution :failures)
+                      :tool-refusals (plist-get execution :tool-refusals)
+                      :tool-failures (plist-get execution :tool-failures)
                       :tool-progresses (plist-get execution :progresses)
                       :tool-events (nreverse tool-events)
                       :parse-error nil)

@@ -390,11 +390,22 @@ the mode whenever it is not `manual`, `dangerous` in a warning face.
 `guarded` is the only name for model-mediated approval. Unknown mode names are
 rejected instead of being translated or migrated.
 
-`dangerous` still honours `chat-files-allowed-directories` and the tools a
-session has switched off. Those are limits you configured, not questions
-about whether to ask. What it does lift is OS execution isolation: shell
-commands, background compile/test tasks, verification steps and REPL
-processes all run on the unrestricted local backend.
+`dangerous` removes containment as well as the prompt. The allowed roots become
+the filesystem and the working directory stops bounding what a call may reach:
+it stays the entry point that resolves relative paths, finds `AGENTS.md` and
+supplies a process's default directory. What it does not remove is worth knowing
+before you turn it on. Credential and secret patterns still refuse key material
+and environment files, because that protects your keys rather than asking your
+opinion, and every tool keeps its own contract -- a typed process still takes an
+executable and arguments rather than a shell launcher. Tools a session switched
+off stay off: that is configuration, not containment. OS execution isolation is
+lifted as before: shell commands, background compile/test tasks, verification
+steps and REPL processes all run on the unrestricted local backend.
+
+A run that stops for stagnation says so. The reason names the tool, the refusal
+class and the boundary text, it is recorded as the turn's terminal row, and the
+streamed reply is closed rather than left showing that the assistant is still
+generating.
 
 A session may override the global default, and a sub-agent inherits the
 mode it was started in rather than choosing its own.

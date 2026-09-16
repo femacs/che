@@ -347,3 +347,46 @@
 
 (provide 'test-chat-checkpoint)
 ;;; test-chat-checkpoint.el ends here
+
+(ert-deftest chat-checkpoint-records-a-declared-write-outside-the-workspace ()
+  "A declared write outside the root is a recorded gap, not a refused call.
+
+The declaration is a capture instruction.  Refusing it would trade the model's
+task for a capability the checkpoint never had, so the path is recorded as an
+`unowned-write' limitation and the call goes on (Spec 018)."
+  (chat-test-with-temp-dir
+   (chat-checkpoint-test--repository temp-dir)
+   (let* ((chat-checkpoint-directory
+           (expand-file-name "checkpoints/" chat-state-dir))
+          (chat-checkpoint--registry (make-hash-table :test 'equal))
+          (chat-files-allowed-directories (list temp-dir))
+          (default-directory temp-dir)
+          (session (chat-checkpoint-test--session temp-dir))
+          (inside (expand-file-name "owned.txt" temp-dir))
+          (outside (expand-file-name "outside.txt" chat-state-dir))
+          (outside-call `(:name "files_write"
+                          :arguments (("path" . ,outside))))
+          (inside-call `(:name "files_write"
+                         :arguments (("path" . ,inside)))))
+     (chat-checkpoint-create session :turn-id 1)
+     (should (chat-checkpoint-before-tool session 1 outside-call))
+     (let* ((checkpoint (chat-checkpoint-for-turn session 1))
+            (limits (chat-checkpoint-limitations checkpoint)))
+       (should (member "unowned-write"
+                       (mapcar (lambda (entry) (alist-get 'kind entry))
+                               limits)))
+       (should-not (chat-checkpoint-files checkpoint)))
+     ;; An unowned target cannot be observed, and says so instead of failing.
+     (should (eq (chat-checkpoint-tool-change-status session 1 outside-call)
+                 'untracked))
+     (should (chat-checkpoint-complete-tool session 1 outside-call))
+     ;; A target inside the root is still owned and compared as before.
+     (chat-checkpoint-before-tool session 1 inside-call)
+     (with-temp-file inside (insert "first"))
+     (should (eq (chat-checkpoint-tool-change-status session 1 inside-call)
+                 'changed))
+     (chat-checkpoint-complete-tool session 1 inside-call)
+     (should (chat-checkpoint--find-file (chat-checkpoint-for-turn session 1)
+                                         "owned.txt")))))
+
+(provide 'test-chat-checkpoint)

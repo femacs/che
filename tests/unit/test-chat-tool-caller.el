@@ -1550,3 +1550,70 @@ approach on the first one."
 
 (provide 'test-chat-tool-caller)
 ;;; test-chat-tool-caller.el ends here
+
+(ert-deftest chat-tool-caller-dangerous-mode-widens-file-roots ()
+  "A dangerous session reaches the filesystem; credentials still refuse.
+
+`dangerous` removes containment because containment decides whether the operator
+is protected (Spec 012).  Credential and secret patterns are the one retained
+boundary: they protect the operator's keys rather than asking its opinion."
+  (chat-test-with-temp-dir
+   (let* ((active (file-name-as-directory (file-truename temp-dir)))
+          (outside (make-temp-file "chat-dangerous-outside-" t))
+          (note (expand-file-name "note.txt" outside))
+          (secret (expand-file-name "id_rsa" outside))
+          (chat-approval-mode 'dangerous)
+          (chat-files-allowed-directories (list active))
+          (chat-tool-caller-current-route nil))
+     (unwind-protect
+         (progn
+           (should (equal (chat-tool-caller--allowed-directories) '("/")))
+           (let ((chat-files-allowed-directories
+                  (chat-tool-caller--allowed-directories)))
+             (should (chat-files--safe-path-p note))
+             (let ((err (condition-case err
+                            (chat-files--safe-path-p secret)
+                          (error err))))
+               (should (eq (car err) 'chat-files-refused))
+               (let ((refusal (chat-tool-caller--condition-refusal err)))
+                 (should (eq (plist-get refusal :class) 'boundary))
+                 (should (eq (plist-get refusal :reason) 'sensitive-pattern)))
+               (should (string-match-p
+                        "sensitive file pattern"
+                        (chat-tool-caller--refusal-text err))))))
+       (delete-directory outside t)))))
+
+(ert-deftest chat-tool-caller-dangerous-mode-drops-the-route-write-boundary ()
+  "The active target stays the entry point and stops bounding a write."
+  (chat-test-with-temp-dir
+   (let* ((root (file-name-as-directory (file-truename temp-dir)))
+          (outside (make-temp-file "chat-dangerous-route-" t))
+          (snapshot
+           (chat-test-tool-caller--route-snapshot
+            root (list `((id . "target-one") (root . ,root)))
+            "target-one" root))
+          (arguments
+           `(("path" . ,(expand-file-name "outside.txt" outside))
+             ("content" . "value")))
+          (chat-approval-mode 'dangerous)
+          inspection)
+     (unwind-protect
+         (progn
+           (setq inspection
+                 (chat-tool-caller-inspect-call
+                  `(:id "dangerous-write" :name "files_write"
+                    :arguments ,arguments)
+                  (list :capability-snapshot snapshot)))
+           (should-not (plist-get inspection :error))
+           ;; In a mode that still protects the operator the same call is a
+           ;; boundary refusal, with the class the Agent counts.
+           (let* ((chat-approval-mode 'manual)
+                  (refused
+                   (chat-tool-caller-inspect-call
+                    `(:id "bounded-write" :name "files_write"
+                      :arguments ,arguments)
+                    (list :capability-snapshot snapshot))))
+             (should (eq (plist-get refused :error-type) 'tool-route-invalid))
+             (should (eq (plist-get (plist-get refused :refusal) :class)
+                         'boundary))))
+       (delete-directory outside t)))))

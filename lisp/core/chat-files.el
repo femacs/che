@@ -53,6 +53,8 @@ would produce a run that keeps trying and cannot say why it fails."
   :type '(repeat string)
   :group 'chat-files)
 
+(define-error 'chat-files-refused "File access refused")
+
 (define-error 'chat-files-consistency-error
   "Agent file consistency check failed")
 (define-error 'chat-files-file-not-read
@@ -116,7 +118,7 @@ Returns nil if path matches deny patterns or is outside allowed directories."
     (when (seq-find (lambda (pat)
                       (string-match-p pat expanded))
                     chat-files-deny-patterns)
-      (error "Access denied: path matches sensitive file pattern"))
+      (signal 'chat-files-refused (list 'sensitive-pattern expanded)))
     ;; Check allowed directories
     (unless (seq-find (lambda (dir)
                         (let ((allowed-root (file-name-as-directory
@@ -125,7 +127,7 @@ Returns nil if path matches deny patterns or is outside allowed directories."
                               (string-prefix-p allowed-root
                                                (file-name-as-directory expanded)))))
                       chat-files-allowed-directories)
-      (error "Access denied: path outside allowed directories"))
+      (signal 'chat-files-refused (list 'outside-allowed-roots expanded)))
     expanded))
 
 (defun chat-files--check-size (path)

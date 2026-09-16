@@ -254,35 +254,69 @@
     (signal 'chat-checkpoint-invalid
             (list "unsupported checkpoint path type" path)))))
 
+(defun chat-checkpoint--resolved-target (path)
+  "Return PATH with its containing directory resolved and its name preserved.
+
+A symlink is an owned object in its own right; following the final component
+here would checkpoint its target under the wrong relative name."
+  (let* ((expanded (expand-file-name path))
+         (parent (file-name-directory expanded)))
+    (if (file-directory-p parent)
+        (expand-file-name (file-name-nondirectory expanded)
+                          (file-truename parent))
+      (let ((ancestor parent))
+        (while (and (not (file-exists-p ancestor))
+                    (not (string= ancestor "/")))
+          (setq ancestor
+                (directory-file-name (file-name-directory ancestor))))
+        (expand-file-name
+         (file-relative-name expanded ancestor)
+         (file-truename ancestor))))))
+
+(defun chat-checkpoint--contained-target (checkpoint path)
+  "Return resolved PATH when CHECKPOINT's root contains it, otherwise nil.
+
+Containment is the whole question this answers.  Nothing is signalled, because
+the caller decides what an outside path means: a declared write target is a
+recorded coverage limitation, while an internal entry that must round-trip
+remains a hard error."
+  (let* ((root (chat-checkpoint-workspace-root checkpoint))
+         (root (and root (file-name-as-directory (file-truename root))))
+         (target (chat-checkpoint--resolved-target path)))
+    (and root
+         (string-prefix-p root (file-name-as-directory target))
+         target)))
+
 (defun chat-checkpoint--relative-path (checkpoint path)
   "Return PATH relative to CHECKPOINT workspace after containment checks."
   (chat-checkpoint--assert-workspace-identity checkpoint)
-  (let* ((root (chat-checkpoint-workspace-root checkpoint))
-         (root (and root (file-name-as-directory (file-truename root))))
-         (expanded (expand-file-name path))
-         ;; Resolve the containing directory, but preserve the final path
-         ;; component.  A symlink is an owned object in its own right; following
-         ;; it here would checkpoint its target under the wrong relative name.
-         (parent (file-name-directory expanded))
-         (existing
-          (if (file-directory-p parent)
-              (expand-file-name (file-name-nondirectory expanded)
-                                (file-truename parent))
-            (let ((ancestor parent))
-              (while (and (not (file-exists-p ancestor))
-                          (not (string= ancestor "/")))
-                (setq ancestor
-                      (directory-file-name
-                       (file-name-directory ancestor))))
-              (expand-file-name
-               (file-relative-name expanded ancestor)
-               (file-truename ancestor))))))
-    (unless (and root
-                 (string-prefix-p root
-                                  (file-name-as-directory existing)))
+  (let ((target (chat-checkpoint--contained-target checkpoint path)))
+    (unless target
       (signal 'chat-checkpoint-workspace-mismatch
-              (list expanded root)))
-    (file-relative-name existing root)))
+              (list (expand-file-name path)
+                    (chat-checkpoint-workspace-root checkpoint))))
+    (file-relative-name target (chat-checkpoint-workspace-root checkpoint))))
+
+(defun chat-checkpoint-note-unowned-paths (checkpoint paths)
+  "Record declared write targets PATHS as coverage limitations.
+
+A declared write outside the workspace root is an effect this checkpoint cannot
+restore or attribute.  Recording it keeps the gap in the record instead of
+trading the model's task for a capability the checkpoint never had."
+  (dolist (path paths)
+    (chat-checkpoint-add-limitation
+     checkpoint 'unowned-write
+     (file-name-as-directory (chat-checkpoint--resolved-target path))))
+  checkpoint)
+
+(defun chat-checkpoint--partition-paths (checkpoint paths)
+  "Return (OWNED . UNOWNED) declared PATHS relative to CHECKPOINT's root."
+  (let (owned unowned)
+    (dolist (path (delete-dups paths))
+      (if (chat-checkpoint--contained-target checkpoint path)
+          (push path owned)
+          (push path unowned)))
+    (cons (nreverse owned) (nreverse unowned))))
 
 (defun chat-checkpoint--absolute-path (checkpoint entry)
   "Return absolute path for checkpoint file ENTRY."
@@ -634,11 +668,17 @@
        ((chat-checkpoint--write-tool-p tool-id)
         (unless (require 'chat-files nil t)
           (error "File tools are unavailable for checkpoint capture"))
-        (let ((paths (chat-checkpoint--call-target-paths tool-id call)))
+        (let* ((paths (chat-checkpoint--call-target-paths tool-id call))
+               (parts (and paths
+                           (chat-checkpoint--partition-paths checkpoint paths)))
+               (owned (car parts))
+               (unowned (cdr parts)))
           (unless (or paths (memq tool-id '(process_run process_pipeline)))
             (error "Checkpoint could not resolve targets for %s" tool-id))
-          (when paths
-            (chat-checkpoint-capture-paths checkpoint paths))))
+          (when owned
+            (chat-checkpoint-capture-paths checkpoint owned))
+          (when unowned
+            (chat-checkpoint-note-unowned-paths checkpoint unowned))))
        ((chat-checkpoint--opaque-tool-p tool-id)
         (chat-checkpoint-add-limitation
          checkpoint 'opaque-execution
@@ -744,10 +784,15 @@ original state, so a repeated no-op write cannot masquerade as new progress."
   (if-let* ((checkpoint (chat-checkpoint-for-turn session turn-id))
             (tool-id (chat-checkpoint--call-tool-id call))
             ((chat-checkpoint--write-tool-p tool-id)))
-      (let ((paths (chat-checkpoint--call-target-paths tool-id call))
-            changed)
-        (unless (or paths (memq tool-id '(process_run process_pipeline)))
+      (let* ((declared (chat-checkpoint--call-target-paths tool-id call))
+             (parts (and declared
+                         (chat-checkpoint--partition-paths checkpoint declared)))
+             (paths (car parts))
+             changed)
+        (unless (or declared (memq tool-id '(process_run process_pipeline)))
           (error "Checkpoint could not resolve targets for %s" tool-id))
+        (when (cdr parts)
+          (chat-checkpoint-note-unowned-paths checkpoint (cdr parts)))
         (if (null paths)
             'untracked
           (dolist (path paths)
@@ -781,7 +826,9 @@ original state, so a repeated no-op write cannot masquerade as new progress."
     (let* ((tool-id (chat-checkpoint--call-tool-id call))
            (arguments (chat-checkpoint--call-arguments call)))
       (when (chat-checkpoint--write-tool-p tool-id)
-        (let* ((paths (chat-checkpoint--call-target-paths tool-id call))
+        (let* ((declared (chat-checkpoint--call-target-paths tool-id call))
+               (paths (car (chat-checkpoint--partition-paths
+                            checkpoint declared)))
                (rename-pairs
                 (chat-checkpoint--patch-rename-pairs
                  checkpoint tool-id arguments)))

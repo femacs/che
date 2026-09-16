@@ -1,6 +1,6 @@
 # Session Root, Working Directory And Work Targets
 
-Status: active; topology, effect routing, dependency guards and workspace return implemented
+Status: active; topology, effect routing, dependency guards and workspace return implemented; the work target is an entry point under `dangerous`, 2026-09-17
 Date: 2026-09-09
 Roadmap: M24
 Decision: —
@@ -137,6 +137,23 @@ Matching interactive commands include `chat-switch-session-root`,
 `chat-switch-session-workdir`, `chat-add-session-target` and
 `chat-switch-session-target`. Runtime changes are audited and never sticky plain
 input commands.
+
+## Work Target As Entry, Not As Boundary, Under `dangerous`
+
+A work target keeps its identity, registration, canonical root, instruction
+graph and ownership role in every mode. What changes under `dangerous`
+(Spec 012) is only whether it bounds a filesystem effect:
+
+- with approval modes that still ask, an active work target bounds routed file
+  writes, and a write outside it is a `boundary` refusal;
+- under `dangerous`, the working directory and the active target act as the
+  entry point: they decide relative-path resolution, process default directory
+  and which instruction graph is discovered first, and they do not restrict which
+  path a call may read or write.
+
+The snapshot still freezes root, working directory, active target and workspace
+identity, because those are identity facts that effect routing must keep exact
+even when they grant no boundary.
 
 ## Run Snapshot And Routing
 

@@ -1,6 +1,6 @@
 # Model-Adaptive Reliability
 
-- Status: active; the capability layer and the reliability guards are implemented, the per-language and per-task-shape policies are not
+- Status: active; the capability layer and the reliability guards are implemented, the per-language and per-task-shape policies are not; refusal classes, refusal-only counting and the visible stop revised 2026-09-17
 - Scope: model runtime, coding Agent, evaluation
 - Owners: model runtime, Agent policy, coding Eval
 
@@ -9,19 +9,63 @@
 A model that reads "access denied" as "try another path" will try the next path,
 and the next: on 2026-09-16 a real session issued 154→164 messages of requests in
 two and a half minutes, every step refused the same way, because nothing counted
-a refusal that arrived with different arguments. The rule is now explicit and
-enforced by the run rather than hoped for from the model:
+a refusal that arrived with different arguments. The rule is explicit and
+enforced by the run rather than hoped for from the model.
 
-- repeated failures of the *same operation by class* (tool plus why it was
-  refused, never the arguments) are counted; a refusal for one path is a refusal
-  for every path;
+### A refusal is not an execution outcome
+
+Two things were previously counted as one. They are now separate, and only one
+of them is evidence of a loop:
+
+- a **refusal**: the runtime declined to perform the call or its effect, before
+  any effect happened. The model can always act differently, and repeating the
+  same refusal is a loop.
+- an **execution outcome**: the call ran and the program, tool or effect it
+  invoked reported failure — a process exit status, a command that does not
+  accept an argument on this platform, a compiler that rejected the input. This
+  is ordinary research. It is recorded and shown, and it never counts toward a
+  stagnation threshold.
+
+A refusal carries exactly one class from this closed set:
+
+| Class | Meaning | Examples |
+|---|---|---|
+| `contract` | the call does not satisfy the tool's own contract | an unknown typed-process field, a shell launcher instead of an executable, a file write that was never read, an edit whose anchor does not match |
+| `boundary` | a capability boundary of this session refused the call | a path outside the allowed roots, a write outside the active work target, a denied file pattern, a stale capability snapshot |
+| `authorization` | a policy or human decision refused the call | an approval denial, an exact-authorization denial, a Plan-mode gate, a plugin or lifecycle block, a refused unchanged retry |
+| `timeout` | the call was abandoned for time | a tool or transport deadline |
+
+The class is produced by the layer that refuses, travels with the call result as
+structured data, and is never recovered by matching prose in the result text.
+
+### Counting
+
+- repeated refusals of the *same operation by class* (tool plus refusal class,
+  never the arguments) are counted; a refusal for one path is a refusal for
+  every path;
 - at `chat-agent-progress-failure-warning-threshold` (2) the request the model is
   about to receive carries a reminder that names the boundary and forbids trying
   another path or argument, and asks it to change approach or state the blocker;
 - at `chat-agent-progress-failure-stop-threshold` (4) the run stops with the
-  operation in its stop reason, so the reader is told what could not be done;
+  tool, the refusal class and the boundary text in its stop reason;
 - only a real mutation or verification clears the count. An inspection does not:
   inspecting and then retrying the refused call is the loop this exists to end.
+
+### A stop is a visible ending
+
+A stagnation stop is a terminal outcome of the run, not an internal detail:
+
+- the event carries the counts, the refusal class, the offending tool and the
+  boundary text; no field is dropped on the way to a consumer;
+- the UI handles `stagnation-detected`, `stagnation-recovered` and
+  `stagnation-stopped` explicitly; a stop renders a terminal row with its reason
+  exactly as a completed or stopped run does, and the streamed response block is
+  closed rather than left looking like a generation still in progress;
+- an `error` terminal state records that same terminal row and closes the
+  response block, so the reader is never left with a tool result and no ending;
+- an event handler that raises is reported in the log. Silently discarding the
+  failure of the only path that draws the outcome is what turned a deliberate
+  stop into an apparent hang on 2026-09-16.
 
 ## 1. Purpose
 
@@ -281,6 +325,20 @@ session migration or a second Agent implementation.
   until the outer timeout without an explicit stagnation outcome.
 - A direct write that leaves every target unchanged cannot reset progress state;
   a subsequent observable mutation can.
+- Only a refusal, carrying one class from `contract`, `boundary`,
+  `authorization` or `timeout`, increments the refusal counter. An execution
+  outcome — a process exit status, a platform that rejects an argument, a tool
+  result that reports failure after running — never does, in any mode.
+- The refusal class travels as structured data from the refusing layer and is
+  never recovered by matching the result text in the Agent loop.
+- A stagnation stop carries the tool, the class and the boundary text in its
+  event payload, and the UI draws a terminal row for it with the streamed
+  response block closed, exactly as it does for a completed or stopped run.
+- An `agent-end` with status `error` closes the response block and records the
+  same terminal row, so no terminal outcome leaves a tool result as the last
+  visible thing in the conversation.
+- A handler error raised while drawing an Agent event is reported in the log
+  instead of being discarded.
 - Language and task-category regressions remain visible independently.
 - DeepSeek `deepseek-flash` and Kimi Code `k3-256k` both pass readiness and a
   bounded core campaign before the first cross-provider policy is promoted.

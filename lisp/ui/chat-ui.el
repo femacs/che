@@ -399,6 +399,21 @@ worst way for this to fail."
                  'face 'warning))
     (_ nil)))
 
+(defun chat-ui--stagnation-note (event)
+  "Return a one-line note for stagnation EVENT.
+
+The operation and the refusal class are what the reader needs to know; the
+boundary text is the refusal's own words."
+  (let ((tool (plist-get event :tool))
+        (class (plist-get event :refusal-class))
+        (reason (plist-get event :reason)))
+    (string-join
+     (delq nil (list (and tool (format "%s" tool))
+                     (and class (format "%s" class))
+                     (and (stringp reason) (not (string-empty-p reason))
+                          reason)))
+     " ")))
+
 (defun chat-ui--render-status-line ()
   "Rewrite the status line in place from the current session."
   (let* ((input-offset
@@ -985,8 +1000,13 @@ session, renders as a transcript row, and is never sent to the model
                       :step-count steps))
      :category 'turn-outcome)))
 
-(defun chat-ui--record-terminal-marker (marker)
-  "Persist MARKER and project it into the status line.
+(defun chat-ui--record-terminal-marker (marker session)
+  "Persist MARKER in SESSION and project it into the status line.
+
+The session is passed in rather than read from the ambient current session: a
+terminal outcome belongs to the run that produced it, and reading the ambient
+session let a finishing run record its ending somewhere else — or fail silently
+when no session was current.
 
 The transcript's final row used to leave the reader inferring the outcome
 from an absence: no spinner, no error, no progress.  An absence is a bad
@@ -996,7 +1016,7 @@ a row of its own and projected into the status line.
 The record is the drawing: redraw renders exactly one copy of the marker
 from the session.  Paths that never redraw draw the row directly with
 `chat-ui--draw-terminal-marker-row'."
-  (chat-session-add-message (chat-ui--require-current-session) marker)
+  (chat-session-add-message session marker)
   (setq chat-ui--last-outcome (chat-message-content marker))
   (chat-ui--render-status-line)
   marker)
@@ -6808,6 +6828,27 @@ that may be reused by an isolated automatic-title request."
           (when (buffer-live-p ui-buffer)
             (with-current-buffer ui-buffer
               (chat-ui--refresh-live-surfaces))))
+         ((memq type '(stagnation-detected stagnation-recovered
+                                       stagnation-stopped))
+          ;; These were the only events in the protocol with no branch here, so
+          ;; a run that stopped for stagnation ended without a word.
+          (chat-request-diagnostics-record
+           chat-ui--current-request-id type
+           :reason (plist-get event :reason)
+           :class (plist-get event :refusal-class))
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (setq chat-ui--last-outcome
+                    (pcase type
+                      ('stagnation-detected
+                       (format "Agent warned: %s"
+                               (chat-ui--stagnation-note event)))
+                      ('stagnation-recovered nil)
+                      (_ (format "Stagnation: %s"
+                                 (chat-ui--stagnation-note event)))))
+              (chat-ui--render-status-line)))
+          (when (eq type 'stagnation-stopped)
+            (message "Stagnation stop: %s" (chat-ui--stagnation-note event))))
          ((eq type 'agent-end)
           (setq chat-ui--active-agent-run nil)
           (setq chat-ui--active-request-handle nil)
@@ -6824,7 +6865,8 @@ that may be reused by an isolated automatic-title request."
                    (with-current-buffer ui-buffer
                      (chat-ui--record-terminal-marker
                       (chat-ui--terminal-run-marker
-                       session task-outcome summary))
+                       session task-outcome summary)
+                      session)
                      (chat-ui--cleanup-request-state task-outcome summary)))
                  (message "%s" summary)
                  (chat-ui--finalize-response
@@ -6850,26 +6892,42 @@ that may be reused by an isolated automatic-title request."
                  (with-current-buffer ui-buffer
                    (chat-ui--record-terminal-marker
                     (chat-ui--terminal-run-marker
-                     session task-outcome summary))
+                     session task-outcome summary)
+                    session)
                    (chat-ui--cleanup-request-state
                     task-outcome summary)
                    (chat-ui--draw-terminal-marker-row
                     (car (last (chat-session-messages session))))))
                (message "Response cancelled"))
               ('error
-               (let ((marker
-                      (and (buffer-live-p ui-buffer)
-                           (with-current-buffer ui-buffer
-                             (chat-ui--terminal-run-marker
-                              session task-outcome summary)))))
+               ;; An error ends the turn like any other terminal state: the
+               ;; streamed block is closed and the outcome is recorded, so the
+               ;; conversation never ends on a tool result with the assistant
+               ;; still looking like it is generating.  The detailed error row
+               ;; is drawn last, because a redraw renders from the record.
+               (let ((marker (and (buffer-live-p ui-buffer)
+                                  (with-current-buffer ui-buffer
+                                    (chat-ui--terminal-run-marker
+                                     session task-outcome summary)))))
+                 (when (buffer-live-p ui-buffer)
+                   (with-current-buffer ui-buffer
+                     ;; `error' is the trace event type: it is what moves the
+                     ;; request trace to its failed phase.
+                     (chat-ui--cleanup-request-state 'error summary)))
+                 (chat-ui--finalize-response
+                  session ui-buffer content-start
+                  (list :content (plist-get event :content)
+                        :tool-events (plist-get event :tool-events)
+                        :stop-reason (plist-get event :reason)))
+                 (when (buffer-live-p ui-buffer)
+                   (with-current-buffer ui-buffer
+                     (when marker
+                       (chat-ui--record-terminal-marker marker session))
+                     (chat-ui--redraw-conversation)))
                  (chat-ui--render-error
                   ui-buffer
-                  (or (plist-get event :reason) "Unknown error"))
-                 (when (and marker (buffer-live-p ui-buffer))
-                   (with-current-buffer ui-buffer
-                     (chat-ui--record-terminal-marker marker)
-                     (chat-ui--draw-terminal-marker-row marker))))
-               (message "Error: %s" (plist-get event :reason)))))
+                  (or (plist-get event :reason) "Unknown error"))))
+               (message "Error: %s" (plist-get event :reason))))
           (when (buffer-live-p ui-buffer)
             (with-current-buffer ui-buffer
               (chat-ui--performance-report

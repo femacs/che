@@ -22,13 +22,13 @@ A spec without a status line is stale by definition; this index file is the only
 | `009-session-scoped-event-log.md` | 009: Session-Scoped Event Log Spec | implemented |
 | `010-send-while-running.md` | 010: 运行中再次发送 Spec | implemented |
 | `011-command-gate.md` | 011: 命令闸门（Command Gate） | implemented |
-| `012-approval-modes-and-authorizations.md` | 012: Approval Modes And Exact Authorizations | active; exact authorization runtime complete, live qualification pending |
+| `012-approval-modes-and-authorizations.md` | 012: Approval Modes And Exact Authorizations | active; exact authorization runtime complete, live qualification pending; `dangerous` widened to unrestricted filesystem reach on 2026-09-17 |
 | `013-guard-model-approval.md` | 013: 由模型代人审批（Guard Model Approval） | implemented (lisp/core/chat-approval-guard.el); the open questions at the end wait on shadow-mode data, and speculative preheating is explicitly out of scope for this version |
 | `014-agent-runtime-roadmap.md` | Agent Runtime Roadmap | active |
 | `015-agent-extensions.md` | Agent Extensions | implemented |
 | `016-unified-runtime-tasks.md` | Unified Runtime Tasks | implemented; canonical outcome contract complete |
 | `017-multimodal-content.md` | Multimodal Content | active; bidirectional deterministic workflow implemented, final provider acceptance pending |
-| `018-checkpoint-workspace-execution.md` | Checkpoint, Workspace And Execution Runtime | active; M22.3 workspace convergence complete, execution convergence active |
+| `018-checkpoint-workspace-execution.md` | Checkpoint, Workspace And Execution Runtime | active; M22.3 workspace convergence complete, execution convergence active; a declared write outside the workspace is recorded, not refused, 2026-09-17 |
 | `019-memory-trace-evaluations.md` | Memory, Trace And Evaluation Runtime | implemented |
 | `020-app-bridge-app-server-bridge.md` | app-bridge App Server Bridge | implemented |
 | `021-structured-work-context.md` | Structured Work Context And Scoped Instructions | implemented baseline; budget self-awareness refinement planned |
@@ -39,14 +39,14 @@ A spec without a status line is stale by definition; this index file is the only
 | `026-input-work-shelf.md` | Spec 026: Input Work Shelf | implemented baseline, M22 reliability providers, M23 Run provider and |
 | `027-session-collaboration-recall-and-admission.md` | Session Collaboration, Recall And Requirement Admission | active; Phase A user ledger, deterministic admission, durable queue, |
 | `028-programming-evaluation-corpus.md` | Programming Evaluation Corpus | accepted design; implementation deferred (campaign acceptance is blocked on provider acceptance) |
-| `029-model-adaptive-reliability.md` | Model-Adaptive Reliability | active; the capability layer and the reliability guards are implemented, the per-language and per-task-shape policies are not |
+| `029-model-adaptive-reliability.md` | Model-Adaptive Reliability | active; the capability layer and the reliability guards are implemented, the per-language and per-task-shape policies are not; refusal classes, refusal-only counting and the visible stop revised 2026-09-17 |
 | `030-delayed-model-switching.md` | Spec 030: Delayed Model Switching | implemented (the model-switching contract; supersedes 007 and 008) |
 | `031-event-source-subscriptions.md` | Event Source Subscriptions | accepted design; implementation deferred |
 | `032-remote-scoped-agent-rules.md` | Remote Scoped Agent Rules | accepted design; implementation deferred |
 | `033-distributed-headless-session-runtime.md` | Distributed And Headless Session Runtime | accepted design; implementation deferred |
 | `034-collaborative-session-groups.md` | Collaborative Session Groups | accepted design; implementation deferred |
 | `035-repl-runtime.md` | Spec 035: Persistent REPL Runtime | implemented |
-| `036-session-root-and-current-directory.md` | Session Root, Working Directory And Work Targets | active; topology, effect routing, dependency guards and workspace return implemented |
+| `036-session-root-and-current-directory.md` | Session Root, Working Directory And Work Targets | active; topology, effect routing, dependency guards and workspace return implemented; the work target is an entry point under `dangerous`, 2026-09-17 |
 | `037-in-process-streaming-transport-and-link-resilience.md` | In-Process Streaming Transport and Link Resilience | implemented |
 | `038-real-session-execution-reliability.md` | Real Session Execution Reliability | active; M22.1 runtime complete, paired-provider closure evidence pending; |
 | `039-agent-run-intervention.md` | Agent Run Intervention | active; M23.1-M23.5 durable state, gates, reconciliation, controls and executable restart attachment delivered |
