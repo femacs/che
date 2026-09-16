@@ -1021,13 +1021,24 @@ approved by Guard are exactly the values the runner receives."
     (list :tool tool :call call)))
 
 (defun chat-tool-caller--preparation-error-text (call err)
-  "Return a stable model-visible preparation failure for CALL and ERR."
-  (format "Error: Tool '%s' %s failed: %s"
-          (or (plist-get call :name) "unknown")
-          (if (eq (car-safe err) 'chat-tool-route-invalid)
-              "routing"
-            "preparation")
-          (error-message-string err)))
+  "Return a stable model-visible preparation failure for CALL and ERR.
+
+A routing refusal is a boundary of this session, and the text says so the first
+time rather than after a count has grown: a model that reads a refusal as an
+invitation to try another path tries the next path, and the next, and the run
+then has to be ended from the outside."
+  (let ((routed (eq (car-safe err) 'chat-tool-route-invalid)))
+    (concat
+     (format "Error: Tool '%s' %s failed: %s"
+             (or (plist-get call :name) "unknown")
+             (if routed "routing" "preparation")
+             (error-message-string err))
+     (when routed
+       (concat "\nThis is a boundary of the current session, not a temporary"
+               " failure: the same tool is refused for every other path or"
+               " argument. Do not retry it with a different path. Work inside"
+               " what this session may reach, use a different capability, or"
+               " state the blocker and what you would need.")))))
 
 (defun chat-tool-caller--preparation-failure-accesses (call)
   "Return fail-closed scheduler accesses for malformed CALL."

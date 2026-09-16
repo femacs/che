@@ -8,7 +8,7 @@ investigation belong in `../.agents/`.
 
 | Document | Use it for |
 | --- | --- |
-| [Repository overview](../README.md) | Install, start, and understand the project at a glance |
+| [Repository overview](../README.md) | Install (pinned submodule recommended), start, and understand the project at a glance |
 | [User guide](books/user-guide.md) | Complete commands, interaction modes, approvals, storage, and coding workflows |
 | [Code workflows](code-mode-usage.md) | Project-aware editing, context, verification, and editor commands |
 | [Quick reference](code-mode-cheatsheet.md) | A compact command sheet |

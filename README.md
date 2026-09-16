@@ -37,12 +37,33 @@ are capabilities used by particular tools, not package startup dependencies.
 
 ## Install
 
-Clone the repository and add it to `load-path`:
+The recommended install is a **git submodule of your configuration repository**,
+pinned at a commit:
+
+```console
+cd ~/.config/dotfiles        # whichever repository holds your Emacs config
+git submodule add git@github.com:liuchong/chat.el chat.el
+```
 
 ```elisp
-(add-to-list 'load-path "/path/to/chat.el")
+(add-to-list 'load-path (expand-file-name "chat.el" "~/.config/dotfiles"))
 (require 'chat)
 ```
+
+Updating is then a deliberate act -- fetch, check out the commit you want, commit
+the new pin in the configuration repository, restart Emacs -- instead of a side
+effect of editing files:
+
+```console
+cd ~/.config/dotfiles/chat.el && git fetch && git checkout <commit-or-tag>
+cd ~/.config/dotfiles && git add chat.el && git commit -m "chat.el: update to <version>"
+```
+
+A plain `git clone` plus `load-path` works the same way. What does not work well
+is pointing `load-path` at a **working tree you edit**: every half-written change
+is in use by the next request, before review or tests or commit. Loading a working
+tree is a development convenience; use it for that, and load the pinned copy in
+the Emacs you actually work in.
 
 Keep credentials outside the repository. `auth-source` is preferred:
 

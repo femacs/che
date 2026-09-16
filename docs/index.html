@@ -59,10 +59,15 @@
           working directory and can be named after its first successful request.</p>
       </div>
       <div class="two-column">
-        <pre><code>(add-to-list 'load-path "/path/to/chat.el")
+        <pre><code>cd ~/.config/dotfiles
+git submodule add git@github.com:liuchong/chat.el chat.el</code></pre>
+        <pre><code>(add-to-list 'load-path
+             (expand-file-name "chat.el" "~/.config/dotfiles"))
 (require 'chat)
 
 M-x chat-new-session</code></pre>
+        <p>Installed as a pinned submodule rather than a working tree: an edited
+          tree is in use by the next request, before review or tests or commit.</p>
         <ol class="step-list">
           <li>Configure at least one model provider through a local config file or <code>auth-source</code>.</li>
           <li>Run <code>M-x chat-new-session</code>.</li>

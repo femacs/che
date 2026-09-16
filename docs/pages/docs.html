@@ -63,10 +63,19 @@
 
       <section id="install">
         <h2>Install</h2>
-        <p>Clone the repository, add it to <code>load-path</code>, and load the
-          package:</p>
-        <pre><code>(add-to-list 'load-path "/path/to/chat.el")
+        <p>The recommended install is a git submodule of your configuration
+          repository, pinned at a commit:</p>
+        <pre><code>cd ~/.config/dotfiles
+git submodule add git@github.com:liuchong/chat.el chat.el</code></pre>
+        <pre><code>(add-to-list 'load-path
+             (expand-file-name "chat.el" "~/.config/dotfiles"))
 (require 'chat)</code></pre>
+        <p>Updating is then a deliberate act: fetch, check out the commit you
+          want, commit the new pin in the configuration repository, restart
+          Emacs. A plain clone works the same way. What does not work well is
+          pointing <code>load-path</code> at a working tree you edit -- every
+          half-written change is in use by the next request, before review,
+          tests or commit.</p>
         <p>Run <code>M-x chat-new-session</code> to create a conversation.</p>
       </section>
 
@@ -196,5 +205,15 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
       <p><a href="../README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p>
     </div>
   </footer>
+<section id="release-2026-09-16">
+  <h2>2026-09-16</h2>
+  <ul>
+    <li>Slash-command hints: a passive list under the input line, narrowed by prefix (never a selectable popup, by decision).</li>
+    <li>Copying while a response streams: the live tail stops being redrawn while a selection covers it, and catches up when released.</li>
+    <li>A refused tool call is a boundary: the first refusal says so, the second earns a reminder to change approach, the fourth ends the run.</li>
+    <li>Cancelling takes the request with it: no live tail, no refresh timer, no request id left behind.</li>
+    <li>Two-stage compaction verified against a live provider; a body that is not pure ASCII and over 4&nbsp;kB is sent through curl, because the url transport refuses it.</li>
+  </ul>
+</section>
 </body>
 </html>

@@ -21,6 +21,7 @@ Code Mode 是统一 chat buffer 上的一组编程能力，不是第二套对话
 
 ```elisp
 ;; 添加到 Emacs 配置
+;; 安装方式（推荐 submodule 固定版本）见仓库 README 的 Install 一节
 (add-to-list 'load-path "~/path/to/chat.el")
 (require 'chat)
 

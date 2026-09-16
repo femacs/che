@@ -4,6 +4,25 @@
 - Scope: model runtime, coding Agent, evaluation
 - Owners: model runtime, Agent policy, coding Eval
 
+## 0. A Refusal Is A Boundary, Not A Retry Hint
+
+A model that reads "access denied" as "try another path" will try the next path,
+and the next: on 2026-09-16 a real session issued 154→164 messages of requests in
+two and a half minutes, every step refused the same way, because nothing counted
+a refusal that arrived with different arguments. The rule is now explicit and
+enforced by the run rather than hoped for from the model:
+
+- repeated failures of the *same operation by class* (tool plus why it was
+  refused, never the arguments) are counted; a refusal for one path is a refusal
+  for every path;
+- at `chat-agent-progress-failure-warning-threshold` (2) the request the model is
+  about to receive carries a reminder that names the boundary and forbids trying
+  another path or argument, and asks it to change approach or state the blocker;
+- at `chat-agent-progress-failure-stop-threshold` (4) the run stops with the
+  operation in its stop reason, so the reader is told what could not be done;
+- only a real mutation or verification clears the count. An inspection does not:
+  inspecting and then retrying the refused call is the loop this exists to end.
+
 ## 1. Purpose
 
 Model behavior varies across providers, concrete model revisions, languages and

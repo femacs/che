@@ -1410,6 +1410,98 @@ is answering a different question."
     (insert " argument")
     (should-not (chat-ui--command-hint-model))))
 
+(ert-deftest chat-ui-a-selection-in-the-live-tail-is-not-overwritten ()
+  "Streaming waits for a reader who is selecting, then catches up.
+
+A live redraw under an active selection destroys it: the reader who is about to
+copy an answer watches the text change under the cursor.  The tail keeps still
+while the selection lasts and the whole backlog is drawn when it is released."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Copy" 'kimi)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq-local chat-ui--live-response-content "first half")
+       (chat-ui--render-live-region)
+       (let ((before (buffer-substring-no-properties
+                      (marker-position chat-ui--live-start)
+                      (marker-position chat-ui--messages-end))))
+         (should (string-match-p "first half" before))
+         ;; The reader selects inside the live tail.
+         (set-mark (marker-position chat-ui--live-start))
+         (goto-char (marker-position chat-ui--messages-end))
+         (activate-mark)
+         ;; The next chunk arrives while the selection is held.
+         (setq chat-ui--live-response-content "first half and the rest")
+         (chat-ui--render-live-region)
+         (should chat-ui--live-redraw-pending)
+         (should-not (string-match-p
+                      "the rest"
+                      (buffer-substring-no-properties
+                       (marker-position chat-ui--live-start)
+                       (marker-position chat-ui--messages-end))))
+         ;; Letting go applies the backlog in one go.
+         (deactivate-mark)
+         (chat-ui--flush-deferred-live-redraw)
+         (should-not chat-ui--live-redraw-pending)
+         (should (string-match-p
+                  "the rest"
+                  (buffer-substring-no-properties
+                   (marker-position chat-ui--live-start)
+                   (marker-position chat-ui--messages-end)))))))))
+
+(ert-deftest chat-ui-a-slash-prefix-paints-the-matching-commands ()
+  "Typing a slash prefix paints the command list, and narrows as it grows.
+
+The hint model and the hint engine are both covered on their own; what this
+covers is the link between them -- the overlay a reader actually sees -- because
+a list that is computed and never painted is indistinguishable from no list at
+all, which is what it looked like from outside."
+  (with-temp-buffer
+    ;; The hint is painted as an overlay positioned by screen rows, so the
+    ;; buffer has to be in a window for the measurement to mean anything.
+    (set-window-buffer (selected-window) (current-buffer))
+    (chat-ui--setup-input-area)
+    ;; `chat-mode' registers these; a bare buffer has to do it itself, which is
+    ;; also the reminder that a buffer created before the wiring existed looks
+    ;; exactly like a buffer where hints were never implemented.
+    (setq-local chat-input-hint-providers nil)
+    (chat-input-hint-register-provider #'chat-ui--command-hint-model t)
+    (let ((after-string (lambda ()
+                          (and (overlayp chat-input-hint--overlay)
+                               (or (overlay-get chat-input-hint--overlay 'after-string)
+                                   (overlay-get chat-input-hint--overlay 'before-string))))))
+      ;; "/" offers the commands, not the root directory.  The list is capped
+      ;; at ten rows, so the assertion names one that is inside the cap.
+      (insert "/")
+      (chat-input-hint-refresh-after-command)
+      (let ((text (funcall after-string)))
+        (should text)
+        (should (string-match-p "/approve" text))
+        (should-not (string-match-p "projects" text)))
+      ;; "/s" narrows to the commands that still match.
+      (insert "s")
+      (chat-input-hint-refresh-after-command)
+      (let ((text (funcall after-string)))
+        (should text)
+        (should (string-match-p "/send" text))
+        (should (string-match-p "/stop" text))
+        (should-not (string-match-p "/approve" text)))
+      ;; A full-width solidus, which is what an input method produces for a
+      ;; slash, behaves like a slash rather than like a path.
+      (delete-char -2)
+      (insert "／s")
+      (chat-input-hint-refresh-after-command)
+      (let ((text (funcall after-string)))
+        (should text)
+        (should (string-match-p "/send" text)))
+      (delete-char -2)
+      ;; A prefix nothing matches paints nothing rather than an empty frame.
+      (insert "/zzzz")
+      (chat-input-hint-refresh-after-command)
+      (should-not (funcall after-string)))))
+
 (ert-deftest chat-ui-passive-command-hints-can-sort-by-session-frequency ()
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
@@ -3960,6 +4052,89 @@ stays where the person left it; it is never moved to the response edge."
                          'activeTargetId
                          (chat-context-fragment-metadata
                           directory-fragment)))))))))
+
+(ert-deftest chat-ui-a-request-that-came-back-empty-stops-refreshing ()
+  "An abandoned attempt must not keep a timer alive.
+
+A live session ticked once a second for sixty-six minutes, redrawing a duration
+that only grew, because the request id of an attempt stopped from the outside was
+never cleared.  With the Agent run gone and the tail not moving, the guard clears
+the id and the timer clears itself."
+  (with-temp-buffer
+    (setq-local chat-ui--current-request-id "req-1"
+                chat-ui--active-agent-run nil
+                chat-ui--request-refresh-idle-ticks 0)
+    ;; Moving work: the run is active, so nothing is abandoned.
+    (let ((chat-ui--active-agent-run 'stub-run))
+      (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_run) t)))
+        (should-not (chat-ui--request-refresh-abandoned-p))
+        (should (= 0 chat-ui--request-refresh-idle-ticks))))
+    ;; The run is gone: the first few ticks tolerate it, the next does not.
+    (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_run) nil)))
+      (dotimes (_ chat-ui--request-refresh-abandon-ticks)
+        (should-not (chat-ui--request-refresh-abandoned-p)))
+      (should (chat-ui--request-refresh-abandoned-p))
+      (should-not chat-ui--current-request-id))))
+
+(ert-deftest chat-ui-cancelling-a-run-clears-what-was-refreshing-it ()
+  "A cancelled run leaves nothing ticking.
+
+The run branch of the cancel command called `chat-agent-cancel' and stopped
+there: the live tail, the refresh timer and the request id it reads all stayed,
+which is how a session went on counting time long after its run had ended.  The
+request cleanup the stream branch already used is what the run branch needed too.
+"
+  (with-temp-buffer
+    (setq-local chat-ui--current-request-id "req-cancel"
+                chat-ui--live-response-content "half an answer"
+                chat-ui--live-trailers '(:stalled)
+                chat-ui--active-agent-run 'stub-run)
+    (let ((cancelled nil) (timer-cleared nil))
+    (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_run) t))
+              ((symbol-function 'chat-agent-cancel) (lambda (_run) (setq cancelled t)))
+              ((symbol-function 'chat-ui--redraw-conversation) (lambda (&rest _) nil))
+              ((symbol-function 'chat-ui--set-runtime-status) (lambda (&rest _) nil))
+              ((symbol-function 'chat-ui--performance-report) (lambda (&rest _) nil))
+              ((symbol-function 'chat-request-surface-update-panel-if-visible)
+               (lambda (&rest _) nil))
+              ((symbol-function 'chat-ui--unsubscribe-request-diagnostics)
+               (lambda (&rest _) nil))
+              ((symbol-function 'chat-ui--clear-request-refresh-timer)
+               (lambda () (setq timer-cleared t)))
+              ((symbol-function 'chat-ui--clear-live-render-timer) (lambda () nil))
+              ((symbol-function 'chat-ui--clear-request-hint-timer) (lambda () nil))
+              ((symbol-function 'chat-ui--clear-pending-agent-start) (lambda () nil)))
+      (chat-ui-cancel-response)
+      (should cancelled)
+      (should timer-cleared)
+      (should-not chat-ui--current-request-id)
+      (should (equal "" chat-ui--live-response-content))
+      (should-not chat-ui--live-trailers)))))
+
+(ert-deftest chat-ui-a-localized-command-list-still-matches-what-is-typed ()
+  "The name a command is shown under is not the only name that finds it.
+
+In a localized session the candidates are the translated names, so filtering only
+by the displayed name made every prefix miss: `/cm' matched nothing, the list was
+computed empty and cleared, and the reader saw no list and no completion at all.
+The canonical name has to match too, and the completion table has to offer both."
+  (let ((chat-language 'zh-cn))
+    (cl-letf (((symbol-function 'chat-i18n-localized-name)
+               (lambda (name) (if (equal name "cmd") "取消" name))))
+      ;; The completion table offers the canonical name as well as the shown one.
+      (let ((table (chat-ui--command-completion-table)))
+        (should (member "cmd" table))
+        (should (member "取消" table)))
+      (with-temp-buffer
+        (chat-ui--setup-input-area)
+        (setq-local chat-input-hint-providers nil)
+        (chat-input-hint-register-provider #'chat-ui--command-hint-model t)
+        (insert "/cm")
+        (let* ((model (chat-ui--command-hint-model))
+               (visible (chat-input-hint-visible-candidates model)))
+          (should model)
+          (should (= 1 (length visible)))
+          (should (equal "cmd" (chat-input-hint-candidate-key (car visible)))))))))
 
 (provide 'test-chat-ui)
 ;;; test-chat-ui.el ends here

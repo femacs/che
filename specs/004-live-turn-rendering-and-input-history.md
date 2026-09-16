@@ -334,3 +334,13 @@ Additional acceptance:
   boundaries;
 - deleting or corrupting the prompt projection in a fixture restores it without
   losing the draft or moving point.
+
+## 取消必须把"这次请求"一起带走
+
+取消（`chat-ui-cancel-response`）结束的是**这次请求**，所以它留下的东西都属于一个已经结束的请求：live 尾巴、刷新它的计时器、以及计时器读的那个请求 id。曾经只有"取消流进程"这一支调用了 `chat-ui--cleanup-request-state`，而"取消 Agent run"那一支只调了 `chat-agent-cancel` 就结束——于是 live 尾巴留在屏幕上、每秒刷新一次的计时器继续把时长画大。实测：一个会话这样空转了 66 分钟，读者无法判断它到底停没停。
+
+现在两支都走同一个清理：清 live 内容与 trailers、清三个计时器（刷新/渲染/提示）、清请求 id 并重绘。另有兜底（见下）。
+
+## 兜底：没人清的请求 id 也不能无限刷新
+
+计时器每秒问"还有请求在跑吗"，答案就是请求 id。若某个 id 没人清（例如尝试被外部中止），计时器就会永远刷新它。判定规则：**Agent run 已不在 + live 尾部连续 5 次刷新没有变化** ⇒ 视为被放弃，清掉请求 id，计时器随即自清。run 活跃时绝不判放弃；5 个 tick 是容差而非检测（run 在两步之间时尾巴也会短暂不动）。

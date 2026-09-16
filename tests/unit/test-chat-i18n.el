@@ -250,11 +250,17 @@ never be typed."
       (should-not (string-match-p "[ \t\u3000]" (car alias))))))
 
 (ert-deftest chat-i18n-completion-offers-the-language-in-use ()
-  "Every alias at once would be a list that is mostly noise."
+  "The translation is a convenience; the canonical name is the name.
+
+Offering only the translation made completion useless to a reader who types the
+name the command is registered under -- the list was Chinese and the prefix was
+not, so `/cm' found nothing and TAB offered nothing.  Every language's aliases at
+once would still be noise, so what is offered is the canonical name plus the
+current language's translation of it, and no other language's translation."
   (let ((chat-language 'zh-CN))
     (let ((offered (chat-ui--command-completion-table)))
       (should (member "自动" offered))
-      (should-not (member "auto" offered))))
+      (should (member "auto" offered))))
   (let ((chat-language 'en))
     (let ((offered (chat-ui--command-completion-table)))
       (should (member "auto" offered))

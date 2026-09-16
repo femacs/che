@@ -1529,5 +1529,24 @@ recover what it had just run."
   (should (equal "short output"
                  (chat-tool-caller-truncate-result "short output" 4000))))
 
+(ert-deftest chat-tool-caller-a-route-refusal-says-not-to-try-another-path ()
+  "The first refusal carries the boundary, not the fifth.
+
+A model that reads a refusal as an invitation to try another path tries the next
+path, and the next: on 2026-09-16 that turned one refused tool into ten messages
+of requests.  Saying it in the refusal itself is what lets the model change
+approach on the first one."
+  (let ((text (chat-tool-caller--preparation-error-text
+               '(:name "files_list")
+               '(chat-tool-route-invalid
+                 "Access denied: path outside allowed directories"))))
+    (should (string-match-p "files_list" text))
+    (should (string-match-p "boundary of the current session" text))
+    (should (string-match-p "Do not retry it with a different path" text))
+    ;; An ordinary preparation failure is not a boundary and stays short.
+    (let ((plain (chat-tool-caller--preparation-error-text
+                  '(:name "demo") '(error "missing argument"))))
+      (should-not (string-match-p "boundary" plain)))))
+
 (provide 'test-chat-tool-caller)
 ;;; test-chat-tool-caller.el ends here

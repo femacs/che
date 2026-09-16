@@ -2155,6 +2155,24 @@ need approval carry exclusive accesses and therefore remain serialized."
         (funcall report-fn)
       (funcall pump-fn))))
 
+(defun chat-agent--progress-failure-key (call result)
+  "Return a coarse key for failed CALL, without keeping its arguments.
+
+The class of the refusal is what matters, not the path: a tool this session may
+not reach is refused for every path, and counting exact calls is what let a denied
+tool be retried with a new directory until the run looped."
+  (let* ((name (or (plist-get call :name) "tool"))
+         (text (downcase (format "%s" (or result ""))))
+         (class (cond ((string-match-p
+                       (concat "access denied\\|outside allowed"
+                               "\\|permission\\|not permitted"
+                               "\\|routing failed\\|invalid tool work-target")
+                       text)
+                      "denied")
+                      ((string-match-p "timed out\\|timeout" text) "timeout")
+                      (t "failed"))))
+    (format "%s:%s" name class)))
+
 (defun chat-agent--progress-tool-kind (call failed change-status)
   "Return semantic progress kind for CALL, FAILED and CHANGE-STATUS."
   (let ((name (or (plist-get call :name) "")))
@@ -2209,8 +2227,10 @@ need approval carry exclusive accesses and therefore remain serialized."
              (event
               (chat-agent-progress-observe
                state kind
-               (and (eq kind 'inspection)
-                    (chat-agent--progress-inspection-key call)))))
+               (pcase kind
+                 ('inspection (chat-agent--progress-inspection-key call))
+                 ('error (chat-agent--progress-failure-key call (car results)))
+                 (_ nil)))))
         (when event
           (chat-agent--emit
            run (plist-get event :event)

@@ -1193,6 +1193,9 @@ the header and in which commands do anything."
               (cons (point) (buffer-chars-modified-tick)))
   (add-hook 'post-command-hook
             #'chat-input-hint-refresh-after-command t t)
+  ;; A live redraw deferred while the reader was selecting is applied the moment
+  ;; they let the selection go, so nothing they did not see stays out.
+  (add-hook 'deactivate-mark-hook #'chat-ui--flush-deferred-live-redraw nil t)
   ;; The prompt is read-only text, so re-running the mode over a buffer
   ;; that already has one has to be allowed to clear it.
   (let ((inhibit-read-only t))

@@ -114,9 +114,18 @@ PROVIDER takes no arguments and returns a `chat-input-hint-model' or nil."
          (matching
           (seq-filter
            (lambda (candidate)
-             (string-prefix-p
-              prefix
-              (downcase (chat-input-hint-candidate-completion candidate))))
+             ;; The name a candidate is *displayed* under can be a translation of
+             ;; the name the reader types.  Matching only the display made every
+             ;; command vanish in a localized session: the candidates were Chinese
+             ;; and the prefix was not, so the list was computed, found empty, and
+             ;; cleared -- the reader saw nothing at all.
+             (let ((completion (downcase (or (chat-input-hint-candidate-completion
+                                              candidate)
+                                             "")))
+                   (key (downcase (or (chat-input-hint-candidate-key candidate) ""))))
+               (or (string-prefix-p prefix completion)
+                   (and (not (string-empty-p key))
+                        (string-prefix-p prefix key)))))
            (chat-input-hint-model-candidates model))))
     (seq-take (sort (copy-sequence matching)
                     #'chat-input-hint--candidate-less-p)
@@ -220,6 +229,22 @@ PROVIDER takes no arguments and returns a `chat-input-hint-model' or nil."
                             :visible-candidates
                             (mapcar #'chat-input-hint-candidate-display visible)))
                 (set-window-start window saved-start t)))))))))
+
+(defun chat-input-hint-restore-if-lost ()
+  "Repaint the hint when a redraw removed the overlay that carried it.
+
+The hint is an overlay anchored to the input text, and redraw work rewrites that
+text -- the live region during a response, the prompt after a send -- which
+deletes the overlay.  The refresh hook then declines to draw again, because it
+only runs when the buffer's modification tick changes and a redraw does not change
+it, so the list a reader just saw disappears and does not come back.
+
+The check is two variable reads while a hint is on screen; only the case of a hint
+that was owed and is gone recomputes anything."
+  (when (and chat-input-hint--last-model
+             (not (overlayp chat-input-hint--overlay)))
+    (setq chat-input-hint--last-model nil)
+    (chat-input-hint-refresh)))
 
 (defun chat-input-hint-refresh-after-command ()
   "Refresh hints only when an interactive command changed point or text.

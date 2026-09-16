@@ -909,13 +909,38 @@ opening the request panel."
     (chat-ui--refresh-live-surfaces
      (chat-request-diagnostics-snapshot id))))
 
+(defvar-local chat-ui--request-refresh-idle-ticks 0
+  "Refreshes in a row that found a request which was no longer moving.")
+
+(defconst chat-ui--request-refresh-abandon-ticks 5
+  "Idle refreshes after which a request with no Agent run is called abandoned.")
+
+(defun chat-ui--request-refresh-abandoned-p ()
+  "Return non-nil when the refresh timer is refreshing a request that has ended.
+
+A request whose Agent run is gone and whose live tail has not changed for a few
+ticks is the tail of an attempt that was stopped from the outside.  Nothing will
+arrive for it, and refreshing it once a second redraws a duration that only
+grows: one live session did exactly that for sixty-six minutes, which is what
+this answers."
+  (if (chat-agent-active-p chat-ui--active-agent-run)
+      (progn (setq chat-ui--request-refresh-idle-ticks 0) nil)
+    (setq chat-ui--request-refresh-idle-ticks
+          (1+ chat-ui--request-refresh-idle-ticks))
+    (when (> chat-ui--request-refresh-idle-ticks
+             chat-ui--request-refresh-abandon-ticks)
+      (setq chat-ui--current-request-id nil)
+      t)))
+
 (defun chat-ui--start-request-refresh-timer (buffer)
   "Start the live request refresh timer for BUFFER."
   (chat-ui--clear-request-refresh-timer)
   (setq chat-ui--request-refresh-timer
         (chat-request-surface-start-refresh-timer
          buffer
-         (lambda () chat-ui--current-request-id)
+         (lambda ()
+           (and chat-ui--current-request-id
+                (not (chat-ui--request-refresh-abandoned-p))))
          (lambda ()
            (chat-ui--performance-checkpoint)
            (chat-ui--refresh-live-surfaces))
@@ -1257,8 +1282,11 @@ it."
               (input-start (marker-position chat-ui--input-overlay)))
     (and (= (car bounds) input-start)
          (let ((token (buffer-substring-no-properties (car bounds) (cdr bounds))))
-           (and (string-prefix-p "/" token)
-                (not (string-match-p "/" (substring token 1)))
+           ;; A full-width solidus is what an input method produces for a slash,
+           ;; and the argument path already accepts both.  Declining it here made
+           ;; the command list depend on the input method rather than on intent.
+           (and (string-match-p "\\`[/／]" token)
+                (not (string-match-p "[/／]" (substring token 1)))
                 bounds)))))
 
 (defun chat-ui--command-completion-at-point ()
@@ -1277,16 +1305,24 @@ for the command list with the contents of the root directory."
 (defun chat-ui--command-completion-table ()
   "Return the slash command names offered for completion.
 
-Every language's aliases are accepted, but only the current language's
-are offered: a list that showed all of them would be mostly noise to
-whoever is reading it."
+The canonical name is always offered, because it is the name the command is
+registered under and the name a reader may well type; the current language's
+translation of it is offered as well.  Every language's aliases at once would be
+noise, so no other language's translation appears."
   (delete-dups
-   (mapcar (lambda (entry)
-             (let ((name (plist-get entry :name)))
-               (or (and (fboundp 'chat-i18n-localized-name)
-                        (chat-i18n-localized-name name))
-                   name)))
-           chat-ui--command-table)))
+   (apply #'append
+          (mapcar (lambda (entry)
+                    (let* ((name (plist-get entry :name))
+                           (localized (and (fboundp 'chat-i18n-localized-name)
+                                           (chat-i18n-localized-name name))))
+                      ;; Both names are accepted by the dispatcher, so both are
+                      ;; offered: a reader who types the canonical name of a
+                      ;; command that is displayed under a translation has to find
+                      ;; it, and one who types the translation does too.
+                      (if (and localized (not (equal localized name)))
+                          (list name localized)
+                        (list name))))
+                  chat-ui--command-table))))
 
 (defun chat-ui--command-annotation (name)
   "Return a short annotation for slash command NAME."
@@ -2445,6 +2481,28 @@ renderer permission to move the reader to the end of the reply."
       'face 'shadow
       'chat-ui-transient-model-switch (alist-get 'id pending)))))
 
+(defvar-local chat-ui--live-redraw-pending nil
+  "Non-nil when a live redraw was deferred for a reader who is selecting.
+
+Streaming rewrites the live tail, and a rewrite under an active selection
+destroys it: the reader who is about to copy an answer watches the text change
+under their cursor instead.  The selection is the one thing streaming must not
+fight, so the redraw waits for it and the text stays put for as long as the
+reader needs it.")
+
+(defun chat-ui--reader-selecting-live-p ()
+  "Return non-nil when an active selection reaches into the live tail."
+  (and (region-active-p)
+       (markerp chat-ui--live-start)
+       (marker-position chat-ui--live-start)
+       (>= (max (point) (mark t)) (marker-position chat-ui--live-start))))
+
+(defun chat-ui--flush-deferred-live-redraw ()
+  "Apply the live redraw that was deferred while the reader was selecting."
+  (when chat-ui--live-redraw-pending
+    (setq chat-ui--live-redraw-pending nil)
+    (chat-ui--render-live-region)))
+
 (defun chat-ui--render-live-region ()
   "Redraw the in-flight tail of the current turn.
 
@@ -2457,7 +2515,12 @@ makes a long answer quadratic to display.  The append has to resume at a
 closed fence: cutting mid-block leaves a half-arrived code block drawn as
 prose, and the fence that would have closed it is never reconsidered."
   (when (and chat-ui--live-start chat-ui--messages-end)
-    (let* ((inhibit-read-only t)
+    (if (chat-ui--reader-selecting-live-p)
+        ;; Nothing is drawn while a selection covers the tail; the flush hook
+        ;; applies the whole backlog in one go when the reader lets go.
+        (setq chat-ui--live-redraw-pending t)
+      (setq chat-ui--live-redraw-pending nil)
+      (let* ((inhibit-read-only t)
            (content (string-trim-right (or chat-ui--live-response-content "")))
            (reasoning (or chat-ui--live-reasoning-content ""))
            (last chat-ui--last-render)
@@ -2515,7 +2578,7 @@ prose, and the fence that would have closed it is never reconsidered."
                          :body-start body
                          :stable-prefix new-stable
                          :live-start (marker-position chat-ui--live-start)))))
-      (chat-ui--repair-presentation-invariants))))
+        (chat-ui--repair-presentation-invariants)))))
 
 (defun chat-ui--redraw-conversation (&optional explicit)
   "Redraw the conversation from the session record.
@@ -3035,6 +3098,9 @@ it until the buffer is reopened."
         (and start end (< start end)))))
 
 (defun chat-ui--repair-presentation-invariants ()
+  ;; Redraw work rewrites the text the hint overlay is anchored to, and a hint
+  ;; that a reader never sees again is the same as one that was never drawn.
+  (chat-input-hint-restore-if-lost)
   "Restore durable display properties after a live or full redraw.
 
 The input prompt and role colours are presentation state, not session
@@ -7913,10 +7979,18 @@ This is an ephemeral query - the result is displayed but not persisted."
   (cond
    ((timerp chat-ui--pending-agent-start-timer)
     (chat-ui--clear-pending-agent-start)
+    (chat-ui--cleanup-request-state 'cancelled "Cancelled by user")
     (chat-ui--set-runtime-status nil)
     (message "Response cancelled"))
    ((chat-agent-active-p chat-ui--active-agent-run)
     (chat-agent-cancel chat-ui--active-agent-run)
+    ;; Cancelling ends the request, so nothing will arrive for it: the live tail
+    ;; it left behind, the timers that were refreshing it and the request id they
+    ;; read all belong to a request that is over.  Leaving them standing is what
+    ;; kept one session refreshing a duration that only grew for sixty-six
+    ;; minutes, and the reader had no way to tell it had stopped.
+    (chat-ui--cleanup-request-state 'cancelled "Cancelled by user")
+    (chat-ui--redraw-conversation t)
     (message "Response cancelled"))
    ((or chat-ui--active-request-handle
         (and chat-ui--active-stream-process
