@@ -47,6 +47,17 @@
                    provider model (error-message-string err))))
     (make-chat-model-target :provider provider :model model)))
 
+(defun chat-model-selection-unavailable-reason (provider &optional model)
+  "Return why PROVIDER and MODEL cannot be prepared, or nil when they can.
+
+The preflight a request runs is the one a menu asks, so a target it refuses is
+one no reader can use.  Offering it anyway turns a configuration gap into a
+click that does nothing; naming it turns the same gap into something the reader
+can go and fix."
+  (condition-case err
+      (progn (chat-model-selection-target provider model) nil)
+    (error (error-message-string err))))
+
 (defun chat-model-selection-target-equal-p (left right)
   "Return non-nil when LEFT and RIGHT name the same provider and model."
   (and (chat-model-target-p left)

@@ -173,9 +173,9 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
         <p>Streaming should preserve point, mark, selected window, and scroll
           position while a user reads older text. Follow mode controls whether a
           window tracks new output.</p>
-        <p>The screen-reader-stable transcript option retains completed text
-          objects so assistive technology is not repeatedly moved by streaming
-          updates. It uses more memory in long sessions.</p>
+        <p>Committed text is never rewritten while output streams. Recorded
+          messages are drawn once and later output is appended, so assistive
+          technology and a reader's own position are not moved by updates.</p>
       </section>
 
       <section id="help">

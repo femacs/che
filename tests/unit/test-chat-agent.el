@@ -1060,7 +1060,7 @@ car collects the messages of every request."
           (chat-agent--make-tool-message
            (chat-agent--run-create :turn 1 :step 1)
            '(:id "call-1" :name "open_file") raw)))
-    (should (string-match-p (regexp-quote "[truncated,")
+    (should (string-match-p (regexp-quote "characters omitted from the middle")
                             (chat-message-text message)))
     (should-not (plist-get (chat-message-metadata message)
                            :content-format))))

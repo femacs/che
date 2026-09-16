@@ -89,8 +89,10 @@
   (let ((chat-tool-shell-output-max-lines 3)
         (chat-tool-shell-output-max-chars 50000))
     (let ((result (chat-tool-shell--execute-argv "seq 1 10")))
-      (should (string-match-p "1\n2\n3" result))
-      (should-not (string-match-p "\n9\n" result))
+      ;; Both ends survive: the log says what ran and what it decided.
+      (should (string-match-p "\\`1\n" result))
+      (should (string-match-p "9\n10" result))
+      (should (string-match-p "lines omitted" result))
       (should (string-match-p "\\[output truncated:" result))
       (let ((path (and (string-match "saved to \\([^]]+\\)\\]" result)
                        (match-string 1 result))))
@@ -226,6 +228,29 @@ not chat.el's."
       (should (eq (chat-execution-request-policy captured) 'inspect))
       (should-not (eq (chat-execution-request-backend captured) 'local))
       (should-not (chat-execution-request-network captured)))))
+
+
+(ert-deftest chat-tool-shell-truncation-keeps-the-head-the-tail-and-the-spill ()
+  "A long log is cut in the middle, and the whole of it is still reachable."
+  (let* ((output (concat "first line\n"
+                         (mapconcat (lambda (n) (format "line %d" n))
+                                    (number-sequence 1 4000) "\n")
+                         "\nlast line: 3 failed\n"))
+         (pair (chat-tool-shell--truncate-output output))
+         (kept (car pair))
+         (note (cdr pair)))
+    (should note)
+    (should (string-prefix-p "first line" kept))
+    (should (string-match-p "last line: 3 failed" kept))
+    (should (string-match-p "lines omitted" kept))
+    (should (string-match-p "full output saved to" note))
+    (let ((spill (and (string-match "full output saved to \\([^]]+\\)" note)
+                      (match-string 1 note))))
+      (should spill)
+      (should (file-exists-p spill))
+      (with-temp-buffer
+        (insert-file-contents spill)
+        (should (equal output (buffer-string)))))))
 
 (provide 'test-chat-tool-shell)
 ;;; test-chat-tool-shell.el ends here

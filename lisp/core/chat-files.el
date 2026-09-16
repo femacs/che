@@ -392,27 +392,35 @@ OFFSET is the starting position (default 0).
 LIMIT is max characters to read (default nil = all).
 ENCODING specifies the file encoding (default utf-8).
 
-Returns a plist with :content, :size, :lines, :encoding."
+Returns a plist with :content, :size, :lines, :encoding and the whole
+file's own :file-bytes and :file-lines."
   (let* ((safe-path (chat-files--safe-path-p path))
          (_ (chat-files--check-size safe-path))
          (coding-system (or encoding 'utf-8)))
     (with-temp-buffer
       (let ((coding-system-for-read coding-system))
         (insert-file-contents safe-path))
-      (when offset
-        (delete-region 1 (min (1+ offset) (point-max))))
-      (when limit
-        (delete-region (min (1+ limit) (point-max)) (point-max)))
-      (let* ((content (buffer-string))
-             (version (chat-files--record-observation
-                       safe-path (chat-files--path-version safe-path nil))))
-        (list :content content
-              :size (length content)
-              :lines (count-lines (point-min) (point-max))
-              :encoding coding-system
-              :path safe-path
-              :version (chat-file-observation-version version)
-              :version-info (chat-files--observation-plist version))))))
+      ;; The whole file's size and line count are measured before the slice is
+      ;; cut.  Without them a model that receives a truncated read cannot tell
+      ;; whether it has seen the file, how much is left, or where to continue.
+      (let* ((total (list :file-bytes (buffer-size)
+                          :file-lines (count-lines (point-min) (point-max)))))
+        (when offset
+          (delete-region 1 (min (1+ offset) (point-max))))
+        (when limit
+          (delete-region (min (1+ limit) (point-max)) (point-max)))
+        (let* ((content (buffer-string))
+               (version (chat-files--record-observation
+                         safe-path (chat-files--path-version safe-path nil))))
+          (append
+           (list :content content
+                 :size (length content)
+                 :lines (count-lines (point-min) (point-max))
+                 :encoding coding-system
+                 :path safe-path
+                 :version (chat-file-observation-version version)
+                 :version-info (chat-files--observation-plist version))
+           total))))))
 
 ;;;###autoload
 (defun chat-files-read-lines (path &optional start-line num-lines)

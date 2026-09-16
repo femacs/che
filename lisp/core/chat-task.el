@@ -16,6 +16,7 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'chat-durable-state)
 (require 'chat-event)
 (require 'chat-session)
 
@@ -469,27 +470,29 @@ tasks and all stale closing tasks become `partial'."
   (let ((file (chat-task--state-file))
         reconciled)
     (when (file-exists-p file)
-      (with-temp-buffer
-        (insert-file-contents file)
-        (let* ((data (json-parse-buffer
-                      :object-type 'alist :array-type 'list
-                      :null-object nil :false-object :json-false))
-               parsed)
-          (condition-case nil
-              (progn
-                (chat-task--assert-json-keys data '(tasks) "task registry")
-                (dolist (entry (alist-get 'tasks data))
-                  (when (memq (chat-task-normalize-status
-                               (alist-get 'status entry))
-                              '(running closing))
-                    (setq reconciled t))
-                  (push (chat-task--from-json entry) parsed))
-                (dolist (task parsed)
-                  (puthash (chat-task-id task) task chat-task--registry)))
-            (error
-             (setq reconciled nil)
-             (clrhash chat-task--registry)
-             (delete-file file))))))
+      (condition-case err
+          (with-temp-buffer
+            (insert-file-contents file)
+            (let* ((data (json-parse-buffer
+                          :object-type 'alist :array-type 'list
+                          :null-object nil :false-object :json-false))
+                   parsed)
+              (chat-task--assert-json-keys data '(tasks) "task registry")
+              (dolist (entry (alist-get 'tasks data))
+                (when (memq (chat-task-normalize-status
+                             (alist-get 'status entry))
+                            '(running closing))
+                  (setq reconciled t))
+                (push (chat-task--from-json entry) parsed))
+              (dolist (task parsed)
+                (puthash (chat-task-id task) task chat-task--registry))))
+        (error
+         ;; A registry this version cannot read is set aside rather than
+         ;; deleted: whether the tasks in it matter is not this code's call.
+         (setq reconciled nil)
+         (clrhash chat-task--registry)
+         (chat-durable-state-quarantine file "task registry"
+                                        (error-message-string err)))))
     (chat-task--rebuild-children)
     (setq chat-task--loaded-p t)
     (when (and reconciled chat-task-auto-save)

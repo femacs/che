@@ -16,6 +16,8 @@
 
 ;;; Code:
 
+(declare-function chat-log "chat-log" (format-string &rest arguments))
+
 (require 'cl-lib)
 (require 'json)
 (require 'subr-x)
@@ -555,21 +557,55 @@ skipped."
              (cons 'summaries (cdr (assoc 'summaries state)))
              (cons 'metadata (cdr (assoc 'metadata state))))))))
 
+(defvar chat-session--unreadable-files nil
+  "Session files the last listing refused, as (ID . REASON).
+
+A file written by an earlier version is refused on purpose; this project does
+not migrate.  What must not happen is that the refusal looks like an empty
+history, which is what it looked like until the reason was kept.")
+
+(defun chat-session--load-with-reason (session-id)
+  "Return (SESSION . REASON) for SESSION-ID; exactly one of them is non-nil.
+
+One read answers both questions, so a listing can say which files it refused
+without reading them twice."
+  (let ((filename (chat-session--file-name session-id))
+        session
+        reason)
+    (when (file-exists-p filename)
+      (condition-case err
+          (setq session (chat-session--load-jsonl filename))
+        (error (setq reason (error-message-string err)))))
+    (if session
+        (progn
+          (run-hook-with-args 'chat-session-after-load-functions session)
+          (cons session nil))
+      (cons nil (or reason "the session file is missing")))))
+
 (defun chat-session-load (session-id)
   "Load session with SESSION-ID from disk.
 
 Returns the chat-session struct, or nil if not found or unreadable."
-  (let ((filename (chat-session--file-name session-id))
-        session)
-    (setq
-     session
-     (when (file-exists-p filename)
-       (condition-case nil
-           (chat-session--load-jsonl filename)
-         (error nil))))
-    (when session
-      (run-hook-with-args 'chat-session-after-load-functions session))
-    session))
+  (car (chat-session--load-with-reason session-id)))
+
+(defun chat-session-load-error (session-id)
+  "Return the reason SESSION-ID cannot be read, or nil when it can."
+  (cdr (chat-session--load-with-reason session-id)))
+
+(defun chat-session-unreadable-report ()
+  "Return one line describing session files the last listing refused, or nil.
+
+Refusing them is the project's clean-break rule; saying so is what keeps a
+refusal from being indistinguishable from having no history at all."
+  (when chat-session--unreadable-files
+    (let* ((count (length chat-session--unreadable-files))
+           (first (car chat-session--unreadable-files))
+           (dir (file-name-as-directory
+                 (directory-file-name chat-session-directory))))
+      (format (concat "%d session file%s could not be read and %s kept in %s"
+                      " (first: %s — %s)")
+              count (if (= count 1) "" "s") (if (= count 1) "is" "are")
+              dir (car first) (cdr first)))))
 
 (defun chat-session-delete (session-id)
   "Delete session with SESSION-ID from disk.
@@ -599,6 +635,7 @@ Returns t if deleted, nil if file did not exist."
 Returns a list of chat-session structs, sorted by updated-at descending."
   (chat-session--ensure-directory)
   (let (sessions
+        unreadable
         (seen (make-hash-table :test 'equal)))
     (dolist (file (directory-files
                    chat-session-directory
@@ -607,11 +644,13 @@ Returns a list of chat-session structs, sorted by updated-at descending."
       (let ((id (file-name-base file)))
         (unless (gethash id seen)
           (puthash id t seen)
-          (let ((session (condition-case nil
-                             (chat-session-load id)
-                           (error nil))))
-            (when session
-              (push session sessions))))))
+          (let ((result (chat-session--load-with-reason id)))
+            (if (car result)
+                (push (car result) sessions)
+              (push (cons id (cdr result)) unreadable))))))
+    (setq chat-session--unreadable-files (nreverse unreadable))
+    (when chat-session--unreadable-files
+      (chat-log "[SESSION] %s" (chat-session-unreadable-report)))
     (sort sessions
           (lambda (a b)
             (time-less-p

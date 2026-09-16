@@ -189,14 +189,23 @@ buffer region and the record was never read back."
     (should (chat-ui-transcript-test--fold-groups))))
 
 (ert-deftest chat-ui-transcript-toggling-a-fold-reveals-what-it-hid ()
-  "Folded is not lost: opening the group shows the tool work."
+  "Folded is not lost: opening a row shows that step's tool work.
+
+Each recorded message folds its own work, so the tool call and the result
+that follows it sit behind separate rows: opening one reveals the call and
+leaves the result folded until its own row is opened."
   (chat-ui-transcript-test--with-run ()
+    (should-not (string-match-p "Tool call: demo_tool"
+                                (chat-ui-transcript-test--visible)))
     (let ((group (car (chat-ui-transcript-test--fold-groups))))
       (setq chat-ui--opened-fold-groups (list group))
-      (chat-ui--redraw-conversation)
+      (chat-ui--redraw-conversation t)
       (let ((visible (chat-ui-transcript-test--visible)))
-        (should (string-match-p "demo_tool" visible))
-        (should (string-match-p "echo:hi" visible))))))
+        (should (string-match-p "Tool call: demo_tool" visible))
+        (should-not (string-match-p "echo:hi" visible))))
+    (setq chat-ui--opened-fold-groups (chat-ui-transcript-test--fold-groups))
+    (chat-ui--redraw-conversation t)
+    (should (string-match-p "echo:hi" (chat-ui-transcript-test--visible)))))
 
 (ert-deftest chat-ui-transcript-toggle-command-works-from-the-row ()
   "`chat-ui-toggle-fold' opens the group under point and closes it again."
@@ -205,12 +214,14 @@ buffer region and the record was never read back."
     (should (text-property-search-forward 'chat-ui-fold-group))
     (goto-char (previous-single-property-change (point) 'chat-ui-fold-group))
     (chat-ui-toggle-fold)
-    (should (string-match-p "echo:hi" (chat-ui-transcript-test--visible)))
+    (should (string-match-p "Tool call: demo_tool"
+                            (chat-ui-transcript-test--visible)))
     (goto-char chat-ui--conversation-start)
     (should (text-property-search-forward 'chat-ui-fold-group))
     (goto-char (previous-single-property-change (point) 'chat-ui-fold-group))
     (chat-ui-toggle-fold)
-    (should-not (string-match-p "echo:hi" (chat-ui-transcript-test--visible)))))
+    (should-not (string-match-p "Tool call: demo_tool"
+                                (chat-ui-transcript-test--visible)))))
 
 (ert-deftest chat-ui-transcript-toggle-refuses-where-there-is-no-fold ()
   "Pressing the key on ordinary text says so rather than doing nothing."
@@ -465,7 +476,7 @@ Without it the answer's header reads as one more detail line."
     (chat-ui-toggle-all-folds)
     (should
      (string-match-p
-      (concat "Tool call:[^\n]*\n  Tool result\n"
+      (concat "Tool result\n"
               "    Evidence ID: [^\n]+\n"
               "    echo:hi")
       (chat-ui-transcript-test--visible)))))
@@ -740,11 +751,10 @@ the reason the region is bounded in the first place."
        ;; moved with it rather than being left behind in the transcript.
        (should (= (point) (point-max)))))))
 
-(ert-deftest chat-ui-stable-transcript-appends-without-rewriting-history ()
+(ert-deftest chat-ui-transcript-appends-a-recorded-message-without-rewriting-history ()
   "A recorded message joins the display without mutating older text."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (chat-ui-stable-transcript t)
           (session (chat-session-create "Stable append" 'kimi))
           (first (make-chat-message
                   :id "stable-u-1" :role :user :content "Read this first"
@@ -777,11 +787,10 @@ the reason the region is bounded in the first place."
                                             'chat-ui-message-id)
                           "stable-a-1"))))))))
 
-(ert-deftest chat-ui-stable-transcript-survives-one-thousand-live-redraws ()
+(ert-deftest chat-ui-transcript-survives-one-thousand-live-redraws ()
   "Live output preserves committed text, properties, point and prompt."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (chat-ui-stable-transcript t)
           (session (chat-session-create "Stable stress" 'kimi)))
      (chat-session-add-message
       session
@@ -822,11 +831,10 @@ the reason the region is bounded in the first place."
                                          'chat-ui-committed-message)
                        t))))))))
 
-(ert-deftest chat-ui-stable-transcript-permits-explicit-fold-redraw ()
+(ert-deftest chat-ui-transcript-permits-explicit-fold-redraw ()
   "A reader can still change a fold despite automatic redraw immutability."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (chat-ui-stable-transcript t)
           (session (chat-session-create "Stable fold" 'kimi))
           (message
            (make-chat-message
@@ -843,15 +851,19 @@ the reason the region is bounded in the first place."
        (chat-ui-toggle-fold)
        (should (string-match-p "working" (buffer-string)))))))
 
-(ert-deftest chat-ui-stable-transcript-refuses-automatic-non-append-rewrite ()
-  "A replaced durable prefix waits for an explicit transcript rebuild."
+(ert-deftest chat-ui-transcript-rebuilds-after-a-non-append-record-change ()
+  "A replaced durable prefix is drawn again instead of left stale.
+
+The append path can only add; when the record itself changed shape the
+transcript is rebuilt from the record, because showing text the session no
+longer holds is worse than moving a reading position in the rare case that
+the record was edited or truncated."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (chat-ui-stable-transcript t)
-          (session (chat-session-create "Stable conflict" 'kimi))
+          (session (chat-session-create "Record change" 'kimi))
           (first
            (make-chat-message
-            :id "stable-original" :role :user :content "Original text"
+            :id "original" :role :user :content "Original text"
             :timestamp (current-time)))
           emitted)
      (chat-session-add-message session first)
@@ -861,26 +873,56 @@ the reason the region is bounded in the first place."
        (setf (chat-session-messages session)
              (list
               (make-chat-message
-               :id "stable-replacement" :role :user
+               :id "replacement" :role :user
                :content "Replacement text" :timestamp (current-time))))
        (cl-letf (((symbol-function 'chat-event-emit)
                   (lambda (type &rest arguments)
                     (setq emitted (cons type arguments)))))
-         (should-not (chat-ui--redraw-conversation)))
-       (should (string-match-p "Original text" (buffer-string)))
-       (should-not (string-match-p "Replacement text" (buffer-string)))
+         (chat-ui--redraw-conversation))
+       (should (string-match-p "Replacement text" (buffer-string)))
+       (should-not (string-match-p "Original text" (buffer-string)))
        (should (eq (car emitted) 'presentation-invariant-repaired))
        (should
         (equal
          (alist-get 'repair (plist-get (cdr emitted) :payload))
-         "preserved-committed-view"))))))
+         "rebuilt-from-record"))))))
 
-(ert-deftest chat-ui-stable-transcript-preserves-one-thousand-message-boundaries ()
+(ert-deftest chat-ui-transcript-an-automatic-redraw-renders-only-new-messages ()
+  "An append costs one message of rendering, not the whole transcript.
+
+Re-rendering every committed message on every recorded step is what makes a
+long conversation pay its own length again for each tool result, so the
+automatic path must not touch what is already drawn."
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Append cost" 'kimi)))
+     (dotimes (index 30)
+       (chat-session-add-message
+        session
+        (make-chat-message :id (format "m-%d" index) :role :assistant
+                           :content (format "message %d" index)
+                           :timestamp (current-time))))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-session-add-message
+        session
+        (make-chat-message :id "m-new" :role :assistant
+                           :content "the newly recorded step"
+                           :timestamp (current-time)))
+       (let* ((original (symbol-function 'chat-ui--insert-message))
+              (rendered nil))
+         (cl-letf (((symbol-function 'chat-ui--insert-message)
+                    (lambda (message)
+                      (push (chat-message-id message) rendered)
+                      (funcall original message))))
+           (chat-ui--redraw-conversation))
+         (should (equal rendered '("m-new"))))))))
+
+(ert-deftest chat-ui-transcript-preserves-one-thousand-message-boundaries ()
   "A long stable transcript retains every role and message boundary."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (chat-session-auto-save nil)
-          (chat-ui-stable-transcript t)
           (session (chat-session-create "Stable boundaries" 'kimi)))
      (chat-session-add-message
       session
@@ -934,6 +976,67 @@ the reason the region is bounded in the first place."
            (should (= (length (delete-dups message-ids)) 1001))
            (should user-face)
            (should assistant-face)))))))
+
+(defun chat-ui-transcript-test--reader-state (lines)
+  "Return a captured window state for a reader parked LINES into history.
+
+Built by hand: a batch frame has no real display, so `window-end' cannot say
+whether a window was following, and the restore path is exactly what is under
+test here."
+  (goto-char chat-ui--conversation-start)
+  (forward-line lines)
+  (let ((start (point)))
+    (list (list :window (selected-window)
+                :follow nil
+                :input-point nil
+                :point (copy-marker start t)
+                :start (copy-marker start t)
+                :point-live-offset nil
+                :start-live-offset nil
+                :start-anchor (chat-ui--message-anchor start)))))
+
+(ert-deftest chat-ui-transcript-a-reader-anchor-names-the-message-and-line ()
+  "A reader's place is named by message and line, not by a bare marker.
+
+Only a rebuild deletes committed text.  A marker inside the deleted region
+collapses to its beginning, so the reader who was twelve lines into the
+transcript came back at the top; naming the message and the line survives the
+rewrite.  (Whether the window visibly stays put is what the graphical gate in
+`tests/live/' measures; a batch frame has no display to measure.)"
+  (chat-test-with-temp-dir
+   (let ((session (chat-session-create "Rebuild reader" 'kimi)))
+     (dotimes (index 30)
+       (chat-session-add-message
+        session
+        (make-chat-message :id (format "m-%d" index)
+                           :role (if (zerop (% index 2)) :user :assistant)
+                           :content (format "message %d" index)
+                           :timestamp (current-time))))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (goto-char chat-ui--conversation-start)
+       (forward-line 12)
+       (let* ((anchor (chat-ui--message-anchor (point)))
+              (expected (point)))
+         (should anchor)
+         (should (equal "m-12" (car anchor)))
+         (should (= 0 (cdr anchor)))
+         (chat-ui--redraw-conversation t)
+         (should (= expected (chat-ui--message-anchor-position anchor)))
+         ;; A position that is not inside a drawn message has no anchor, so
+         ;; the input area and the tail never invent one.
+         (should-not (chat-ui--message-anchor chat-ui--live-start)))))))
+
+(ert-deftest chat-ui-transcript-toggling-a-fold-leaves-the-reader-on-the-row ()
+  "Folding a row does not move point off the row being folded."
+  (chat-ui-transcript-test--with-run ()
+    (goto-char chat-ui--conversation-start)
+    (should (text-property-search-forward 'chat-ui-fold-group))
+    (goto-char (previous-single-property-change (point) 'chat-ui-fold-group))
+    (let ((group (get-text-property (point) 'chat-ui-fold-group)))
+      (chat-ui-toggle-fold)
+      (should (equal group (get-text-property (point) 'chat-ui-fold-group))))))
 
 (provide 'test-chat-ui-transcript)
 ;;; test-chat-ui-transcript.el ends here

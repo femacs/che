@@ -217,7 +217,52 @@
      (with-temp-file (chat-timer--state-file)
        (insert "{\"schemaVersion\":1,\"timers\":[]}\n"))
      (setq chat-timer--loaded-p nil)
-     (should-error (chat-timer-load)))))
+     ;; The versioned store is still refused as state; what changed is that
+     ;; refusing it sets it aside instead of aborting the package load.
+     (should (equal 0 (chat-timer-load)))
+     (should chat-timer--loaded-p)
+     (should (= 1 (length (directory-files
+                           (file-name-directory (chat-timer--state-file)) t
+                           "timers\\.json\\.obsolete-")))))))
+
+(ert-deftest chat-timer-an-unreadable-store-does-not-stop-loading ()
+  "A store this version cannot read is set aside, not fatal.
+
+The timer registry is opened while the package loads.  Refusing to load because
+an older or damaged file is present would cost the session its chat client, and
+a callback that cannot be read cannot be trusted to fire anyway."
+  (chat-timer-test--isolated
+   (let ((file (chat-timer--state-file)))
+     (make-directory (file-name-directory file) t)
+     (with-temp-file file
+       (insert (json-encode
+                `((schemaVersion . 1)
+                  (timers . [((schemaVersion . 1)
+                              (id . "timer-old")
+                              (status . "armed"))])))))
+     ;; Loading reports and continues instead of signalling.
+     (should (equal 0 (chat-timer-load)))
+     (should chat-timer--loaded-p)
+     (should (= 0 (hash-table-count chat-timer--registry)))
+     ;; The old store is kept, named after the moment it was set aside; the
+     ;; live file is rewritten empty afterwards, which is the point.
+     (let ((set-aside (directory-files (file-name-directory file) t
+                                       "timers\\.json\\.obsolete-")))
+       (should (= 1 (length set-aside)))
+       (with-temp-buffer
+         (insert-file-contents (car set-aside))
+         (should (string-match-p "timer-old" (buffer-string))))))))
+
+(ert-deftest chat-timer-a-damaged-store-is-set-aside-too ()
+  "Malformed JSON is the same case as an unknown shape: report and continue."
+  (chat-timer-test--isolated
+   (let ((file (chat-timer--state-file)))
+     (make-directory (file-name-directory file) t)
+     (with-temp-file file (insert "{not json at all"))
+     (should (equal 0 (chat-timer-load)))
+     (should chat-timer--loaded-p)
+     (should (= 1 (length (directory-files (file-name-directory file) t
+                                           "timers\\.json\\.obsolete-")))))))
 
 (provide 'test-chat-timer)
 ;;; test-chat-timer.el ends here

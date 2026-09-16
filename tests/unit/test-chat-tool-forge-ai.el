@@ -69,24 +69,46 @@
     (should (eq (plist-get spec :idempotency) 'non-idempotent))
     (should (string= (plist-get spec :source-code) "(lambda (input) input)"))))
 
-(ert-deftest chat-tool-forge-ai-create-and-register-needs-approval ()
-  "Test tool creation is blocked when approval is denied."
+(ert-deftest chat-tool-forge-ai-create-asks-without-blocking ()
+  "The tool request is asynchronous and registers in the reply callback."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
-         (chat-tool-forge--registry (make-hash-table :test 'eq)))
-     (cl-letf (((symbol-function 'chat-tool-forge-ai-generate)
-                (lambda (_description &optional _model)
-                  '(:id denied-tool
-                    :name "Denied Tool"
-                    :description "Denied"
-                    :language elisp
-                    :source-code "(lambda () t)"
-                    :is-active t)))
+         (chat-tool-forge--registry (make-hash-table :test 'eq))
+         requested started)
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (lambda (_provider _messages success _error _options)
+                  (setq started t)
+                  (funcall success '(:content "```elisp\n(lambda (input) input)\n```"))
+                  'request-handle))
                ((symbol-function 'chat-approval-request-tool-creation)
-                (lambda (_description _spec)
-                  nil)))
-       (should-not (chat-tool-forge-ai-create-and-register "Create a denied tool"))
-       (should-not (chat-tool-forge-get 'denied-tool))))))
+                (lambda (_description _spec) t)))
+       (chat-tool-forge-ai-create
+        "Create a tool that echoes its input"
+        (lambda (tool) (setq requested tool))
+        (lambda (message) (setq requested (cons 'refused message))))
+       (should started)
+       (should (chat-forged-tool-p requested))
+       (should (eq requested
+                   (chat-tool-forge-get (chat-forged-tool-id requested))))))))
+
+(ert-deftest chat-tool-forge-ai-create-needs-approval ()
+  "A denied creation registers nothing and reports failure."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge-directory temp-dir)
+         (chat-tool-forge--registry (make-hash-table :test 'eq))
+         failure)
+     (cl-letf (((symbol-function 'chat-llm-request-async)
+                (lambda (_provider _messages success _error _options)
+                  (funcall success '(:content "```elisp\n(lambda () t)\n```"))
+                  'request-handle))
+               ((symbol-function 'chat-approval-request-tool-creation)
+                (lambda (_description _spec) nil)))
+       (chat-tool-forge-ai-create
+        "Create a denied tool"
+        (lambda (tool) (setq failure (cons 'created tool)))
+        (lambda (message) (setq failure (cons 'refused message))))
+       (should (eq (car failure) 'refused))
+       (should (zerop (hash-table-count chat-tool-forge--registry)))))))
 
 (provide 'test-chat-tool-forge-ai)
 ;;; test-chat-tool-forge-ai.el ends here

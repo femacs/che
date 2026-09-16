@@ -1630,6 +1630,50 @@ request for the command list with a tool error."
                      (push content sent))))
           ,@body)))))
 
+(ert-deftest chat-ui-a-blanked-transcript-is-rebuilt-from-the-record ()
+  "A conversation region that lost its text does not stay blank.
+
+An append-only draw believes what is on screen is already drawn, so text that
+was removed under it stayed removed: the page showed the input prompt at the
+top and nothing under it until the buffer was reopened.  The record is the
+truth, so the screen is rebuilt from it and the repair is recorded."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Blank repair" 'kimi))
+          (events nil)
+          (chat-event-observer-functions
+           (list (lambda (event) (push event events)))))
+     (chat-session-add-message
+      session (make-chat-message :id "u-blank" :role :user
+                                 :content "第一问" :timestamp (current-time)))
+     (chat-session-add-message
+      session (make-chat-message :id "a-blank" :role :assistant
+                                 :content "唯一回答" :timestamp (current-time)))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (should (string-match-p "唯一回答" (buffer-string)))
+       ;; The drawn transcript goes away without the record changing, which is
+       ;; what a torn redraw or an interrupted rewrite leaves behind.
+       (let ((inhibit-read-only t))
+         (delete-region (marker-position chat-ui--conversation-start)
+                        (marker-position chat-ui--messages-end)))
+       (should-not (string-match-p "唯一回答" (buffer-string)))
+       (chat-ui--repair-presentation-invariants)
+       ;; Rebuilt from the record, with the prompt still below the messages.
+       (should (string-match-p "唯一回答" (buffer-string)))
+       (should (string-match-p
+                "唯一回答"
+                (buffer-substring-no-properties
+                 (marker-position chat-ui--conversation-start)
+                 (marker-position chat-ui--messages-end))))
+       (should (> (marker-position chat-ui--input-overlay)
+                  (marker-position chat-ui--messages-end)))
+       (should (seq-find (lambda (event)
+                           (eq (chat-event-type event)
+                               'presentation-invariant-repaired))
+                         events))))))
+
 (ert-deftest chat-ui-programmatic-send-uses-canonical-admission ()
   "API sends are durable without consuming the visible editing state."
   (chat-test-with-temp-dir
@@ -1782,6 +1826,76 @@ request for the command list with a tool error."
          (should (equal "pause"
                         (plist-get (chat-message-metadata saved)
                                    :run-control))))))))
+
+(ert-deftest chat-ui-window-anchors-mark-a-tail-window-as-riding-the-tail ()
+  "A window start inside text about to be replaced is not a position.
+
+It is a window riding the end of the buffer, and the marker that would have
+named its line collapses onto the replaced range's start when that text goes."
+  (with-temp-buffer
+    (insert (make-string 200 ?x))
+    (set-window-buffer (selected-window) (current-buffer))
+    (set-window-start (selected-window) 50)
+    (let ((anchors (chat-ui--window-start-anchors 40 60)))
+      (should (plist-get (car anchors) :tail))
+      (should (= 50 (marker-position (plist-get (car anchors) :start)))))
+    (let ((anchors (chat-ui--window-start-anchors 60 80)))
+      (should-not (plist-get (car anchors) :tail)))))
+
+(ert-deftest chat-ui-restoring-anchors-leaves-a-tail-window-to-redisplay ()
+  "A tail-riding window is not moved at all, which is what keeps it on the end.
+
+Restoring the collapsed marker would park the window on the boundary of the
+text that was replaced -- and where that boundary is the input area, the prompt
+becomes the first line of the window with the rest of the window past the end of
+the buffer."
+  (with-temp-buffer
+    (insert (make-string 200 ?x))
+    (set-window-buffer (selected-window) (current-buffer))
+    (set-window-start (selected-window) 50)
+    (let ((calls nil)
+          (original (symbol-function 'set-window-start)))
+      (cl-letf (((symbol-function 'set-window-start)
+                 (lambda (window &optional start noredisplay)
+                   (push start calls)
+                   (funcall original window start noredisplay))))
+        (chat-ui--restore-window-start-anchors
+         (chat-ui--window-start-anchors 40 60)))
+      (should-not calls))))
+
+(ert-deftest chat-ui-a-shelf-rewrite-does-not-park-the-window-on-the-prompt ()
+  "A task ending rewrites the shelf; a reader at the bottom stays there.
+
+The shelf is replaced whenever a task ends.  A window start inside the shelf
+text used to be restored from a marker that collapsed to the shelf boundary,
+leaving the reader on a page whose only text was the input prompt."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Shelf anchor" 'kimi))
+          (event (chat-event-create :type 'run-intervention-boundary-reached))
+          (calls nil)
+          (original (symbol-function 'set-window-start)))
+     (chat-run-intervention-open session "run-anchor" :phase 'model-request)
+     (chat-run-intervention-register-runtime session "run-anchor" 'live-run)
+     (unwind-protect
+         (with-temp-buffer
+           (set-window-buffer (selected-window) (current-buffer))
+           (setq-local chat--current-session session)
+           (chat-ui-setup-buffer session)
+           (setq-local chat-ui--work-shelf-open t)
+           (chat-ui--render-work-shelf)
+           ;; The reader is at the bottom, so the window starts inside the
+           ;; shelf text: the case a marker cannot name.
+           (set-window-start (selected-window)
+                             (marker-position chat-ui--work-shelf-start))
+           (cl-letf (((symbol-function 'set-window-start)
+                      (lambda (window &optional start noredisplay)
+                        (push start calls)
+                        (funcall original window start noredisplay))))
+             (chat-ui--refresh-work-shelf-sections event))
+           (should-not calls))
+       (chat-run-intervention-unregister-runtime
+        session "run-anchor" 'live-run)))))
 
 (ert-deftest chat-ui-run-shelf-refresh-is-point-stable-at-high-frequency ()
   "A thousand Run refreshes preserve the input draft and cursor exactly."
@@ -2168,6 +2282,53 @@ someone sees when they go to switch."
       (let ((prompt (chat-ui-auto-test--prompt-action-segment)))
         (should-not (get-text-property 2 'keymap prompt))))))
 
+(ert-deftest chat-ui-a-clicked-model-is-marked-until-the-first-real-send ()
+  "A click prepares a target and says so until a real message uses it.
+
+The prompt names the model the next request will carry, so a switch that was
+clicked but not yet used has to be visible as prepared -- `(*)' beside the
+name -- while the session's own model stays unchanged until a real message
+crosses that boundary.  Both halves matter: a mark with no boundary reads as
+a switch that did not happen, and a boundary with no mark reads as a switch
+that happened when it has not."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "Clicked" 'kimi))
+          (response-count 0))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (chat-ui-auto-test--with-providers '(kimi deepseek)
+         ;; The click, through the menu a real click goes through.
+         (cl-letf (((symbol-function 'display-popup-menus-p) (lambda () t))
+                   ((symbol-function 'x-popup-menu)
+                    (lambda (_position menu)
+                      ;; The value of the first item that is not where the
+                      ;; session already is, which is what a reader picking
+                      ;; another model answers with.
+                      (let (chosen)
+                        (dolist (pane (cdr menu))
+                          (dolist (item (cdr pane))
+                            (when (and (not chosen)
+                                       (not (eq (car (cdr item))
+                                                (chat-session-model-id session))))
+                              (setq chosen (cdr item)))))
+                        chosen))))
+           (chat-ui-switch-model '(mouse-1 (nil . 1)))))
+       (let ((prepared (chat-model-selection-prepared session)))
+         ;; Prepared is shown and marked, and it is not the active target.
+         (should (eq 'deepseek (chat-model-target-provider prepared)))
+         (should (string-match-p "(\\*)" (chat-ui-auto-test--drawn-prompt))))
+       (should (eq 'kimi (chat-session-model-id session)))
+       ;; One real message crosses the boundary, and the mark goes with it.
+       (cl-letf (((symbol-function 'chat-ui--checkpoint-user-message) #'ignore)
+                 ((symbol-function 'chat-ui--get-response)
+                  (lambda () (setq response-count (1+ response-count)))))
+         (chat-ui--send-user-message "go"))
+       (should (= 1 response-count))
+       (should (eq 'deepseek (chat-session-model-id session)))
+       (should-not (string-match-p "(\\*)" (chat-ui-auto-test--drawn-prompt)))))))
+
 (ert-deftest chat-ui-the-input-does-not-inherit-the-mouse-binding ()
   "A keymap that spread into the input would rebind clicks in the message."
   (chat-ui-auto-test--with-session
@@ -2246,6 +2407,33 @@ runs."
           (should (memq provider '(kimi claude)))
           (should (member (chat-model-target-model prepared)
                           (chat-llm-provider-models provider)))))))))
+
+(ert-deftest chat-ui-a-model-that-cannot-be-prepared-is-marked ()
+  "A menu that offers an unusable model turns a gap into a dead click.
+
+The preflight a request runs is the one the menu asks, so a model it refuses is
+one no reader can use; saying so in the label is the difference between a
+configuration gap and a click that does nothing."
+  (let ((chat-llm-providers nil)
+        (chat-llm-enabled-providers nil))
+    (chat-llm-register-provider 'menu-unusable :name "Menu Unusable"
+                                :model "only" :models '("only"))
+    (chat-llm-register-provider 'menu-usable :name "Menu Usable"
+                                :model "fine" :models '("fine")
+                                :context-window 128000)
+    (cl-letf (((symbol-function 'chat-llm-configured-vendors)
+               (lambda () '(menu-unusable menu-usable)))
+              ((symbol-function 'chat-llm-vendor-primary-provider)
+               (lambda (vendor) vendor)))
+      (let* ((labels (apply #'append
+                            (mapcar (lambda (group) (mapcar #'car (cdr group)))
+                                    (chat-ui--model-choices))))
+             (unusable (seq-find (lambda (label) (string-match-p "only" label))
+                                 labels))
+             (usable (seq-find (lambda (label) (string-match-p "fine" label))
+                               labels)))
+        (should (string-match-p "(unavailable)" unusable))
+        (should-not (string-match-p "(unavailable)" usable))))))
 
 (ert-deftest chat-ui-the-menu-groups-models-under-their-vendor ()
   "Vendor and model are two questions; a flat list answers neither.
@@ -2949,7 +3137,9 @@ one that reads slightly less faithfully on all of them."
          (lines (chat-ui--tool-result-lines
                  '((:name "files_read" :arguments (("path" . "/tmp/x"))))
                  (list (make-string 50 ?x)))))
-    (should (string-match-p "truncated, 30 chars omitted" (car lines)))))
+    (should (string-match-p "characters omitted from the middle" (car lines)))
+    ;; Both ends survive the cut; only the middle is gone.
+    (should (string-match-p "x\\{8\\}" (car lines)))))
 
 (ert-deftest chat-ui-get-response-streaming-uses-stream-transport ()
   "Test streaming UI requests go through the agent stream transport."

@@ -299,5 +299,33 @@
                              (chat-changed-files-current session)))
                     '("result.txt"))))))
 
+
+(ert-deftest chat-tool-process-keeps-truncated-output-reachable ()
+  "A long stream keeps its ends and the whole of it lands in a spill file.
+
+The preview used to keep only the first characters, so the tail of a build log
+-- the part that says what failed -- was dropped with no way to reach it."
+  (chat-test-with-temp-dir
+   (let ((chat-execution-directory (expand-file-name "executions/" chat-state-dir))
+         (chat-execution-auto-save nil)
+         (chat-execution--records (make-hash-table :test 'equal)))
+     (let* ((result
+             (chat-tool-process-test--run
+              (chat-tool-process-test--run-operation
+               temp-dir "/usr/bin/seq" '("1" "3000"))))
+            (stdout (alist-get 'stdout (car (alist-get 'stages result)))))
+       (should (string-prefix-p "1\n2\n" stdout))
+       ;; The tail is the part a build log explains itself with.
+       (should (string-match-p "2999\n3000\n" stdout))
+       ;; `string-match-p' would not publish its match data to read the path.
+       (should (string-match "full output saved to \\([^]]+\\)" stdout))
+       (let ((spill (match-string 1 stdout)))
+         (should (file-exists-p spill))
+         (with-temp-buffer
+           (insert-file-contents spill)
+           (should (string-prefix-p "1\n2\n" (buffer-string)))
+           (should (string-suffix-p "3000\n" (buffer-string)))))))))
+
+
 (provide 'test-chat-tool-process)
 ;;; test-chat-tool-process.el ends here

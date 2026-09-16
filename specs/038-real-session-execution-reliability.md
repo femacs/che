@@ -656,10 +656,10 @@ reasoning controls, plus externally managed and runtime-owned Ollama modes.
 
 ### M26: Accessible UI And Bidirectional Artifacts
 
-Close the stable-transcript and role-boundary additions in Spec 004 and the
-bidirectional file/image artifact additions in Spec 017. Run UI stress, restart,
-screen-reader stability and multimodal provider acceptance against the same frozen
-revision.
+Close the immutable-committed-transcript and role-boundary additions in Spec 004
+and the bidirectional file/image artifact additions in Spec 017. Run UI stress,
+restart, reading-position stability and multimodal provider acceptance against
+the same frozen revision.
 
 Each phase is one signed, independently reversible commit and is pushed after
 its focused and canonical gates pass. Generated fixtures, processes, temporary

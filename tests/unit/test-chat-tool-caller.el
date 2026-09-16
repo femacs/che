@@ -1487,5 +1487,26 @@ being a thing the reader could do when the two surfaces merged."
     (should (equal "already readable" text))
     (should-not (get-text-property 0 'chat-tool-result-format text))))
 
+
+(ert-deftest chat-tool-caller-truncation-keeps-the-end-of-a-result ()
+  "The tail survives a cut, because the status and the spill path live there.
+
+A head-only cut dropped the `[exit status 1]` line and the path of the file
+holding the rest of the output, which left the model unable to explain or
+recover what it had just run."
+  (let* ((text (concat (make-string 9000 ?h)
+                       "\n[exit status 1]\n[full output saved to /tmp/spill.log]"))
+         (kept (chat-tool-caller-truncate-result text 4000)))
+    (should (<= (length kept) (+ 4000 80)))
+    (should (string-prefix-p (make-string 100 ?h) kept))
+    (should (string-match-p "characters omitted from the middle" kept))
+    (should (string-match-p "\\[exit status 1\\]" kept))
+    (should (string-match-p "/tmp/spill.log" kept))))
+
+(ert-deftest chat-tool-caller-truncation-leaves-a-short-result-alone ()
+  "Nothing is rewritten when the result already fits."
+  (should (equal "short output"
+                 (chat-tool-caller-truncate-result "short output" 4000))))
+
 (provide 'test-chat-tool-caller)
 ;;; test-chat-tool-caller.el ends here

@@ -49,7 +49,6 @@ Supported providers:
 - `hunyuan`
 - `minimax`
 - `mistral`
-- `ark-code` and `ark-code-anthropic` (Volcengine Ark Coding Plan)
 
 Two protocol adapters cover most vendors: any OpenAI compatible API
 registers through `chat-llm-register-openai-compatible-provider`, and
@@ -718,15 +717,77 @@ You can override this with `chat-files-allowed-directories`.
 (setq chat-llm-enabled-providers
       '(kimi openai deepseek qwen grok claude gemini glm doubao hunyuan minimax mistral))
 (setq chat-ui-use-streaming t)
-(setq chat-ui-stable-transcript nil)
 (setq chat-session-auto-save t)
 (setq chat-files-allowed-directories
       (list default-directory "/tmp/" "/var/tmp/"))
 ```
 
-Set `chat-ui-stable-transcript` to non-nil for screen-reader use.  Committed
-messages then remain textually and structurally unchanged while live output is
-arriving.  The retained per-message boundaries use more memory in long sessions.
+Committed messages are immutable.  Each recorded message is drawn once and
+later output is appended at the committed boundary, so a reader's point, window
+start and screen-reader position survive streaming and every recorded tool step.
+Only an explicit display action -- opening a fold or rebuilding the buffer --
+redraws text that is already on screen.
+
+## Choosing The Working Directory
+
+Creating a session asks for a working directory.  The minibuffer starts empty,
+so a path pasted from the clipboard is taken as it stands; the directory you are
+in is the default and is shown in the prompt, so RET alone chooses it.  `M-n`
+pulls that default into the minibuffer when the path needs editing -- drop its
+last component, complete the next one with TAB -- and TAB completes against the
+current directory.  The answer is always one canonical directory: expanded,
+resolved through symlinks, and slash-terminated.
+
+## Sessions From An Earlier Version
+
+This project is pre-1.0 and does not migrate its own state: a session file
+written by an earlier version is refused rather than converted.  The files are
+left where they are (nothing is deleted), and the refusal is reported where it
+matters -- the `chat` command, `/sessions` and the session prompt all say how
+many files were refused, which directory holds them and what the first refusal
+said, so an empty picker can be told apart from an empty history.
+
+## Long Conversations
+
+Two mechanisms keep a long conversation inside the model window, and they run
+at different moments.
+
+**Before the wall.** When a request would take more than
+`chat-context-compact-at-ratio` of the usable window, the older part of the
+conversation is replaced by a summary.  The summary is written by the session's
+own model (`chat-context-auto-summary`, default `model`), which is asked to
+keep exact paths, identifiers and error text in fixed sections; when that
+request cannot be made or fails, the local digest takes its place, so the turn
+is never made worse by trying.  `/compact` runs the same summarization on
+demand.  Nothing is deleted from the session: the summary records the message
+it covers, and the conversation as recorded stays whole.
+`chat-context-compaction-keep-share` decides how much recent history stays
+verbatim; the default keeps roughly a sixth of the window.
+
+The summarizer is given one directory to read: the dump it was asked to
+summarize.  It cannot read the project, and it is not asked to -- a summary
+written from one dump is what the next request carries in place of that
+conversation.  What it writes is bounded (`chat-context-summary-max-chars`) and
+must be non-empty; a summary that leaves out some of the sections the prompt
+asked for is still kept, and the gaps are written to the log
+(`[COMPACT] summary (...) is missing: ...`) rather than silently accepted.
+
+**After the wall.** If a request is refused for exceeding the window, the turn
+is not lost: the provider executed nothing.  The session is compacted locally
+first (the deterministic digest, which cannot fail), the dropped conversation is
+dumped to a file under the session's scratch directory, and the model is asked
+for a precise summary while it reads that file with read-only file tools -- so
+the summarization request itself is small enough to be sent even though the
+conversation was not.  The precise summary replaces the digest and the same turn
+is sent once more.  If the request is refused again, the run fails with the
+provider's own message, and there is no retry loop.  Set
+`chat-agent-overflow-recovery` to nil to disable it.
+
+A model the provider cannot prepare -- one whose window nobody declared -- is
+marked ` (unavailable)` in the switch menu instead of being offered as a choice
+that does nothing.  To make it usable, declare the window where the provider is
+registered (`:context-window`), or register a capability recipe; the refusal
+message names both.
 
 ## Two Ways of Asking
 

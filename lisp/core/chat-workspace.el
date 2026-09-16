@@ -15,6 +15,7 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'chat-durable-state)
 (require 'chat-event)
 (require 'chat-session)
 
@@ -239,21 +240,23 @@
   (clrhash chat-workspace--registry)
   (let ((file (chat-workspace--state-file)))
     (when (file-exists-p file)
-      (let* ((json-array-type 'list)
-             (data (with-temp-buffer
-                     (insert-file-contents file)
-                     (json-read-from-string (buffer-string)))))
-        (if (condition-case nil
-                (progn
-                  (chat-workspace--assert-json-keys
-                   data '(records) "workspace registry")
-                  t)
-              (chat-workspace-invalid nil))
+      (condition-case err
+          (let* ((json-array-type 'list)
+                 (data (with-temp-buffer
+                         (insert-file-contents file)
+                         (json-read-from-string (buffer-string)))))
+            (chat-workspace--assert-json-keys
+             data '(records) "workspace registry")
             (dolist (entry (alist-get 'records data))
               (let ((workspace (chat-workspace--from-json entry)))
                 (puthash (chat-workspace-session-id workspace)
-                         workspace chat-workspace--registry)))
-          (delete-file file)))))
+                         workspace chat-workspace--registry))))
+        (error
+         ;; Rebuildable: a workspace that cannot be read is one the session
+         ;; will register again, and the file is kept for inspection.
+         (clrhash chat-workspace--registry)
+         (chat-durable-state-quarantine file "workspace registry"
+                                        (error-message-string err))))))
   (hash-table-count chat-workspace--registry))
 
 (defun chat-workspace-get (session-or-id)

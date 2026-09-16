@@ -21,8 +21,8 @@ Copyright 2026 chat.el contributors.
 - manual, guarded, and explicitly dangerous approval modes
 - mid-run append, queue, interrupt, pause, hold, resume, and stop controls
 - context budgets, protected resident instructions, compaction, and usage display
-- Markdown rendering, folded reasoning/tool detail, localization, and a
-  screen-reader-stable transcript option
+- Markdown rendering, folded reasoning/tool detail, localization, and an
+  append-only transcript that leaves committed text untouched while it streams
 - durable Goals, evidence-backed work plans, and enforced read-only Plan Mode
 
 ## Requirements

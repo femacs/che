@@ -9,6 +9,7 @@
 
 (require 'cl-lib)
 (require 'chat-session)
+(require 'chat-scratch)
 (require 'chat-event)
 (require 'chat-model-runtime)
 (require 'chat-runtime-identity)
@@ -38,6 +39,51 @@ callers that do not supply `max-tokens'."
   "When non-nil, persist a summary before an over-budget agent step."
   :type 'boolean
   :group 'chat)
+
+(defcustom chat-context-auto-summary 'model
+  "Who writes the summary an automatic compaction stores.
+
+`model' asks the session's own model, and falls back to the deterministic
+digest whenever that request cannot be made, fails, or would itself be too
+large for the window.  `deterministic' never asks: it keeps the cheap local
+digest, which cannot fail and costs nothing."
+  :type '(choice (const :tag "Ask the model, digest as fallback" model)
+                 (const :tag "Local digest only" deterministic))
+  :group 'chat)
+
+(defcustom chat-context-compaction-keep-share 0.25
+  "Share of the compaction limit kept verbatim after a compaction.
+
+Everything older is replaced by the summary.  The share is what decides how
+much fidelity a compaction buys back: a larger tail keeps more of the
+conversation word for word, a smaller one leaves more room to keep working.
+At the default compaction limit this keeps roughly a sixth of the window."
+  :type 'number
+  :group 'chat)
+
+(defcustom chat-context-summarization-input-max-ratio 0.5
+  "Share of the window the summarization input may take.
+
+A summarization request shares the same window as any other request, so the
+segment it is asked to compress has to fit.  A segment larger than this is
+summarized from its digest instead of its full text, which is the difference
+between a compaction that always works and one that fails on a long session."
+  :type 'number
+  :group 'chat)
+
+(defcustom chat-context-summary-message-max-chars 4000
+  "Maximum characters one message contributes to a summarization input."
+  :type 'integer
+  :group 'chat)
+
+(defconst chat-context-summary-sections
+  '("Goal" "Constraints & Preferences" "Progress" "Key Decisions"
+    "Next Steps" "Critical Context")
+  "Sections a durable summary must have, in order.
+
+Fixed sections are what makes a summary checkable and what keeps two
+compactions of the same conversation comparable, instead of each one inventing
+its own prose shape.")
 
 (defcustom chat-context-image-token-estimate 1024
   "Conservative token estimate for one image content part."
@@ -267,16 +313,23 @@ boundary.  A different runtime must first prove exact identity continuity."
   "Return the number of leading system MESSAGES."
   (length (car (chat-context--partition-system-messages messages))))
 
-(defun chat-context--compaction-plan (session max-tokens)
-  "Return a safe compaction plan for SESSION under MAX-TOKENS."
+(defun chat-context-compaction-plan (session max-tokens)
+  "Return a safe compaction plan for SESSION under MAX-TOKENS.
+
+A plan is the exact range one compaction would replace, so a caller that
+wants to dump or re-summarize that range does not have to guess it again."
   (let* ((messages (chat-session-messages session))
          (latest (chat-context--latest-session-summary session))
          (covered (chat-context--summary-covered-index session latest))
          (start (max (chat-context--leading-system-count messages)
                      (if covered (1+ covered) 0)))
-         (keep-budget (max 1 (floor (* max-tokens 0.55))))
+         (keep-budget (max 1 (floor (* max-tokens
+                                       chat-context-compaction-keep-share))))
          (tokens 0)
-         (keep-start (length messages)))
+         ;; The newest message is never covered, whatever the budget says:
+         ;; a summary may describe what was said, but the thing being
+         ;; answered right now has to be there verbatim.
+         (keep-start (max start (1- (length messages)))))
     (cl-loop for index downfrom (1- (length messages)) to start
              for message = (nth index messages)
              for cost = (chat-context-message-tokens message)
@@ -305,9 +358,23 @@ boundary.  A different runtime must first prove exact identity continuity."
      (mapconcat #'identity lines "\n")
      chat-context-durable-summary-max-chars nil nil t)))
 
-(defun chat-context--persist-compaction
+(defun chat-context-digest-for-plan (plan)
+  "Return the deterministic digest that covers PLAN.
+
+This is the summary that always exists: it needs no request, cannot be too
+large, and is what a session falls back to when a model-written summary is
+impossible."
+  (chat-context--durable-summary-text
+   (plist-get plan :previous) (plist-get plan :messages)))
+
+(defun chat-context-persist-compaction
     (session plan summary kind)
   "Persist SUMMARY for SESSION according to PLAN and KIND."
+  (when-let* ((missing (chat-context-summary-missing-sections summary)))
+    ;; Quality is reported, not enforced: the reader can see which parts of the
+    ;; conversation the summary does not cover, and the summary is still there.
+    (chat-log "[COMPACT] summary (%s) is missing: %s"
+              kind (mapconcat #'identity missing ", ")))
   (let* ((cut (plist-get plan :cut))
          (through (nth cut (chat-session-messages session)))
          ;; Held rather than returned from the tail: callers take the entry
@@ -371,14 +438,14 @@ boundary.  A different runtime must first prove exact identity continuity."
   "Compact one safe prefix of SESSION for MAX-TOKENS.
 When SUMMARY is nil, use the deterministic fallback. KIND labels the
 durable record and defaults to \"automatic\"."
-  (when-let ((plan (chat-context--compaction-plan session max-tokens)))
+  (when-let ((plan (chat-context-compaction-plan session max-tokens)))
     (let* ((kind (or kind "automatic"))
            (lifecycle (chat-context--pre-compact session plan kind))
            (event (car lifecycle))
            (outcome (cdr lifecycle))
            (plan (chat-event-subject event)))
       (when (and (chat-event-allowed-p outcome) (listp plan))
-        (chat-context--persist-compaction
+        (chat-context-persist-compaction
          session
          plan
          (or summary
@@ -421,7 +488,7 @@ durable record and defaults to \"automatic\"."
   "Summarize one SESSION prefix with its model, then invoke CALLBACK.
 ERROR-CALLBACK receives transport errors."
   (let* ((max (or max-tokens chat-context-max-tokens))
-         (plan (chat-context--compaction-plan session max)))
+         (plan (chat-context-compaction-plan session max)))
     (unless plan
       (error "No safe session prefix is available for compaction"))
     (let* ((lifecycle (chat-context--pre-compact session plan "llm"))
@@ -434,20 +501,22 @@ ERROR-CALLBACK receives transport errors."
                            (or (plist-get outcome :reason)
                                "runtime policy returned an invalid plan")))
         (let* ((previous (plist-get plan :previous))
-               (source (chat-context--durable-summary-text
-                        previous (plist-get plan :messages)))
+               (previous-text (and previous (cdr (assoc 'summary previous))))
+               (window (chat-context--summarization-window session max))
+               (input (chat-context--summarization-source
+                       (plist-get plan :messages) window))
                (messages
                 (list
                  (make-chat-message
                   :id (chat-session-new-message-id "compact-system")
                   :role :system
-                  :content
-                  "Summarize the conversation faithfully. Preserve decisions, constraints, unresolved tasks, and tool outcomes. Do not add facts."
+                  :content (chat-context--summarization-system-prompt)
                   :timestamp (current-time))
                  (make-chat-message
                   :id (chat-session-new-message-id "compact-user")
                   :role :user
-                  :content source
+                  :content (chat-context--summarization-user-prompt
+                            (car input) previous-text (cdr input))
                   :timestamp (current-time)))))
           (chat-model-request-events
            (chat-session-model-id session)
@@ -457,20 +526,273 @@ ERROR-CALLBACK receives transport errors."
                ('completed
                 (let* ((payload (chat-model-event-payload model-event))
                        (result (plist-get payload :result))
-                       (summary
-                        (string-trim (or (plist-get result :content) ""))))
-                  (if (string-empty-p summary)
+                       (summary (chat-context-normalize-summary
+                                 (plist-get result :content))))
+                  (if (null summary)
                       (funcall error-callback
-                               "Compaction returned an empty summary")
+                               "Compaction returned no summary in the required shape")
                     (funcall
                      callback
-                     (chat-context--persist-compaction
+                     (chat-context-persist-compaction
                       session plan summary "llm")))))
                ('error
                 (funcall error-callback
                          (plist-get (chat-model-event-payload model-event)
                                     :message)))))
-           (list :temperature 0.1 :stream nil)))))))
+           (list :temperature 0.1
+                 :stream nil
+                 :max-tokens (max 1024 (floor (* window 0.05))))))))))
+
+(defun chat-context-overflow-error-p (message)
+  "Return non-nil when MESSAGE reports a request larger than the window.
+
+Providers word this differently and none of them give it a machine-readable
+class, so the transport's own classes cannot carry it.  The match stays narrow:
+it needs a length word and a limit word together, which a tool error or a
+provider outage does not produce."
+  (and (stringp message)
+       (let ((text (downcase message)))
+         (and (string-match-p
+               (concat "too long\\|too many tokens\\|over the limit"
+                       "\\|exceed\\|maximum context\\|context length"
+                       "\\|length limit\\|reduce the length")
+               text)
+              (string-match-p "context\\|prompt\\|input\\|token\\|window\\|length"
+                              text)))))
+
+(defun chat-context-dump-messages (session messages &optional directory)
+  "Write MESSAGES to a file a model can read back, and return its path.
+
+The dump is what makes an overflow recoverable: the summarizer cannot be sent
+the whole history that overflowed the window, but it can be sent the path and
+read the exact parts it needs with its own tools."
+  (let* ((dir (or directory
+                  (chat-scratch-session-directory session t)
+                  (file-name-as-directory temporary-file-directory)))
+         (_ (unless (file-directory-p dir) (make-directory dir t)))
+         (path (expand-file-name
+                (format "context-%s.md" (format-time-string "%Y%m%d-%H%M%S"))
+                dir)))
+    (with-temp-file path
+      (insert (format (concat "# Conversation context dumped %s\n"
+                              "The conversation below was dropped from the active"
+                              " context because the request no longer fit the"
+                              " model window.  Read it with the file tools; each"
+                              " message is labelled by role.\n\n")
+                      (format-time-string "%Y-%m-%d %H:%M:%S")))
+      (dolist (message messages)
+        (insert (chat-context--summary-message-text message) "\n\n")))
+    path))
+
+(defun chat-context-summarization-source-for-dump (crude path)
+  "Return the text a precise compaction reads: CRUDE plus the dump at PATH."
+  (format (concat "The conversation was too large for one request, so it is"
+                  " not included here.\n"
+                  "A crude digest of it follows; the full conversation is at"
+                  " %s and can be read with the file tools.\n\n"
+                  "<crude-digest>\n%s\n</crude-digest>")
+          path crude))
+
+(defun chat-context--summarization-window (session max-tokens)
+  "Return the window a summarization request for SESSION has to fit in.
+
+The request shares the model's window with every other request, so the input
+share is measured against the window, not against MAX-TOKENS, which is the
+compaction threshold and deliberately smaller."
+  (or (and (fboundp 'chat-context-window-for-model)
+           (ignore-errors
+             (chat-context-window-for-model (chat-session-model-id session)
+                                            (chat-session-model-name session))))
+      (max 1 (or max-tokens chat-context-max-tokens))))
+
+(defun chat-context--summary-message-text (message)
+  "Return MESSAGE as text a summarizer reads, bounded by length.
+
+The whole point of feeding real messages instead of a digest is that exact
+paths, identifiers and error text survive; keeping one message unbounded would
+let a single large tool result push the summarization request over the window
+it shares with every other request."
+  (let* ((role (chat-context--message-role-name message))
+         (content (let ((raw (chat-message-content message)))
+                    (if (stringp raw) raw (format "%s" (or raw "")))))
+         (limit chat-context-summary-message-max-chars)
+         (bounded (if (> (length content) limit)
+                      (concat (substring content 0 limit)
+                              "\n... [message text truncated]")
+                    content))
+         (calls (chat-message-tool-calls message)))
+    (string-join
+     (delq nil
+           (list (format "[%s]" role)
+                 (unless (string-empty-p (string-trim bounded)) bounded)
+                 (when calls
+                   (format "[tool calls] %s"
+                           (mapconcat
+                            (lambda (call)
+                              (format "%s(%s)"
+                                      (plist-get call :name)
+                                      (chat-context--snippet-head
+                                       (format "%s"
+                                               (or (plist-get call :arguments)
+                                                   "")))))
+                            calls ", ")))))
+     "\n")))
+
+(defun chat-context--serialize-messages (messages)
+  "Return MESSAGES as one text a summarizer reads."
+  (string-join (mapcar #'chat-context--summary-message-text messages)
+               "\n\n"))
+
+(defun chat-context--summarization-source (messages window)
+  "Return (TEXT . KIND) for summarizing MESSAGES within WINDOW.
+
+KIND is `messages' when the real text fits the share of the window a
+summarization request may take, and `digest' when it does not.  A compaction
+that asked the model to read more than the window holds would fail exactly
+where it is needed most."
+  (let* ((text (chat-context--serialize-messages messages))
+         (limit (max 1 (floor (* window
+                                chat-context-summarization-input-max-ratio)))))
+    (if (<= (chat-context-count-tokens text) limit)
+        (cons text 'messages)
+      (cons (chat-context--durable-summary-text nil messages) 'digest))))
+
+(defun chat-context--summarization-system-prompt ()
+  "Return the fixed instruction a summarizer receives."
+  (format
+   (concat "Compress a coding conversation into a durable summary of the work.\n"
+           "Preserve exact file paths, identifiers, commands and error text.\n"
+           "Never invent work that is not in the conversation.\n"
+           "Output only the summary, with exactly these sections in this order:\n"
+           "%s")
+   (mapconcat (lambda (section) (format "## %s" section))
+              chat-context-summary-sections
+              "\n")))
+
+(defcustom chat-context-summary-max-chars 12000
+  "Largest summary accepted in place of the messages it replaces.
+
+A summary is what the next request carries instead of the dropped range, so it
+is bounded the same way anything else that enters a request is."
+  :type 'integer
+  :group 'chat-context)
+
+(defun chat-context--summary-section-filled-p (text section)
+  "Return non-nil when SECTION appears in TEXT with something under it.
+
+A heading alone is not a section: a summary that names six sections and fills
+none of them is worse than the digest it would replace, because it reads like a
+summary while carrying nothing."
+  (when (string-match (format "^#+[ \t]*%s\\b" (regexp-quote section)) text)
+    (let ((body (substring text (match-end 0))))
+      (when (string-match "^#+" body)
+        (setq body (substring body 0 (match-beginning 0))))
+      (not (string-empty-p (string-trim body))))))
+
+(defun chat-context-summary-missing-sections (text)
+  "Return the sections of TEXT that were asked for and are not there.
+
+Reported rather than enforced.  The section list is what the prompt asks the
+model for, not a schema its answer is measured against: a summary that answers
+in fewer sections but carries the content is still the model's reading of the
+conversation, and throwing it away for its headings would leave the crate
+digest -- which is always coarser -- in its place.  What a shortfall must not
+do is stay invisible."
+  (seq-remove (lambda (section)
+                (chat-context--summary-section-filled-p text section))
+              chat-context-summary-sections))
+
+(defun chat-context-normalize-summary (text)
+  "Return TEXT as a summary fit to replace the messages it covers, or nil.
+
+Usable means: something rather than nothing, and within
+`chat-context-summary-max-chars', because this text is what the next request
+carries in place of the dropped range.  A longer one is truncated with a
+marker, and an empty one returns nil so the caller keeps the deterministic
+digest.  Section coverage is reported by
+`chat-context-summary-missing-sections' and never decides the outcome."
+  (let ((text (string-trim (or text ""))))
+    (cond
+     ((string-empty-p text) nil)
+     ((<= (length text) chat-context-summary-max-chars) text)
+     (t
+      (concat (string-trim-right
+               (substring text 0 (- chat-context-summary-max-chars 40)))
+              "\n\n(summary truncated)\n")))))
+
+(defun chat-context--summarization-user-prompt (source previous kind)
+  "Return the user prompt carrying SOURCE, PREVIOUS and KIND."
+  (string-join
+   (delq nil
+         (list (format "<conversation>\n%s\n</conversation>" source)
+               (when (and previous (not (string-empty-p previous)))
+                 (format (concat "<previous-summary>\n%s\n</previous-summary>\n"
+                                 "Preserve everything still true from that summary, "
+                                 "update what changed, and drop what is resolved.")
+                         previous))
+               (format (concat "The conversation above is the part being replaced"
+                               " (%s form). Write the summary that takes its place.")
+                       kind)))
+   "\n\n"))
+
+(defvar chat-context--auto-compactions (make-hash-table :test 'equal)
+  "Session ids with an automatic compaction request in flight.
+
+One in flight per session is the whole of the bound: a second request would
+compress the same range twice and cost the user's budget twice for it."
+  )
+
+(defun chat-context-auto-compaction-running-p (session)
+  "Return non-nil when SESSION already has an automatic compaction running."
+  (and session
+       (gethash (chat-session-id session) chat-context--auto-compactions)))
+
+(defun chat-context--auto-compaction-finish (session)
+  "Drop SESSION's in-flight automatic compaction marker."
+  (when session
+    (remhash (chat-session-id session) chat-context--auto-compactions)))
+
+(defun chat-context-maybe-auto-compact (session limit context)
+  "Ask SESSION's model to summarize the prefix CONTEXT says is over budget.
+
+This runs between steps, never inside a dispatch, and does nothing when the
+session is under the threshold or already has a compaction in flight.  A
+failure is not an error the caller has to handle: the deterministic digest is
+still applied by the request builder, so the worst case is that this attempt
+bought nothing."
+  (when (and session
+             limit
+             (eq chat-context-auto-summary 'model)
+             (plist-get context :should-compact)
+             (not (chat-context-auto-compaction-running-p session)))
+    (puthash (chat-session-id session) t chat-context--auto-compactions)
+    (condition-case err
+        (chat-context-compact-session-with-llm
+         session
+         (lambda (_entry)
+           (chat-context--auto-compaction-finish session)
+           (chat-event-emit
+            'compaction
+            :session-id (chat-session-id session)
+            :source 'context
+            :payload '((kind . "automatic-model")
+                       (outcome . "summarized"))))
+         (lambda (message)
+           (chat-context--auto-compaction-finish session)
+           (chat-log "[CTX] Automatic model compaction failed: %s" message)
+           (chat-event-emit
+            'compaction
+            :session-id (chat-session-id session)
+            :source 'context
+            :payload `((kind . "automatic-model")
+                       (outcome . "failed")
+                       (detail . ,(truncate-string-to-width
+                                   (format "%s" message) 200 nil nil t)))))
+         limit)
+      (error
+       (chat-context--auto-compaction-finish session)
+       (chat-log "[CTX] Automatic model compaction could not start: %s"
+                 (error-message-string err))))))
 
 ;;;###autoload
 (defun chat-context-compact-current-session ()

@@ -19,6 +19,7 @@
 (require 'chat-event)
 (require 'chat-session)
 (require 'chat-task)
+(require 'chat-durable-state)
 
 (defgroup chat-timer nil
   "Durable Agent timers and task waiters."
@@ -739,7 +740,11 @@ event id after registration."
   function)
 
 (defun chat-timer-load ()
-  "Load timers, rearm future deadlines and reconcile overdue intent."
+  "Load timers, rearm future deadlines and reconcile overdue intent.
+
+A store this version cannot read is set aside and reported instead of
+signalling.  This runs while the package is loading, and a timer file must not
+be able to decide whether the editor gets its chat client at all."
   (let (live-ids)
     (maphash (lambda (id _handle) (push id live-ids))
              chat-timer--live-handles)
@@ -750,17 +755,24 @@ event id after registration."
   (clrhash chat-timer--registry)
   (let ((file (chat-timer--state-file)))
     (when (file-exists-p file)
-      (with-temp-buffer
-        (insert-file-contents file)
-        (let ((data (json-parse-buffer
-                     :object-type 'alist :array-type 'list
-                     :null-object nil :false-object :json-false)))
-          (chat-timer--validate-fields data chat-timer-store-fields
-                                       "timer store")
-          (dolist (entry (alist-get 'timers data))
-            (let ((timer (chat-timer--from-json entry)))
-              (puthash (chat-runtime-timer-id timer) timer
-                       chat-timer--registry))))))
+      (condition-case err
+          (with-temp-buffer
+            (insert-file-contents file)
+            (let ((data (json-parse-buffer
+                         :object-type 'alist :array-type 'list
+                         :null-object nil :false-object :json-false)))
+              (chat-timer--validate-fields data chat-timer-store-fields
+                                           "timer store")
+              (dolist (entry (alist-get 'timers data))
+                (let ((timer (chat-timer--from-json entry)))
+                  (puthash (chat-runtime-timer-id timer) timer
+                           chat-timer--registry)))))
+        (error
+         ;; Rebuildable state: a timer's owner keeps its own durable intent,
+         ;; and a callback that cannot be read cannot be trusted anyway.
+         (clrhash chat-timer--registry)
+         (chat-durable-state-quarantine file "timer store"
+                                        (error-message-string err)))))
     (setq chat-timer--loaded-p t)
     (let ((now (chat-timer--now-ms)))
       (dolist (timer (chat-timer-list))

@@ -2769,5 +2769,23 @@
     (should (eq (plist-get result :match-mode) 'exact))
     (should (string= (plist-get result :content) "alpha\ngamma\n"))))
 
+
+(ert-deftest chat-files-read-carries-the-whole-files-own-size ()
+  "A sliced read still says how big the file is, so the model can continue.
+
+The slice's own size cannot answer \"is there more?\", which is the question a
+truncated read leaves behind."
+  (chat-test-with-temp-dir
+   (let* ((test-file (expand-file-name "long.txt" temp-dir))
+          (chat-files-allowed-directories (list temp-dir)))
+     (with-temp-file test-file
+       (insert (mapconcat (lambda (n) (format "line %d" n))
+                          (number-sequence 1 500) "\n")))
+     (let ((result (chat-files-read test-file nil 40)))
+       (should (< (plist-get result :size) (plist-get result :file-bytes)))
+       (should (= (plist-get result :file-lines) 500))
+       (should (= (plist-get result :file-bytes)
+                  (file-attribute-size (file-attributes test-file))))))))
+
 (provide 'test-chat-files)
 ;;; test-chat-files.el ends here

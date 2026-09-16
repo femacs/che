@@ -198,10 +198,17 @@ with the same provider, model and source replaces the earlier one."
          chat-model-capabilities--registry))
   (let* ((source (or (plist-get config :capabilities-source) 'fallback))
          (values (copy-tree (or (plist-get config :capabilities) nil))))
-    (when (and (plist-get config :max-output-tokens)
-               (not (plist-member values :max-output-tokens)))
-      (setq values (plist-put values :max-output-tokens
-                              (plist-get config :max-output-tokens))))
+    ;; The two limits a registration may state as provider options rather than
+    ;; inside a capability recipe.  Leaving `:context-window' out of the facts
+    ;; made a provider declared this way unresolvable: the window was written
+    ;; down, and every selection and every request was still refused for a
+    ;; window nobody had failed to state.  Both are declarations of the same
+    ;; kind as a recipe's, so they carry the registration's source and a
+    ;; discovered value still replaces them.
+    (dolist (key '(:max-output-tokens :context-window))
+      (when (and (plist-get config key)
+                 (not (plist-member values key)))
+        (setq values (plist-put values key (plist-get config key)))))
     (chat-model-capabilities-register provider nil values source)
     (dolist (entry (plist-get config :model-capabilities))
       (chat-model-capabilities-register
@@ -395,7 +402,12 @@ locally before any provider request is started."
       (error "Context window for %s/%s must be a positive integer"
              provider model))
     (unless (and (integerp maximum) (> maximum 0))
-      (error "Exact context-window capability is unknown for %s/%s"
+      ;; Fail closed, and say what closes the gap: a provider whose window
+      ;; nobody declared cannot be requested, and the reader who wants it has
+      ;; one place to write it down.
+      (error (concat "Exact context-window capability is unknown for %s/%s;"
+                     " declare :context-window on the provider registration"
+                     " or register a capability recipe")
              provider model))
     (when (> selected maximum)
       (error "Requested context window %d exceeds %s/%s limit %d"

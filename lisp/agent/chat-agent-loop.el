@@ -21,6 +21,7 @@
 (require 'chat-agent-types)
 (require 'chat-agent-progress)
 (require 'chat-agent-failure)
+(require 'chat-agent-compaction)
 (require 'chat-run-capability)
 (require 'chat-run-intervention)
 (require 'chat-session-runtime)
@@ -794,6 +795,27 @@ on screen, where the marker would be noise.  It belongs on the wire only."
           (chat-agent--turn run))))
     (chat-agent--finish run 'completed nil)))
 
+(defun chat-agent--maybe-auto-compact (run)
+  "Offer RUN's session to the automatic summarizer when it is near the cap.
+
+The limit and the budget reading are the ones the request builder uses, so the
+trigger and the compaction it triggers agree about where near the cap is.
+Nothing here is fatal: a compaction that cannot run leaves the deterministic
+digest to the next request."
+  (when (and chat-context-auto-compact
+             (chat-agent-run-state-session run)
+             (chat-agent-run-state-messages run))
+    (ignore-errors
+      (let* ((provider (chat-agent-run-state-provider run))
+             (model (chat-agent-run-state-model run))
+             (options (chat-agent--options-for-turn run))
+             (overhead (or (chat-context-budget--measure-tools) 0)))
+        (chat-context-maybe-auto-compact
+         (chat-agent-run-state-session run)
+         (chat-context-budget-compaction-limit provider model options overhead)
+         (chat-context-budget-state (chat-agent-run-state-messages run)
+                                    provider model options overhead))))))
+
 (defun chat-agent--finish (run status reason)
   "Finish RUN once with STATUS and REASON and emit the final event."
   (unless (chat-agent-run-state-done run)
@@ -823,6 +845,10 @@ on screen, where the marker would be noise.  It belongs on the wire only."
           (chat-agent-run-state-status run) status
           (chat-agent-run-state-reason run) reason)
     (chat-agent--set-phase run 'finished)
+    (chat-agent--clear-overflow-recovery run)
+    ;; Between turns, with no request in flight, is where a summary can be
+    ;; written without racing the turn it describes.
+    (chat-agent--maybe-auto-compact run)
     (when-let* ((session (chat-agent-run-state-session run)))
       (chat-run-intervention-unregister-runtime
        session (chat-agent-run-state-run-id run) run))
@@ -1499,6 +1525,32 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
                (let ((message (plist-get payload :message))
                      (class (plist-get payload :class)))
                  (cond
+                  ((and (not received-payload)
+                        chat-agent-overflow-recovery
+                        (chat-context-overflow-error-p message)
+                        (not (chat-agent-overflow-recovered-p run)))
+                   ;; The request was inside our estimate but not inside the
+                   ;; model's window, and nothing was executed.  Compaction is
+                   ;; local state, so it is still available: make the request
+                   ;; small enough and send it once more.
+                   (chat-agent--mark-overflow-recovered run)
+                   (chat-agent--emit
+                    run 'model-retry
+                    :attempt (1+ attempt)
+                    :reason 'context-overflow
+                    :message (truncate-string-to-width message 256 nil nil t))
+                   (chat-agent-recover-context-overflow
+                    run
+                    (lambda ()
+                      (unless (or (chat-agent-run-state-cancelled run)
+                                  (chat-agent-run-state-done run))
+                        (chat-agent--dispatch-model run stream (1+ attempt))))
+                    (lambda (why)
+                      (unless (or (chat-agent-run-state-cancelled run)
+                                  (chat-agent-run-state-done run))
+                        (chat-agent--finish
+                         run 'error
+                         (format "%s (%s)" message why))))))
                   ((and (not received-payload)
                         (< attempt chat-agent-model-transport-retries)
                         (chat-agent--transient-model-error-p message class))

@@ -299,12 +299,16 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
 
 ## Stable Transcript And Role Boundaries
 
-An optional screen-reader stable-transcript mode treats every committed message
-group as immutable display text. Streaming is confined to one live tail region;
-new chunks never refontify, replace or move markers inside committed history.
-Manual point and `window-start` remain authoritative even while the live tail grows.
-The mode may retain more segmented text properties in long sessions, and the
-setting must state that memory tradeoff plainly.
+Every committed message group is immutable display text.  An automatic redraw
+appends the messages recorded since the last draw and touches nothing above the
+live boundary; streaming is confined to one live tail region, and new chunks
+never refontify, replace or move markers inside committed history.  Manual point
+and `window-start` remain authoritative even while the live tail grows, and a
+window start inside committed history is restored by naming the message and the
+line it was on rather than by a marker that a rebuild would collapse.  Only an
+explicit display action, or a record that no longer extends what was drawn,
+rebuilds the transcript.  Committed messages retain their boundaries as text
+properties, which is the memory this design spends to make that guarantee.
 
 Human, assistant and runtime-process output are separate message groups. Each group
 has its own stable heading row, spacing and face; a progress block cannot visually

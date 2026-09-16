@@ -715,26 +715,6 @@ the endpoint's exact fixed value."
     (should (eq 'high (plist-get thinking :thinkingLevel)))
     (should (= 262144 (plist-get prepared :context-window)))))
 
-(ert-deftest chat-llm-ark-registers-both-protocols ()
-  "Test Ark registers OpenAI and Anthropic compatible providers."
-  (should (string= (chat-llm--request-url 'ark-code)
-                   "https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions"))
-  (should (string= (chat-llm--request-url 'ark-code-anthropic)
-                   "https://ark.cn-beijing.volces.com/api/plan/v1/messages"))
-  (let ((chat-llm-ark-api-key "ark-key"))
-    (should (equal (cdr (assoc "Authorization"
-                               (chat-llm--make-headers 'ark-code)))
-                   "Bearer ark-key"))
-    (should (equal (cdr (assoc "x-api-key"
-                               (chat-llm--make-headers 'ark-code-anthropic)))
-                   "ark-key")))
-  (let* ((messages (list (make-chat-message :role :user :content "Hello")))
-         (openai-req (chat-llm--build-request 'ark-code messages nil))
-         (anthropic-req (chat-llm-claude--build-request
-                         'ark-code-anthropic messages '(:max-tokens 4096))))
-    (should (equal (plist-get openai-req :model) "ark-code-latest"))
-    (should (equal (plist-get anthropic-req :model) "ark-code-latest"))))
-
 (ert-deftest chat-llm-format-messages-keeps-tool-role ()
   "Test convertToLlm emits tool_call_id for :tool messages."
   (let* ((messages (list

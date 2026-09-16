@@ -1075,5 +1075,49 @@ header, so a switch made mid-session could be saved and lost."
        (should (string= (file-name-as-directory root)
                         (chat-session-root-directory loaded)))))))
 
+(ert-deftest chat-session-list-reports-what-it-refused ()
+  "A session file this version refuses is named, not silently dropped.
+
+Refusing an older format is the clean-break rule.  What this pins is that the
+refusal cannot look like an empty history, which is what it looked like while
+the loader threw its reason away."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+          (chat-session-auto-save t)
+          (good (chat-session-create "Good" 'kimi)))
+     (make-directory chat-session-directory t)
+     (with-temp-file (expand-file-name "old-format.jsonl" chat-session-directory)
+       (insert (json-encode
+                '((type . "header") (version . 1) (id . "old-format")
+                  (name . "Old") (createdAt . "2026-01-01T00:00:00")
+                  (modelId . "kimi")))
+               "\n"))
+     (let ((sessions (chat-session-list)))
+       ;; The readable session still loads; the other one is accounted for.
+       (should (= 1 (length sessions)))
+       (should (equal (chat-session-id (car sessions)) (chat-session-id good)))
+       (let ((report (chat-session-unreadable-report)))
+         (should report)
+         (should (string-match-p "1 session file could not be read" report))
+         (should (string-match-p "old-format" report))
+         ;; And it says why, in the loader's own words.
+         (should (string-match-p "version" report))
+         (should (string-match-p (file-name-as-directory
+                                  (directory-file-name chat-session-directory))
+                                 report)))))))
+
+(ert-deftest chat-session-load-error-names-the-reason ()
+  "The load path can still answer why one session is unreadable."
+  (chat-test-with-temp-dir
+   (let ((chat-session-directory (expand-file-name "sessions/" temp-dir)))
+     (make-directory chat-session-directory t)
+     (with-temp-file (expand-file-name "broken.jsonl" chat-session-directory)
+       (insert "{not json"))
+     (should-not (chat-session-load "broken"))
+     (should (string-match-p "." (chat-session-load-error "broken")))
+     ;; An id with no file at all says that, rather than nothing at all.
+     (should (equal "the session file is missing"
+                    (chat-session-load-error "no-such-session"))))))
+
 (provide 'test-chat-session)
 ;;; test-chat-session.el ends here

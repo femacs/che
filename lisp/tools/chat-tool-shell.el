@@ -151,27 +151,58 @@ Returns plist with :directory and optional :rest when matched."
   :type 'integer
   :group 'chat)
 
+(defun chat-tool-shell--middle-cut (text limit)
+  "Return TEXT cut to LIMIT characters, keeping its head and its tail."
+  (let* ((tail (floor (* limit 0.4)))
+         (head (- limit tail)))
+    (concat (substring text 0 head)
+            (format "\n... [%d characters omitted] ...\n"
+                    (- (length text) limit))
+            (substring text (- (length text) tail)))))
+
+(defun chat-tool-shell--spill-note (output total-lines total-chars)
+  "Write OUTPUT to a temporary file and return the note that names it."
+  (let ((spill (make-temp-file "chat-shell-output-" nil ".log")))
+    (with-temp-file spill
+      (insert output))
+    (format "[output truncated: %d characters over %d lines; full output saved to %s]"
+            total-chars total-lines spill)))
+
 (defun chat-tool-shell--truncate-output (output)
   "Return (TEXT . NOTE) after applying output limits to OUTPUT.
-NOTE is nil when nothing was truncated.  Truncated output spills into
-a temporary file and NOTE reports its path."
+NOTE is nil when nothing was truncated.  Truncated output spills into a
+temporary file, so NOTE names the file that holds all of it.
+
+Both ends are kept: a build or test log explains itself at the front and
+reports its verdict at the back, so keeping only the first lines hides the
+error and keeping only the last hides what was run."
   (let* ((lines (split-string output "\n"))
-         (kept-lines (if (> (length lines) chat-tool-shell-output-max-lines)
-                         (seq-take lines chat-tool-shell-output-max-lines)
-                       lines))
-         (kept (string-join kept-lines "\n"))
-         (kept (if (> (length kept) chat-tool-shell-output-max-chars)
-                  (substring kept 0 chat-tool-shell-output-max-chars)
-                kept))
-         (omitted (- (length output) (length kept))))
-    (if (<= omitted 0)
+         ;; A trailing newline splits into an empty last line, which would
+         ;; push the real last line out of the tail that matters.
+         (lines (if (and (cdr lines) (string-empty-p (car (last lines))))
+                    (butlast lines)
+                  lines))
+         (line-limit chat-tool-shell-output-max-lines)
+         (char-limit chat-tool-shell-output-max-chars)
+         (line-cut (> (length lines) line-limit))
+         (kept-lines
+          (if line-cut
+              (let ((head (max 1 (floor (* line-limit 0.6)))))
+                (append (seq-take lines head)
+                        (list (format "... [%d lines omitted] ..."
+                                      (- (length lines) line-limit)))
+                        (last lines (- line-limit head))))
+            lines))
+         (joined (string-join kept-lines "\n"))
+         (char-cut (> (length joined) char-limit))
+         (kept (if char-cut
+                   (chat-tool-shell--middle-cut joined char-limit)
+                 joined)))
+    (if (not (or line-cut char-cut))
         (cons output nil)
-      (let ((spill (make-temp-file "chat-shell-output-" nil ".log")))
-        (with-temp-file spill
-          (insert output))
-        (cons kept
-              (format "[output truncated: %d chars omitted; full output saved to %s]"
-                      omitted spill))))))
+      (cons kept
+            (chat-tool-shell--spill-note output (length lines)
+                                         (length output))))))
 
 (defun chat-tool-shell--format-result (stdout stderr exit-status timed-out timeout)
   "Format subprocess STDOUT and STDERR into a tool result string."

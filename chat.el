@@ -92,6 +92,7 @@ Returns the list of files that were loaded."
 (require 'chat-i18n)
 (require 'chat-i18n-zh-cn)
 (require 'chat-log)
+(require 'chat-durable-state)
 (require 'chat-request-diagnostics)
 (require 'chat-runtime-status)
 (require 'chat-command)
@@ -153,7 +154,6 @@ Returns the list of files that were loaded."
 (require 'chat-llm-compatible-providers)
 (require 'chat-llm-claude)
 (require 'chat-llm-gemini)
-(require 'chat-llm-ark)
 (require 'chat-connection-profile)
 (require 'chat-ollama-runtime)
 (require 'chat-model-runtime)
@@ -182,6 +182,8 @@ Returns the list of files that were loaded."
 
 ;; Load the agent kernel after transports and tooling.
 (require 'chat-agent)
+;; Overflow recovery needs the kernel, so it loads after it.
+(require 'chat-agent-compaction)
 (require 'chat-agent-wire)
 (chat-agent-wire-install)
 (require 'chat-coding-eval)
@@ -299,6 +301,10 @@ size when the user chooses the more-sessions action."
                           a bounded runtime checkpoint would miss it
   /help [topic]         - This help, or only the lines mentioning topic
   /model <name>         - Switch this session's model (C-c C-m, no name prompts)
+                          A model the request preflight refuses is marked
+                          (unavailable) in the menu; declare its :context-window
+                          on the provider registration, or a capability recipe,
+                          and it becomes selectable
   /system-prompt [status|reload|edit]
                         - Inspect, explicitly reload or edit the root prompt
   /ollama launch        - Start one asynchronously managed local Ollama runtime
@@ -500,8 +506,24 @@ any other."
 ;; Main Entry Points
 ;; ------------------------------------------------------------------
 
-(defvar chat-working-directory-history nil
-  "Working directories entered when creating chat sessions.")
+(defun chat--canonical-working-directory (path)
+  "Return PATH as the canonical working directory, or refuse it.
+
+Two mistakes are possible and they are named as such: a path that is not there
+and a file where a directory was meant.  Saying ``does not exist'' about a path
+that is plainly there sends the reader looking for the wrong problem.
+
+The answer is expanded, resolved and slash-terminated, so that one directory
+reached by different routes -- a symlink and its target, with and without a
+trailing slash -- is one identity for a session's root and its work targets."
+  (let ((expanded (expand-file-name (substitute-in-file-name path))))
+    (cond
+     ((file-directory-p expanded)
+      (file-name-as-directory (file-truename expanded)))
+     ((file-exists-p expanded)
+      (user-error "Not a directory: %s" expanded))
+     (t
+      (user-error "Working directory does not exist: %s" expanded)))))
 
 (defun chat--unquote-pasted-path (path)
   "Remove one matching quote pair around pasted PATH."
@@ -513,23 +535,25 @@ any other."
       text)))
 
 (defun chat--read-working-directory ()
-  "Read and validate one working directory without navigational RET semantics.
+  "Read and validate one working directory.
 
-The minibuffer starts empty so an absolute path pasted from the clipboard is
-never appended to `default-directory'.  Empty input still chooses the current
-directory."
-  (let* ((input
-          (read-string
-           (format "Working directory (default %s): " default-directory)
-           nil 'chat-working-directory-history default-directory))
-         (path (chat--unquote-pasted-path input))
-         (expanded
-          (expand-file-name
-           (substitute-in-file-name
-            (if (string-empty-p path) default-directory path)))))
-    (unless (file-directory-p expanded)
-      (user-error "Working directory does not exist: %s" expanded))
-    (file-name-as-directory (file-truename expanded))))
+The minibuffer starts empty, so a path pasted from the clipboard is taken as
+the path itself and is never appended to something already there.  The current
+directory is the default and stays visible in the prompt: RET with nothing
+typed chooses it, and `M-n' pulls it into the minibuffer to be edited in place
+-- delete its last component, complete the next one with TAB.  Completion runs
+against the current directory, so TAB on the empty minibuffer lists what is
+inside it."
+  (let* ((current (file-name-as-directory (expand-file-name default-directory)))
+         ;; No INITIAL: pre-filling the path to make it editable is what makes
+         ;; pasting one impossible, and the two cannot both be guessed from
+         ;; the text.  `M-n' gives the editing without the pre-fill.
+         (input (read-directory-name
+                 (format "Working directory (default %s): " current)
+                 current current))
+         (path (chat--unquote-pasted-path input)))
+    (chat--canonical-working-directory
+     (if (string-blank-p path) current path))))
 
 ;;;###autoload
 (defun chat ()
@@ -539,6 +563,8 @@ If there are existing sessions, prompts to select one.
 Otherwise, creates a new session."
   (interactive)
   (let ((sessions (chat-session-list)))
+    (when-let ((report (chat-session-unreadable-report)))
+      (message "%s" report))
     (if sessions
         (chat--select-or-create-session sessions)
       (chat-new-session))))
@@ -552,15 +578,15 @@ anonymous session.  MODEL defaults to `chat-default-model'.  NAME exists for
 programmatic callers that deliberately create an already named session."
   (interactive)
   (let* ((working-directory
-          (file-name-as-directory
-           (expand-file-name
-            (or directory
-                (chat--read-working-directory)))))
+          ;; One answer for both callers: the prompt's own validation is the
+          ;; validation here, so a programmatic caller passing a file gets the
+          ;; same message as someone who typed it.
+          (chat--canonical-working-directory
+           (or directory
+               (chat--read-working-directory))))
          (model-id (or model chat-default-model))
          (auto-save chat-session-auto-save)
          session)
-    (unless (file-directory-p working-directory)
-      (user-error "Working directory does not exist: %s" working-directory))
     (let ((chat-session-auto-save nil))
       (setq session (chat-session-create name model-id))
       (chat-work-target-initialize-session session working-directory))
@@ -594,7 +620,9 @@ automatic title request already in flight."
 (defun chat-list-sessions ()
   "Display recent saved sessions with incremental access to older ones."
   (interactive)
-  (let ((sessions (chat-session-list)))
+  (let ((sessions (chat-session-list))
+        (report (chat-session-unreadable-report)))
+    (when report (message "%s" report))
     (with-current-buffer (get-buffer-create "*Chat Sessions*")
       (special-mode)
       (setq-local chat--session-list-sessions sessions)
@@ -649,7 +677,11 @@ over names; an ambiguous name never selects an arbitrary session."
                            (chat-session-id session))
                    (chat-session-id session)))
            sessions))
-         (choice (completing-read "Open session: " candidates nil t)))
+         (choice (completing-read
+                  (if-let ((report (chat-session-unreadable-report)))
+                      (format "Open session (%s): " report)
+                    "Open session: ")
+                  candidates nil t)))
     (or (cdr (assoc choice candidates))
         (signal 'chat-session-target-error '("No session selected")))))
 

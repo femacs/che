@@ -299,6 +299,53 @@
        (chat-model-capabilities-effective-context-window
         'caps-context "small")))))
 
+(ert-deftest chat-model-capabilities-provider-limit-options-are-facts ()
+  "A limit written on the registration is a declared fact, not a missing one.
+
+`:max-output-tokens' was already read from the provider config; a
+`:context-window' written there was not, so a provider declared that way
+resolved an unknown maximum and the exact preflight -- which every request
+and every model selection runs -- refused it for a window nobody had failed
+to state."
+  (test-chat-model-capabilities--isolated
+   (chat-llm-register-provider 'caps-limits :model "m"
+                               :context-window 262144
+                               :max-output-tokens 32768)
+   (let ((caps (chat-model-capabilities-resolve 'caps-limits "m")))
+     (should (equal 262144 (chat-model-capabilities-context-window caps)))
+     (should (equal 32768 (chat-model-capabilities-max-output-tokens caps))))
+   ;; The preflight the selection path runs accepts this provider now, and
+   ;; the request receives the declared window.
+   (should (chat-model-capabilities-validate-configuration 'caps-limits "m"))
+   (should (equal 262144
+                  (plist-get
+                   (chat-model-capabilities-prepare-options 'caps-limits "m" nil)
+                   :context-window)))))
+
+(ert-deftest chat-model-capabilities-recipe-window-outranks-the-option ()
+  "A capability recipe states the same limit more precisely, so it wins."
+  (test-chat-model-capabilities--isolated
+   (chat-llm-register-provider 'caps-limits-recipe :model "m"
+                               :context-window 262144
+                               :capabilities '(:context-window 128000))
+   (should (equal 128000
+                  (chat-model-capabilities-context-window
+                   (chat-model-capabilities-resolve 'caps-limits-recipe "m"))))))
+
+(ert-deftest chat-model-capabilities-unknown-window-error-names-the-fix ()
+  "The refusal says where the missing fact is written down.
+
+Fail-closed is only useful if the reader can see what closes the gap: a
+provider whose window nobody declared cannot be requested, and the message
+names the declaration rather than leaving them to look for it."
+  (test-chat-model-capabilities--isolated
+   (chat-llm-register-provider 'caps-fix :model "m")
+   (let ((error (should-error
+                 (chat-model-capabilities-effective-context-window
+                  'caps-fix "m"))))
+     (should (string-match-p ":context-window"
+                             (error-message-string error))))))
+
 (ert-deftest chat-model-capabilities-rejects-unknown-context-capability ()
   "An undeclared maximum is not treated as an assumed safe window."
   (test-chat-model-capabilities--isolated

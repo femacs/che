@@ -49,6 +49,15 @@ model knows content is missing."
   :type 'integer
   :group 'chat)
 
+(defcustom chat-tool-caller-result-tail-share 0.4
+  "Share of a truncated tool result reserved for its end.
+
+A command's exit status, its diagnostic notes and the path of the file its
+full output was spilled into are all written at the end.  Cutting only the
+tail away threw them all away with the output they described."
+  :type 'number
+  :group 'chat)
+
 (defvar chat-tool-caller-current-session nil
   "Session whose tool overlay is used for provider tool exposure.")
 
@@ -78,14 +87,24 @@ model knows content is missing."
 (defvar chat--current-session)
 
 (defun chat-tool-caller-truncate-result (result &optional max-chars)
-  "Keep RESULT within MAX-CHARS, appending an omission marker when cut."
+  "Keep RESULT within MAX-CHARS, keeping both ends of it.
+
+The middle is replaced by a marker naming how much was omitted.  The tail is
+kept because that is where a command's exit status, its diagnostic notes and
+the path of a spilled full output live; a head-only cut dropped exactly the
+lines that explained what had happened."
   (let* ((text (or result ""))
-         (limit (or max-chars chat-tool-caller-result-max-chars)))
-    (if (> (length text) limit)
-        (format "%s\n... [truncated, %d chars omitted]"
-                (substring text 0 limit)
-                (- (length text) limit))
-      text)))
+         (limit (max 1 (or max-chars chat-tool-caller-result-max-chars)))
+         (share (min 0.9 (max 0 chat-tool-caller-result-tail-share))))
+    (if (<= (length text) limit)
+        text
+      (let* ((tail (min (floor (* limit share)) (1- limit)))
+             (head (max 1 (- limit tail)))
+             (omitted (- (length text) head tail)))
+        (format "%s\n... [%d characters omitted from the middle] ...\n%s"
+                (substring text 0 head)
+                omitted
+                (substring text (- (length text) tail)))))))
 
 (defun chat-tool-caller--tool-advertised-p (session tool-id)
   "Return non-nil when SESSION advertises TOOL-ID to the model."

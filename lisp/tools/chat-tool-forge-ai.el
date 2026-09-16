@@ -88,25 +88,43 @@ The code should be a single lambda expression like:
 ;; Tool Generation
 ;; ------------------------------------------------------------------
 
-(defun chat-tool-forge-ai-generate (description &optional model)
-  "Generate tool from DESCRIPTION using MODEL (defaults to chat-default-model)."
+(defun chat-tool-forge-ai-create (description success error-callback &optional model)
+  "Ask MODEL for a tool matching DESCRIPTION without blocking Emacs.
+
+SUCCESS receives the registered tool; ERROR-CALLBACK receives a message.  The
+request goes out asynchronously and the approval, compilation and registration
+run in its reply callback, because the synchronous form this replaces held the
+main loop for the whole model call."
   (let* ((prompt (chat-tool-forge-ai--build-prompt description))
          (messages (list (make-chat-message
-                         :id "system"
-                         :role :system
-                         :content "You are a tool smith.")))
+                          :id "system"
+                          :role :system
+                          :content "You are a tool smith.")))
          (_ (push (make-chat-message
-                  :id "user"
-                  :role :user
-                  :content prompt)
-                 messages))
-         (model (or model chat-default-model))
-         ;; Get AI response
-         (response (chat-llm-request model messages
-                                    '(:temperature 0.2 :max-tokens 500)))
-         ;; Parse response into tool spec
-         (spec (chat-tool-forge-ai--parse-response response description)))
-    spec))
+                   :id "user"
+                   :role :user
+                   :content prompt)
+                  messages)))
+    (chat-llm-request-async
+     (or model chat-default-model)
+     messages
+     (lambda (response)
+       (condition-case err
+           (let* ((spec (chat-tool-forge-ai--parse-response
+                         response description))
+                  (tool (and (chat-approval-request-tool-creation
+                              description spec)
+                             (apply #'make-chat-forged-tool spec))))
+             (if (null tool)
+                 (funcall error-callback
+                          "Tool creation was not approved")
+               (when (eq (chat-forged-tool-language tool) 'elisp)
+                 (chat-tool-forge--compile-elisp tool))
+               (chat-tool-forge-register tool)
+               (funcall success tool)))
+         (error (funcall error-callback (error-message-string err)))))
+     (lambda (error) (funcall error-callback (format "%s" error)))
+     '(:temperature 0.2 :max-tokens 500))))
 
 (defun chat-tool-forge-ai--parse-response (response description)
   "Parse LLM RESPONSE into tool spec plist."
@@ -160,32 +178,6 @@ The code should be a single lambda expression like:
 ;; ------------------------------------------------------------------
 ;; Integration
 ;; ------------------------------------------------------------------
-
-(defun chat-tool-forge-ai-create-and-register (description &optional model)
-  "Create tool from DESCRIPTION and register it.
-Returns the created tool or nil on failure."
-  (condition-case err
-      (let* ((spec (chat-tool-forge-ai-generate description model))
-             (tool (and (chat-approval-request-tool-creation description spec)
-                        (apply #'make-chat-forged-tool spec))))
-        (when tool
-          ;; Validate the code compiles
-          (when (eq (chat-forged-tool-language tool) 'elisp)
-            (chat-tool-forge--compile-elisp tool))
-          ;; Register
-          (chat-tool-forge-register tool)
-          tool))
-    (error
-     (message "Tool generation failed: %s" (error-message-string err))
-     nil)))
-
-(defun chat-tool-forge-ai-handle-message (message)
-  "Check if MESSAGE requests tool creation and handle it.
-Returns created tool if handled, nil otherwise."
-  (when (chat-tool-forge-ai--tool-request-p message)
-    (let ((description (chat-tool-forge-ai--extract-description message)))
-      (when (> (length description) 5)  ;; Minimum description length
-        (chat-tool-forge-ai-create-and-register description)))))
 
 (provide 'chat-tool-forge-ai)
 ;;; chat-tool-forge-ai.el ends here

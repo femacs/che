@@ -31,6 +31,14 @@
   :type 'integer
   :group 'chat-tool-process)
 
+(defcustom chat-tool-process-spill-max-bytes (* 32 1024 1024)
+  "Maximum bytes written to one stage's spill file.
+
+Truncated output stays reachable by reading the spill file, so the file has to
+be bounded: past this the marker stops promising more."
+  :type 'integer
+  :group 'chat-tool-process)
+
 (defcustom chat-tool-process-file-max-bytes (* 8 1024 1024)
   "Maximum bytes accepted from stdin or one redirected output stream."
   :type 'integer
@@ -182,16 +190,52 @@
              (cons (alist-get 'directory stage) paths)))))
 
 (defun chat-tool-process--append-preview (current chunk)
-  "Append CHUNK to bounded preview CURRENT."
-  (let ((remaining (- chat-tool-process-preview-max-chars (length current))))
-    (if (<= remaining 0)
-        current
-      (concat current (substring chunk 0 (min remaining (length chunk)))))))
+  "Return the bounded preview of CURRENT plus CHUNK.
 
-(defun chat-tool-process--decode-output (bytes truncated)
-  "Decode output BYTES and append a marker when TRUNCATED."
+Both ends are kept.  A command's error, its exit banner and the path of the
+file its full output was spilled into are at the end, so a head-only preview
+hid exactly the lines that explained what had happened."
+  (let* ((text (concat current chunk))
+         (limit chat-tool-process-preview-max-chars))
+    (if (<= (length text) limit)
+        text
+      (let* ((head (max 1 (floor (* limit 0.6))))
+             (tail (max 1 (- limit head))))
+        (concat (substring text 0 head)
+                (substring text (- (length text) tail)))))))
+
+(defun chat-tool-process--spill-create (head chunk)
+  "Create a spill file holding HEAD plus CHUNK and return (PATH . BYTES)."
+  (let ((file (make-temp-file "chat-process-output-" nil ".log")))
+    (with-temp-file file
+      (insert head))
+    (append-to-file chunk nil file)
+    (cons file (+ (length head) (length chunk)))))
+
+(defun chat-tool-process--spill-append (spill chunk)
+  "Append CHUNK to SPILL while it fits and return the updated SPILL."
+  (if (or (null spill)
+          (>= (cdr spill) chat-tool-process-spill-max-bytes))
+      spill
+    (append-to-file chunk nil (car spill))
+    (cons (car spill) (+ (cdr spill) (length chunk)))))
+
+(defun chat-tool-process--spill-path (spill handle)
+  "Return the file holding a truncated stream: SPILL, else HANDLE's path."
+  (or (car-safe spill) (alist-get 'path handle)))
+
+(defun chat-tool-process--decode-output (bytes truncated &optional spill)
+  "Decode output BYTES and append a marker when TRUNCATED.
+
+SPILL, when non-nil, is a file holding the whole stream, so the marker tells
+the model where to look instead of only that something is missing."
   (concat (decode-coding-string bytes 'utf-8 t)
-          (when truncated "\n... [output preview truncated]")))
+          (when truncated
+            (if spill
+                (format (concat "\n... [output preview truncated: the middle of this"
+                                " stream is omitted; full output saved to %s]")
+                        spill)
+              "\n... [output preview truncated]"))))
 
 (defun chat-tool-process--write-output (handle chunks)
   "Write CHUNKS to explicit output HANDLE."
@@ -285,6 +329,12 @@
          (stderr-files (make-vector count nil))
          (stdout-sizes (make-vector count 0))
          (stderr-sizes (make-vector count 0))
+         ;; One spill file per stage and stream: the whole output stays
+         ;; reachable while the preview stays bounded.
+         (stdout-spills (make-vector count nil))
+         (stderr-spills (make-vector count nil))
+         (stdout-spill-heads (make-vector count ""))
+         (stderr-spill-heads (make-vector count ""))
          (remaining count)
          (cancelled nil)
          (finished nil)
@@ -318,12 +368,27 @@
                                 stdout-truncated stderr-truncated))
                  (files (if (eq stream 'stdout) stdout-files stderr-files))
                  (sizes (if (eq stream 'stdout) stdout-sizes stderr-sizes))
+                 (spills (if (eq stream 'stdout) stdout-spills stderr-spills))
+                 (spill-heads (if (eq stream 'stdout)
+                                  stdout-spill-heads stderr-spill-heads))
                  (old-preview (aref previews index))
                  (new-preview (chat-tool-process--append-preview
                                old-preview chunk)))
             (aset previews index new-preview)
             (when (< (length new-preview) (+ (length old-preview) (length chunk)))
-              (aset truncated index t))
+              (aset truncated index t)
+              ;; The head was kept whole until this chunk overflowed, so it
+              ;; plus this chunk starts a file holding the entire stream.
+              (unless (or redirected (aref spills index))
+                (aset spills index
+                      (chat-tool-process--spill-create
+                       (aref spill-heads index) chunk)))
+              (when-let ((spill (aref spills index)))
+                (aset spills index
+                      (chat-tool-process--spill-append spill chunk))))
+            (unless (aref truncated index)
+              (aset spill-heads index
+                    (concat (aref spill-heads index) chunk)))
             (when redirected
               (let ((size (+ (aref sizes index) (length chunk))))
                 (aset sizes index size)
@@ -347,10 +412,16 @@
               (command . ,(chat-execution-request-command request))
               (stdout . ,(chat-tool-process--decode-output
                            (aref stdout-previews index)
-                           (aref stdout-truncated index)))
+                           (aref stdout-truncated index)
+                           (chat-tool-process--spill-path
+                            (aref stdout-spills index)
+                            (alist-get 'stdout stage))))
               (stderr . ,(chat-tool-process--decode-output
                            (aref stderr-previews index)
-                           (aref stderr-truncated index))))))
+                           (aref stderr-truncated index)
+                           (chat-tool-process--spill-path
+                            (aref stderr-spills index)
+                            (alist-get 'stderr stage)))))))
          (complete
           ()
           (when (and (zerop remaining) (not finished))
