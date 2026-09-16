@@ -127,3 +127,16 @@ Automated tests must prove:
   completion session;
 - command and path completion still exclude each other at the slash/path boundary;
 - command-table/help/i18n consistency and the full canonical suite remain green.
+
+## 候选显示在哪里（2026-09-16 固化）
+
+- 正常情况：候选画在输入行**上方或下方**的零宽 overlay 上，被动、不可选择、不动焦点、不动输入。
+- 排序：先按使用频次，再按字母序；最多 10 行。
+- **兜底**：如果窗口没有可用行（放置算法返回 0 行），或者 overlay 放置后仍不可显示（实测出现过 overlay 一创建就是 detached：`overlay-buffer` 与 `overlay-start` 均为 nil），候选会**在 echo 区（状态栏）列出**，形如 `/命令`。这仍然是被动、不可选择的：不接管输入、不阻塞输入、不引入第二次提交。
+- 前缀匹配**同时认规范名与当前语言译名**（见下）；完成表的候选也是两者都提供。
+
+### 为什么曾一度只剩状态栏（已查明）
+
+提示 overlay 是**零宽**的；而 Emacs 的 `evaporate` 语义是"overlay 一变空就被删除"，零宽 overlay 从出生起就是空的 —— 于是设置 `evaporate` 的那一瞬间它就被删掉，随后缓存仍认为"已显示"，永不重画。实测链路：`make-overlay` 返回的对象在缓冲里、位置 3；两次 `overlay-put` 之后仍在；`setq` 存入的同一对象 `overlay-buffer`/`overlay-start` 全为 nil；期间没有 `delete-overlay` 调用。
+
+**规则**：零宽 overlay 不得设 `evaporate`。提示的消失改由刷新负责（token 消失后下一次按键模型即为 nil，随即清除）；overlay 挂在 marker 上，文本变动时自行跟随。状态栏那条兜底保留为最后手段（窗口无可用行、或 overlay 仍放不下时）。证据与复现见 `.agents/30-records/logs/stage-2026-09-16-command-hint-vanishes.md`。

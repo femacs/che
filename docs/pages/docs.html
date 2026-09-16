@@ -208,7 +208,7 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
 <section id="release-2026-09-16">
   <h2>2026-09-16</h2>
   <ul>
-    <li>Slash-command hints: a passive list under the input line, narrowed by prefix (never a selectable popup, by decision).</li>
+    <li>Slash-command hints: a passive list beside the input line, narrowed by prefix, matched against both the canonical command name and its translation (so <code>/cm</code> finds <code>cmd</code> however it is displayed), with TAB offering both. Never a selectable popup, by decision; if a window has no rows to give, the candidates fall back to the echo area as a last resort.</li>
     <li>Copying while a response streams: the live tail stops being redrawn while a selection covers it, and catches up when released.</li>
     <li>A refused tool call is a boundary: the first refusal says so, the second earns a reminder to change approach, the fourth ends the run.</li>
     <li>Cancelling takes the request with it: no live tail, no refresh timer, no request id left behind.</li>

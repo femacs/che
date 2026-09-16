@@ -3048,7 +3048,11 @@ been initialized, as in noninteractive session and command callers."
                                 offset)))
                 (when missing
                   (chat-ui--record-prompt-reconstruction)))
-            (chat-ui--restore-window-start-anchors window-anchors))))))))
+            (chat-ui--restore-window-start-anchors window-anchors)))))))  ;; Drawing the prompt deletes and reinserts the very text the hint overlay is
+  ;; anchored to, and this runs on every send and on redraws -- so a hint that
+  ;; was on screen is gone and the refresh hook will not repaint it.
+  (chat-input-hint-restore-if-lost))
+
 
 (defun chat-ui--window-start-anchors (&optional replaced-start replaced-end)
   "Return each window's reading position, captured before a redraw.

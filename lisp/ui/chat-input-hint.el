@@ -155,6 +155,27 @@ PROVIDER takes no arguments and returns a `chat-input-hint-model' or nil."
      (concat "  " (chat-input-hint-candidate-display candidate) annotation)
      'face 'chat-input-hint-face)))
 
+(defun chat-input-hint--announce (candidates)
+  "Announce CANDIDATES in the echo area.
+
+The overlay needs rows near the input, and a window can have none to give -- the
+input line at the bottom of a short frame, a window whose whole height is the
+conversation.  A list that cannot be drawn is not a list the reader has, so when
+there is no room the candidates are named in the echo area instead.  The
+interaction rule is unchanged: passive, non-selectable, the input untouched."
+  (when candidates
+    (message "%s"
+             (mapconcat
+              (lambda (candidate)
+                (let ((name (or (and (fboundp 'chat-input-hint-candidate-display)
+                                     (chat-input-hint-candidate-display candidate))
+                                (chat-input-hint-candidate-key candidate)
+                                "")))
+                  ;; A command's display name already carries its slash; a file
+                  ;; path has none to carry.
+                  (if (string-prefix-p "/" name) name (concat "/" name))))
+              candidates "  "))))
+
 (defun chat-input-hint--display-string (candidates direction)
   "Return overlay text for CANDIDATES rendered in DIRECTION."
   (let ((body (string-join
@@ -193,7 +214,7 @@ PROVIDER takes no arguments and returns a `chat-input-hint-model' or nil."
       ;; typing.  An unchanged passive hint already moves with its markers;
       ;; remeasuring screen rows and resetting `window-start' here made every
       ;; unrelated command pay for input completion and disturbed readers.
-      (unless (and (overlayp chat-input-hint--overlay)
+      (unless (and (chat-input-hint--placed-p chat-input-hint--overlay)
                    (equal signature
                           (plist-get chat-input-hint--last-model :signature)))
         (chat-input-hint-clear)
@@ -218,7 +239,19 @@ PROVIDER takes no arguments and returns a `chat-input-hint-model' or nil."
                  overlay
                  (if (eq direction 'above) 'before-string 'after-string)
                  text)
-                (overlay-put overlay 'evaporate t)
+                ;; No `evaporate': an overlay with that property is deleted the
+                ;; moment it is empty, and this one is zero-width by
+                ;; construction -- so setting it deleted the hint as it was
+                ;; made, which is why the list never appeared anywhere.  The
+                ;; refresh on the next command is what removes it when the token
+                ;; it belongs to is gone, and the marker it hangs on moves with
+                ;; the text meanwhile.
+                ;; An overlay nothing displays is not a list the reader has: a
+                ;; live session produced an overlay with no position and no
+                ;; buffer, while completion worked and no list appeared.  The
+                ;; candidates are named in the echo area instead of being lost.
+                (unless (chat-input-hint--placed-p overlay)
+                  (chat-input-hint--announce visible))
                 (setq chat-input-hint--overlay overlay
                       chat-input-hint--last-model
                       (list :signature signature
@@ -228,7 +261,20 @@ PROVIDER takes no arguments and returns a `chat-input-hint-model' or nil."
                             :candidates starts
                             :visible-candidates
                             (mapcar #'chat-input-hint-candidate-display visible)))
-                (set-window-start window saved-start t)))))))))
+                (set-window-start window saved-start t)))
+            (unless visible
+              ;; A window with no rows to give is not a reason to show nothing:
+              ;; the candidates are named where they can be read.  Still passive,
+              ;; still not selectable, input untouched.
+              (chat-input-hint--announce all))))))))
+
+(defun chat-input-hint--placed-p (overlay)
+  "Return non-nil when OVERLAY is on screen in this buffer."
+  (and (overlayp overlay)
+       (eq (overlay-buffer overlay) (current-buffer))
+       (overlay-start overlay)
+       (overlay-end overlay)
+       t))
 
 (defun chat-input-hint-restore-if-lost ()
   "Repaint the hint when a redraw removed the overlay that carried it.
@@ -242,7 +288,16 @@ it, so the list a reader just saw disappears and does not come back.
 The check is two variable reads while a hint is on screen; only the case of a hint
 that was owed and is gone recomputes anything."
   (when (and chat-input-hint--last-model
-             (not (overlayp chat-input-hint--overlay)))
+             (or (not (overlayp chat-input-hint--overlay))
+                 ;; An overlay that belongs to no buffer, or to another one, is
+                 ;; not on screen here.  It happens: the hint is created while
+                 ;; another buffer is current, that buffer dies, and the overlay
+                 ;; survives as a detached object while this cache still says a
+                 ;; hint is displayed -- after which nothing repaints and the
+                 ;; reader sees no list at all, which is exactly what was
+                 ;; reported.  Treat it as lost.
+                 (not (eq (overlay-buffer chat-input-hint--overlay)
+                          (current-buffer)))))
     (setq chat-input-hint--last-model nil)
     (chat-input-hint-refresh)))
 
@@ -256,6 +311,72 @@ wheel event while a response was already keeping Emacs busy."
     (unless (equal state chat-input-hint--last-command-state)
       (setq chat-input-hint--last-command-state state)
       (chat-input-hint-refresh))))
+
+(defconst chat-input-hint-diagnosis-file "/tmp/chat-hint-diagnosis.txt"
+  "Where `chat-hint-diagnose' writes what it found.")
+
+(defun chat-hint-diagnose ()
+  "Write a diagnosis of the passive hint to a file and name it.
+
+The hint is a view of three things that can each fail on their own: the token
+bounds, the candidate model, and the rows a window can give.  When a reader
+reports that no list appears there is no way to tell which from the outside, so
+this records all three -- with a timeout on each step, because a step that blocks
+would hang the reader's Emacs instead of answering."
+  (interactive)
+  (let* ((buffer (current-buffer))
+         (window (get-buffer-window buffer t))
+         (probe (lambda (function)
+                  (condition-case err
+                      (with-timeout (2 'timeout) (funcall function))
+                    (error (list :threw (error-message-string err))))))
+         (rows (funcall probe (lambda ()
+                                (and window
+                                     (chat-input-hint--window-rows window (point-max))))))
+         (payload (list :buffer (buffer-name)
+                        :mode major-mode
+                        :window (and window t)
+                        :marker (and (markerp chat-ui--input-overlay)
+                                     (marker-position chat-ui--input-overlay))
+                        :point (point)
+                        :point-max (point-max)
+                        :input (and (markerp chat-ui--input-overlay)
+                                    (buffer-substring-no-properties
+                                     (marker-position chat-ui--input-overlay)
+                                     (point-max)))
+                        :providers (and (boundp 'chat-input-hint-providers)
+                                        (length chat-input-hint-providers))
+                        :bounds (funcall probe #'chat-ui--command-token-bounds)
+                        :model (funcall probe (lambda ()
+                                                (and (chat-ui--command-hint-model) t)))
+                        :visible (funcall probe
+                                          (lambda ()
+                                            (length (chat-input-hint-visible-candidates
+                                                     (chat-ui--command-hint-model)))))
+                        :rows rows
+                        :placement (and (consp rows)
+                                        (chat-input-hint-placement 1 (car rows) (cdr rows)))
+                        :refresh (funcall probe (lambda ()
+                                                  (chat-input-hint-refresh)
+                                                  t))
+                        :overlay (and (overlayp chat-input-hint--overlay) t)
+                        :side (and (overlayp chat-input-hint--overlay)
+                                   (if (overlay-get chat-input-hint--overlay 'after-string)
+                                       'after 'before))
+                        :overlay-position (and (overlayp chat-input-hint--overlay)
+                                               (overlay-start chat-input-hint--overlay))
+                        :window-span (and window (list (window-start window)
+                                                       (window-end window t)))
+                        :text (let ((text (and (overlayp chat-input-hint--overlay)
+                                               (or (overlay-get chat-input-hint--overlay
+                                                                'after-string)
+                                                   (overlay-get chat-input-hint--overlay
+                                                                'before-string)))))
+                                (and text (substring-no-properties
+                                           text 0 (min 120 (length text))))))))
+    (with-temp-file chat-input-hint-diagnosis-file
+      (insert (format "%S\n" payload)))
+    (message "Hint diagnosis written to %s" chat-input-hint-diagnosis-file)))
 
 (provide 'chat-input-hint)
 ;;; chat-input-hint.el ends here
