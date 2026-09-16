@@ -1,6 +1,6 @@
 # Privacy-Safe Session Export
 
-Status: Implemented
+Status: implemented
 
 ## Purpose
 

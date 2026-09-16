@@ -539,9 +539,30 @@ ERROR-CALLBACK receives transport errors."
                 (funcall error-callback
                          (plist-get (chat-model-event-payload model-event)
                                     :message)))))
-           (list :temperature 0.1
-                 :stream nil
-                 :max-tokens (max 1024 (floor (* window 0.05))))))))))
+           (append
+            ;; Tuning is a preference, not a requirement.  Sending a
+            ;; temperature the model does not declare made the request itself
+            ;; invalid, so a provider that does not model temperature (DeepSeek
+            ;; among them) could not compact at all -- the two-stage recovery
+            ;; was unusable on it for want of one optional field.
+            (when (chat-context--summarization-temperature-supported-p session)
+              (list :temperature 0.1))
+            (list :stream nil
+                  :max-tokens (max 1024 (floor (* window 0.05)))))))))))
+
+(defun chat-context--summarization-temperature-supported-p (session)
+  "Return non-nil when SESSION's model declares support for a temperature.
+
+Only a declared yes counts: an undeclared option is one the preflight refuses,
+which is exactly the refusal that made this request impossible to send."
+  (let ((provider (chat-session-model-id session))
+        (model (chat-session-model-name session)))
+    (and provider
+         (condition-case nil
+             (memq :temperature
+                   (chat-model-capabilities-supported-options
+                    (chat-model-capabilities-resolve provider model)))
+           (error nil)))))
 
 (defun chat-context-overflow-error-p (message)
   "Return non-nil when MESSAGE reports a request larger than the window.
@@ -661,10 +682,17 @@ where it is needed most."
   "Return the fixed instruction a summarizer receives."
   (format
    (concat "Compress a coding conversation into a durable summary of the work.\n"
+           "The summary replaces the conversation: it is what the next request\n"
+           "will carry instead of it.\n"
            "Preserve exact file paths, identifiers, commands and error text.\n"
            "Never invent work that is not in the conversation.\n"
-           "Output only the summary, with exactly these sections in this order:\n"
-           "%s")
+           "Two to six short bullets per section. A section you cannot fill from\n"
+           "the conversation gets one line saying so -- an omitted heading is a\n"
+           "failed summary, an honest one-liner is not.\n"
+           "Output only the summary, with every heading below, in this order:\n"
+           "%s\n"
+           "Before writing, read what you need: the conversation itself is in\n"
+           "the file named in the request, and the file tools can read it.\n")
    (mapconcat (lambda (section) (format "## %s" section))
               chat-context-summary-sections
               "\n")))

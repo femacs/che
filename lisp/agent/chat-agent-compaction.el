@@ -170,6 +170,15 @@ collects one answer, so nothing reaches the user's transcript."
                :task-title "context compaction"
                :on-event
                (lambda (event)
+                 ;; A transport error is an outcome too.  Ignoring it left the
+                 ;; recovery silent: it had neither retried nor failed, and the
+                 ;; turn depended on a callback that would never come.
+                 (when (eq (plist-get event :type) 'error)
+                   (funcall fail
+                            (format "the summarizer could not be reached: %s"
+                                    (or (plist-get event :message)
+                                        (plist-get event :reason)
+                                        "unknown"))))
                  (when (eq (plist-get event :type) 'agent-end)
                    (cond
                     (finished nil)

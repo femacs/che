@@ -1106,6 +1106,24 @@ the loader threw its reason away."
                                   (directory-file-name chat-session-directory))
                                  report)))))))
 
+(ert-deftest chat-session-list-ignores-a-writer-temp-artifact ()
+  "A dotfile in the session directory is not a session.
+
+An interrupted save leaves `.session-XXXXXX.jsonl' behind.  Counting it as a
+session reported the store as damaged: the reader showed a file it could not
+read, for a file that was never a conversation."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory (expand-file-name "sessions/" temp-dir))
+          (chat-session-auto-save t)
+          (good (chat-session-create "Kept" 'kimi)))
+     (make-directory chat-session-directory t)
+     (with-temp-file (expand-file-name ".session-abc123.jsonl" chat-session-directory)
+       (insert ""))
+     (let ((sessions (chat-session-list)))
+       (should (= 1 (length sessions)))
+       (should (equal (chat-session-id (car sessions)) (chat-session-id good)))
+       (should-not (chat-session-unreadable-report))))))
+
 (ert-deftest chat-session-load-error-names-the-reason ()
   "The load path can still answer why one session is unreadable."
   (chat-test-with-temp-dir

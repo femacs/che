@@ -6828,10 +6828,21 @@ that may be reused by an isolated automatic-title request."
          ;; the rest without a word -- which is how a minute of reasoning
          ;; went missing and looked like a hung screen rather than a bug.
          (t
-          (chat-log "[UI] Unhandled agent event: %s (step %s, carries %s)"
-                    type
-                    (plist-get event :step)
-                    (chat-ui--event-payload-keys event))))))))
+          (unless (member type chat-ui--noted-unhandled-event-types)
+            (push type chat-ui--noted-unhandled-event-types)
+            (chat-log (concat "[UI] Unhandled agent event: %s (step %s, carries %s;"
+                              " further occurrences of this type are not logged)")
+                      type
+                      (plist-get event :step)
+                      (chat-ui--event-payload-keys event)))))))))
+
+(defvar-local chat-ui--noted-unhandled-event-types nil
+  "Event types already reported as not drawn in this buffer.
+
+The first occurrence is the fact worth a line: it says the type reached the UI
+at all.  A long tool loop repeats the same handful of types hundreds of times,
+and that repetition is what buries the line that is news.  Nothing is dropped by
+this -- the event still reaches every observer and every other consumer.")
 
 (defun chat-ui--task-admission-metadata (messages)
   "Return durable admission identities from the latest user in MESSAGES."

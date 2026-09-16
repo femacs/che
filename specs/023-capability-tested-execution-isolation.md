@@ -1,6 +1,6 @@
 # Capability-Tested Execution Isolation
 
-Status: complete
+Status: implemented
 Date: 2026-08-28
 Roadmap: M15
 Decision: 0029

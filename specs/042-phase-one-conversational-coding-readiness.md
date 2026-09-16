@@ -1,6 +1,6 @@
 # Phase One Conversational Coding Readiness
 
-Status: complete; P1 accepted on frozen product revision `989be40`
+Status: implemented; P1 accepted on frozen product revision `989be40` (a historical acceptance record)
 Date: 2026-09-07
 Priority: P1
 Roadmap: M22-M26

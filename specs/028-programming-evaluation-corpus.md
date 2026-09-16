@@ -1,6 +1,6 @@
 # Programming Evaluation Corpus
 
-- Status: accepted design
+- Status: accepted design; implementation deferred (campaign acceptance is blocked on provider acceptance)
 - Scope: coding-agent evaluation
 - Owners: coding Eval, verification, language profiles
 
@@ -556,6 +556,6 @@ any repeated live task is dispatched.
 - [x] File detection, language profile and verification adapters cover all 12 languages.
 - [x] Semantic quality fixtures report each supported language independently.
 - [x] Focused live smoke passes once per added language and required provider.
-- [ ] Each provider's baseline and current extended campaigns contain 210 valid trials.
-- [ ] Per-language, overall, safety and cleanup thresholds all pass.
-- [ ] Significant results and accepted prompt/code changes have durable stage records.
+- [ ] Each provider's baseline and current extended campaigns contain 210 valid trials. （阻塞：等待 provider 验收，见 real-session-reliability 账本）
+- [ ] Per-language, overall, safety and cleanup thresholds all pass. （阻塞：同上，尚未有合格 campaign 数据）
+- [ ] Significant results and accepted prompt/code changes have durable stage records. （部分满足：已有阶段记录，但缺少合格 campaign 的结论记录）

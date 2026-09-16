@@ -1,5 +1,7 @@
 # 003: In-Emacs Reading Workflow and Navigation Spec
 
+Status: implemented (the reading workflow commands quote and ask in a chat session)
+
 ## Overview
 
 为 `chat.el` 增加一条更完整的 in-Emacs 阅读与提问工作流，让用户在读代码时可以自然地把正在看的内容带进 AI 对话，并让 AI 在需要时直接帮助打开相关文件。

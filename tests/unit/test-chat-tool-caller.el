@@ -17,6 +17,27 @@
     (should (equal (plist-get (car calls) :arguments)
                    '(("input" . "hello"))))))
 
+(ert-deftest chat-tool-caller-a-multi-line-argument-arrives-as-multiple-lines ()
+  "A written multi-line argument is a multi-line value.
+
+The spec's tool-call acceptance asks for scalar and multi-line arguments to come
+out of the payload unchanged; a patch or a file body written in a text protocol
+is the case that matters, and an escaped newline that stayed two characters would
+make every such call write `\\n` into the file."
+  (let* ((response
+          (concat "- tool_call:\n  - name: files_write\n  - arguments:\n"
+                  "    - path: notes.txt\n"
+                  "    - content: \"first line\\nsecond line\""))
+         (calls (chat-tool-caller-parse response)))
+    (should (= 1 (length calls)))
+    (let ((arguments (plist-get (car calls) :arguments)))
+      (should (equal "notes.txt" (cdr (assoc "path" arguments))))
+      (should (equal "first line\nsecond line"
+                     (cdr (assoc "content" arguments))))
+      ;; The newline is a newline, not the two characters that wrote it.
+      (should (= 2 (length (split-string
+                            (cdr (assoc "content" arguments)) "\n")))))))
+
 (ert-deftest chat-tool-caller-rejects-json-shaped-text ()
   "JSON inside assistant prose is not a second textual protocol."
   (should-not

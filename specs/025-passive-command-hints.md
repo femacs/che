@@ -1,6 +1,6 @@
 # Spec 025: Passive Input Hints
 
-- Status: accepted
+- Status: superseded (no successor spec: the shipped design is the input-hint registry, `chat-input-hint-*`)
 - Scope: reusable chat input hint engine and slash-command provider
 - Replaces: automatic completion-popup option and TAB-triggered selection sessions
 - Depends on: Decision 0012, the canonical slash command table and chat i18n

@@ -373,6 +373,49 @@ model was told."
      (should failed)
      (should-not (chat-context-compaction-test--summaries session)))))
 
+(ert-deftest chat-agent-recovery-retries-and-reports-when-the-summarizer-cannot-be-reached ()
+  "A transport error in the summarizer run is an outcome, not silence.
+
+The precise stage once ignored anything but `agent-end', so a summarizer that
+could not be reached left the recovery neither retrying nor failing, and nothing
+said why.  A failed precise stage still retries -- the crude digest is already on
+the record, which is what makes the turn recoverable -- but it has to be reported.
+"
+  (chat-test-with-temp-dir
+   (let* ((chat-scratch-directory (expand-file-name "scratch/" temp-dir))
+          (chat-session-directory temp-dir)
+          (chat-session-auto-save nil)
+          (session (chat-context-compaction-test--session 8 "unreachable"))
+          (run (chat-agent--run-create :provider 'kimi-code :model "k3-256k"
+                                       :messages (chat-session-messages session)
+                                       :session session))
+          events retried)
+     (cl-letf (((symbol-function 'chat-agent--emit)
+                (lambda (_run type &rest arguments)
+                  (push (cons type arguments) events)))
+               ((symbol-function 'chat-agent--compaction-limit) (lambda (_run) 600))
+               ((symbol-function 'chat-agent-start)
+                (lambda (config)
+                  (funcall (plist-get config :on-event)
+                           (list :type 'error :message "connection reset"))
+                  'fake-run)))
+       (chat-agent-recover-context-overflow
+        run (lambda () (setq retried t)) (lambda (_why) nil)))
+     ;; Retried, because the crude digest is in place...
+     (should retried)
+     ;; ...and reported, because silence was the defect.
+     (let ((failure (cl-find-if (lambda (entry)
+                                  (and (eq (car entry) 'compaction)
+                                       (plist-get (cdr entry) :detail)))
+                                events)))
+       (should failure)
+       (should (string-match-p "could not be reached"
+                               (plist-get (cdr failure) :detail))))
+     (should (equal "overflow"
+                    (cdr (assoc 'kind (cdr (assoc 'metadata
+                                                  (car (chat-context-compaction-test--summaries
+                                                        session)))))))))))
+
 (ert-deftest chat-agent-recovery-is-attempted-once-per-run ()
   "One recovery per run: a second would re-summarize what was just summarized."
   (let ((run (chat-agent--run-create :provider 'kimi-code :model "k3-256k")))
@@ -556,6 +599,20 @@ told to read."
                      (chat-work-target-active-root summarizer)))))
          (should-error (chat-files-read (expand-file-name "secret.txt" project))
                        :type 'error))))))
+
+(ert-deftest chat-context-the-summarizer-prompt-asks-for-every-section ()
+  "The prompt has to say that an omitted heading is a failure.
+
+Measured on a live provider: two summaries in a row answered one or two of the
+six requested sections and left the rest out, which is the difference between a
+summary that can replace a conversation and one that cannot.  The instruction now
+says so, and names the file the conversation is in.
+"
+  (let ((prompt (chat-context--summarization-system-prompt)))
+    (dolist (section chat-context-summary-sections)
+      (should (string-match-p (regexp-quote (format "## %s" section)) prompt)))
+    (should (string-match-p "failed summary" prompt))
+    (should (string-match-p "read what you need" prompt))))
 
 (provide 'test-chat-context-compaction)
 ;;; test-chat-context-compaction.el ends here

@@ -1,5 +1,7 @@
 # 007: Prompt Marks And Model Switching Spec
 
+Status: superseded by 030 (delayed model switching): the prompt names the prepared target, and the reasoning in this spec is implemented there.
+
 ## Overview
 
 提示符要回答一个问题：**现在按回车会发生什么。**

@@ -1,5 +1,7 @@
 # 009: Session-Scoped Event Log Spec
 
+Status: implemented
+
 ## Overview
 
 一个 119MB 的全局文本文件,其中 106.6MB —— 90% —— 是同一段对话的 77 份副本,每份

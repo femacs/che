@@ -191,7 +191,11 @@
   "Computer control remains a separate unimplemented application boundary."
   (let ((text (test-product-priority--contents
                "specs/048-independent-computer-use-app.md")))
-    (dolist (required '("Status: exploratory design record"
+    ;; The status vocabulary is the one `specs/README.md` states; what this
+    ;; test is about is that the record stays unimplemented and exploratory,
+    ;; not the exact words after the keyword.
+    (should (string-match-p "Status: planned" text))
+    (dolist (required '("exploratory design record"
                         "separate application and runtime"
                         "No implementation" "typed validation"
                         "immediate force stop"))

@@ -1,5 +1,7 @@
 # 004: Live Turn Rendering, Run Feedback, and Input History Spec
 
+Status: active; the append-only transcript is implemented, window-level behaviour needs a graphical frame (tests/live/run-transcript-stability-gui.el)
+
 ## Overview
 
 一次 AI 回答不是一段文本，而是一段**过程**：一到多轮请求，每轮可能包含推理、

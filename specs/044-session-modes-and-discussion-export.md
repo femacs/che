@@ -1,5 +1,7 @@
 # Session Modes And Discussion Export
 
+导出侧的既有契约见 `specs/024-privacy-safe-session-export.md`（已实现）；本 spec 只描述尚未实现的部分，两者不得各写一套导出语义。
+
 Status: planned
 Date: 2026-09-07
 Priority: P3

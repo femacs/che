@@ -1,5 +1,7 @@
 # Spec 030: Delayed Model Switching
 
+Status: implemented (the model-switching contract; supersedes 007 and 008)
+
 ## Purpose
 
 Model choice is request state, not mutable decoration. A selection made while a

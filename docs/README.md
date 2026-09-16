@@ -37,7 +37,7 @@ use that behavior and must not silently redefine it.
 
 | Area | Specification entry |
 | --- | --- |
-| Unified chat and coding surface | [Spec 002](../specs/002-code-mode.md) |
+| Unified chat and coding surface | [Spec 021](../specs/021-structured-work-context.md) · [Spec 042](../specs/042-phase-one-conversational-coding-readiness.md) |
 | Reading and source navigation | [Spec 003](../specs/003-reading-workflow-and-navigation.md) |
 | Privacy-safe session export | [Spec 024](../specs/024-privacy-safe-session-export.md) |
 | Programming evaluation | [Spec 028](../specs/028-programming-evaluation-corpus.md) |

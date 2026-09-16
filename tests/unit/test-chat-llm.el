@@ -1172,5 +1172,58 @@ anyway.  What a reader of the log needs is the shape."
             (should (string-match-p "user:1" logged))))
       (delete-file log-file))))
 
+(ert-deftest chat-llm-a-large-non-ascii-body-goes-through-curl ()
+  "The url transport refuses what it was handed once it re-sends it as text.
+
+`url-http' re-sends a request by reading the body back out of a text buffer, so a
+large body with any non-ASCII character in it comes back multibyte and its own
+guard refuses the request -- naming neither the header nor the reason.  A
+conversation with Chinese in it is exactly that body, so large ones go to curl,
+which writes bytes to a file."
+  (let (curl url)
+    (cl-letf (((symbol-function 'chat-llm--post-async-curl)
+               (lambda (&rest _) (setq curl t) 'curl-handle))
+              ((symbol-function 'chat-llm--post-async)
+               (lambda (&rest _) (setq url t) 'url-handle))
+              ((symbol-function 'chat-llm--curl-required-p)
+               (lambda (&rest _) nil)))
+      ;; Large and non-ASCII: curl.
+      (chat-llm--post-async-dispatch
+       nil "https://example.test/v1" nil
+       (concat "{\"content\":\"" (make-string 4000 ?字) "\"}")
+       #'ignore #'ignore nil)
+      (should curl)
+      (should-not url)
+      (setq curl nil url nil)
+      ;; Small or pure ASCII: the url transport stays the default.
+      (chat-llm--post-async-dispatch
+       nil "https://example.test/v1" nil "{\"a\":1}" #'ignore #'ignore nil)
+      (should url)
+      (should-not curl)
+      (setq curl nil url nil)
+      (chat-llm--post-async-dispatch
+       nil "https://example.test/v1" nil "{\"a\":\"ascii\"}" #'ignore #'ignore nil)
+      (should url)
+      (should-not curl))))
+
+(ert-deftest chat-llm-a-refused-request-does-not-carry-the-key-into-the-log ()
+  "A transport error is printed by `url-http' with the whole request in it.
+
+That text goes on into the log, the transcript and the next request, so the
+credential has to leave the error before it leaves the transport."
+  (let* ((raw (concat "Multibyte text in HTTP request: POST /v1/chat/completions HTTP/1.1\n"
+                      "Host: api.deepseek.com\n"
+                      "Authorization: Bearer sk-abcdef1234567890\n"
+                      "Proxy-Authorization: Basic dXNlcjpwYXNz\n"
+                      "Content-length: 18166\n\n{\"model\":\"x\"}"))
+         (redacted (chat-llm--redact-request-error raw)))
+    (should-not (string-match-p "sk-abcdef1234567890" redacted))
+    (should-not (string-match-p "dXNlcjpwYXNz" redacted))
+    (should (string-match-p "Authorization: \\[redacted\\]" redacted))
+    (should (string-match-p "Proxy-Authorization: \\[redacted\\]" redacted))
+    ;; The rest of the report survives: it is still an error worth reading.
+    (should (string-match-p "Multibyte text in HTTP request" redacted))
+    (should (string-match-p "Content-length: 18166" redacted))))
+
 (provide 'test-chat-llm)
 ;;; test-chat-llm.el ends here

@@ -715,7 +715,17 @@ Returns (BODY . STATUS-CODE) on success, or signals error on failure."
   (chat-log "[LLM] POST to %s" url)
   (chat-log "[LLM] Body length: %d bytes" (length body))
   (let ((url-request-method "POST")
-        (url-request-extra-headers headers)
+        (url-request-extra-headers
+         ;; A header value is text too: a non-ASCII one (a title, a project
+         ;; name) is enough to make `url-http' refuse the whole request, and the
+         ;; refusal names neither the header nor the reason.
+         (mapcar (lambda (header)
+                   (cons (car header)
+                         (let ((value (cdr header)))
+                           (if (and (stringp value) (multibyte-string-p value))
+                               (encode-coding-string value 'utf-8)
+                             value))))
+                 headers))
         (url-proxy-services
          (if (eq (chat-llm--proxy-mode config) 'direct)
              nil
@@ -823,6 +833,23 @@ Returns a cons cell of raw response body and status code."
   "Return header NAME from HEADERS."
   (cdr (assoc name headers)))
 
+(defun chat-llm--redact-request-error (message)
+  "Return MESSAGE with request credentials removed.
+
+`url-http' reports a request it refuses by printing the request, headers and
+all -- which includes the Authorization header it was just handed.  A provider
+error travels on into the log, the transcript and the next request, so the one
+place that can stop a key from being copied into all three is here."
+  (let ((text (format "%s" message)))
+    (setq text (replace-regexp-in-string
+                "\\(Proxy-\\)?Authorization:[^\r\n]*" "\\1Authorization: [redacted]"
+                text))
+    ;; A bare bearer token that arrived without its header name still has the
+    ;; provider's key shape, and a key pasted into a message is not our business
+    ;; to keep either.
+    (replace-regexp-in-string "\\bsk-[A-Za-z0-9_-]\\{8,\\}"
+                              "[redacted-key]" text)))
+
 (defun chat-llm--post-async
     (url headers body success error &optional timeout-secs config)
   "Make asynchronous POST request to URL.
@@ -853,13 +880,17 @@ ERROR receives a string message."
                         (setq chat-llm--timeout-timer nil))
                       (condition-case err
                           (if-let ((request-error (plist-get status :error)))
-                              (funcall error-callback (format "%s" request-error))
+                              (funcall error-callback
+                                       (chat-llm--redact-request-error
+                                        (format "%s" request-error)))
                             (let* ((parsed (chat-llm--parse-http-response-buffer))
                                    (raw-body (car parsed))
                                    (status-code (cdr parsed)))
                               (funcall success-callback raw-body status-code)))
                         (error
-                         (funcall error-callback (error-message-string err)))))
+                         (funcall error-callback
+                                  (chat-llm--redact-request-error
+                                   (error-message-string err))))))
                   (when (buffer-live-p response-buffer)
                     (kill-buffer response-buffer)))))
             (list success error)
@@ -974,10 +1005,31 @@ ERROR receives a string message."
          (kill-buffer request-buffer))
        (signal (car err) (cdr err))))))
 
+(defcustom chat-llm-url-transport-max-bytes 4096
+  "Largest body sent through the `url' transport when it contains non-ASCII.
+
+Measured rather than guessed: a summarization body of about 18 kB containing
+Chinese was refused by `url-http's own multibyte guard, while a body of about
+3 kB went through.  The mechanism is the re-send path, which reads the body back
+out of a text buffer; below the bound the same body is small enough that no
+re-send happens in practice.  Above it, curl writes bytes to a file and cannot
+make the mistake at all."
+  :type 'integer
+  :group 'chat-llm)
+
 (defun chat-llm--post-async-dispatch (config url headers body success error timeout-secs)
   "Send one async request using CONFIG specific transport."
   (if (or (eq (plist-get config :async-transport) 'curl)
-          (chat-llm--curl-required-p config url))
+          (chat-llm--curl-required-p config url)
+          ;; `url-http' re-sends a request by reading the body back out of a
+          ;; text buffer, so a large body that contains any non-ASCII character
+          ;; comes back as a multibyte string and its own guard refuses the
+          ;; request -- "Multibyte text in HTTP request", naming neither the
+          ;; header nor the reason.  A conversation with Chinese in it is
+          ;; exactly that body.  curl writes bytes to a file and cannot make
+          ;; that mistake, so large non-ASCII bodies go there.
+          (and (multibyte-string-p body)
+               (> (string-bytes body) chat-llm-url-transport-max-bytes)))
       (chat-llm--post-async-curl
        url headers body success error timeout-secs config)
     (chat-llm--post-async

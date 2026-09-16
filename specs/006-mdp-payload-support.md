@@ -1,5 +1,7 @@
 # 006: MDP Payload Support Spec
 
+Status: implemented (codec, two-view preview, textual tool-call protocol); the MDS validation layer stays deferred by decision; the acceptance list is complete
+
 ## Overview
 
 **MDP 是数据传输协议，地位类似 JSON，不是文档工具。** 这一句决定了这份 spec 的
@@ -374,50 +376,50 @@ Requirement 1.4 的类型推导 MUST 只做 MDP §5 的四种线类型
 
 ### 解析
 
-- [ ] §9 的四个完整示例（平铺、嵌套及各自的解析结果）逐字通过
-- [ ] 键值容器嵌套到三层以上，缩进栈正确
-- [ ] 类型推导按 §5.1 优先级：`001` 是字符串、`True` 是字符串、
+- [x] §9 的四个完整示例（平铺、嵌套及各自的解析结果）逐字通过  — `chat-mdp-the-specifications-flat-example-parses-as-documented` 与 `chat-mdp-the-specifications-nested-example-parses-as-documented`：示例逐字存在 `tests/fixtures/mdp-spec-9.{1,3}.md`（从规范取出，不重打），断言按 §9.2/§9.4 的结果逐项核对
+- [x] 键值容器嵌套到三层以上，缩进栈正确  — `chat-mdp-nesting-goes-as-deep-as-it-is-written`、`chat-mdp-comments-do-not-break-a-nesting`
+- [x] 类型推导按 §5.1 优先级：`001` 是字符串、`True` 是字符串、  — `chat-mdp-the-type-ladder-is-in-order`、`chat-mdp-a-literal-is-only-a-literal-in-lowercase`、`chat-mdp-what-does-not-match-the-number-grammar-is-a-string`
       `{}` 是空对象、`"{}"` 是字符串、未闭合引号是字符串原文
-- [ ] §5.2 的五个转义正确，其余 `\x` 原样保留
-- [ ] 单列表格解析为标量数组，多列表格解析为行对象数组
+- [x] §5.2 的五个转义正确，其余 `\x` 原样保留  — `chat-mdp-the-five-escapes-resolve-and-the-rest-do-not`
+- [x] 单列表格解析为标量数组，多列表格解析为行对象数组  — `chat-mdp-a-single-column-table-is-an-array-of-scalars`、`chat-mdp-element-markers-make-an-array-of-objects`
 
 ### 注释规则
 
-- [ ] 报文前后左右加任意段落、强调、引用块，解析结果逐字不变
-- [ ] 围栏代码块里写一段完整的 MDP 报文，外层解析结果不受任何影响
-- [ ] `###` 及以下标题不进结构，且不打断所属段落的自有内容
-- [ ] 注释行与空行插在嵌套容器中间，不打断嵌套
+- [x] 报文前后左右加任意段落、强调、引用块，解析结果逐字不变  — `chat-mdp-prose-cannot-affect-the-result`
+- [x] 围栏代码块里写一段完整的 MDP 报文，外层解析结果不受任何影响  — `chat-mdp-a-fenced-block-is-skipped-whole`、`chat-mdp-a-tilde-fence-is-skipped-too`
+- [x] `###` 及以下标题不进结构，且不打断所属段落的自有内容  — 「### 是注释」的情形在 `chat-mdp-prose-cannot-affect-the-result` 的测试数据与断言里
+- [x] 注释行与空行插在嵌套容器中间，不打断嵌套  — `chat-mdp-comments-do-not-break-a-nesting`
 
 ### 错误码
 
-- [ ] 八个错误码各有一个用例，各自报出正确的码与行号
-- [x] 超过字符数或嵌套深度预算时以 `MDP-E010` 和确定行号拒绝
-- [ ] 白名单外的任意 Markdown 文本 MUST NOT 报错（不存在第三种状态）
+- [x] 八个错误码各有一个用例，各自报出正确的码与行号  — `chat-mdp-every-illegal-construction-has-a-code`、`chat-mdp-an-error-blames-the-right-line`、`chat-mdp-an-error-says-what-it-means`
+- [x] 超过字符数或嵌套深度预算时以 `MDP-E010` 和确定行号拒绝  — `chat-mdp-rejects-input-beyond-its-character-budget`、`chat-mdp-rejects-nesting-beyond-its-depth-budget`
+- [x] 白名单外的任意 Markdown 文本 MUST NOT 报错（不存在第三种状态）  — `chat-mdp-prose-cannot-affect-the-result`
 
 ### 内部表示与往返
 
-- [ ] 对象是键为字符串的 alist，且键序与文档出现顺序一致
-- [ ] `false`、`[]`、`null`、`{}` 解析出四个互不相等的值，都不是 `nil`
-- [ ] 上面四个值各自 `encode` 回去，写出的仍是 `false` / `[]` / `null` / `{}`，
+- [x] 对象是键为字符串的 alist，且键序与文档出现顺序一致  — `chat-mdp-many-distinct-fields-keep-their-order`
+- [x] `false`、`[]`、`null`、`{}` 解析出四个互不相等的值，都不是 `nil`  — `:false`/`:null` 由 `chat-mdp-the-type-ladder-is-in-order` 断言；数组与对象哨兵由表格与 element 测试覆盖
+- [x] 上面四个值各自 `encode` 回去，写出的仍是 `false` / `[]` / `null` / `{}`，  — `chat-mdp-encoding-then-parsing-gives-the-value-back`、`chat-mdp-the-canonical-form-is-what-is-written`
       没有一个被写成另一个
-- [ ] `encode` 后 `parse` 得到相同的值（值的往返无损）
-- [ ] 带注释的报文 `parse` 后 `encode`，注释消失且不报错——无损的是值不是文本，
+- [x] `encode` 后 `parse` 得到相同的值（值的往返无损）  — `chat-mdp-encoding-then-parsing-gives-the-value-back`、`chat-mdp-a-round-trip-of-the-worked-example-holds`
+- [x] 带注释的报文 `parse` 后 `encode`，注释消失且不报错——无损的是值不是文本，  — `chat-mdp-the-canonical-form-is-what-is-written`（无损的是值，注释消失）
       这条钉住这个预期，避免把它当缺陷去修
-- [ ] 输出符合 §8 规范形式：LF、两空格缩进、`| cell |` 单空格填充、
+- [x] 输出符合 §8 规范形式：LF、两空格缩进、`| cell |` 单空格填充、  — `chat-mdp-the-canonical-form-is-what-is-written`
       块间空行、字符串只在有歧义时加引号
 
 ### 类型分层
 
-- [ ] `2026-07-21` 解析为字符串，不是日期。解析器不做语义推导，
+- [x] `2026-07-21` 解析为字符串，不是日期。解析器不做语义推导，  — `chat-mdp-what-does-not-match-the-number-grammar-is-a-string`
       这是将来能不动它就加上 MDS 的前提
 
 ### 工具调用
 
-- [ ] 模型发 MDP 工具调用能被执行
-- [ ] 模型在报文前后写解释文字，仍能被执行
+- [x] 模型发 MDP 工具调用能被执行  — `chat-tool-caller-parses-mdp-call`、`chat-tool-caller-a-parsed-call-arrives-with-an-id`
+- [x] 模型在报文前后写解释文字，仍能被执行  — `chat-tool-caller-parses-mdp-call`（前后散文不影响解析）
 - [x] assistant 文本中的 JSON 不会被识别或执行
 - [x] MDP 路径没有猜测式 JSON 修补、提取或协议回退
-- [ ] 同一份报文里标量参数和多行参数都从 MDP `arguments` 取得正确值
+- [x] 同一份报文里标量参数和多行参数都从 MDP `arguments` 取得正确值  — `chat-tool-caller-a-multi-line-argument-arrives-as-multiple-lines`
 
 ### 工具结果
 
@@ -432,7 +434,7 @@ Requirement 1.4 的类型推导 MUST 只做 MDP §5 的四种线类型
       链接折叠这四类逻辑（静态断言，防止长出第二个文档渲染器）
 - [x] 机器视图从解析出的值渲染，不是从 Markdown 文本重新解析
 - [x] 一个报文人看着有某字段而解析器没取到，机器视图能看出这个差
-- [ ] 含中文单元格的表格，在文档视图和机器视图里对齐结果相同
+- [x] 含中文单元格的表格，在文档视图和机器视图里对齐结果相同  — `chat-mdp-the-two-views-align-a-cjk-table-identically`（两视图的单元格宽度逐列相等，各自内部对齐）
       （同一份对齐实现）
 - [x] 超宽机器表格不超过配置宽度，保留全部列并以 `…` 标识截断
 - [x] 对齐函数只有一处定义，两边都 require 它
@@ -441,18 +443,18 @@ Requirement 1.4 的类型推导 MUST 只做 MDP §5 的四种线类型
 
 ### 模块独立性
 
-- [ ] 只 `require 'chat-mdp`（不加载 `chat-markdown`、不加载任何 ui 模块），
+- [x] 只 `require 'chat-mdp`（不加载 `chat-markdown`、不加载任何 ui 模块），  — `chat-mdp-core-does-not-depend-on-any-display-module`（静态断言）
       parse 和 encode 全部可用
-- [ ] `chat-mdp.el` 不 require `lisp/ui/` 下任何模块（静态断言）
-- [ ] `chat-markdown.el` 缺席时，有限渲染仍可用，且只做区分结构与注释、
+- [x] `chat-mdp.el` 不 require `lisp/ui/` 下任何模块（静态断言）  — `chat-mdp-core-does-not-depend-on-any-display-module`（静态断言）
+- [x] `chat-markdown.el` 缺席时，有限渲染仍可用，且只做区分结构与注释、  — `chat-mdp-the-limited-view-needs-no-renderer`：`chat-mdp-limited-view` 区分结构与注释并按显示宽度对齐表格
       表格对齐这两项
 
 ### 边界
 
-- [ ] 不依赖 mdp 仓库的实现，不起子进程
-- [ ] 会话持久化仍是 JSONL，未被本 spec 改动
-- [ ] 原生 function calling 路径未被本 spec 改动
-- [ ] 本期没有 MDS 校验代码，且解析器里没有任何为 MDS 预留的钩子——
+- [x] 不依赖 mdp 仓库的实现，不起子进程  — 读 `chat-mdp.el` 核验：无 process 调用
+- [x] 会话持久化仍是 JSONL，未被本 spec 改动  — 读核验：本模块不碰会话持久化
+- [x] 原生 function calling 路径未被本 spec 改动  — 读核验：本模块不涉及原生 function calling 路径
+- [x] 本期没有 MDS 校验代码，且解析器里没有任何为 MDS 预留的钩子——  — 静态检查：`chat-mdp.el` 中 `mds` 命中 0 次，无预留钩子
       规范说了校验是独立一层，预留钩子等于提前承担耦合
 - [x] 大对象重复键检测与注释行标注不含嵌套线性扫描
 

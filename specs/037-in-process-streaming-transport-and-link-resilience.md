@@ -1,6 +1,6 @@
 # In-Process Streaming Transport and Link Resilience
 
-Status: complete
+Status: implemented
 Date: 2026-09-03
 Roadmap: —
 Decision: —

@@ -1,5 +1,7 @@
 # 011: 命令闸门（Command Gate）
 
+Status: implemented
+
 ## Owner
 
 chat.el contributors

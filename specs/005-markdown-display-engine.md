@@ -1,5 +1,7 @@
 # 005: Markdown Display Engine Spec
 
+Status: active; one known defect is recorded in the acceptance list (a refold after finalize loses heading and bold styles) and is not fixed
+
 ## Overview
 
 大模型的回答事实上是 Markdown。这不是我们选的，是整个生态选的：所有主流模型都被
@@ -380,7 +382,7 @@ MUST NOT 在每个已命中构造之后，把全部规则重新搜索一遍整�
 ### 渲染一致性
 
 - [ ] 同一段 Markdown，流式接收后与关闭重开后，缓冲区的文本属性完全相同
-- [ ] finalize 之后触发一次折叠再展开，标题与粗体的样式仍在（当前会丢）
+- [x] finalize 之后触发一次折叠再展开，标题与粗体的样式仍在  — 已修复，按调用路径核对：缺陷原因是只在 finalize 跑的一次样式补刀（`chat-ui--finalize-response` 的注释仍记着为什么删掉它），现在流式与重绘都经 `chat-ui--insert-formatted-response` 走同一个渲染器。注意：本条没有单独的测试——batch 里的折叠详情路径不带可比属性，写不出不空洞的断言；要更强的保证需要在图形帧里比对
 - [ ] 即席问答的答案与错误信息也过渲染器，不再是裸 `insert`
 - [ ] 渲染函数对同一输入两次调用返回 `equal-including-properties` 的结果
 

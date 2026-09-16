@@ -1,6 +1,6 @@
 # Memory, Trace And Evaluation Runtime
 
-Status: complete
+Status: implemented
 Date: 2026-08-28
 Roadmap: M7
 Decision: 0025

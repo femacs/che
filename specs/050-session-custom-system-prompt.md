@@ -1,6 +1,6 @@
 # Session Custom System Prompt
 
-Status: accepted design; implementation required
+Status: implemented (one frozen custom prompt per session, `/system-prompt status|reload|edit`)
 Date: 2026-09-15
 Priority: P1 usability
 Depends on: Specs 021, 036, 042 and 047

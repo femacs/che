@@ -1,5 +1,7 @@
 # Spec 035: Persistent REPL Runtime
 
+Status: implemented
+
 ## Status
 
 Normative. This specification replaces the earlier shell/chat integration

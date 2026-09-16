@@ -1,5 +1,7 @@
 # 008: The Model As A Session Choice Spec
 
+Status: superseded by 030 (delayed model switching); the model as a session choice is implemented there
+
 ## Overview
 
 **一条 provider 注册只带一个模型名，而且是注册那一刻的快照。** 这一句是这份 spec

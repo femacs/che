@@ -1,6 +1,6 @@
 # Roadmap Long-Horizon Mode
 
-Status: accepted design; M27.0 complete, runtime not started
+Status: accepted design; implementation deferred (M27.0 design complete, runtime not started)
 Date: 2026-09-11
 Priority: P2
 Roadmap: M27

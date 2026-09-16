@@ -1,6 +1,6 @@
 # Independent Computer Use App
 
-Status: exploratory design record
+Status: planned (exploratory design record)
 Date: 2026-09-07
 Priority: P4
 Depends on: Specs 016, 017, 018, 024, 033, 039, 040 and 046

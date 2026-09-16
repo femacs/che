@@ -93,6 +93,7 @@ Returns the list of files that were loaded."
 (require 'chat-i18n-zh-cn)
 (require 'chat-log)
 (require 'chat-durable-state)
+(require 'chat-legacy-session-export)
 (require 'chat-request-diagnostics)
 (require 'chat-runtime-status)
 (require 'chat-command)

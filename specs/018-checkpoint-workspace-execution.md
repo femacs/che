@@ -1,6 +1,6 @@
 # Checkpoint, Workspace And Execution Runtime
 
-Status: M22.3 workspace convergence complete; execution convergence active
+Status: active; M22.3 workspace convergence complete, execution convergence active
 Date: 2026-09-08
 Roadmap: M6
 Decision: 0024

@@ -1,5 +1,7 @@
 # 013: 由模型代人审批（Guard Model Approval）
 
+Status: implemented (lisp/core/chat-approval-guard.el); the open questions at the end wait on shadow-mode data, and speculative preheating is explicitly out of scope for this version
+
 ## Owner
 
 liuchong

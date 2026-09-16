@@ -622,5 +622,116 @@ explaining how to call a tool must not call it."
 
 But I will not run it.")))
 
+(ert-deftest chat-mdp-core-does-not-depend-on-any-display-module ()
+  "The codec works without a renderer, which is what its boundary claims.
+
+Spec 006 requires `chat-mdp.el' to stay in core and to require nothing under
+`lisp/ui/': a batch caller and a terminal user get the protocol without the
+display layer, and `chat-markdown.el' can be absent without making a parse
+impossible.  The assertion is static because a runtime one would depend on what
+another test happened to load first."
+  (let ((source (with-temp-buffer
+                  (insert-file-contents (locate-library "chat-mdp"))
+                  (buffer-string))))
+    (should-not (string-match-p "(require 'chat-ui" source))
+    (should-not (string-match-p "(require 'chat-mdp-view" source))
+    (should-not (string-match-p "(require 'chat-markdown" source))
+    (should-not (string-match-p "lisp/ui" source)))
+  ;; With only the codec loaded, a document still parses.
+  (should-not (chat-mdp-error-p (chat-mdp-parse "# T\n\n- a: 1"))))
+
+(ert-deftest chat-mdp-the-limited-view-needs-no-renderer ()
+  "Without the renderer the payload still reads as a document.
+
+Spec 006 asks for exactly two things from the codec when `chat-markdown.el' is
+absent: comment lines must not read as structure, and tables must still line up.
+Both are properties of this layer, so both are assertable here."
+  (let* ((payload (concat "- mdp: \"1.0\"\n\n"
+                          "这是一段注释，不是数据。\n\n"
+                          "  | 名称 | 说明 |\n"
+                          "  | 甲 | 短 |\n"
+                          "  | 乙丙 | 较长说明 |\n"))
+         (limited (chat-mdp-limited-view payload))
+         (lines (split-string limited "\n")))
+    ;; Structure stays structure, comments are marked as comments.
+    (should (seq-find (lambda (line) (string-match-p "^- mdp:" line)) lines))
+    (should (seq-find (lambda (line) (string-match-p "^;; 这是一段注释" line))
+                      lines))
+    ;; And the table is aligned by display width, not by character count.
+    (let ((table-lines (seq-filter (lambda (line) (string-match-p "|" line))
+                                   lines)))
+      (should (= 3 (length table-lines)))
+      (let ((widths (mapcar (lambda (line)
+                              (let ((columns nil) (index 0))
+                                (while (< index (length line))
+                                  (when (eq (aref line index) ?|)
+                                    (push (chat-align-width
+                                           (substring line 0 index))
+                                          columns))
+                                  (setq index (1+ index)))
+                                (nreverse columns)))
+                            table-lines)))
+        (should (= 1 (length (delete-dups (copy-sequence widths)))))))))
+
+(defun chat-mdp-test--fixture (name)
+  "Return the MDP specification example NAME, verbatim."
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name (format "tests/fixtures/%s.md" name)
+                       (or (getenv "CHAT_TEST_ROOT") default-directory)))
+    (buffer-string)))
+
+;; ------------------------------------------------------------------
+;; Spec section 9: the examples, verbatim
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-mdp-the-specifications-flat-example-parses-as-documented ()
+  "The spec's 9.1 parses to its 9.2, value for value.
+
+The examples are the specification's own, kept as fixtures rather than retyped
+here, so the test cannot drift from the document it is checking."
+  (let ((value (chat-mdp-parse (chat-mdp-test--fixture "mdp-spec-9.1"))))
+    (should-not (chat-mdp-error-p value))
+    (should (equal "1.0" (cdr (assoc "mdp" value))))
+    (should (equal "response" (cdr (assoc "type" value))))
+    (should (equal "task-20260721-001" (cdr (assoc "id" value))))
+    (should (equal "success" (cdr (assoc "status" value))))
+    (let ((user (cdr (assoc "User" value))))
+      (should (equal "张三" (cdr (assoc "name" user))))
+      (should (= 28 (cdr (assoc "age" user))))
+      (should (eq t (cdr (assoc "vip" user))))
+      (should (= 128.5 (cdr (assoc "balance" user))))
+      (should (eq chat-mdp-null (cdr (assoc "avatar" user))))
+      ;; A quoted number is a string, which is the whole point of the quotes.
+      (should (equal "123" (cdr (assoc "nickname" user))))
+      (should (equal "浙江" (cdr (assoc "province"
+                                       (cdr (assoc "Address" user)))))))
+    (let ((orders (cdr (assoc "Orders" value))))
+      (should (= 2 (length orders)))
+      (should (equal "A-1001" (cdr (assoc "order_id" (car orders)))))
+      (should (= 9900 (cdr (assoc "amount" (car orders)))))
+      (should (equal "refund" (cdr (assoc "status" (cadr orders)))))
+      (should (equal "2026-07-03" (cdr (assoc "created_at" (cadr orders))))))
+    (should (= 2 (cdr (assoc "total" (cdr (assoc "OrderSummary" value))))))))
+
+(ert-deftest chat-mdp-the-specifications-nested-example-parses-as-documented ()
+  "The spec's 9.3 parses to its 9.4, three levels down and one table in."
+  (let* ((value (chat-mdp-parse (chat-mdp-test--fixture "mdp-spec-9.3")))
+         (contact (cdr (assoc "Contact" (cdr (assoc "User" value)))))
+         (address (cdr (assoc "Address" contact)))
+         (geo (cdr (assoc "Geo" address))))
+    (should-not (chat-mdp-error-p value))
+    (should (equal "get_order_detail" (cdr (assoc "api" value))))
+    (should (equal "A-1001" (cdr (assoc "id" (cdr (assoc "Order" value))))))
+    (should (equal "138****1234" (cdr (assoc "phone" contact))))
+    (should (equal "杭州" (cdr (assoc "city" address))))
+    (should (= 30.2741 (cdr (assoc "lat" geo))))
+    (should (= 120.1551 (cdr (assoc "lng" geo))))
+    (let ((events (cdr (assoc "Events" (cdr (assoc "Logistics" value))))))
+      (should (= 2 (length events)))
+      (should (equal "杭州" (cdr (assoc "location" (car events)))))
+      (should (equal "已揽收" (cdr (assoc "action" (car events)))))
+      (should (equal "派送中" (cdr (assoc "action" (cadr events))))))))
+
 (provide 'test-chat-mdp)
 ;;; test-chat-mdp.el ends here

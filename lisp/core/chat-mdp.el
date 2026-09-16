@@ -885,6 +885,64 @@ different shape for the same value depending on how large it was."
         ((consp value) "array")
         (t "unknown")))
 
+(defun chat-mdp-limited-view (text)
+  "Return TEXT as the limited rendering available without a renderer.
+
+Spec 006 makes the codec usable on its own: when `chat-markdown.el' is absent
+the payload still has to read as a document, and the two things this layer can
+do without a syntax renderer are exactly the two the reading needs -- say which
+lines are structure and which are comments, and align tables by display width.
+Nothing here pretends to be the renderer; it is what is left when there is
+none."
+  (let ((lines (split-string (or text "") "\n"))
+        (table-rows nil)
+        (out nil))
+    (dolist (line lines)
+      (cond
+       ;; A table row is held back so the whole run can be aligned together.
+       ((string-match-p "\\`[ ]*|.*|[ ]*\\'" line)
+        (push (split-string (string-trim line) "|" t "[ \t]+") table-rows))
+       (t
+        (when table-rows
+          (setq out (append out (chat-mdp--limited-table (nreverse table-rows))))
+          (setq table-rows nil))
+        (push (cond
+               ;; Structure: something the parser reads.
+               ((string-match-p "\\`[ ]*\\(#+\\|- \\|  \\)" line) line)
+               ((string-empty-p (string-trim line)) "")
+               ;; Anything else is a comment by the format's own rule, and the
+               ;; limited view says so instead of letting it read as structure.
+               (t (concat ";; " line)))
+              out))))
+    (when table-rows
+      (setq out (append out (chat-mdp--limited-table (nreverse table-rows)))))
+    (mapconcat #'identity (nreverse out) "\n")))
+
+(defun chat-mdp--limited-table (rows)
+  "Return ROWS as display-width aligned table lines, without a renderer."
+  (let* ((cells (mapcar (lambda (row)
+                          (mapcar (lambda (cell) (string-trim cell)) row))
+                        rows))
+         (widths (chat-align-column-widths
+                  (seq-remove (lambda (row)
+                                (seq-every-p (lambda (cell)
+                                               (string-match-p "\\`[:|-]*\\'" cell))
+                                             row))
+                              cells))))
+    (mapcar (lambda (row)
+              (if (seq-every-p (lambda (cell) (string-match-p "\\`[:|-]*\\'" cell)) row)
+                  (concat "|" (mapconcat (lambda (cell)
+                                           (chat-align-pad cell 3))
+                                         row "|") "|")
+                (concat "| " (mapconcat (lambda (cell)
+                                          (chat-align-pad
+                                           cell
+                                           (or (nth (cl-position cell row :test #'equal)
+                                                    widths)
+                                               3)))
+                                        row " | ") " |")))
+            cells)))
+
 (defun chat-mdp-machine-view (value)
   "Return what the parser extracted from a payload, as text.
 

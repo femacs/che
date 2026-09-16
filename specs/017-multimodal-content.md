@@ -1,6 +1,6 @@
 # Multimodal Content
 
-Status: bidirectional deterministic workflow implemented; final provider acceptance active
+Status: active; bidirectional deterministic workflow implemented, final provider acceptance pending
 Date: 2026-09-07
 Roadmap: M26
 Decision: 0023

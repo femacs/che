@@ -747,6 +747,17 @@ matters -- the `chat` command, `/sessions` and the session prompt all say how
 many files were refused, which directory holds them and what the first refusal
 said, so an empty picker can be told apart from an empty history.
 
+### Getting The Text Out Of A Refused Session
+
+Refusing to load does not have to mean losing.  `M-x chat-export-legacy-sessions`
+reads the records this version will not load -- the only place a permissive
+reader exists -- and writes Markdown into `~/.chat/legacy-export/` (both
+directories are asked for).  The output stands alone: session id, name,
+timestamps, and every message with its role and any tool call it recorded.  It
+is read-only in the other direction too: the session store is never written to,
+and nothing on the session load path uses this reader, so the refusal that tells
+you your files are kept stays a refusal.
+
 ## Long Conversations
 
 Two mechanisms keep a long conversation inside the model window, and they run
@@ -1297,7 +1308,7 @@ These commands exist in the repository but are still being repaired and validate
 - **LSP integration** - Optional integration points exist
 - **Experimental modules** - Refactor, git, indexing extras, and perf helpers are under repair
 
-See `../../specs/002-code-mode*.md` for the normative design series.
+See `../../specs/021-structured-work-context.md`, `specs/022-durable-work-plans.md` and `specs/042-phase-one-conversational-coding-readiness.md` for the normative contracts; the retired `002-code-mode` series is recorded in `.agents/30-records/logs/stage-2026-09-16-code-mode-spec-family-retired.md`.
 
 ## External Capabilities
 

@@ -1,6 +1,6 @@
 # Model-Adaptive Reliability
 
-- Status: accepted design
+- Status: active; the capability layer and the reliability guards are implemented, the per-language and per-task-shape policies are not
 - Scope: model runtime, coding Agent, evaluation
 - Owners: model runtime, Agent policy, coding Eval
 

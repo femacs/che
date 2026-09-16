@@ -2408,6 +2408,42 @@ runs."
           (should (member (chat-model-target-model prepared)
                           (chat-llm-provider-models provider)))))))))
 
+(ert-deftest chat-ui-an-event-type-the-handler-does-not-draw-is-logged-once ()
+  "The first occurrence is the fact; the repetition is the noise.
+
+A long tool loop repeats the same few types hundreds of times, and in a log
+already past a hundred megabytes that repetition buries the one line that says a
+type reached the UI at all.  Nothing is dropped: the event still reaches every
+observer, and the first line keeps the payload detail."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "log once" 'kimi))
+          (lines nil))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (let ((handler (chat-ui--make-agent-event-handler
+                       session (current-buffer) nil "req-log-once"
+                       'kimi "k3-256k")))
+         ;; `chat-log' is a macro; the write behind it is what a test can see.
+         (cl-letf (((symbol-function 'chat-log--write)
+                    (lambda (format-string arguments)
+                      (push (apply #'format format-string arguments) lines))))
+           (dotimes (_ 5)
+             (funcall handler (list :type 'stream-result :step 1)))
+           (funcall handler (list :type 'tool-batch-end :step 1)))
+         (should (= 2 (length lines)))
+         (should (= 1 (seq-count (lambda (line)
+                                   (string-match-p "stream-result" line))
+                                 lines)))
+         (should (seq-find (lambda (line)
+                             (string-match-p "tool-batch-end" line))
+                           lines))
+         ;; The notice says the repetition is deliberate, not an absence.
+         (should (seq-every-p (lambda (line)
+                                (string-match-p "further occurrences" line))
+                              lines)))))))
+
 (ert-deftest chat-ui-a-model-that-cannot-be-prepared-is-marked ()
   "A menu that offers an unusable model turns a gap into a dead click.
 

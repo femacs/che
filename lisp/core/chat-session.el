@@ -641,13 +641,16 @@ Returns a list of chat-session structs, sorted by updated-at descending."
                    chat-session-directory
                    t
                    "\\.jsonl$"))
-      (let ((id (file-name-base file)))
+      ;; A dotfile here is a writer's temp artifact from an interrupted save,
+      ;; not a session: counting it as one reported the store as damaged.
+      (unless (string-prefix-p "." (file-name-nondirectory file))
+       (let ((id (file-name-base file)))
         (unless (gethash id seen)
           (puthash id t seen)
           (let ((result (chat-session--load-with-reason id)))
             (if (car result)
                 (push (car result) sessions)
-              (push (cons id (cdr result)) unreadable))))))
+              (push (cons id (cdr result)) unreadable)))))))
     (setq chat-session--unreadable-files (nreverse unreadable))
     (when chat-session--unreadable-files
       (chat-log "[SESSION] %s" (chat-session-unreadable-report)))
