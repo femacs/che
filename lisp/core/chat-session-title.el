@@ -16,7 +16,8 @@
 (require 'seq)
 (require 'subr-x)
 (require 'chat-session)
-(require 'chat-llm)
+(require 'chat-model-runtime)
+(require 'chat-model-event)
 (require 'chat-log)
 
 (defgroup chat-session-title nil
@@ -152,25 +153,31 @@ request is needed or dispatch fails synchronously."
       (chat-session-metadata-set session 'auto-title-requested-at (float-time))
       (chat-session-title--save-state session 'requesting)
       (condition-case err
-          (chat-llm-request-async
+          (chat-model-request-events
            provider
            (chat-session-title--request-messages source)
-           (lambda (response)
-             (let ((title (chat-session-title--normalize
-                           (plist-get response :content))))
-               (cond
-                ((not (chat-session-anonymous-p session))
-                 (chat-session-title--save-state session 'complete))
-                (title
-                 (chat-session-set-name session title 'automatic)
-                 (when callback (funcall callback title)))
-                (t
-                 (chat-session-title--save-state session 'failed)))))
-           (lambda (_reason)
-             (chat-session-title--save-state session 'failed))
+           (lambda (model-event)
+             (pcase (chat-model-event-type model-event)
+               ('completed
+                (let* ((payload (chat-model-event-payload model-event))
+                       (response (plist-get payload :result))
+                       (title (chat-session-title--normalize
+                               (plist-get response :content))))
+                  (cond
+                   ((not (chat-session-anonymous-p session))
+                    (chat-session-title--save-state session 'complete))
+                   (title
+                    (chat-session-set-name session title 'automatic)
+                    (when callback (funcall callback title)))
+                   (t
+                    (chat-session-title--save-state session 'failed)))))
+               ('error
+                (chat-session-title--save-state session 'failed))))
            (list :model model
                  :max-tokens 64
-                 :timeout chat-session-title-timeout))
+                 :timeout chat-session-title-timeout
+                 :stream nil
+                 :connection-session session))
         (error
          (chat-session-title--save-state session 'failed)
          (chat-log "[Session] Automatic title dispatch failed: %s"

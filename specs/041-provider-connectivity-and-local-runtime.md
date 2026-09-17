@@ -35,6 +35,15 @@ headers, but it may not change the selected provider, protocol, model or endpoin
 product family. Endpoint cooling remains scoped to the same concrete provider,
 same protocol and same declared endpoint list.
 
+A profile's auth-source reference is a credential override only when an operator
+selected that profile through a run, session, provider or application binding.
+The `provider-registration` baseline is derived from the provider's own
+registration facts, so its auth-source host stays a fallback: request-local
+config keeps the registered `:api-key-fn` and `:api-key`, and auth-source is
+consulted only after both yield nothing. A provider that declares an
+auth-source host alongside a key owner must therefore still dispatch with the
+configured key.
+
 The durable run context stores only the selected profile id and bounded public
 facts. Restart recovery resolves the private profile again from its owner, then
 requires its id, revision, digest, source, network/proxy/TLS policy and timeouts to
@@ -196,6 +205,10 @@ thread.
 - direct and explicit-proxy fixtures reach the same test provider while recording
   distinct frozen profile identities;
 - secrets never appear in session JSONL, runtime events, Trace or error text;
+- an explicitly selected profile's auth-source host replaces registered key
+  owners for that dispatch, while the `provider-registration` baseline keeps
+  them, so a provider declaring both a key owner and an auth-source host
+  dispatches with the configured key instead of failing as unconfigured;
 - changing endpoint/proxy/tuning during an active request cannot mutate that request;
 - restart continuation refuses a missing or changed connection profile before any
   new request or tool effect;

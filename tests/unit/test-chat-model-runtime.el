@@ -6,6 +6,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'test-helper)
 (require 'chat-model-runtime)
 (require 'chat-llm-claude)
 
@@ -114,6 +115,50 @@
                         :digest)))
         (should-not (plist-member transport-options :connection-profile-id))
         (should-not (plist-member transport-options :connection-session))))))
+
+(ert-deftest chat-model-runtime-projects-session-identity-into-transport ()
+  "An owning session reaches the canonical request layer as identity facts."
+  (test-chat-model-runtime--isolated
+    (test-chat-model-runtime--register)
+    (chat-test-with-temp-dir
+     (let ((session (chat-session-create "runtime-session"
+                                         'model-runtime-fixture))
+           transport-options)
+       (chat-session-set-root-directory session temp-dir)
+       (cl-letf (((symbol-function 'chat-llm-request-async)
+                  (lambda (_provider _messages success _error options)
+                    (setq transport-options options)
+                    (funcall success '(:content "answer"))
+                    'fixture-handle)))
+         (chat-model-request-events
+          'model-runtime-fixture nil #'ignore
+          (list :connection-session session)))
+       (should (equal (plist-get transport-options :session-id)
+                      (chat-session-id session)))
+       (should (equal (plist-get transport-options :project-root)
+                      (chat-session-root-directory session)))
+       (should-not (plist-member transport-options :connection-session))))))
+
+(ert-deftest chat-model-runtime-business-modules-use-event-boundary ()
+  "Application code must not call low-level request APIs directly."
+  (let* ((root (file-name-as-directory default-directory))
+         (allowed
+          (mapcar
+           (lambda (path) (file-truename (expand-file-name path root)))
+           '("lisp/llm/chat-llm.el"
+             "lisp/llm/chat-model-runtime.el"
+             "lisp/core/chat-stream.el")))
+         (patterns '("(chat-llm-request-async"
+                     "(chat-llm-request "
+                     "(chat-stream-request")))
+    (dolist (file (directory-files-recursively
+                   (expand-file-name "lisp" root) "\\.el\\'"))
+      (unless (member (file-truename file) allowed)
+        (with-temp-buffer
+          (insert-file-contents file)
+          (dolist (pattern patterns)
+            (goto-char (point-min))
+            (should-not (search-forward pattern nil t))))))))
 
 (ert-deftest chat-model-runtime-observer-is-request-scoped-and-internal ()
   "A request observer sees normalized events without reaching the provider."

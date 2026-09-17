@@ -1885,6 +1885,7 @@ will not come is a hung turn."
               (list :stream nil
                     :temperature 0
                     :timeout chat-approval-guard-timeout
+                    :connection-session session
                     :tools chat-approval-guard--verdict-tool
                     :tool-choice "auto")
               (when-let ((name (chat-approval-guard--model-name session)))

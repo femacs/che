@@ -7,6 +7,7 @@
 (require 'ert)
 (require 'test-helper)
 (require 'chat-session-title)
+(require 'chat-model-event)
 
 (defun chat-session-title-test--user-message (text)
   "Return one user message containing TEXT."
@@ -43,12 +44,18 @@
       session
       (make-chat-message :id "answer" :role :assistant
                          :content "A long answer that must not enter naming."))
-     (cl-letf (((symbol-function 'chat-llm-request-async)
-                (lambda (provider messages success _error options)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (provider messages callback options)
                   (setq request-provider provider
                         request-messages messages
                         request-options options)
-                  (funcall success '(:content "Async tool preparation"))
+                  (funcall callback
+                           (chat-model-event-make
+                            'completed provider
+                            (plist-get options :model)
+                            "title-request" 1
+                            (list :result
+                                  '(:content "Async tool preparation"))))
                   'title-handle)))
        (should (eq 'title-handle
                    (chat-session-title-request
@@ -57,6 +64,7 @@
      (should (eq request-provider 'deepseek))
      (should (equal (plist-get request-options :model)
                     "deepseek-flash"))
+     (should (eq (plist-get request-options :connection-session) session))
      (should (= 2 (length request-messages)))
      (should (equal (chat-message-content (cadr request-messages))
                     "Fix the asynchronous tool preparation boundary"))
@@ -78,9 +86,16 @@
           success-callback)
      (chat-session-add-message
       session (chat-session-title-test--user-message "Investigate the UI"))
-     (cl-letf (((symbol-function 'chat-llm-request-async)
-                (lambda (_provider _messages success _error _options)
-                  (setq success-callback success)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (provider _messages callback options)
+                  (setq success-callback
+                        (lambda (response)
+                          (funcall callback
+                                   (chat-model-event-make
+                                    'completed provider
+                                    (plist-get options :model)
+                                    "late-title" 1
+                                    (list :result response)))))
                   'pending-title)))
        (chat-session-title-request session 'kimi "k3-256k"))
      (chat-session-set-name session "My durable name" 'manual)
@@ -98,7 +113,7 @@
          called)
      (chat-session-add-message
       session (chat-session-title-test--user-message "Do some work"))
-     (cl-letf (((symbol-function 'chat-llm-request-async)
+     (cl-letf (((symbol-function 'chat-model-request-events)
                 (lambda (&rest _) (setq called t))))
        (should-not (chat-session-title-request session 'kimi "k3-256k")))
      (should-not called)
@@ -113,10 +128,15 @@
           (calls 0))
      (chat-session-add-message
       session (chat-session-title-test--user-message "Name this later"))
-     (cl-letf (((symbol-function 'chat-llm-request-async)
-                (lambda (_provider _messages _success error _options)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (provider _messages callback options)
                   (setq calls (1+ calls))
-                  (funcall error "temporary failure")
+                  (funcall callback
+                           (chat-model-event-make
+                            'error provider
+                            (plist-get options :model)
+                            "failed-title" 1
+                            '(:message "temporary failure")))
                   'failed-title)))
        (chat-session-title-request session 'kimi "k3-256k")
        (chat-session-title-request session 'kimi "k3-256k")

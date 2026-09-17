@@ -26,9 +26,9 @@ target. The selector is never persisted as a second runtime identity. Once a
 selection is accepted, prepared, pending, active, run and session state carry the
 concrete provider, concrete model and protocol that will actually be used.
 
-`custom-gateway` is such a selector. Its Chat Completions models resolve to the
-custom-gateway Go Chat Completions provider, while `union-alpha` resolves to the
-custom-gateway Go Messages provider. The hidden Messages provider is not a separate
+`custom-gateway` is such a selector. Configuration marks each model as `openai` or
+`anthropic`; those entries resolve to the custom-gateway Go Chat Completions or
+Messages provider respectively. The hidden Messages provider is not a separate
 menu entry or user-visible switch target. UI display may derive the public owner
 from the concrete provider, but derivation must not create a second stored model
 identity.

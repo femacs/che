@@ -62,7 +62,7 @@ A spec without a status line is stale by definition; this index file is the only
 | `049-multi-session-delegation-and-transfer.md` | Multi-Session Delegation And Transfer | accepted design; implementation deferred until P1 acceptance |
 | `050-session-custom-system-prompt.md` | Session Custom System Prompt | implemented (one frozen custom prompt per session, `/system-prompt status\|reload\|edit`) |
 | `051-two-stage-compaction.md` | 051 — Two-Stage Compaction And The Contracts Around It | implemented（生效 2026-09-16；本文所载决定由维护者授权的设计方作出，代码、测试、文档已同步） |
-| `052-provider-request-preparation-and-service-routing.md` | 052 — Provider Request Preparation And Service Routing | active; canonical request envelope, generic transport convergence, custom-gateway service routing and custom-gateway Go model selection are implemented; request-path convergence and final validation remain pending |
+| `052-provider-request-preparation-and-service-routing.md` | 052 — Provider Request Preparation And Service Routing | active; request preparation, service routing, custom-gateway Go model selection and request-path convergence are implemented; final canonical suite is blocked only by unrelated local Clojure/Ollama environment failures |
 
 ## Retired
 

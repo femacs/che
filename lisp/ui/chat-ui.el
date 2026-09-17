@@ -7288,11 +7288,15 @@ reaches a request boundary."
    (mapcar
     (lambda (vendor)
       (when-let* ((provider (chat-llm-vendor-primary-provider vendor)))
-        (mapcar
-         (lambda (model)
-           (cons (format "%s/%s" provider model)
-                 (chat-model-selection-target provider model)))
-         (chat-llm-provider-models provider))))
+        (delq nil
+              (mapcar
+               (lambda (model)
+                 (when-let ((target
+                             (condition-case nil
+                                 (chat-model-selection-target provider model)
+                               (error nil))))
+                   (cons (format "%s/%s" provider model) target)))
+               (chat-llm-provider-models provider)))))
     (chat-ui--offered-vendors))))
 
 (defun chat-ui--resolve-model-target (text)
@@ -7557,7 +7561,8 @@ request."
 
 The model call is asynchronous, so the note it draws below is the whole of
 what the reader waits for; the result lands in the reply callback."
-  (let ((buffer (current-buffer)))
+  (let ((buffer (current-buffer))
+        (session chat--current-session))
     (chat-ui--insert-tool-forge-note
      (chat-i18n 'tool-forge-creating "🔨 Creating tool from your request..."))
     (chat-tool-forge-ai-create
@@ -7584,7 +7589,8 @@ what the reader waits for; the result lands in the reply callback."
          (with-current-buffer buffer
            (chat-ui--insert-tool-forge-note
             (chat-i18n 'tool-forge-failed
-                       "❌ Failed to create tool. Please try again with a clearer description."))))))))
+                       "❌ Failed to create tool. Please try again with a clearer description.")))))
+     session)))
 
 ;; ------------------------------------------------------------------
 ;; Hybrid Mode - Shell & Direct Query

@@ -101,8 +101,10 @@ model was told."
          (session (chat-context-compaction-test--session 8))
          (before (copy-tree (chat-session-messages session)))
          (request nil)
-         (stub (lambda (_provider messages callback &optional _options)
-                 (setq request messages)
+         (request-options nil)
+         (stub (lambda (_provider messages callback &optional options)
+                 (setq request messages
+                       request-options options)
                  (funcall callback
                           (chat-model-event-create
                            :type 'completed
@@ -117,6 +119,7 @@ model was told."
       (should (string-match-p (regexp-quote (format "## %s" section))
                               (chat-message-content (car request)))))
     (should (string-match-p "message 1" (chat-message-content (cadr request))))
+    (should (eq (plist-get request-options :connection-session) session))
     ;; Nothing in the conversation itself moved.
     (should (equal before (chat-session-messages session)))
     (should (equal "## Goal\nship it"

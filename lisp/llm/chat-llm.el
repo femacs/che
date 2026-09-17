@@ -91,11 +91,12 @@ Enabled is not the same as usable.  chat.el registers every provider it
 knows how to speak to at load time, so by default this is all of them --
 sixteen vendors nobody has an account with.  Use
 `chat-llm-configured-providers' to offer someone a choice."
-  (mapcar #'car
-          (seq-filter
-           (lambda (entry)
-             (chat-llm-provider-enabled-p (car entry)))
-           chat-llm-providers)))
+  (nreverse
+   (mapcar #'car
+           (seq-filter
+            (lambda (entry)
+              (chat-llm-provider-enabled-p (car entry)))
+            chat-llm-providers))))
 
 (defun chat-llm-provider-configured-p (symbol)
   "Return non-nil when provider SYMBOL is enabled and can authenticate.

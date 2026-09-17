@@ -84,11 +84,23 @@ machine openai-api user api-key password YOUR_KEY
 machine custom-gateway user api-key password YOUR_KEY
 ```
 
-custom-gateway Go is selected as `custom-gateway`. It exposes five public model names:
-`glm-5.3-flash`, `deepseek-flash`, `deepseek-v4-pro`, `glm-5.3` and
-`union-alpha`. The first four use Chat Completions; `union-alpha` is routed to
-Messages before the prepared model target is persisted. A failed custom-gateway request
-does not fall back to another model, protocol, provider or Zen endpoint.
+custom-gateway Go is selected as `custom-gateway`. Model ids and their protocols belong to
+configuration rather than the package:
+
+```elisp
+(setq chat-llm-custom-gateway-default-model "glm-5.3-flash"
+      chat-llm-custom-gateway-models
+      '(("glm-5.3-flash" . openai)
+        ("glm-5.3" . openai)
+        ("deepseek-v4.1-flash" . openai)
+        ("deepseek-v4-pro" . openai)
+        ("deepseek-v4-flash" . openai)
+        ("union-alpha" . anthropic)))
+```
+
+`openai` means Chat Completions and `anthropic` means Messages. The configured
+default must occur in the list. A failed custom-gateway request does not fall back to
+another model, protocol, provider or Zen endpoint.
 
 Start an anonymous session by choosing or pasting its working directory:
 

@@ -1,6 +1,6 @@
 # 052 — Provider Request Preparation And Service Routing
 
-Status: active; canonical request envelope, generic transport convergence, custom-gateway service routing and custom-gateway Go model selection are implemented; request-path convergence and final validation remain pending
+Status: active; request preparation, service routing, custom-gateway Go model selection and request-path convergence are implemented; final canonical suite is blocked only by unrelated local Clojure/Ollama environment failures
 
 ## Purpose
 
@@ -117,23 +117,23 @@ path disagree, dispatch fails locally instead of trying the generic policy.
 
 ## custom-gateway Go Model Routing
 
-The public selector is `custom-gateway`. It exposes exactly these initial models:
+The package contains no custom-gateway model catalog. Local configuration owns an
+ordered `chat-llm-custom-gateway-models` alist whose keys are model ids and whose
+values are the explicit wire protocols `openai` or `anthropic`. Local
+configuration also owns `chat-llm-custom-gateway-default-model`, which must name one
+entry in that alist.
 
-- `deepseek-flash`;
-- `deepseek-v4-pro`;
-- `glm-5.3-flash`;
-- `glm-5.3`;
-- `union-alpha`.
+When the configured list is non-empty, chat.el registers one public
+`custom-gateway` selector with the configured order. Entries marked `openai` route
+to the custom-gateway Go Chat Completions concrete provider. Entries marked
+`anthropic` route to a hidden custom-gateway Go Messages concrete provider before
+prepared, pending or active state is stored. With no configured model list,
+chat.el registers no selectable custom-gateway Go provider even when credentials exist.
 
-The default remote model for the public provider is `glm-5.3-flash`. This default
-applies only when the user explicitly enables or selects `custom-gateway`; it does
-not change `chat-default-model`.
-
-`deepseek-flash`, `deepseek-v4-pro`, `glm-5.3-flash` and `glm-5.3` route to the
-custom-gateway Go Chat Completions concrete provider. `union-alpha` routes to the
-custom-gateway Go Messages concrete provider. The Messages concrete provider is hidden
-from public model menus and exists only as the concrete route for the public
-selector.
+Model ids must be non-empty strings, must be unique, and must have one of the two
+supported protocol values. An invalid entry, duplicate id, missing default, or
+default absent from the list fails provider registration locally. Protocol is
+never inferred from a model-name substring or a `/models` response.
 
 Zen URLs share the custom-gateway service policy but this revision does not register or
 show Zen models. The Responses URL family is classified for correctness but no
@@ -165,7 +165,8 @@ route, authentication and headers match this spec but whose upstream model retur
   different sessions and standalone requests remain isolated.
 - AC-6: retry and reconnect keep request identity; new model requests receive a
   new identity; failures never route to another model or provider.
-- AC-7: the user sees one `custom-gateway` model group with five models.
+- AC-7: the user sees one `custom-gateway` model group containing exactly the
+  configured models in configured order; the package contributes no model ids.
 - AC-8: custom-gateway Go model selection persists concrete provider and model, not a
   second drift-prone public alias.
 - AC-9: missing credentials, auth failures, rate limits, 5xx and unavailable
@@ -175,9 +176,10 @@ route, authentication and headers match this spec but whose upstream model retur
   have one.
 - AC-11: focused tests, request-routing integration, full load-path source loading,
   byte compilation and the canonical suite pass.
-- AC-12: live Go qualification covers `deepseek-flash`, `glm-5.3-flash` and
-  `union-alpha`; Zen is covered by offline service-policy tests unless explicitly
-  authorized for paid live requests.
+- AC-12: a local configuration can expose Chat Completions and Messages models
+  together; live qualification uses the configured ids, while Zen remains
+  covered by offline service-policy tests unless explicitly authorized for paid
+  live requests.
 
 ## BDD Scenarios
 
@@ -197,8 +199,9 @@ route, authentication and headers match this spec but whose upstream model retur
   project identity are stable while request ids differ.
 - Given a standalone request, when it targets custom-gateway, then it receives a
   non-reused temporary session id.
-- Given `custom-gateway/union-alpha`, when the target is prepared, then the concrete
-  provider is the Messages provider while the UI still displays the public owner.
+- Given a configured model marked `anthropic`, when the target is prepared, then
+  the concrete provider is the Messages provider while the UI still displays the
+  public owner.
 - Given an custom-gateway request is in flight, when the user selects another model, then
   the old request remains unchanged and the new target waits at the delayed switch
   boundary.
@@ -214,9 +217,37 @@ route, authentication and headers match this spec but whose upstream model retur
 - Given a default installation with no custom-gateway key, when chat.el loads, then it
   does not contact custom-gateway, enable the provider or change the global default
   model.
+- Given no configured custom-gateway model list, when chat.el loads, then it registers
+  no selectable custom-gateway Go provider and contributes no model id.
+
+## Implementation Evidence
+
+Implemented on 2026-09-17/18:
+
+- canonical request envelope and transport convergence;
+- final-URL service routing and isolated custom-gateway Zen/Go policy;
+- configuration-owned `custom-gateway` model list with explicit per-model protocol
+  routes and a hidden Messages concrete provider when needed;
+- session-owned helper requests through `chat-model-request-events`;
+- source-contract test rejecting business-module calls to low-level request APIs.
+
+Validation:
+
+- configuration-owned custom-gateway model routing gate: 27/27;
+- source loading: passed with Emacs 30.2;
+- byte compilation: exited 0 to a temporary `.elc` directory, with existing
+  repository warnings outside this revision;
+- official Chinese Go endpoint table checked for configured model ids and
+  protocols;
+- full suite with Emacs 30.2 first in `PATH`: 2726/2728 passed. The remaining
+  failures are `chat-execution-isolation-build-runs-official-clojure-cli-offline`
+  blocked by Maven Central DNS/cache, and
+  `chat-ollama-managed-process-is-identified-and-reaped` blocked by the local fake
+  Ollama readiness log staying empty. Neither failure is in this request-routing
+  contract.
 
 ## Non-Goals
 
 This revision does not add a Responses adapter, dynamic model discovery, periodic
-refresh, new persisted model catalog, Zen model registration, automatic fallback,
-local user configuration edits, release behavior or version-number changes.
+refresh, a persisted model catalog, Zen model registration, automatic fallback,
+release behavior or version-number changes.

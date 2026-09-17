@@ -548,6 +548,7 @@ ERROR-CALLBACK receives transport errors."
             (when (chat-context--summarization-temperature-supported-p session)
               (list :temperature 0.1))
             (list :stream nil
+                  :connection-session session
                   :max-tokens (max 1024 (floor (* window 0.05)))))))))))
 
 (defun chat-context--summarization-temperature-supported-p (session)

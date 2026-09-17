@@ -73,6 +73,18 @@
        (makunbound 'chat-test-config-order)
        (makunbound 'chat-test-config-value)))))
 
+(ert-deftest chat-registers-custom-gateway-models-after-loading-configuration ()
+  "custom-gateway provider registration consumes the loaded model configuration."
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name "chat.el" default-directory))
+    (goto-char (point-min))
+    (let ((config-position
+           (search-forward "(chat-load-config-files chat-root-directory)"))
+          (registration-position
+           (search-forward "(chat-llm-custom-gateway-register-providers)")))
+      (should (< config-position registration-position)))))
+
 (ert-deftest chat-session-directory-configurable ()
   "Test that session directory can be configured."
   (chat-test-with-temp-dir

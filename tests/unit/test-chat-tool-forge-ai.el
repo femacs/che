@@ -17,6 +17,7 @@
 (require 'cl-lib)
 (require 'test-helper)
 (require 'chat-tool-forge-ai)
+(require 'chat-model-event)
 
 (ert-deftest chat-tool-forge-ai-extracts-tool-request-from-message ()
   "Test detecting tool creation intent in user message."
@@ -74,18 +75,29 @@
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq))
+         (session (chat-session-create "forge" 'kimi))
          requested started)
-     (cl-letf (((symbol-function 'chat-llm-request-async)
-                (lambda (_provider _messages success _error _options)
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (provider _messages callback options)
                   (setq started t)
-                  (funcall success '(:content "```elisp\n(lambda (input) input)\n```"))
+                  (should (eq (plist-get options :connection-session)
+                              session))
+                  (funcall callback
+                           (chat-model-event-make
+                            'completed provider
+                            (plist-get options :model)
+                            "forge-request" 1
+                            (list :result
+                                  '(:content
+                                    "```elisp\n(lambda (input) input)\n```"))))
                   'request-handle))
                ((symbol-function 'chat-approval-request-tool-creation)
                 (lambda (_description _spec) t)))
        (chat-tool-forge-ai-create
         "Create a tool that echoes its input"
         (lambda (tool) (setq requested tool))
-        (lambda (message) (setq requested (cons 'refused message))))
+        (lambda (message) (setq requested (cons 'refused message)))
+        session)
        (should started)
        (should (chat-forged-tool-p requested))
        (should (eq requested
@@ -96,17 +108,27 @@
   (chat-test-with-temp-dir
    (let ((chat-tool-forge-directory temp-dir)
          (chat-tool-forge--registry (make-hash-table :test 'eq))
+         (session (chat-session-create "forge-denied" 'kimi))
          failure)
-     (cl-letf (((symbol-function 'chat-llm-request-async)
-                (lambda (_provider _messages success _error _options)
-                  (funcall success '(:content "```elisp\n(lambda () t)\n```"))
+     (cl-letf (((symbol-function 'chat-model-request-events)
+                (lambda (provider _messages callback options)
+                  (should (eq (plist-get options :connection-session)
+                              session))
+                  (funcall callback
+                           (chat-model-event-make
+                            'completed provider
+                            (plist-get options :model)
+                            "forge-denied" 1
+                            (list :result
+                                  '(:content "```elisp\n(lambda () t)\n```"))))
                   'request-handle))
                ((symbol-function 'chat-approval-request-tool-creation)
                 (lambda (_description _spec) nil)))
        (chat-tool-forge-ai-create
         "Create a denied tool"
         (lambda (tool) (setq failure (cons 'created tool)))
-        (lambda (message) (setq failure (cons 'refused message))))
+        (lambda (message) (setq failure (cons 'refused message)))
+        session)
        (should (eq (car failure) 'refused))
        (should (zerop (hash-table-count chat-tool-forge--registry)))))))
 

@@ -199,6 +199,7 @@ Returns the list of files that were loaded."
 ;; Load configuration before persisted tools or plugins are started, so
 ;; local policy can tighten capability exposure on first registration.
 (chat-load-config-files chat-root-directory)
+(chat-llm-custom-gateway-register-providers)
 
 (chat-execution-initialize)
 (chat-repl-initialize)

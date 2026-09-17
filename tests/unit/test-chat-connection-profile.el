@@ -178,6 +178,31 @@
                     (plist-get registered :api-key)))
      (should-not (eq registered effective)))))
 
+(defun chat-connection-profile-test--provider-key ()
+  "Return the key owned by the fixture provider registration."
+  "provider-owned-key")
+
+(ert-deftest chat-connection-profile-registration-baseline-keeps-provider-key-owner ()
+  "A registration fallback host never becomes an explicit credential override."
+  (chat-connection-profile-test--isolated
+   (chat-llm-register-provider
+    'fallback :name "Fallback" :base-url "https://fallback.example/v1"
+    :request-path "/chat/completions" :protocol 'openai
+    :model "fallback-model" :auth-source-host "fallback-auth"
+    :api-key-fn #'chat-connection-profile-test--provider-key)
+   (let* ((registered (chat-llm-get-provider-config 'fallback))
+          (resolved
+           (chat-connection-profile-resolve 'fallback "fallback-model"))
+          (effective
+           (chat-connection-profile-apply-provider-config
+            resolved registered)))
+     (should (eq 'provider-registration (plist-get resolved :source)))
+     (should (equal "fallback-auth" (plist-get effective :auth-source-host)))
+     (should (eq #'chat-connection-profile-test--provider-key
+                 (plist-get effective :api-key-fn)))
+     (should (equal "provider-owned-key"
+                    (chat-llm--get-api-key 'fallback effective))))))
+
 (ert-deftest chat-connection-profile-offline-stops-model-transport-preflight ()
   "An offline profile produces one error without starting transport."
   (chat-connection-profile-test--isolated

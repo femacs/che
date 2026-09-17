@@ -23,6 +23,20 @@
 (require 'chat-connection-profile)
 (require 'chat-model-event)
 
+(declare-function chat-session-id "chat-session" (session))
+(declare-function chat-session-root-directory "chat-session" (session))
+
+(defun chat-model-runtime--session-identity-options (session)
+  "Return request identity options projected from SESSION."
+  (let (options)
+    (when (and session (fboundp 'chat-session-id))
+      (setq options (plist-put options :session-id (chat-session-id session))))
+    (when-let ((root (and session
+                          (fboundp 'chat-session-root-directory)
+                          (chat-session-root-directory session))))
+      (setq options (plist-put options :project-root root)))
+    options))
+
 (defun chat-model-runtime--deliver-event (observer callback event)
   "Deliver EVENT to request OBSERVER and then application CALLBACK.
 
@@ -38,9 +52,17 @@ logged and the application callback still receives the original event."
 
 (defun chat-model-runtime--transport-options (options)
   "Return a copy of OPTIONS without runtime-internal controls."
-  (let ((transport-options (copy-tree options)))
+  (let ((transport-options (copy-tree options))
+        (identity-options
+         (chat-model-runtime--session-identity-options
+          (plist-get options :connection-session))))
     (cl-remf transport-options :event-observer)
     (cl-remf transport-options :connection-session)
+    (while identity-options
+      (setq transport-options
+            (plist-put transport-options
+                       (pop identity-options)
+                       (pop identity-options))))
     transport-options))
 
 (defun chat-model-runtime--request-id ()

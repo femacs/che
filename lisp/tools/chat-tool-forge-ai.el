@@ -17,7 +17,11 @@
 
 (require 'chat-approval)
 (require 'chat-tool-forge)
-(require 'chat-llm)
+(require 'chat-session)
+(require 'chat-model-runtime)
+(require 'chat-model-event)
+
+(defvar chat-default-model)
 
 ;; ------------------------------------------------------------------
 ;; Detection
@@ -88,43 +92,58 @@ The code should be a single lambda expression like:
 ;; Tool Generation
 ;; ------------------------------------------------------------------
 
-(defun chat-tool-forge-ai-create (description success error-callback &optional model)
-  "Ask MODEL for a tool matching DESCRIPTION without blocking Emacs.
+(defun chat-tool-forge-ai-create
+    (description success error-callback session &optional model)
+  "Ask MODEL for a tool matching DESCRIPTION in SESSION without blocking Emacs.
 
 SUCCESS receives the registered tool; ERROR-CALLBACK receives a message.  The
 request goes out asynchronously and the approval, compilation and registration
 run in its reply callback, because the synchronous form this replaces held the
 main loop for the whole model call."
+  (unless session
+    (error "Tool Forge AI requests require an owning session"))
   (let* ((prompt (chat-tool-forge-ai--build-prompt description))
          (messages (list (make-chat-message
                           :id "system"
                           :role :system
-                          :content "You are a tool smith.")))
-         (_ (push (make-chat-message
-                   :id "user"
-                   :role :user
-                   :content prompt)
-                  messages)))
-    (chat-llm-request-async
+                          :content "You are a tool smith.")
+                         (make-chat-message
+                          :id "user"
+                          :role :user
+                          :content prompt))))
+    (chat-model-request-events
      (or model chat-default-model)
      messages
-     (lambda (response)
-       (condition-case err
-           (let* ((spec (chat-tool-forge-ai--parse-response
-                         response description))
-                  (tool (and (chat-approval-request-tool-creation
-                              description spec)
-                             (apply #'make-chat-forged-tool spec))))
-             (if (null tool)
-                 (funcall error-callback
-                          "Tool creation was not approved")
-               (when (eq (chat-forged-tool-language tool) 'elisp)
-                 (chat-tool-forge--compile-elisp tool))
-               (chat-tool-forge-register tool)
-               (funcall success tool)))
-         (error (funcall error-callback (error-message-string err)))))
-     (lambda (error) (funcall error-callback (format "%s" error)))
-     '(:temperature 0.2 :max-tokens 500))))
+     (lambda (model-event)
+       (pcase (chat-model-event-type model-event)
+         ('completed
+          (condition-case err
+              (let* ((payload (chat-model-event-payload model-event))
+                     (response (plist-get payload :result))
+                     (spec (chat-tool-forge-ai--parse-response
+                            response description))
+                     (tool (and (chat-approval-request-tool-creation
+                                 description spec)
+                                (apply #'make-chat-forged-tool spec))))
+                (if (null tool)
+                    (funcall error-callback
+                             "Tool creation was not approved")
+                  (when (eq (chat-forged-tool-language tool) 'elisp)
+                    (chat-tool-forge--compile-elisp tool))
+                  (chat-tool-forge-register tool)
+                  (funcall success tool)))
+            (error (funcall error-callback (error-message-string err)))))
+         ('error
+          (funcall error-callback
+                   (format "%s"
+                           (or (plist-get
+                                (chat-model-event-payload model-event)
+                                :message)
+                               "tool generation request failed"))))))
+     (list :temperature 0.2
+           :max-tokens 500
+           :stream nil
+           :connection-session session))))
 
 (defun chat-tool-forge-ai--parse-response (response description)
   "Parse LLM RESPONSE into tool spec plist."

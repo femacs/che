@@ -521,12 +521,16 @@ then the provider registration baseline."
 (defun chat-connection-profile-apply-provider-config (resolved config)
   "Apply request-local RESOLVED endpoint and credential source to CONFIG.
 
-The returned provider config is a private copy.  An explicit auth-source
-reference replaces provider-local key owners for this dispatch only; no secret
-is resolved or retained here."
+The returned provider config is a private copy.  An explicitly selected
+profile's auth-source reference replaces provider-local key owners for this
+dispatch only.  The registration baseline carries the provider's own fallback
+host instead of an operator decision, so it leaves the registered key owners
+and their resolution order untouched.  No secret is resolved or retained here."
   (let ((effective (copy-tree config))
         (endpoint (plist-get resolved :endpoint))
-        (auth-source-host (plist-get resolved :auth-source-host)))
+        (auth-source-host
+         (unless (eq (plist-get resolved :source) 'provider-registration)
+           (plist-get resolved :auth-source-host))))
     (setq effective (plist-put effective :provider
                                (plist-get resolved :provider))
           effective (plist-put effective :protocol

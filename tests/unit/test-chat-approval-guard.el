@@ -657,14 +657,15 @@ code matches against."
 (ert-deftest chat-approval-guard-a-request-uses-portable-tool-choice ()
   "Thinking models may reject forced calls, so structure is validated here."
   (let ((chat-approval-guard-provider 'test-provider)
-        (options nil))
+        (options nil)
+        (session (chat-session-create "guard-options" 'test-provider)))
     (cl-letf (((symbol-function 'chat-model-request-events)
                (lambda (_provider _messages _callback &optional opts)
                  (setq options opts))))
       (chat-approval-guard-request
        (test-chat-guard-tool 'shell_execute)
        (test-chat-guard-shell-call "ls")
-       nil
+       session
        #'ignore)
       (should (plist-get options :tools))
       (should (equal (plist-get options :tool-choice) "auto"))
@@ -672,7 +673,9 @@ code matches against."
       ;; temperature, so correctness comes from validation and fail-closed.
       (should (equal (plist-get options :temperature) 0))
       (should (equal (plist-get options :timeout)
-                     chat-approval-guard-timeout)))))
+                     chat-approval-guard-timeout))
+      (should (eq (plist-get options :connection-session)
+                  session)))))
 
 (ert-deftest chat-approval-guard-exact-allow-entry-spends-no-model-request ()
   "A known exact command is the deterministic half of the hybrid policy."
