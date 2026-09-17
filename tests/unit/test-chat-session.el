@@ -109,6 +109,21 @@
      (should (eq 'pending
                  (chat-session-metadata-get first 'auto-title-state))))))
 
+(ert-deftest chat-session-ids-stay-unique-within-one-second ()
+  "Sessions created in the same second never share an id or a stored file."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-session-auto-save t)
+          (ids (mapcar
+                (lambda (_)
+                  (chat-session-id
+                   (chat-test-silently (chat-session-create nil 'kimi))))
+                (number-sequence 1 64))))
+     (dolist (id ids)
+       (should (string-match-p "\\`[0-9]\\{14\\}-[0-9]+\\'" id)))
+     (should (= 64 (length (delete-dups (copy-sequence ids)))))
+     (should (= 64 (length (directory-files temp-dir nil "\\.jsonl\\'")))))))
+
 (ert-deftest chat-session-manual-name-normalizes-and-closes-auto-title ()
   "An explicit name is durable and owns the title against late automation."
   (chat-test-with-temp-dir

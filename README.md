@@ -1,5 +1,9 @@
 # chat.el
 
+<p align="center">
+  <img src="assets/logo.png" alt="chat.el" width="192">
+</p>
+
 `chat.el` is a pure Emacs Lisp AI chat client for long-running conversations
 and coding work. It keeps the conversation, tool activity, approvals, plans,
 context accounting, and recovery state in one Emacs session instead of hiding

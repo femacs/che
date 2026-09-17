@@ -259,11 +259,27 @@ stored directory."
 ;; Session Lifecycle
 ;; ------------------------------------------------------------------
 
+(defun chat-session--file-name (session-id)
+  "Return the JSONL session file name for SESSION-ID."
+  (expand-file-name (format "%s.jsonl" session-id)
+                    chat-session-directory))
+
+(defvar chat-session--id-counter 0
+  "Monotonic counter for unique session identifiers.")
+
 (defun chat-session--generate-id ()
-  "Generate a unique session ID."
-  (format "%s-%s"
-          (format-time-string "%Y%m%d%H%M%S")
-          (random 10000)))
+  "Return a session id that no live or stored session already owns.
+
+The second-resolution timestamp keeps ids sortable, the process counter
+makes two sessions created in the same second distinct, and the stored-file
+check keeps a second Emacs from claiming a file this one already wrote."
+  (let (id)
+    (while (progn
+             (setq id (format "%s-%s"
+                              (format-time-string "%Y%m%d%H%M%S")
+                              (cl-incf chat-session--id-counter)))
+             (file-exists-p (chat-session--file-name id))))
+    id))
 
 (defun chat-session--ensure-directory ()
   "Ensure session directory exists."
@@ -325,11 +341,6 @@ PREFIX defaults to \"msg\"."
           (or prefix "msg")
           (format-time-string "%Y%m%d%H%M%S")
           (cl-incf chat-session--message-counter)))
-
-(defun chat-session--file-name (session-id)
-  "Return the JSONL session file name for SESSION-ID."
-  (expand-file-name (format "%s.jsonl" session-id)
-                    chat-session-directory))
 
 (defconst chat-session--header-json-keys
   '(type id name createdAt modelId)
