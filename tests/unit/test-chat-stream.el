@@ -671,12 +671,18 @@ cost that cannot be measured anywhere but the sender's own Emacs."
           (should
            (eq stand-in
                (chat-stream--curl-post
-                "https://provider.example/v1/chat/completions"
-                '(("Authorization" . "Bearer private-stream-token"))
-                "{\"private\":\"stream body\"}"
-                '(:connection-profile
-                  (:proxy-mode direct :connect-timeout 5
-                   :request-timeout 60))
+                (chat-llm-request-build-envelope
+                 :provider 'fixture
+                 :model "model"
+                 :protocol 'openai
+                 :url "https://provider.example/v1/chat/completions"
+                 :headers '(("Authorization" . "Bearer private-stream-token"))
+                 :body "{\"private\":\"stream body\"}"
+                 :timeout 60
+                 :transport-policy
+                 '(:connection-profile
+                   (:proxy-mode direct :connect-timeout 5
+                    :request-timeout 60)))
                 result-buffer #'ignore #'ignore)))
           (setq config-file (nth 2 command))
           (should-not

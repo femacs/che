@@ -148,12 +148,15 @@ Returns the list of files that were loaded."
 (require 'chat-wiki)
 
 ;; Load LLM providers.
+(require 'chat-llm-request)
+(require 'chat-llm-provider-router)
 (require 'chat-llm)
+(require 'chat-llm-claude)
+(require 'chat-llm-custom-gateway)
 (require 'chat-llm-kimi)
 (require 'chat-llm-kimi-code)
 (require 'chat-llm-openai)
 (require 'chat-llm-compatible-providers)
-(require 'chat-llm-claude)
 (require 'chat-llm-gemini)
 (require 'chat-connection-profile)
 (require 'chat-ollama-runtime)

@@ -28,6 +28,13 @@ The resolved profile id and digest are frozen in the run capability snapshot. A
 change while a run is active applies to the next model request only through a new
 run revision; no in-flight request mutates transport configuration.
 
+Spec 052 adds the next boundary after profile resolution: endpoint choice and
+connection-profile override freeze the final URL before service-client routing
+runs. Service routing may add host-service policy such as custom-gateway attribution
+headers, but it may not change the selected provider, protocol, model or endpoint
+product family. Endpoint cooling remains scoped to the same concrete provider,
+same protocol and same declared endpoint list.
+
 The durable run context stores only the selected profile id and bounded public
 facts. Restart recovery resolves the private profile again from its owner, then
 requires its id, revision, digest, source, network/proxy/TLS policy and timeouts to
@@ -61,6 +68,12 @@ in-process transport and suppresses ambient Emacs proxy settings. `inherit` uses
 the active process proxy when one exists, while `explicit` always uses its declared
 proxy. Proxy requests use curl with a mode-0600 request config and send the body on
 stdin, so credentials and payloads do not enter argv or ordinary transport logs.
+
+After Spec 052, the transport slice consumes the canonical request envelope rather
+than independent URL/header/body arguments. The frozen connection profile remains
+the source of timeout, proxy and TLS policy; protocol authentication and
+host-service headers are already present in the envelope before any transport
+opens a buffer, process or network connection.
 
 Connection timeout is enforced independently of response time. Non-streaming
 requests also honor the frozen request timeout; streaming retains an unbounded

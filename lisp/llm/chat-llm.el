@@ -25,6 +25,8 @@
 (require 'chat-request-diagnostics)
 (require 'chat-model-capabilities)
 (require 'chat-model-event)
+(require 'chat-llm-request)
+(require 'chat-llm-provider-router)
 
 ;; Declared rather than required: `chat-session' defines the message
 ;; struct and sits above this layer, so requiring it here would close a
@@ -40,6 +42,8 @@
                   "chat-connection-profile" (resolved))
 (declare-function chat-connection-profile-proxy-url
                   "chat-connection-profile" (resolved))
+(declare-function chat-stream-net-choose-base-url
+                  "chat-stream-net" (base-urls))
 
 (defgroup chat-llm nil
   "LLM provider abstraction for chat.el."
@@ -121,12 +125,25 @@ error belongs to the request that tries it rather than to the prompt."
                            (and (stringp model) (not (string-empty-p model))))
                          (plist-get config :models)))))))
 
+(defun chat-llm-provider-selection-owner (provider)
+  "Return PROVIDER's public selection owner."
+  (or (plist-get (chat-llm-get-provider-config provider) :selection-owner)
+      provider))
+
+(defun chat-llm-provider-hidden-p (provider)
+  "Return non-nil when PROVIDER is not a direct UI selection target."
+  (let ((owner (chat-llm-provider-selection-owner provider)))
+    (and owner (not (eq owner provider)))))
+
 (defun chat-llm-configured-providers ()
   "Return the enabled provider symbols that can authenticate.
 
 What to offer someone choosing a provider.  A list of every vendor chat.el
 was built to speak to is not a choice; it is a catalogue."
-  (seq-filter #'chat-llm-provider-configured-p (chat-llm-enabled-providers)))
+  (seq-filter (lambda (provider)
+                (and (chat-llm-provider-configured-p provider)
+                     (not (chat-llm-provider-hidden-p provider))))
+              (chat-llm-enabled-providers)))
 
 ;; ------------------------------------------------------------------
 ;; Vendor, protocol, models
@@ -163,6 +180,14 @@ A registration that lists nothing offers exactly its default model.  That
 is not a claim about the vendor -- most of them serve many more -- it is
 the honest extent of what was written down."
   (chat-model-discovery-models provider))
+
+(defun chat-llm-resolve-selection-target (provider &optional model)
+  "Resolve public PROVIDER and MODEL to concrete provider/model facts."
+  (let* ((config (chat-llm-get-provider-config provider))
+         (model (or model (plist-get config :model)))
+         (routes (plist-get config :model-routes))
+         (concrete-provider (or (cdr (assoc model routes)) provider)))
+    (list :provider concrete-provider :model model)))
 
 (defun chat-llm-vendor-providers (vendor)
   "Return the providers belonging to VENDOR.
@@ -501,7 +526,13 @@ request field."
   "Return the request URL for PROVIDER using OPTIONS."
   (let* ((config (chat-llm--request-config provider options))
          (request-url-fn (plist-get config :request-url-fn))
-         (base-url (plist-get config :base-url))
+         (base-url
+          (if (and (plist-get options :stream)
+                   (plist-get config :base-urls)
+                   (fboundp 'chat-stream-net-choose-base-url))
+              (chat-stream-net-choose-base-url
+               (plist-get config :base-urls))
+            (plist-get config :base-url)))
          (request-path (or (plist-get config :request-path)
                            "/chat/completions")))
     (if request-url-fn
@@ -512,32 +543,81 @@ request field."
 ;; HTTP Utilities
 ;; ------------------------------------------------------------------
 
-(defun chat-llm--make-headers (provider &optional config)
-  "Generate HTTP headers for PROVIDER."
-  (let* ((config (or config (chat-llm--ensure-provider provider)))
-         (extra-headers-raw (plist-get config :headers))
-         (extra-headers (if (functionp extra-headers-raw)
-                            (funcall extra-headers-raw)
-                          extra-headers-raw))
-         (auth-required (chat-llm--authentication-required-p config))
+(defun chat-llm--extra-headers (config)
+  "Return provider extra headers from CONFIG."
+  (let ((extra-headers-raw (plist-get config :headers)))
+    (if (functionp extra-headers-raw)
+        (funcall extra-headers-raw)
+      extra-headers-raw)))
+
+(defun chat-llm--auth-headers (provider config)
+  "Return protocol authentication headers for PROVIDER and CONFIG."
+  (let* ((auth-required (chat-llm--authentication-required-p config))
          (auth-headers-fn (plist-get config :auth-headers-fn))
          (api-key (when (and auth-required (not auth-headers-fn))
-                    (chat-llm--require-api-key provider config)))
-         (auth-headers
-          (cond
-           ((not auth-required) nil)
-           (auth-headers-fn
-              (funcall auth-headers-fn
-                       (chat-llm--require-api-key provider config)
-                       provider
-                       config))
-           (api-key
-            (list (cons "Authorization"
-                        (format "Bearer %s" api-key)))))))
-    (append
-     (list (cons "Content-Type" "application/json"))
-     auth-headers
-     extra-headers)))
+                    (chat-llm--require-api-key provider config))))
+    (cond
+     ((not auth-required) nil)
+     (auth-headers-fn
+      (funcall auth-headers-fn
+               (chat-llm--require-api-key provider config)
+               provider
+               config))
+     (api-key
+      (list (cons "Authorization" (format "Bearer %s" api-key)))))))
+
+(defun chat-llm--make-headers (provider &optional config service-headers)
+  "Generate canonical HTTP headers for PROVIDER."
+  (let* ((config (or config (chat-llm--ensure-provider provider)))
+         (auth-headers (chat-llm--auth-headers provider config))
+         (extra-headers (chat-llm--extra-headers config)))
+    (chat-llm-request-canonical-headers
+     auth-headers extra-headers service-headers)))
+
+(defun chat-llm--request-identity (options)
+  "Return request identity facts from OPTIONS."
+  (list :request-id (plist-get options :request-id)
+        :session-id (plist-get options :session-id)
+        :project-id (plist-get options :project-id)
+        :project-root (plist-get options :project-root)))
+
+(defun chat-llm--prepare-request (provider messages options)
+  "Prepare one canonical request envelope for PROVIDER."
+  (let* ((options (copy-tree options))
+         (config (chat-llm--request-config provider options))
+         (request-body (chat-llm--build-request provider messages options))
+         (timeout (chat-llm--request-timeout config options))
+         (body-bytes (chat-llm-request-encode-body request-body))
+         (model (or (plist-get options :model)
+                    (plist-get config :model)))
+         (protocol (chat-llm-provider-protocol provider))
+         (url (chat-llm--request-url provider options))
+         (identity (chat-llm--request-identity options))
+         (service-policy
+          (chat-llm-provider-router-route
+           (list :provider provider
+                 :model model
+                 :protocol protocol
+                 :url url
+                 :identity identity)))
+         (service-headers (plist-get service-policy :headers))
+         (headers (chat-llm--make-headers provider config service-headers))
+         (identity (or (plist-get service-policy :identity) identity)))
+    (chat-llm-request-build-envelope
+     :provider provider
+     :model model
+     :protocol protocol
+     :url url
+     :headers headers
+     :body body-bytes
+     :timeout timeout
+     :transport-policy config
+     :identity identity
+     :connection-public-facts
+     (list :base-url (plist-get config :base-url)
+           :request-path (plist-get config :request-path)
+           :async-transport (plist-get config :async-transport)
+           :service (plist-get service-policy :service)))))
 
 (defun chat-llm--curl-args-for-headers (headers)
   "Build curl `-H` arguments for HEADERS."
@@ -706,70 +786,72 @@ config, never in the process command line."
   (process-send-string process (encode-coding-string body 'utf-8))
   (process-send-eof process))
 
-(defun chat-llm--post-sync (url headers body timeout-secs &optional config)
-  "Make synchronous POST request to URL with TIMEOUT-SECS.
+(defun chat-llm--post-sync (envelope)
+  "Make synchronous POST request for ENVELOPE.
 
-HEADERS is an alist of HTTP headers.
-BODY is the request body string.
 Returns (BODY . STATUS-CODE) on success, or signals error on failure."
-  (chat-log "[LLM] POST to %s" url)
-  (chat-log "[LLM] Body length: %d bytes" (length body))
-  (let ((url-request-method "POST")
-        (url-request-extra-headers
+  (let* ((url (chat-llm-request-envelope-url envelope))
+         (headers (chat-llm-request-envelope-headers envelope))
+         (body (chat-llm-request-envelope-body-bytes envelope))
+         (timeout-secs (chat-llm-request-envelope-timeout envelope))
+         (config (chat-llm-request-envelope-transport-policy envelope)))
+    (chat-log "[LLM] POST to %s" url)
+    (chat-log "[LLM] Body length: %d bytes" (length body))
+    (let ((url-request-method "POST")
+          (url-request-extra-headers
          ;; A header value is text too: a non-ASCII one (a title, a project
          ;; name) is enough to make `url-http' refuse the whole request, and the
          ;; refusal names neither the header nor the reason.
-         (mapcar (lambda (header)
-                   (cons (car header)
-                         (let ((value (cdr header)))
-                           (if (and (stringp value) (multibyte-string-p value))
-                               (encode-coding-string value 'utf-8)
-                             value))))
-                 headers))
-        (url-proxy-services
-         (if (eq (chat-llm--proxy-mode config) 'direct)
-             nil
-           url-proxy-services))
-        ;; Ensure body is unibyte for HTTP request (fix multibyte text error)
-        (url-request-data (if (multibyte-string-p body)
-                              (encode-coding-string body 'utf-8)
-                            body))
-        ;; Extract User-Agent from headers if present
-        (url-user-agent (or (cdr (assoc "User-Agent" headers))
-                            "chat.el/1.0"))
-        response-buffer status-code response-body)
-    (chat-log "[LLM] Header names: %s"
-              (mapconcat #'car headers ", "))
-    (chat-log "[LLM] User-Agent: %s" url-user-agent)
-    (condition-case err
-        (progn
-          (setq response-buffer 
-                (with-timeout (timeout-secs (error "Request timeout after %d seconds" timeout-secs))
-                  (url-retrieve-synchronously url nil t timeout-secs)))
-          (unless (buffer-live-p response-buffer)
-            (error "HTTP request returned no response from %s" url))
-          (unwind-protect
-              (with-current-buffer response-buffer
-                (goto-char (point-min))
-                ;; Parse HTTP status
-                (when (looking-at "HTTP/[^ ]+ \\([0-9]+\\)")
-                  (setq status-code (string-to-number (match-string 1)))
-                  (chat-log "[LLM] HTTP status code: %d" status-code))
-                (unless (integerp status-code)
-                  (error "Malformed HTTP response from %s: missing status code"
-                         url))
-                ;; Extract body and decode UTF-8
-                (if (re-search-forward "\n\n" nil t)
-                    (let ((raw-body (buffer-substring (point) (point-max))))
-                      ;; Decode UTF-8 response to handle Chinese characters
-                      (setq response-body (decode-coding-string raw-body 'utf-8)))
-                  (setq response-body ""))
-                (chat-log "[LLM] Response body length: %d bytes" (length response-body))
-                (cons response-body status-code))
-            (kill-buffer response-buffer)))
-      (error
-       (when response-buffer (kill-buffer response-buffer))
-       (signal (car err) (cdr err))))))
+          (mapcar (lambda (header)
+                    (cons (car header)
+                          (let ((value (cdr header)))
+                            (if (and (stringp value) (multibyte-string-p value))
+                                (encode-coding-string value 'utf-8)
+                              value))))
+                  headers))
+          (url-proxy-services
+           (if (eq (chat-llm--proxy-mode config) 'direct)
+               nil
+             url-proxy-services))
+          (url-request-data body)
+          (url-user-agent (chat-llm-request-header-value envelope "User-Agent"))
+          response-buffer status-code response-body)
+      (chat-log "[LLM] Header names: %s"
+                (mapconcat #'car headers ", "))
+      (chat-log "[LLM] User-Agent: %s" url-user-agent)
+      (condition-case err
+          (progn
+            (setq response-buffer
+                  (with-timeout (timeout-secs
+                                 (error "Request timeout after %d seconds"
+                                        timeout-secs))
+                    (url-retrieve-synchronously url nil t timeout-secs)))
+            (unless (buffer-live-p response-buffer)
+              (error "HTTP request returned no response from %s" url))
+            (unwind-protect
+                (with-current-buffer response-buffer
+                  (goto-char (point-min))
+                  ;; Parse HTTP status
+                  (when (looking-at "HTTP/[^ ]+ \\([0-9]+\\)")
+                    (setq status-code (string-to-number (match-string 1)))
+                    (chat-log "[LLM] HTTP status code: %d" status-code))
+                  (unless (integerp status-code)
+                    (error "Malformed HTTP response from %s: missing status code"
+                           url))
+                  ;; Extract body and decode UTF-8
+                  (if (re-search-forward "\n\n" nil t)
+                      (let ((raw-body (buffer-substring (point) (point-max))))
+                        ;; Decode UTF-8 response to handle Chinese characters
+                        (setq response-body
+                              (decode-coding-string raw-body 'utf-8)))
+                    (setq response-body ""))
+                  (chat-log "[LLM] Response body length: %d bytes"
+                            (length response-body))
+                  (cons response-body status-code))
+              (kill-buffer response-buffer)))
+        (error
+         (when response-buffer (kill-buffer response-buffer))
+         (signal (car err) (cdr err)))))))
 
 (defun chat-llm--parse-http-response-buffer ()
   "Parse the current HTTP response buffer.
@@ -786,9 +868,13 @@ Returns a cons cell of raw response body and status code."
     (chat-log "[LLM] Response body length: %d bytes" (length response-body))
     (cons response-body status-code)))
 
-(defun chat-llm--post-sync-curl (url headers body config)
-  "Make a synchronous curl POST to URL under request-local CONFIG."
-  (let* ((curl (or (executable-find "curl")
+(defun chat-llm--post-sync-curl (envelope)
+  "Make a synchronous curl POST for ENVELOPE."
+  (let* ((url (chat-llm-request-envelope-url envelope))
+         (headers (chat-llm-request-envelope-headers envelope))
+         (body (chat-llm-request-envelope-body-bytes envelope))
+         (config (chat-llm-request-envelope-transport-policy envelope))
+         (curl (or (executable-find "curl")
                    (error "curl executable not found in PATH")))
          (response-buffer (generate-new-buffer " *chat-llm-curl-sync*"))
          (error-file (make-temp-file "chat-curl-error-"))
@@ -822,12 +908,13 @@ Returns a cons cell of raw response body and status code."
       (when (buffer-live-p response-buffer)
         (kill-buffer response-buffer)))))
 
-(defun chat-llm--post-sync-dispatch
-    (config url headers body timeout-secs)
-  "Send one synchronous request using frozen CONFIG transport policy."
-  (if (chat-llm--curl-required-p config url)
-      (chat-llm--post-sync-curl url headers body config)
-    (chat-llm--post-sync url headers body timeout-secs config)))
+(defun chat-llm--post-sync-dispatch (envelope)
+  "Send one synchronous request using ENVELOPE transport policy."
+  (let ((config (chat-llm-request-envelope-transport-policy envelope))
+        (url (chat-llm-request-envelope-url envelope)))
+    (if (chat-llm--curl-required-p config url)
+        (chat-llm--post-sync-curl envelope)
+      (chat-llm--post-sync envelope))))
 
 (defun chat-llm--header-value (headers name)
   "Return header NAME from HEADERS."
@@ -851,81 +938,91 @@ place that can stop a key from being copied into all three is here."
                               "[redacted-key]" text)))
 
 (defun chat-llm--post-async
-    (url headers body success error &optional timeout-secs config)
-  "Make asynchronous POST request to URL.
+    (envelope success error)
+  "Make asynchronous POST request for ENVELOPE.
 SUCCESS receives RAW-BODY and STATUS-CODE.
 ERROR receives a string message."
-  (chat-log "[LLM] Async POST to %s" url)
-  (let ((url-request-method "POST")
-        (url-request-extra-headers headers)
-        (url-proxy-services
-         (if (eq (chat-llm--proxy-mode config) 'direct)
-             nil
-           url-proxy-services))
-        (url-request-data (if (multibyte-string-p body)
-                              (encode-coding-string body 'utf-8)
-                            body))
-        (url-user-agent (or (cdr (assoc "User-Agent" headers))
-                            "chat.el/1.0")))
-    (let ((request-buffer
-           (url-retrieve
-            url
-            (lambda (status success-callback error-callback)
-              (let ((response-buffer (current-buffer)))
-                (unwind-protect
-                    (unless chat-llm--callback-finished
-                      (setq chat-llm--callback-finished t)
-                      (when chat-llm--timeout-timer
-                        (cancel-timer chat-llm--timeout-timer)
-                        (setq chat-llm--timeout-timer nil))
-                      (condition-case err
-                          (if-let ((request-error (plist-get status :error)))
-                              (funcall error-callback
-                                       (chat-llm--redact-request-error
-                                        (format "%s" request-error)))
-                            (let* ((parsed (chat-llm--parse-http-response-buffer))
-                                   (raw-body (car parsed))
-                                   (status-code (cdr parsed)))
-                              (funcall success-callback raw-body status-code)))
-                        (error
-                         (funcall error-callback
-                                  (chat-llm--redact-request-error
-                                   (error-message-string err))))))
-                  (when (buffer-live-p response-buffer)
-                    (kill-buffer response-buffer)))))
-            (list success error)
-            t
-            t)))
-      (when (buffer-live-p request-buffer)
-        (with-current-buffer request-buffer
-          (setq-local chat-llm--callback-finished nil)
-          (when timeout-secs
-            (setq-local
-             chat-llm--timeout-timer
-             (run-at-time
-              timeout-secs nil
-              (lambda (buffer error-callback timeout-value)
-                (when (buffer-live-p buffer)
-                  (with-current-buffer buffer
-                    (unless chat-llm--callback-finished
-                      (setq chat-llm--callback-finished t)
-                      (let ((proc (get-buffer-process buffer)))
-                        (when (process-live-p proc)
-                          (delete-process proc)))
-                      (funcall error-callback
-                               (format "Request timeout after %d seconds" timeout-value))
-                      (kill-buffer buffer)))))
-              request-buffer
-              error
-              timeout-secs))))
-      request-buffer))))
+  (let* ((url (chat-llm-request-envelope-url envelope))
+         (headers (chat-llm-request-envelope-headers envelope))
+         (body (chat-llm-request-envelope-body-bytes envelope))
+         (timeout-secs (chat-llm-request-envelope-timeout envelope))
+         (config (chat-llm-request-envelope-transport-policy envelope)))
+    (chat-log "[LLM] Async POST to %s" url)
+    (let ((url-request-method "POST")
+          (url-request-extra-headers headers)
+          (url-proxy-services
+           (if (eq (chat-llm--proxy-mode config) 'direct)
+               nil
+             url-proxy-services))
+          (url-request-data body)
+          (url-user-agent (chat-llm-request-header-value envelope "User-Agent")))
+      (let ((request-buffer
+             (url-retrieve
+              url
+              (lambda (status success-callback error-callback)
+                (let ((response-buffer (current-buffer)))
+                  (unwind-protect
+                      (unless chat-llm--callback-finished
+                        (setq chat-llm--callback-finished t)
+                        (when chat-llm--timeout-timer
+                          (cancel-timer chat-llm--timeout-timer)
+                          (setq chat-llm--timeout-timer nil))
+                        (condition-case err
+                            (if-let ((request-error (plist-get status :error)))
+                                (funcall error-callback
+                                         (chat-llm--redact-request-error
+                                          (format "%s" request-error)))
+                              (let* ((parsed
+                                      (chat-llm--parse-http-response-buffer))
+                                     (raw-body (car parsed))
+                                     (status-code (cdr parsed)))
+                                (funcall success-callback raw-body status-code)))
+                          (error
+                           (funcall error-callback
+                                    (chat-llm--redact-request-error
+                                     (error-message-string err))))))
+                    (when (buffer-live-p response-buffer)
+                      (kill-buffer response-buffer)))))
+              (list success error)
+              t
+              t)))
+        (when (buffer-live-p request-buffer)
+          (with-current-buffer request-buffer
+            (setq-local chat-llm--callback-finished nil)
+            (when timeout-secs
+              (setq-local
+               chat-llm--timeout-timer
+               (run-at-time
+                timeout-secs nil
+                (lambda (buffer error-callback timeout-value)
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer
+                      (unless chat-llm--callback-finished
+                        (setq chat-llm--callback-finished t)
+                        (let ((proc (get-buffer-process buffer)))
+                          (when (process-live-p proc)
+                            (delete-process proc)))
+                        (funcall
+                         error-callback
+                         (format "Request timeout after %d seconds"
+                                 timeout-value))
+                        (kill-buffer buffer)))))
+                request-buffer
+                error
+                timeout-secs)))))
+        request-buffer))))
 
 (defun chat-llm--post-async-curl
-    (url headers body success error &optional timeout-secs config)
-  "Make asynchronous POST request to URL with curl.
+    (envelope success error)
+  "Make asynchronous POST request for ENVELOPE with curl.
 SUCCESS receives RAW-BODY and STATUS-CODE.
 ERROR receives a string message."
-  (let* ((curl (or (executable-find "curl")
+(let* ((url (chat-llm-request-envelope-url envelope))
+       (headers (chat-llm-request-envelope-headers envelope))
+       (body (chat-llm-request-envelope-body-bytes envelope))
+       (timeout-secs (chat-llm-request-envelope-timeout envelope))
+       (config (chat-llm-request-envelope-transport-policy envelope))
+       (curl (or (executable-find "curl")
                    (error "curl executable not found in PATH")))
          (request-buffer (generate-new-buffer " *chat-llm-curl*"))
          (curl-config (chat-llm--curl-post-config url headers nil t config))
@@ -1017,23 +1114,14 @@ make the mistake at all."
   :type 'integer
   :group 'chat-llm)
 
-(defun chat-llm--post-async-dispatch (config url headers body success error timeout-secs)
-  "Send one async request using CONFIG specific transport."
-  (if (or (eq (plist-get config :async-transport) 'curl)
-          (chat-llm--curl-required-p config url)
-          ;; `url-http' re-sends a request by reading the body back out of a
-          ;; text buffer, so a large body that contains any non-ASCII character
-          ;; comes back as a multibyte string and its own guard refuses the
-          ;; request -- "Multibyte text in HTTP request", naming neither the
-          ;; header nor the reason.  A conversation with Chinese in it is
-          ;; exactly that body.  curl writes bytes to a file and cannot make
-          ;; that mistake, so large non-ASCII bodies go there.
-          (and (multibyte-string-p body)
-               (> (string-bytes body) chat-llm-url-transport-max-bytes)))
-      (chat-llm--post-async-curl
-       url headers body success error timeout-secs config)
-    (chat-llm--post-async
-     url headers body success error timeout-secs config)))
+(defun chat-llm--post-async-dispatch (envelope success error)
+  "Send one async request using ENVELOPE transport policy."
+  (let ((config (chat-llm-request-envelope-transport-policy envelope))
+        (url (chat-llm-request-envelope-url envelope)))
+    (if (or (eq (plist-get config :async-transport) 'curl)
+            (chat-llm--curl-required-p config url))
+        (chat-llm--post-async-curl envelope success error)
+      (chat-llm--post-async envelope success error))))
 
 (defun chat-llm--json-list (value)
   "Normalize VALUE to a list when it is a vector."
@@ -1200,21 +1288,20 @@ OPTIONS is an optional plist of request parameters.
 
 Returns a plist with :content, :raw-request and :raw-response."
   (chat-log "[LLM] Starting request to provider: %s" provider)
-  (let* ((config (chat-llm--request-config provider options))
-         (request-body (chat-llm--build-request provider messages options))
-         (headers (chat-llm--make-headers provider config))
-         (timeout (chat-llm--request-timeout config options))
-         (raw-request (json-encode request-body))
-         (request-id (plist-get options :request-id)))
+  (let* ((envelope (chat-llm--prepare-request provider messages options))
+         (config (chat-llm-request-envelope-transport-policy envelope))
+         (raw-request (chat-llm-request-body-text envelope))
+         (request-id (plist-get (chat-llm-request-envelope-identity envelope)
+                                :request-id)))
     (chat-log "[LLM] Base URL: %s" (plist-get config :base-url))
-    (chat-log "[LLM] Request body: %d bytes" (string-bytes raw-request))
-    (chat-log "[LLM] Headers present: %s" (if headers "yes" "no"))
+    (chat-log "[LLM] Request body: %d bytes"
+              (string-bytes (chat-llm-request-envelope-body-bytes envelope)))
+    (chat-log "[LLM] Headers present: %s"
+              (if (chat-llm-request-envelope-headers envelope) "yes" "no"))
     (when request-id
       (chat-request-diagnostics-record-raw
        request-id 'request raw-request "application/json"))
-    (let* ((result (chat-llm--post-sync-dispatch
-                    config (chat-llm--request-url provider options)
-                    headers raw-request timeout)))
+    (let* ((result (chat-llm--post-sync-dispatch envelope)))
       (unless (and (consp result)
                    (stringp (car result))
                    (integerp (cdr result)))
@@ -1235,16 +1322,15 @@ SUCCESS-CALLBACK receives the response plist.
 ERROR-CALLBACK receives an error string.
 Returns a request handle."
   (chat-log "[LLM] Starting async request to provider: %s" provider)
-  (let* ((config (chat-llm--request-config provider options))
-         (request-body (chat-llm--build-request provider messages options))
-         (headers (chat-llm--make-headers provider config))
-         (timeout (chat-llm--request-timeout config options))
-         (raw-request (json-encode request-body))
-         (request-id (plist-get options :request-id))
-         (url (chat-llm--request-url provider options))
+  (let* ((envelope (chat-llm--prepare-request provider messages options))
+         (config (chat-llm-request-envelope-transport-policy envelope))
+         (timeout (chat-llm-request-envelope-timeout envelope))
+         (raw-request (chat-llm-request-body-text envelope))
+         (request-id (plist-get (chat-llm-request-envelope-identity envelope)
+                                :request-id))
          handle)
     (chat-log "[LLM] Async request body: %d bytes"
-              (string-bytes raw-request))
+              (string-bytes (chat-llm-request-envelope-body-bytes envelope)))
     (when request-id
       (chat-request-diagnostics-record-raw
        request-id 'request raw-request "application/json"))
@@ -1252,7 +1338,12 @@ Returns a request handle."
       (chat-request-diagnostics-record
        request-id
        'request-dispatched
-       :transport (or (plist-get config :async-transport) 'url)
+       :transport
+       (if (or (eq (plist-get config :async-transport) 'curl)
+               (chat-llm--curl-required-p
+                config (chat-llm-request-envelope-url envelope)))
+           'curl
+         'url)
        :timeout timeout
        :summary (format "Dispatching request to %s" provider)))
     (when request-id
@@ -1263,10 +1354,7 @@ Returns a request handle."
        :summary (format "Timeout armed for %s seconds" timeout)))
     (setq handle
           (chat-llm--post-async-dispatch
-           config
-           url
-           headers
-           raw-request
+           envelope
            (lambda (raw-response status-code)
              (when request-id
                (chat-request-diagnostics-record-raw
@@ -1299,8 +1387,7 @@ Returns a request handle."
                   :handle handle
                   :error message
                   :summary "Request failed"))
-               (funcall error-callback message)))
-           timeout))
+               (funcall error-callback message)))))
     (when (and request-id
                (buffer-live-p handle))
       (with-current-buffer handle

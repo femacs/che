@@ -1,0 +1,222 @@
+# 052 — Provider Request Preparation And Service Routing
+
+Status: active; canonical request envelope, generic transport convergence, custom-gateway service routing and custom-gateway Go model selection are implemented; request-path convergence and final validation remain pending
+
+## Purpose
+
+Model dispatch has two identities that must not be collapsed. The user selects a
+model target, while the final URL may require a host-service policy such as
+custom-gateway's attribution headers. This spec defines one request-preparation
+contract so model routing, provider serialization and transport sending cannot
+silently disagree.
+
+## Behavior Contract
+
+Every model HTTP request is prepared exactly once into a canonical request
+envelope before any buffer, process or network connection is created. Transports
+consume the envelope and must not rebuild the URL, authentication headers,
+provider body, timeout or request identity.
+
+A target selected by a user is resolved to a concrete provider, concrete model and
+wire protocol before it enters prepared, pending or active model-selection state.
+The public selector is display input; the concrete target is the runtime fact.
+Retry, stream reconnect and endpoint cooling keep the same concrete target and the
+same logical request identity. They never switch providers, models, protocols or
+Zen/Go product families.
+
+After the connection profile and endpoint are frozen, the final URL is classified
+by a service-client router. The router may add service-owned policy to the
+canonical envelope. Generic OpenAI-compatible and Anthropic-compatible serializers
+remain service-neutral; service-specific rules live in registered service clients.
+
+## Canonical Request Envelope
+
+The envelope contains:
+
+- concrete provider symbol;
+- concrete model string;
+- wire protocol, currently `openai-chat-completions` or `anthropic-messages`;
+- final URL after connection-profile override and endpoint choice;
+- HTTP method, currently `POST`;
+- canonical HTTP headers;
+- one UTF-8 encoded JSON request body;
+- request timeout;
+- request-local transport policy for proxy, TLS and curl selection;
+- identity fields: `client-id`, `session-id`, `request-id` and optional
+  `project-id`;
+- public connection facts safe for diagnostics.
+
+The envelope is transient. It is not persisted, written into the transcript,
+copied into restart state or exposed to provider-visible prompts.
+
+## Header Ownership
+
+The core request layer owns `Content-Type` and `User-Agent`. `User-Agent` is
+`chat.el/<chat-version>` and uses the existing package version constant. This spec
+does not authorize a version-number change.
+
+The protocol authentication layer owns `Authorization`, `x-api-key` and
+`anthropic-version`. Provider `:headers` may add only non-reserved headers.
+
+The custom-gateway service policy owns `x-custom-client`, `x-custom-gateway-session`,
+`x-custom-gateway-request` and `x-custom-gateway-project`.
+
+Header names are compared case-insensitively. Duplicate same-name same-value
+headers fold to one entry. Duplicate same-name different-value headers fail before
+network I/O. Header names must be valid HTTP tokens, and neither names nor values
+may contain CR, LF or NUL. Diagnostics may report header names and body length,
+but not authentication values, full request bodies or credential-bearing URLs.
+
+## custom-gateway URL Classification
+
+custom-gateway classification parses the final URL. Substring matching is forbidden.
+
+A URL matches only when all of these hold:
+
+- scheme is `https`;
+- host is exactly `custom-gateway.ai` after case normalization;
+- no userinfo is present;
+- port is absent or `443`;
+- path is exactly one of:
+  - `/zen/v1/chat/completions`;
+  - `/zen/v1/messages`;
+  - `/zen/v1/responses`;
+  - `/zen/go/v1/chat/completions`;
+  - `/zen/go/v1/messages`;
+  - `/zen/go/v1/responses`.
+
+The query string remains part of the final URL but does not affect service
+classification and must not be logged. Subdomains, suffix hosts, userinfo, wrong
+ports, percent-encoded separators, extra path segments and similar-looking paths
+do not match.
+
+## custom-gateway Service Policy
+
+Every exact Zen or Go match receives:
+
+- `User-Agent: chat.el/<chat-version>`;
+- `x-custom-client: chat.el`;
+- `x-custom-gateway-session`;
+- `x-custom-gateway-request`;
+- optional `x-custom-gateway-project`.
+
+`x-custom-gateway-session` uses the owning `chat-session` id when the logical request
+has one. Standalone helper requests without a session receive a temporary session
+id derived from the logical request id and scoped only to that request.
+
+`x-custom-gateway-request` is the logical model request id emitted by
+`chat-model-request-events`. Retries and reconnects of the same logical request
+reuse it. A new model request receives a new id.
+
+`x-custom-gateway-project` is sent only when a session root exists. It contains a
+non-reversible `sha256:<digest>` of the root path and never the raw path.
+
+custom-gateway Chat Completions uses Bearer authentication. custom-gateway Messages uses
+`x-api-key` with `anthropic-version`. If the selected protocol and final custom-gateway
+path disagree, dispatch fails locally instead of trying the generic policy.
+
+## custom-gateway Go Model Routing
+
+The public selector is `custom-gateway`. It exposes exactly these initial models:
+
+- `deepseek-flash`;
+- `deepseek-v4-pro`;
+- `glm-5.3-flash`;
+- `glm-5.3`;
+- `union-alpha`.
+
+The default remote model for the public provider is `glm-5.3-flash`. This default
+applies only when the user explicitly enables or selects `custom-gateway`; it does
+not change `chat-default-model`.
+
+`deepseek-flash`, `deepseek-v4-pro`, `glm-5.3-flash` and `glm-5.3` route to the
+custom-gateway Go Chat Completions concrete provider. `union-alpha` routes to the
+custom-gateway Go Messages concrete provider. The Messages concrete provider is hidden
+from public model menus and exists only as the concrete route for the public
+selector.
+
+Zen URLs share the custom-gateway service policy but this revision does not register or
+show Zen models. The Responses URL family is classified for correctness but no
+Responses adapter or selectable Responses model is introduced.
+
+## Failure Semantics
+
+Missing credentials, conflicting headers, malformed headers, non-custom-gateway spoofing
+attempts and protocol/path mismatches fail before network I/O. Remote 401, 403,
+429, 5xx and model-unavailable responses use the existing bounded provider-error
+surface. No failure switches the provider, model, protocol, endpoint product or
+Zen/Go family.
+
+custom-gateway model availability is separate from routing correctness. A request whose
+route, authentication and headers match this spec but whose upstream model returns
+5xx is an availability failure, not permission to add fallback behavior.
+
+## Acceptance Criteria
+
+- AC-1: one logical request creates one envelope, and every transport reads it
+  without rebuilding URL, headers or body.
+- AC-2: non-custom-gateway providers keep existing protocol behavior, cancellation,
+  timeout, proxy, endpoint cooling and bounded errors; the only global header
+  change is the real `chat.el/<chat-version>` user agent.
+- AC-3: exact Zen/Go URLs receive custom-gateway headers; spoofed hosts, subdomains,
+  wrong ports and similar paths do not.
+- AC-4: Chat Completions and Messages use their own single authentication method.
+- AC-5: session-scoped custom-gateway requests keep one stable session id, while
+  different sessions and standalone requests remain isolated.
+- AC-6: retry and reconnect keep request identity; new model requests receive a
+  new identity; failures never route to another model or provider.
+- AC-7: the user sees one `custom-gateway` model group with five models.
+- AC-8: custom-gateway Go model selection persists concrete provider and model, not a
+  second drift-prone public alias.
+- AC-9: missing credentials, auth failures, rate limits, 5xx and unavailable
+  models do not trigger fallback.
+- AC-10: title generation, Tool Forge, context compaction, Guard and quick query
+  use the normalized model event boundary and pass their owning session when they
+  have one.
+- AC-11: focused tests, request-routing integration, full load-path source loading,
+  byte compilation and the canonical suite pass.
+- AC-12: live Go qualification covers `deepseek-flash`, `glm-5.3-flash` and
+  `union-alpha`; Zen is covered by offline service-policy tests unless explicitly
+  authorized for paid live requests.
+
+## BDD Scenarios
+
+- Given a normal OpenAI-compatible request, when any supported transport sends it,
+  then URL, headers and body bytes match the same envelope and the envelope remains
+  unchanged.
+- Given a final Go Chat Completions URL, when a compatible provider sends a
+  request, then Bearer authentication and custom-gateway headers are present once.
+- Given a final Zen Messages URL, when a compatible provider sends a request, then
+  `x-api-key`, `anthropic-version` and custom-gateway headers are present once and Bearer
+  authentication is absent.
+- Given a spoofed or malformed custom-gateway-like URL, when service routing runs, then
+  custom-gateway policy is not applied.
+- Given reserved-header conflict or CRLF input, when request preparation runs,
+  then dispatch fails locally before network I/O and without exposing secrets.
+- Given two requests in one session, when identity is generated, then session and
+  project identity are stable while request ids differ.
+- Given a standalone request, when it targets custom-gateway, then it receives a
+  non-reused temporary session id.
+- Given `custom-gateway/union-alpha`, when the target is prepared, then the concrete
+  provider is the Messages provider while the UI still displays the public owner.
+- Given an custom-gateway request is in flight, when the user selects another model, then
+  the old request remains unchanged and the new target waits at the delayed switch
+  boundary.
+- Given custom-gateway returns 503, when the request completes, then the user sees the
+  bounded provider error and no fallback request is created.
+- Given a session-owned helper request, when it asks the model, then it passes
+  through `chat-model-request-events` with the owning session.
+- Given a business module calls low-level async request APIs directly, when source
+  contract tests run, then the test fails except for the low-level adapter and
+  runtime bridge.
+- Given an custom-gateway Responses URL, when the router classifies it, then the address
+  is recognized but no selectable model or adapter exists in this revision.
+- Given a default installation with no custom-gateway key, when chat.el loads, then it
+  does not contact custom-gateway, enable the provider or change the global default
+  model.
+
+## Non-Goals
+
+This revision does not add a Responses adapter, dynamic model discovery, periodic
+refresh, new persisted model catalog, Zen model registration, automatic fallback,
+local user configuration edits, release behavior or version-number changes.

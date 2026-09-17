@@ -18,6 +18,26 @@ keeps three explicit identities:
 Provider and concrete model form one atomic target. No state may contain a provider
 from one vendor paired with a model name from another.
 
+## Public Selectors And Concrete Providers
+
+Status update from Spec 052: a user-facing provider name may be a public selector
+that resolves to more than one concrete provider before it reaches the prepared
+target. The selector is never persisted as a second runtime identity. Once a
+selection is accepted, prepared, pending, active, run and session state carry the
+concrete provider, concrete model and protocol that will actually be used.
+
+`custom-gateway` is such a selector. Its Chat Completions models resolve to the
+custom-gateway Go Chat Completions provider, while `union-alpha` resolves to the
+custom-gateway Go Messages provider. The hidden Messages provider is not a separate
+menu entry or user-visible switch target. UI display may derive the public owner
+from the concrete provider, but derivation must not create a second stored model
+identity.
+
+Resolving a public selector happens before capability validation and before a
+target enters prepared, pending or active state. A request already in flight keeps
+the concrete provider, model, protocol, connection profile and canonical request
+envelope that were frozen for it.
+
 ## Prompt Selection
 
 Clicking the model segment only changes the prepared target. It sends no message,

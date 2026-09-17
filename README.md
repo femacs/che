@@ -71,6 +71,7 @@ Keep credentials outside the repository. `auth-source` is preferred:
 machine deepseek-api user api-key password YOUR_KEY
 machine kimi-api user api-key password YOUR_KEY
 machine openai-api user api-key password YOUR_KEY
+machine custom-gateway user api-key password YOUR_KEY
 ```
 
 Provider configuration can live in `~/.chat.el`, `~/.chat/config.el`, or a
@@ -126,7 +127,7 @@ A small configuration is enough to begin:
 
 ```elisp
 (setq chat-default-model 'deepseek)
-(setq chat-llm-enabled-providers '(deepseek kimi openai))
+(setq chat-llm-enabled-providers '(deepseek kimi openai custom-gateway))
 (setq chat-ui-use-streaming t)
 (setq chat-session-auto-save t)
 ```
@@ -135,6 +136,13 @@ The package includes registrations for common providers and lets local
 configuration register additional OpenAI-compatible or Anthropic-compatible
 endpoints. Model capabilities are declared or discovered; behavior is not guessed
 from a model-name substring.
+
+custom-gateway Go is opt-in as `custom-gateway`. It exposes
+`glm-5.3-flash`, `deepseek-flash`, `deepseek-v4-pro`, `glm-5.3` and
+`union-alpha`. The first four use the OpenAI-compatible Chat Completions path;
+`union-alpha` is routed to the Anthropic Messages path before request state is
+prepared. Failures do not automatically switch protocol, model, provider or
+custom-gateway Zen/Go product family.
 
 File and process tools are scoped to the session's frozen execution context.
 Approval decides whether an operation may run; it does not silently change the

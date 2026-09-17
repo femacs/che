@@ -21,12 +21,12 @@
 (require 'subr-x)
 (require 'chat-log)
 (require 'chat-request-diagnostics)
+(require 'chat-llm-request)
 (require 'chat-stream-net)
 
 (declare-function chat-llm-get-provider "chat-llm" (provider))
 (declare-function chat-llm--request-config "chat-llm" (provider options))
-(declare-function chat-llm--make-headers "chat-llm" (provider &optional config))
-(declare-function chat-llm--build-request "chat-llm" (provider messages options))
+(declare-function chat-llm--prepare-request "chat-llm" (provider messages options))
 (declare-function chat-llm--curl-required-p "chat-llm" (config url))
 (declare-function chat-llm--connection-profile "chat-llm" (config))
 (declare-function chat-llm--curl-post-config
@@ -362,9 +362,13 @@ Handles format: data: {...} or data:{...} (with or without space)"
       (funcall on-terminal process terminal))))
 
 (defun chat-stream--curl-post
-    (url headers body config buffer on-data on-terminal)
-  "Stream one curl POST to URL using frozen CONFIG into BUFFER."
-  (let* ((curl (or (executable-find "curl")
+    (envelope buffer on-data on-terminal)
+  "Stream one curl POST for ENVELOPE into BUFFER."
+  (let* ((url (chat-llm-request-envelope-url envelope))
+         (headers (chat-llm-request-envelope-headers envelope))
+         (body (chat-llm-request-envelope-body-bytes envelope))
+         (config (chat-llm-request-envelope-transport-policy envelope))
+         (curl (or (executable-find "curl")
                    (error "curl executable not found in PATH")))
          (stderr-buffer (generate-new-buffer " *chat-stream-curl-error*"))
          (curl-config
@@ -418,34 +422,22 @@ Both paths return structured terminal state on the process."
   ;; Check dependencies
   (unless (fboundp 'chat-llm-get-provider)
     (error "chat-llm-get-provider not defined - check chat-llm.el is loaded"))
-  (unless (fboundp 'chat-llm--build-request)
-    (error "chat-llm--build-request not defined - check chat-llm.el is loaded"))
-  (let* ((config (chat-llm--request-config provider options))
-         (request-url-fn (plist-get config :request-url-fn))
-         ;; Endpoint failover applies to the default URL shape; a
-         ;; provider with its own url function owns its addressing.
-         (url (if request-url-fn
-                  (funcall request-url-fn provider config options)
-                (concat
-                 (chat-stream-net-choose-base-url
-                  (or (plist-get config :base-urls)
-                      (list (plist-get config :base-url))))
-                 (or (plist-get config :request-path) "/chat/completions"))))
-         (headers (chat-llm--make-headers provider config))
-         (request-id (plist-get options :request-id))
+  (unless (fboundp 'chat-llm--prepare-request)
+    (error "chat-llm--prepare-request not defined - check chat-llm.el is loaded"))
+  (let* ((_ (chat-log-timing-mark "headers"))
+         (opts (plist-put (copy-tree options) :stream t))
+         (envelope (chat-llm--prepare-request provider messages opts))
+         (config (chat-llm-request-envelope-transport-policy envelope))
+         (url (chat-llm-request-envelope-url envelope))
+         (headers (chat-llm-request-envelope-headers envelope))
+         (body-encoded (chat-llm-request-envelope-body-bytes envelope))
+         (request-id (plist-get (chat-llm-request-envelope-identity envelope)
+                                :request-id))
          (reasoning-callback (plist-get options :on-reasoning))
          (payload-callback (plist-get options :on-payload))
-         ;; Build request body
-         (opts (plist-put (copy-tree options) :stream t))
-         (timeout (plist-get opts :timeout))
-         (_ (chat-log-timing-mark "headers"))
-         (body (chat-llm--build-request provider messages opts))
+         (timeout (chat-llm-request-envelope-timeout envelope))
          (_ (chat-log-timing-mark "build"))
-         ;; Encode body (handle multibyte characters)
-         (body-str (json-encode body))
-         (body-encoded (if (multibyte-string-p body-str)
-                           (encode-coding-string body-str 'utf-8)
-                         body-str))
+         (body-str (chat-llm-request-body-text envelope))
          (_ (chat-log-timing-mark "encode"))
          ;; Buffer for the SSE layer's partial-line state
          (buffer (generate-new-buffer " *chat-stream*"))
@@ -505,8 +497,7 @@ Both paths return structured terminal state on the process."
             (setq process
                   (if use-curl
                       (chat-stream--curl-post
-                       url headers body-encoded config buffer
-                       on-data on-terminal)
+                       envelope buffer on-data on-terminal)
                     (chat-stream-net-post
                      url headers body-encoded on-data on-terminal
                      (plist-get

@@ -26,6 +26,21 @@ Decision: —
 
 ## Contracts
 
+### 0. Canonical request envelope
+
+Status update from Spec 052: streaming transport receives a canonical request
+envelope after model, protocol, connection profile, endpoint, service policy,
+headers, body bytes and request identity have already been frozen. The streaming
+transport reads that envelope and must not call a provider request builder, rebuild
+authentication, recalculate a URL, choose another endpoint family or create a new
+logical request id.
+
+Retry and reconnect are transport actions inside the same logical request. They
+reuse the same envelope unless the retry logic explicitly selects another endpoint
+inside the same concrete provider, same protocol and same user-declared endpoint
+list. They never switch a model, provider, protocol or custom-gateway Zen/Go product
+family after a failure.
+
 ### 1. 进程内传输层
 
 - 传输由 `open-network-stream`（TLS 经 GnuTLS）实现，协议为 HTTP/1.1：

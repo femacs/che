@@ -40,12 +40,25 @@
     (when (and (chat-llm-provider-models provider)
                (not (member model (chat-llm-provider-models provider))))
       (user-error "Provider %s does not serve model %s" provider model))
-    (condition-case err
-        (chat-model-capabilities-validate-configuration provider model)
-      (error
-       (user-error "Invalid configuration for %s/%s: %s"
-                   provider model (error-message-string err))))
-    (make-chat-model-target :provider provider :model model)))
+    (let* ((route (chat-llm-resolve-selection-target provider model))
+           (concrete-provider (plist-get route :provider))
+           (concrete-model (plist-get route :model)))
+      (unless (chat-llm-get-provider-config concrete-provider)
+        (user-error "Unknown concrete provider: %s" concrete-provider))
+      (when (and (chat-llm-provider-models concrete-provider)
+                 (not (member concrete-model
+                              (chat-llm-provider-models concrete-provider))))
+        (user-error "Provider %s does not serve model %s"
+                    concrete-provider concrete-model))
+      (condition-case err
+          (chat-model-capabilities-validate-configuration
+           concrete-provider concrete-model)
+        (error
+         (user-error "Invalid configuration for %s/%s: %s"
+                     concrete-provider concrete-model
+                     (error-message-string err))))
+      (make-chat-model-target :provider concrete-provider
+                              :model concrete-model))))
 
 (defun chat-model-selection-unavailable-reason (provider &optional model)
   "Return why PROVIDER and MODEL cannot be prepared, or nil when they can.

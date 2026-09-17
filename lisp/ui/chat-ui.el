@@ -7304,11 +7304,20 @@ reaches a request boundary."
      (direct direct)
      ((string-empty-p text) nil)
      ((string-match "\\`\\([^/[:space:]]+\\)[/[:space:]]+\\(.+\\)\\'" text)
-      (chat-model-selection-target
-       (intern (downcase (match-string 1 text)))
-       (match-string 2 text)))
+      (let ((provider (intern (downcase (match-string 1 text)))))
+        (when (chat-llm-provider-hidden-p provider)
+          (user-error "Provider %s is hidden; select %s/%s"
+                      provider
+                      (chat-llm-provider-selection-owner provider)
+                      (match-string 2 text)))
+        (chat-model-selection-target provider (match-string 2 text))))
      ((chat-llm-get-provider-config (intern (downcase text)))
-      (chat-model-selection-target (intern (downcase text))))
+      (let ((provider (intern (downcase text))))
+        (when (chat-llm-provider-hidden-p provider)
+          (user-error "Provider %s is hidden; select %s"
+                      provider
+                      (chat-llm-provider-selection-owner provider)))
+        (chat-model-selection-target provider)))
      (t
       (let ((matches
              (seq-filter
@@ -7469,19 +7478,20 @@ reachable over two protocols appears once."
                       ;; model can be used at all: one the preflight refuses is
                       ;; marked rather than offered as a choice that turns out
                       ;; to do nothing.
-                      (let ((prepared (and chat--current-session
-                                           (chat-model-selection-prepared
-                                            chat--current-session)))
-                            (unavailable
-                             (chat-model-selection-unavailable-reason
-                              provider model)))
+                      (let* ((target
+                              (condition-case nil
+                                  (chat-model-selection-target provider model)
+                                (error nil)))
+                             (prepared (and chat--current-session
+                                            (chat-model-selection-prepared
+                                             chat--current-session)))
+                             (unavailable
+                              (chat-model-selection-unavailable-reason
+                               provider model)))
                         (cons (concat (if (and prepared
-                                               (eq provider
-                                                   (chat-model-target-provider
-                                                    prepared))
-                                               (equal model
-                                                      (chat-model-target-model
-                                                       prepared)))
+                                               target
+                                               (chat-model-selection-target-equal-p
+                                                prepared target))
                                           "* " "  ")
                                       model
                                       (if unavailable " (unavailable)" ""))

@@ -45,6 +45,7 @@ Supported providers:
 - `claude`
 - `gemini`
 - `glm`
+- `custom-gateway`
 - `doubao`
 - `hunyuan`
 - `minimax`
@@ -80,7 +81,14 @@ machine claude-api user api-key password YOUR_KEY
 machine gemini-api user api-key password YOUR_KEY
 machine kimi-code-api user api-key password YOUR_KEY
 machine openai-api user api-key password YOUR_KEY
+machine custom-gateway user api-key password YOUR_KEY
 ```
+
+custom-gateway Go is selected as `custom-gateway`. It exposes five public model names:
+`glm-5.3-flash`, `deepseek-flash`, `deepseek-v4-pro`, `glm-5.3` and
+`union-alpha`. The first four use Chat Completions; `union-alpha` is routed to
+Messages before the prepared model target is persisted. A failed custom-gateway request
+does not fall back to another model, protocol, provider or Zen endpoint.
 
 Start an anonymous session by choosing or pasting its working directory:
 

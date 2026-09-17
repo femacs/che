@@ -89,6 +89,18 @@ permanently, so a test about which providers exist has to bring its own."
          (chat-llm-enabled-providers nil))
      ,@body))
 
+(defun test-chat-llm--envelope (&optional url headers body config timeout)
+  "Return a small canonical request envelope for transport tests."
+  (chat-llm-request-build-envelope
+   :provider 'fixture
+   :model "model"
+   :protocol 'openai
+   :url (or url "https://example.com/v1/chat/completions")
+   :headers (or headers (chat-llm-request-canonical-headers nil nil))
+   :body (or body "{}")
+   :timeout (or timeout 5)
+   :transport-policy config))
+
 (ert-deftest chat-llm-configured-is-narrower-than-registered ()
   "chat.el registers every vendor it can speak to; a key says which are real.
 
@@ -135,7 +147,8 @@ catalogue of everything the package was built against."
      'local-ready :name "Local Ready" :base-url "http://127.0.0.1:1/v1"
      :auth-required nil :model "local-model")
     (should (chat-llm-provider-configured-p 'local-ready))
-    (should (equal '(("Content-Type" . "application/json"))
+    (should (equal `(("Content-Type" . "application/json")
+                     ("User-Agent" . ,(format "chat.el/%s" chat-version)))
                    (chat-llm--make-headers 'local-ready)))))
 
 (ert-deftest chat-llm-a-key-lookup-that-fails-answers-no ()
@@ -205,7 +218,8 @@ catalogue of everything the package was built against."
     (let ((failure
            (should-error
             (chat-llm--post-sync
-             "https://unavailable.example.com" nil "{}" 1))))
+             (test-chat-llm--envelope
+              "https://unavailable.example.com" nil "{}")))))
       (should
        (string-match-p
         "HTTP request returned no response"
@@ -221,7 +235,8 @@ catalogue of everything the package was built against."
       (let ((failure
              (should-error
               (chat-llm--post-sync
-               "https://malformed.example.com" nil "{}" 1))))
+               (test-chat-llm--envelope
+                "https://malformed.example.com" nil "{}")))))
         (should
          (string-match-p
           "Malformed HTTP response.*missing status code"
@@ -253,9 +268,10 @@ catalogue of everything the package was built against."
                                 :base-url "https://async.example.com"
                                 :api-key "token"
                                 :protocol 'openai
+                                :model "model"
                                 :response-fn (lambda (_json-data) "async ok"))
     (cl-letf (((symbol-function 'chat-llm--post-async)
-               (lambda (_url _headers _body success _error &optional _timeout _config)
+               (lambda (_envelope success _error)
                  (funcall success "{\"choices\":[{\"message\":{\"content\":\"ignored\"}}]}" 200)
                  'fake-handle)))
       (let ((handle (chat-llm-request-async
@@ -276,9 +292,10 @@ catalogue of everything the package was built against."
     (chat-llm-register-provider 'async-error-test
                                 :base-url "https://async.example.com"
                                 :api-key "token"
-                                :protocol 'openai)
+                                :protocol 'openai
+                                :model "model")
     (cl-letf (((symbol-function 'chat-llm--post-async)
-               (lambda (_url _headers _body _success error &optional _timeout _config)
+               (lambda (_envelope _success error)
                  (funcall error "network failed")
                  'fake-handle)))
       (chat-llm-request-async
@@ -297,9 +314,10 @@ catalogue of everything the package was built against."
                                 :base-url "https://async.example.com"
                                 :api-key "token"
                                 :protocol 'openai
+                                :model "model"
                                 :async-transport 'curl)
     (cl-letf (((symbol-function 'chat-llm--post-async-curl)
-               (lambda (_url _headers _body success _error &optional _timeout _config)
+               (lambda (_envelope success _error)
                  (setq captured-dispatch 'curl)
                  (funcall success "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}" 200)
                  'curl-handle))
@@ -331,11 +349,12 @@ catalogue of everything the package was built against."
                   ((symbol-function 'process-send-eof) #'ignore))
           (setq result-buffer
                 (chat-llm--post-async-curl
-                 "https://example.invalid/v1"
-                 '(("Authorization" . "Bearer secret-token")
-                   ("Content-Type" . "application/json"))
-                 "{\"private\":\"request body\"}"
-                 #'ignore #'ignore 5))
+                 (test-chat-llm--envelope
+                  "https://example.invalid/v1"
+                  '(("Authorization" . "Bearer secret-token")
+                    ("Content-Type" . "application/json"))
+                  "{\"private\":\"request body\"}")
+                 #'ignore #'ignore))
           (setq config-file (nth 2 command))
           (should (equal (append (seq-take command 2) (seq-drop command 3))
                          '("/usr/bin/curl" "--config"
@@ -403,8 +422,10 @@ catalogue of everything the package was built against."
                  (generate-new-buffer " *chat-llm-direct*"))))
       (let ((handle
              (chat-llm--post-async
-              "https://provider.example" nil "{}" #'ignore #'ignore 5
-              '(:connection-profile (:proxy-mode direct)))))
+              (test-chat-llm--envelope
+               "https://provider.example" nil "{}"
+               '(:connection-profile (:proxy-mode direct)))
+              #'ignore #'ignore)))
         (unwind-protect
             (should-not observed)
           (when (buffer-live-p handle)
@@ -419,8 +440,10 @@ catalogue of everything the package was built against."
               ((symbol-function 'chat-llm--post-async)
                (lambda (&rest _args) (setq dispatched 'url))))
       (chat-llm--post-async-dispatch
-       '(:connection-profile (:proxy-mode inherit))
-       "https://provider.example" nil "{}" #'ignore #'ignore 5)
+       (test-chat-llm--envelope
+        "https://provider.example" nil "{}"
+        '(:connection-profile (:proxy-mode inherit)))
+       #'ignore #'ignore)
       (should (eq dispatched 'curl)))))
 
 (ert-deftest chat-llm-frozen-profile-owns-the-effective-request-timeout ()
@@ -445,12 +468,11 @@ catalogue of everything the package was built against."
                  (setq captured-timeout secs)
                  (list :timer function args))))
       (setq handle
-            (chat-llm--post-async "https://example.com"
-                                  nil
-                                  "{}"
-                                  (lambda (_body _status))
-                                  (lambda (_err))
-                                  7))
+            (chat-llm--post-async
+             (test-chat-llm--envelope
+              "https://example.com" nil "{}" nil 7)
+             (lambda (_body _status))
+             (lambda (_err))))
       (should (bufferp handle))
       (should (= captured-timeout 7)))))
 
@@ -507,9 +529,10 @@ catalogue of everything the package was built against."
                                 :base-url "https://async.example.com"
                                 :api-key "token"
                                 :protocol 'openai
+                                :model "model"
                                 :response-fn (lambda (_json-data) "async ok"))
     (cl-letf (((symbol-function 'chat-llm--post-async)
-               (lambda (_url _headers _body success _error &optional _timeout _config)
+               (lambda (_envelope success _error)
                  (let ((handle (generate-new-buffer " *chat-llm-diag*")))
                    (funcall success "{\"choices\":[{\"message\":{\"content\":\"ignored\"}}]}" 200)
                    handle))))
@@ -545,10 +568,10 @@ catalogue of everything the package was built against."
              'raw-async :base-url "https://async.example.com"
              :api-key "token"
              :protocol 'openai
+             :model "model"
              :response-fn (lambda (_json-data) response-secret))
             (cl-letf (((symbol-function 'chat-llm--post-async)
-                       (lambda (_url _headers _body success _error
-                                      &optional _timeout _config)
+                       (lambda (_envelope success _error)
                          (funcall success
                                   (format "{\"content\":\"%s\"}"
                                           response-secret)
@@ -596,6 +619,7 @@ catalogue of everything the package was built against."
              'raw-sync :base-url "https://sync.example.com"
              :api-key "token"
              :protocol 'openai
+             :model "model"
              :response-fn (lambda (_json-data) response-secret))
             (cl-letf (((symbol-function 'chat-llm--post-sync)
                        (lambda (&rest _arguments)
@@ -1172,37 +1196,43 @@ anyway.  What a reader of the log needs is the shape."
             (should (string-match-p "user:1" logged))))
       (delete-file log-file))))
 
-(ert-deftest chat-llm-a-large-non-ascii-body-goes-through-curl ()
-  "The url transport refuses what it was handed once it re-sends it as text.
-
-`url-http' re-sends a request by reading the body back out of a text buffer, so a
-large body with any non-ASCII character in it comes back multibyte and its own
-guard refuses the request -- naming neither the header nor the reason.  A
-conversation with Chinese in it is exactly that body, so large ones go to curl,
-which writes bytes to a file."
+(ert-deftest chat-llm-a-large-non-ascii-body-stays-unibyte ()
+  "Canonical request preparation gives the url transport bytes, not text."
   (let (curl url)
     (cl-letf (((symbol-function 'chat-llm--post-async-curl)
                (lambda (&rest _) (setq curl t) 'curl-handle))
               ((symbol-function 'chat-llm--post-async)
-               (lambda (&rest _) (setq url t) 'url-handle))
+               (lambda (envelope &rest _)
+                 (should-not (multibyte-string-p
+                              (chat-llm-request-envelope-body-bytes
+                               envelope)))
+                 (setq url t)
+                 'url-handle))
               ((symbol-function 'chat-llm--curl-required-p)
                (lambda (&rest _) nil)))
-      ;; Large and non-ASCII: curl.
+      ;; Large and non-ASCII is still safe for the url transport once encoded.
       (chat-llm--post-async-dispatch
-       nil "https://example.test/v1" nil
-       (concat "{\"content\":\"" (make-string 4000 ?字) "\"}")
-       #'ignore #'ignore nil)
-      (should curl)
-      (should-not url)
+       (test-chat-llm--envelope
+        "https://example.test/v1" nil
+        (encode-coding-string
+         (concat "{\"content\":\"" (make-string 4000 ?字) "\"}")
+         'utf-8))
+       #'ignore #'ignore)
+      (should url)
+      (should-not curl)
       (setq curl nil url nil)
-      ;; Small or pure ASCII: the url transport stays the default.
+      ;; Small or pure ASCII keeps the same path.
       (chat-llm--post-async-dispatch
-       nil "https://example.test/v1" nil "{\"a\":1}" #'ignore #'ignore nil)
+       (test-chat-llm--envelope
+        "https://example.test/v1" nil "{\"a\":1}")
+       #'ignore #'ignore)
       (should url)
       (should-not curl)
       (setq curl nil url nil)
       (chat-llm--post-async-dispatch
-       nil "https://example.test/v1" nil "{\"a\":\"ascii\"}" #'ignore #'ignore nil)
+       (test-chat-llm--envelope
+        "https://example.test/v1" nil "{\"a\":\"ascii\"}")
+       #'ignore #'ignore)
       (should url)
       (should-not curl))))
 
