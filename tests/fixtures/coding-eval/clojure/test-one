@@ -43,6 +43,5 @@ case "$clojure_tools_jar" in
     ;;
 esac
 
-clojure -Srepro \
-  -Sdeps "{:deps {org.clojure/clojure {:local/root \"$clojure_tools_jar\"}}}" \
-  -M:test "$test_name"
+java -cp "$clojure_tools_jar:src:test" \
+  clojure.main -m sample.test-runner "$test_name"

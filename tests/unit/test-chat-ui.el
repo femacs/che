@@ -3018,12 +3018,15 @@ agent does: sending its input to a shell instead would race the run and
 lose what you meant to tell it."
   (chat-ui-auto-test--with-session
     (chat-ui--dispatch-command (chat-command-parse "!ls"))
-    (let ((incorporated nil))
+    (let ((incorporated nil)
+          (run (chat-agent--run-create
+                :run-id "auto-incorporation-run"
+                :run-stage 'working)))
       (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_run) t))
                 ((symbol-function 'chat-ui--incorporate-active-agent)
                  (lambda (content &optional _parts _target _metadata)
                    (push content incorporated))))
-        (setq-local chat-ui--active-agent-run 'run)
+        (setq-local chat-ui--active-agent-run run)
         (goto-char (point-max))
         (insert "also check the tests")
         (chat-ui-send-message))

@@ -1,6 +1,6 @@
 # 010: 运行中再次发送 Spec
 
-Status: implemented; canonical verification pending
+Status: implemented and canonically verified
 
 ## 目标
 

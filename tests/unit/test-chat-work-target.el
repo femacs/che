@@ -50,7 +50,7 @@
            :connection-profile
            (chat-connection-profile-resolve
             'kimi-code "k3-256k" nil session)
-           :tool-definitions (chat-tool-caller-provider-tools))))
+           :tool-definitions (chat-agent--provider-tools))))
     (chat-agent--run-create
      :provider 'kimi-code :model "k3-256k"
      :session session :execution-session session

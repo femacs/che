@@ -321,13 +321,11 @@
       (let ((contents (buffer-string)))
         (dolist (required '("clojure -Sdescribe"
                             "clojure-tools-*.jar"
-                            "org.clojure/clojure {:local/root"
-                            "clojure -Srepro"
-                            "-M:test"))
+                            "java -cp"
+                            "clojure.main -m sample.test-runner"))
           (should (string-match-p (regexp-quote required) contents)))
-        (should-not (string-match-p
-                     "lein"
-                     contents))))))
+        (dolist (forbidden '("lein" "repo1.maven.org" "-Sdeps" "-M:test"))
+          (should-not (string-match-p (regexp-quote forbidden) contents)))))))
 
 (ert-deftest chat-coding-eval-large-repo-manifest-is-an-exact-core-subset ()
   "The focused performance campaign cannot drift from its core task."

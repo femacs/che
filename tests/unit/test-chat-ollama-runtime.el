@@ -206,11 +206,16 @@
              (chat-ollama--launch-process))
            (should (process-live-p chat-ollama--process))
            (should (chat-ollama--owned-process-live-p))
-           (let ((deadline (+ (float-time) 1)))
-             (while (and (zerop (buffer-size
-                                 (process-buffer chat-ollama--process)))
+           (let ((deadline (+ (float-time) 3))
+                 (buffer (process-buffer chat-ollama--process)))
+             (while (and (not (with-current-buffer buffer
+                                (string-match-p "fake-ready"
+                                                (buffer-string))))
                          (< (float-time) deadline))
-               (accept-process-output chat-ollama--process 0.05)))
+               (accept-process-output chat-ollama--process 0.05))
+             (should (with-current-buffer buffer
+                       (string-match-p "fake-ready" (buffer-string)))))
+           (chat-ollama--flush-log chat-ollama--process)
            (chat-ollama-stop (lambda (message) (setq result message)))
            (let ((deadline (+ (float-time) 3)))
              (while (and (not result) (< (float-time) deadline))
