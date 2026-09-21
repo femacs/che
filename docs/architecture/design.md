@@ -53,12 +53,40 @@ Dependencies flow inward through explicit interfaces. Provider-specific wire
 formats stay in `lisp/llm/`; UI code consumes normalized events; tool code does
 not write directly into presentation buffers.
 
+## Conceptual Model
+
+The product has two related but independent dimensions:
+
+- **Session** belongs to the interaction and context dimension. It owns durable
+  conversation history, configuration, inputs, attachments, approvals, and
+  references to work. A chat buffer is one Session projection, not the Session
+  itself; a Session may be resumed or operated without that buffer.
+- **Task** belongs to the workload dimension. It is the smallest independently
+  manageable unit with an objective, scope, lifecycle, acceptance criteria,
+  result, and evidence. A Session can contain several Tasks, and controlled
+  delegation or transfer may continue one Task through another Session.
+
+Tasks may contain requirements, plan revisions, Child Tasks, and Runs. A **Run**
+is one admitted execution cycle. A **Step** is one model decision cycle and the
+complete Tool Batch produced by its accepted response. A Step may require more
+than one Model Call when transport retry is needed, and one Tool Batch may hold
+several Tool Calls.
+
+Goal is a long-lived completion contract; Plan is a revisable route through the
+work. Session closure, Run termination, Plan completion, and final-looking model
+prose do not complete a Task without its required evidence.
+
+The complete vocabulary, boundary tests, and typical flows are defined in
+[Sessions, Tasks, Runs, and Steps](../concepts.md). Architecture, diagnostics,
+Specs, and UI copy use those terms without redefining them.
+
 ## Request Lifecycle
 
 A normal request crosses the following boundaries:
 
-1. **Admission** validates input mode, slash-command syntax, session state, and
-   whether the input should send, append, queue, interrupt, or continue a run.
+1. **Admission** validates input mode, slash-command syntax, Session state, and
+   whether the input starts a Run, is incorporated into active work, waits for a
+   later Run, interrupts execution, or applies a control operation.
 2. **Snapshot** freezes the provider, model, connection profile, approval mode,
    working directory, active work target, tool set, and context budget.
 3. **Context projection** combines resident instructions, selected history,
@@ -72,7 +100,7 @@ A normal request crosses the following boundaries:
 7. **Execution** runs authorized effects asynchronously and records stdout,
    stderr, status, timing, and interruption state.
 8. **Continuation** adds the tool result to the trajectory and either requests
-   the next model step or stops at a pause, hold, failure, or completion
+   the next Step or stops at a pause, hold, failure, or completion
    boundary.
 9. **Commit** persists final request state and asks the UI to project the durable
    result without stealing a user's reading position.
@@ -81,7 +109,7 @@ Every stage should emit enough structured evidence to explain where a request
 stopped. A UI message such as "failed" is a projection of that evidence, not the
 only record of the failure.
 
-## Session And Execution Identity
+## Session, Work, And Execution Identity
 
 Several locations are intentionally distinct:
 
@@ -96,6 +124,11 @@ Several locations are intentionally distinct:
 Changing one identity does not silently rewrite the others. Each request records
 the identity snapshot it actually used, so a resumed or inspected request can be
 explained without relying on the buffer's current directory.
+
+Work identity is separate from all of these locations. A Task can continue after
+its working directory changes, while an unrelated Task can use the same Session,
+project, and directory. Input mode and display position never determine whether
+two pieces of work are the same Task.
 
 Approval answers whether a proposed effect may run. It must not alter the
 command, environment, path, or execution target. A sandbox may restrict effects,
@@ -112,7 +145,7 @@ durable model includes:
 - normalized model and tool events;
 - request and execution logs;
 - context selections, compaction decisions, and usage accounting;
-- queued, appended, pending, paused, held, stopped, and completed states;
+- queued, incorporated, pending, paused, held, stopped, and completed states;
 - active goals, plans, tasks, work targets, and checkpoints;
 - privacy-safe exports derived from stored records.
 

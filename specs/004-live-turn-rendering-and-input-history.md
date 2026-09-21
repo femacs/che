@@ -46,7 +46,8 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
   `stream-chunk` `tool-event` `message-appended` `response` `followup`
   `agent-end`；被静默丢弃的包括 `stream-reasoning` `turn-start`
   `tool-batch-start` `tool-batch-end` `stream-result` `error`
-  `context-transformed` `steering` `prepared-next-turn` `truncated`
+  `context-transformed` `incorporation-admitted` `incorporation-applied`
+  `run-stage-changed` `prepared-next-turn` `truncated`
 - **推理内容全丢。** 推理模型在长思考期间发出的全部内容进入
   `stream-reasoning`，UI 没有该分支，所以整段思考期屏幕不动，只在结束时
   一次性画出最终答案

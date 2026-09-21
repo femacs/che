@@ -244,18 +244,36 @@ them were 90% of a 119MB file."
                                    (> (length (cdr pair)) 500)))
                             payload))))
 
-(ert-deftest chat-wire-steering-records-which-inputs-went-in ()
-  "Steering says how many inputs it took and which ones.
-The question a steered run raises is where four messages went when one
+(ert-deftest chat-wire-incorporation-records-which-inputs-went-in ()
+  "Incorporation says how many inputs it took and which ones.
+The question an incorporated Run raises is where four Inputs went when one
 answer came back."
   (let* ((messages (list (make-chat-message :id "m1" :role :user
                                             :content "first")
                          (make-chat-message :id "m2" :role :user
                                             :content "second")))
          (payload (chat-agent-wire-payload
-                   (list :type 'steering :messages messages :run nil))))
+                   (list :type 'incorporation-applied
+                         :messages messages
+                         :point '(:kind next-step)
+                         :run-stage 'working
+                         :run nil))))
+    (should (equal "next-step" (alist-get 'point payload)))
+    (should (equal "working" (alist-get 'run_stage payload)))
     (should (equal 2 (alist-get 'count payload)))
     (should (equal '("m1" "m2") (alist-get 'message_ids payload)))))
+
+(ert-deftest chat-wire-run-stage-change-records-idempotent-replay ()
+  "Run Stage evidence distinguishes a transition from an idempotent replay."
+  (let ((payload
+         (chat-agent-wire-payload
+          '(:type run-stage-changed
+            :previous summary :current summary :source-step 4 :replayed t
+            :run nil))))
+    (should (equal "summary" (alist-get 'previous payload)))
+    (should (equal "summary" (alist-get 'current payload)))
+    (should (= 4 (alist-get 'source_step payload)))
+    (should (eq t (alist-get 'replayed payload)))))
 
 (ert-deftest chat-wire-records-the-model-used-by-each-real-request ()
   "Request evidence carries provider, concrete model, and request id."

@@ -99,7 +99,7 @@ become evidence that a model cannot program.
 
 Provider and concrete model are immutable fields of one Agent Run. They are
 resolved once before dispatch, persisted in the Run and forced into every
-initial, retry, tool-follow-up and steering request. Configuration reloads,
+initial, retry, tool-follow-up and incorporation continuation. Configuration reloads,
 profile overlays and request-option hooks cannot change them. Each transport
 start emits its actual provider, model and request id; missing evidence or a
 mismatch invalidates the trial before its behavioral result is considered.

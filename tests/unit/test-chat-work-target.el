@@ -55,7 +55,7 @@
      :provider 'kimi-code :model "k3-256k"
      :session session :execution-session session
      :run-id run-id :task-id "target-task"
-     :send-mode 'append :transport 'stream
+     :send-mode 'incorporate :transport 'stream
      :turn 1 :step 0 :step-budget 8 :max-steps 8
      :phase 'preparing :project-root root
      :context-target-path root :messages nil

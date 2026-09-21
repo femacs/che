@@ -58,7 +58,7 @@
     tool-wave-complete before-model-request restart-recovery stopped closed))
 (defconst chat-run-intervention-next-actions
   '(dispatch-model parse-response execute-effects continue-tool-batch
-    prepare-next-request resume-or-stop append-resume-or-stop
+    prepare-next-request resume-or-stop incorporate-resume-or-stop
     reconcile-before-resume reconcile-effects none))
 (defconst chat-run-intervention-restart-classifications
   '(interrupted-running pause-request-recovered hold-request-recovered
@@ -66,10 +66,11 @@
     effect-reconciliation-required))
 (defconst chat-run-intervention-execution-context-keys
   '("sessionId" "runId" "taskId" "provider" "model" "profileId"
-    "transport" "sendMode" "step" "stepBudget" "maxSteps" "turn" "phase" "turnOpen"
+    "transport" "sendMode" "runStage" "step" "stepBudget" "maxSteps" "turn" "phase" "turnOpen"
     "projectRoot"
     "contextTargetPath" "nativeTools" "requestOptions"
-    "followupRequestOptions" "messageSequence" "steeringQueue" "content" "toolCalls"
+    "followupRequestOptions" "messageSequence" "incorporationQueue"
+    "successorIncorporationQueue" "content" "toolCalls"
     "toolResults" "pendingResponseRef" "goalProjectionRevision"
     "workPlanProjectionRevision"
     "workPlanFinalizationAttempts" "streamResumeAttempts"
@@ -797,7 +798,7 @@ When EXECUTION-CONTEXT is non-nil, validate and persist it in the same revision.
   "Return the next action for STATE, otherwise SUPPLIED."
   (pcase state
     ('paused 'resume-or-stop)
-    ('held 'append-resume-or-stop)
+    ('held 'incorporate-resume-or-stop)
     (_ supplied)))
 
 (cl-defun chat-run-intervention-reach-boundary
@@ -1116,6 +1117,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
              (profile-id (chat-run-intervention--get normalized 'profileId))
              (transport (chat-run-intervention--get normalized 'transport))
              (send-mode (chat-run-intervention--get normalized 'sendMode))
+             (run-stage (chat-run-intervention--get normalized 'runStage))
              (step (chat-run-intervention--get normalized 'step))
              (step-budget (chat-run-intervention--get normalized 'stepBudget))
              (max-steps (chat-run-intervention--get normalized 'maxSteps))
@@ -1126,8 +1128,11 @@ BOUNDARY-ID makes repeated delivery idempotent."
                                                    'contextTargetPath))
              (message-sequence
               (chat-run-intervention--get normalized 'messageSequence))
-             (steering-queue
-              (chat-run-intervention--get normalized 'steeringQueue))
+             (incorporation-queue
+              (chat-run-intervention--get normalized 'incorporationQueue))
+             (successor-incorporation-queue
+              (chat-run-intervention--get normalized
+                                           'successorIncorporationQueue))
              (content (chat-run-intervention--get normalized 'content))
              (tool-calls (chat-run-intervention--get normalized 'toolCalls))
              (tool-results (chat-run-intervention--get normalized 'toolResults))
@@ -1152,7 +1157,8 @@ BOUNDARY-ID makes repeated delivery idempotent."
              (or (null profile-id) (stringp profile-id))
              (member transport '("sync" "stream"))
              (or (null send-mode)
-                 (member send-mode '("append" "queue" "interrupt")))
+                 (member send-mode '("incorporate" "queue" "interrupt")))
+             (member run-stage '("working" "summary"))
              (seq-every-p (lambda (value)
                             (and (integerp value) (>= value 0)))
                           (list step step-budget max-steps))
@@ -1171,9 +1177,13 @@ BOUNDARY-ID makes repeated delivery idempotent."
              (seq-every-p
               #'chat-run-intervention--execution-message-sequence-entry-valid-p
               (append message-sequence nil))
-             (or (vectorp steering-queue) (listp steering-queue))
+             (or (vectorp incorporation-queue) (listp incorporation-queue))
              (seq-every-p #'chat-run-intervention--execution-message-valid-p
-                          (append steering-queue nil))
+                          (append incorporation-queue nil))
+             (or (vectorp successor-incorporation-queue)
+                 (listp successor-incorporation-queue))
+             (seq-every-p #'chat-run-intervention--execution-message-valid-p
+                          (append successor-incorporation-queue nil))
              (stringp content)
              (or (vectorp tool-calls) (listp tool-calls))
              (seq-every-p #'chat-run-intervention--execution-tool-call-valid-p
@@ -2081,7 +2091,7 @@ the number of calls changed."
     ('pause-pending
      '(paused pause pause-request-recovered resume-or-stop))
     ('hold-pending
-     '(held hold hold-request-recovered append-resume-or-stop))
+     '(held hold hold-request-recovered incorporate-resume-or-stop))
     ('stopping
      '(stopped stop stop-reconciliation-required reconcile-effects))))
 

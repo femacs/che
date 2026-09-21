@@ -35,13 +35,13 @@
   "Maximum number of user input records returned by one query.")
 
 (defconst chat-user-input-actions
-  '(send quick command stage approval-response edit-resend steering
+  '(send quick command stage approval-response edit-resend incorporation
          automation collaboration)
   "Accepted input action values.")
 
 (defconst chat-user-input-outcomes
-  '(recorded staged queued appended interrupted executed refused failed
-             cancelled superseded)
+  '(recorded staged queued incorporating incorporated needs-attention
+             interrupted executed refused failed cancelled superseded)
   "Accepted input dispatch outcomes.")
 
 (defconst chat-user-input-manifest-fields '(sessionId segments)

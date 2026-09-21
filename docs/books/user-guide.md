@@ -17,7 +17,7 @@ Copyright 2026 chat.el contributors.
 - OpenAI-compatible and Anthropic-compatible provider registration
 - typed file, process, VCS, Emacs, MCP, workflow, and sub-agent tools
 - manual, guarded, and explicitly dangerous approval modes
-- append, queue, interrupt, pause, hold, resume, and stop controls
+- run-aware input admission, queue, interrupt, pause, hold, resume, and stop controls
 - context budgets, resident instructions, memory, scratch space, and knowledge notes
 - project-aware coding context in the same chat buffer as ordinary conversation
 - scoped plugins and capability profiles
@@ -108,6 +108,52 @@ Start an anonymous session by choosing or pasting its working directory:
 M-x chat-new-session
 ```
 
+## Session And Work Concepts
+
+A **Session** is the durable place where interaction and context live. It stores
+the conversation, selected model, working directory, inputs, attachments,
+approvals, and references to work. The chat buffer is one view of that Session;
+closing the buffer does not redefine or complete the work.
+
+A **Task** is the work itself: the smallest independently manageable objective
+with scope, lifecycle, acceptance criteria, result, and evidence. One Session
+can contain several Tasks. One Task can require several execution cycles and,
+under controlled delegation or transfer, can continue through another Session.
+
+The execution terms become progressively narrower:
+
+```text
+Task
+└── Run        one admitted execution cycle
+    └── Step   one model decision and its complete tool batch
+        ├── Model Call
+        └── Tool Call(s)
+```
+
+A Run ending does not by itself complete its Task. A provider retry is another
+Model Call inside the same Step when no response was accepted. One model response
+may request several Tool Calls while remaining one Step.
+
+Goal and Plan are also distinct. A Goal is a long-lived completion contract. A
+Plan is a revisable route through work. A Task says what independently managed
+work exists and whether its evidence satisfies completion.
+
+Typical examples:
+
+- A request to fix one defect creates Task A. Inspection, editing, and testing
+  may take three Steps in Run A1, but they are still one Task.
+- A transport failure followed by a successful retry is two Model Calls in one
+  Step, not two Tasks.
+- A stopped Run may leave Task A needing attention; Run A2 can continue it.
+- An unrelated documentation request in the same Session creates Task B even
+  though it reuses the same conversation and project context.
+- A Child Task delegated to another Session has its own lifecycle and returns a
+  result to its parent; completing the child does not automatically complete the
+  parent.
+
+See [Sessions, Tasks, Runs, and Steps](../concepts.md) for the full vocabulary,
+boundary rules, and additional flows.
+
 ## Common Commands
 
 | Command | Purpose |
@@ -159,7 +205,7 @@ command prefix.
 | `/cd [dir]` | Change the working directory; with no argument, prompt for one |
 | `/pwd` | Show the working directory |
 | `/send <message>` | Send and record it, as plain input does |
-| `/send append\|queue\|interrupt <message>` | Send it, saying what to do about a reply already running |
+| `/send incorporate\|queue\|interrupt <message>` | Send it, saying what to do about a reply already running |
 | `/quick <q>`, `?<q>` | Ask the model without recording the exchange |
 | `/stage <draft>` | Keep an editable draft inert; use `/stage` to inspect or revise it |
 | `/send` | Send all staged drafts as one canonical user turn |
@@ -857,31 +903,35 @@ reply that will not be there next turn does not look like one that will.
 
 ## Sending While Something Is Running
 
-Pressing return during a reply used to mean one thing, and it was never
-chosen: the input joined the run in progress. That is right when you are
-adding to what you asked, wrong when you want the current job finished
-first, and worst when you have changed your mind -- the model carries on
-with a task you withdrew. So it is three things, and you pick:
+The current build provides three explicit behaviors. Incorporate remains one
+mode whether the input becomes effective in the active Run or its Successor
+Run; delayed incorporation is not Queue.
+
+Pressing return during a reply uses the Session's current send mode. The
+default is **Incorporate Mode**, which adds direction to the work already in
+progress. Queue waits and starts independent execution later. Interrupt stops
+the active Run and replaces it. You can choose explicitly:
 
 ```
-/send append <message>     ; join the run in progress (the default)
+/send incorporate <message>; add direction to the work in progress (the default)
 /send queue <message>      ; wait for it to finish, then send this on its own
 /send interrupt <message>  ; stop it, keep what it wrote, send this instead
 /send queue                ; make that the default from now on
 ```
 
-- **append** adds your message to the run, for its next step to see. Each
-  message injected this way is introduced to the model by a line saying
-  when it arrived and where it sat in the batch -- otherwise three
-  messages sent in a row reach the model as three adjacent turns with
-  nothing to tell a correction from an addition. Every message also gives
-  the run its step budget back, counted from where it has got to, so the
-  last thing you said gets as many steps as the first thing did.
+- **incorporate** records your message immediately as sent input and selects
+  where it becomes effective. During ordinary `working`, the next Step sees
+  it. Once the Run has seriously declared `summary`, it waits for one
+  Successor Run instead of destabilizing final synthesis. Both cases remain
+  Incorporate Mode. Each input keeps its own identity, order, attachments,
+  source Run, stage and incorporation point. Current-Run incorporation also
+  refreshes the remaining Step budget from that boundary.
 - **queue** holds your message until the run ends -- completed, failed or
   cancelled, because waiting means waiting for an outcome and all three
   are one. It then goes out as a run of its own, carrying the finished
   conversation as context. Several queued messages stay separate and go
-  out in order; merging them would be `append`.
+  out in order. Queue entries remain editable until dispatch; incorporated
+  inputs are already sent and are not editable.
 - **interrupt** stops the run, writes the half-finished reply into the
   session marked as interrupted, and sends your message. The partial
   answer is therefore in the context of what follows, the same as a reply
@@ -893,7 +943,7 @@ nothing to join, wait for, or interrupt.
 A mode word is only read from an explicit `/send`. Typing `queue the
 build for tomorrow` sends those five words; otherwise the first one would
 be eaten. To send a message that starts with a mode name, name a mode:
-`/send append queue the build for tomorrow`.
+`/send incorporate queue the build for tomorrow`.
 
 The prompt shows the mode when it is not the default, and shows how many
 messages are waiting when any are.
@@ -977,7 +1027,8 @@ It is a mode, so it is visible in two places. The status line reads
 `auto: /cmd`, and the input prompt itself becomes `▸ ❯ cmd>` -- the status
 line is at the top of a buffer that scrolls, and the cursor is at the
 bottom. An explicit `/command` always means itself, and while a response
-is running plain input steers that run rather than the default command.
+is running plain input uses the Session's send mode rather than the default
+command.
 
 The prompt says what RET will do, so an unclaimed line names the provider
 and the model it will reach instead:

@@ -243,13 +243,14 @@ not an independently editable source of conversation truth.
 - exact typed text plus typed content-part references;
 - UTF-8 byte size, character count, line count and measured token estimate;
 - source surface and action: send, quick, command, stage, approval response,
-  edit-resend, steering, automation or collaboration;
+  edit-resend, incorporation, automation or collaboration;
 - parsed command identity and argument boundaries when the input is a command;
 - locale, input language when known and model-request language when applicable;
 - attachment IDs, MIME types, byte sizes and content digests, never embedded
   binary bodies or transient source paths;
-- dispatch outcome: recorded, staged, queued, appended, interrupted, executed,
-  refused, failed, cancelled or superseded;
+- dispatch outcome: recorded, staged, queued, incorporating, incorporated,
+  needs-attention, interrupted, executed, refused, failed, cancelled or
+  superseded;
 - related prior input IDs for edit, resend, correction and replacement;
 - policy, checkpoint, request and error event IDs;
 - bounded metadata.
@@ -460,11 +461,11 @@ event. Every list operation is paginated and stable under concurrent append.
 Current implementation assigns one identity at the UI submission boundary,
 stores exact source text separately from normalized dispatch text, persists
 typed attachment references and the frozen model target, classifies local,
-queued, appended and interrupted sends, and restores queued sends exactly once
-after restart. Requirement events and the input work shelf read the same durable
-intake state. An appended follow-up now inherits the active task and applicable
-plan, appends after the unchanged future DAG tail and schedules the exact plan
-capability refresh; queued work remains independent. A completed or cancelled
+queued, incorporating, incorporated and interrupted sends, and restores queued
+sends exactly once after restart. Requirement events and the input work shelf
+read the same durable intake state. An incorporated Input inherits the active
+Task and applicable Plan, extends the unchanged future DAG tail and schedules
+the exact Plan capability refresh; queued work remains independent. A completed or cancelled
 task preflights and settles every intake it owns, while partial, blocked and
 failed work keeps them pending. Critical-runtime and design-conflict proposals
 are evidence-gated and block only at safe boundaries. Structured deadline input

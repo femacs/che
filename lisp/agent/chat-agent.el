@@ -12,7 +12,7 @@
 
 ;; Public API for the agent kernel.  The loop lives in
 ;; `chat-agent-loop'.  This file owns construction, cancellation,
-;; steering, and follow-up queues.
+;; incorporation and follow-up queues.
 
 ;;; Code:
 
@@ -440,7 +440,7 @@ CONFIG is a plist with these keys:
   :send-mode       input behavior active when this run was dispatched
   :on-event        event callback (lambda (event))
   :should-stop-fn  optional stop predicate (lambda (run processed))
-  :steering-fn     optional (lambda (run)) returning extra messages
+  :incorporation-fn     optional (lambda (run)) returning extra messages
   :followup-fn     optional (lambda (processed)) returning follow-up text
   :transform-context-fn
                    optional (lambda (run messages)) returning messages
@@ -448,7 +448,7 @@ CONFIG is a plist with these keys:
   :prepare-next-turn-fn
                    optional (lambda (run processed)) returning messages
                    to append before any continued turn
-  :queue-mode      `fifo' (default) or `lifo' for steering/follow-up queues
+  :queue-mode      `fifo' (default) or `lifo' for incorporation/follow-up queues
   :max-steps       step limit, default `chat-agent-max-steps'
   :native-tools    override `chat-agent-native-tools' for this run
   :request-options extra plist passed to the transport
@@ -570,7 +570,7 @@ Events are delivered synchronously through :on-event.  The final
                 (when on-event
                   (funcall on-event event)))
               :should-stop-fn (plist-get config :should-stop-fn)
-              :steering-fn (plist-get config :steering-fn)
+              :incorporation-fn (plist-get config :incorporation-fn)
               :followup-fn (plist-get config :followup-fn)
               :transform-context-fn (plist-get config :transform-context-fn)
               :prepare-next-turn-fn (plist-get config :prepare-next-turn-fn)
@@ -766,10 +766,10 @@ Events are delivered synchronously through :on-event.  The final
           (cons function (chat-agent-run-state-cancel-functions run)))
     function))
 
-(defun chat-agent-clear-steering (run)
-  "Clear queued steering messages for RUN."
+(defun chat-agent-clear-incorporation (run)
+  "Clear queued incorporation messages for RUN."
   (when (chat-agent-run-state-p run)
-    (setf (chat-agent-run-state-steering-queue run) nil)
+    (setf (chat-agent-run-state-incorporation-queue run) nil)
     t))
 
 (defun chat-agent-clear-follow-ups (run)
@@ -839,45 +839,63 @@ alone.  This keeps UI supersession from cancelling intent it did not create."
 (defun chat-agent--queue-message (run queue message)
   "Queue MESSAGE on RUN QUEUE respecting queue mode."
   (let* ((getter (pcase queue
-                   ('steering #'chat-agent-run-state-steering-queue)
+                   ('incorporation #'chat-agent-run-state-incorporation-queue)
+                   ('successor-incorporation
+                    #'chat-agent-run-state-successor-incorporation-queue)
                    ('followup #'chat-agent-run-state-followup-queue)))
          (current (funcall getter run))
          (next (cons message current)))
     (pcase queue
-      ('steering
-       (setf (chat-agent-run-state-steering-queue run) next))
+      ('incorporation
+       (setf (chat-agent-run-state-incorporation-queue run) next))
+      ('successor-incorporation
+       (setf (chat-agent-run-state-successor-incorporation-queue run) next))
       ('followup
        (setf (chat-agent-run-state-followup-queue run) next)))))
 
-(defun chat-agent-steer (run message)
-  "Queue MESSAGE to be injected before the next LLM call of RUN.
-The message takes effect after the current tool batch.
+(defun chat-agent-incorporate (run message &optional point)
+  "Admit MESSAGE at RUN's exact structured Incorporation POINT.
+POINT defaults to the boundary selected by the current Run Stage.
 
 Also gives the run its budget back, counted from where it has got to, so
 that the newest input has as many steps as the first one did.  Without
 this, input arriving mid-run spends the budget instead of bringing any.
 
-Unbounded on purpose: each refresh takes a human pressing return, and a
-human is the exit from that loop.  A model cannot steer itself, so the
-original limit still bounds a model going in circles."
+Only `next-step' refreshes the current Run's Step budget and resumes a held
+request.  `successor-run' is retained for the scheduler after RUN settles."
   (when (and (chat-agent-run-state-p run) message)
-    (chat-agent--queue-message run 'steering message)
-    (when-let ((budget (chat-agent-run-state-step-budget run)))
-      (setf (chat-agent-run-state-max-steps run)
-            (+ (chat-agent-run-state-step run) budget)))
-    (when-let* ((session (chat-agent-run-state-session run))
-                (run-id (chat-agent-run-state-run-id run))
-                (record (chat-run-intervention-current session run-id)))
-      (if (eq 'held (chat-run-intervention-state record))
-          (progn
-            (chat-run-intervention-request
-             session run-id (chat-run-intervention-revision record)
-             'resume
-             (chat-agent--intervention-operation-id run 'append-resume)
-             :execution-context (chat-agent--execution-context run))
-            (chat-agent-continue-intervention run))
-        (chat-agent--persist-execution-context run)))
-    message))
+    (let* ((point (or point (chat-agent-incorporation-point run)))
+           (kind (plist-get point :kind)))
+      (unless (and (chat-agent--incorporation-point-valid-p point)
+                   (equal point (chat-agent-incorporation-point run)))
+        (error "Invalid Incorporation Point %S for Run Stage %S"
+               point (chat-agent-run-state-run-stage run)))
+      (chat-agent--queue-message
+       run (pcase kind
+             ('next-step 'incorporation)
+             ('successor-run 'successor-incorporation))
+       message)
+      (chat-agent--emit run 'incorporation-admitted
+                        :message message :point point
+                        :run-stage (chat-agent-run-state-run-stage run))
+      (when (eq kind 'next-step)
+        (when-let ((budget (chat-agent-run-state-step-budget run)))
+          (setf (chat-agent-run-state-max-steps run)
+                (+ (chat-agent-run-state-step run) budget))))
+      (when-let* ((session (chat-agent-run-state-session run))
+                  (run-id (chat-agent-run-state-run-id run))
+                  (record (chat-run-intervention-current session run-id)))
+        (if (and (eq kind 'next-step)
+                 (eq 'held (chat-run-intervention-state record)))
+            (progn
+              (chat-run-intervention-request
+               session run-id (chat-run-intervention-revision record)
+               'resume
+               (chat-agent--intervention-operation-id run 'incorporate-resume)
+               :execution-context (chat-agent--execution-context run))
+              (chat-agent-continue-intervention run))
+          (chat-agent--persist-execution-context run)))
+      message)))
 
 (defun chat-agent-follow-up (run message)
   "Queue MESSAGE to run only after RUN would otherwise stop."

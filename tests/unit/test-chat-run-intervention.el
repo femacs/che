@@ -85,7 +85,7 @@
             session "run-hold" 3 'next-request 'before-model-request
             "boundary-model" :next-action 'dispatch-model))
      (should (eq 'held (chat-run-intervention-state record)))
-     (should (eq 'append-resume-or-stop
+     (should (eq 'incorporate-resume-or-stop
                  (chat-run-intervention-next-action record))))))
 
 (ert-deftest chat-run-intervention-stop-has-one-terminal-transition ()

@@ -23,7 +23,7 @@
 (defconst test-chat-ui--events-without-a-branch
   '(agent-start profile-resolved capability-snapshot
                 capability-snapshot-replaced capability-snapshot-stale
-                turn-start context-transformed context-bundle steering
+                turn-start context-transformed context-bundle incorporation
                 prepared-next-turn stream-result tool-batch-start
                 tool-batch-end turn-ended turn-failed truncated error)
   "Emitted events the UI handler deliberately leaves to the catch-all.
@@ -149,6 +149,38 @@ types reach this clause, several times per turn."
   (should (equal (chat-ui--event-payload-keys
                   (list :type 'agent-start :step 0 :run 'the-whole-session))
                  "nothing")))
+
+(ert-deftest chat-ui-incorporation-contract-events-are-handled-explicitly ()
+  "Admission refreshes its projection and invalid stage control is diagnosed."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (chat-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (chat-session-create "Incorporation events" 'deepseek))
+          (request-id
+           (chat-request-diagnostics-create 'chat 'deepseek "model"))
+          (refresh-count 0))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui-setup-buffer session)
+       (setq-local chat-ui--noted-unhandled-event-types nil)
+       (cl-letf (((symbol-function 'chat-ui--refresh-live-surfaces)
+                  (lambda () (cl-incf refresh-count))))
+         (let ((handler (chat-ui--make-agent-event-handler
+                         session (current-buffer)
+                         chat-ui--live-start request-id 'deepseek "model")))
+           (funcall handler '(:type incorporation-admitted))
+           (funcall handler '(:type run-stage-invalid
+                              :message "summary must be declared alone"))))
+       (should (= refresh-count 1))
+       (should-not (memq 'incorporation-admitted
+                         chat-ui--noted-unhandled-event-types))
+       (should-not (memq 'run-stage-invalid
+                         chat-ui--noted-unhandled-event-types))
+       (should (eq (plist-get
+                    (chat-request-trace-last-event
+                     (chat-request-diagnostics-get request-id))
+                    :type)
+                   'run-stage-invalid))))))
 
 (ert-deftest chat-ui-streaming-is-on-by-default ()
   "Off meant the whole reply landed in one callback at the end."

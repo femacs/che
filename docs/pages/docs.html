@@ -111,6 +111,16 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
         <p>A working directory and a project root are related but distinct. A
           session can change its working directory without silently rewriting
           its project or active work target.</p>
+        <div class="notice"><strong>Session is not Task.</strong> A Session is
+          the durable interaction and context container, usually viewed through
+          a chat buffer. A Task is independently manageable work with its own
+          objective, lifecycle, result, and evidence. One Session may contain
+          several Tasks, and one Task may require several Runs.</div>
+        <p>A Run is one admitted execution cycle. A Step is one model decision
+          and its complete tool batch. Provider retries are Model Calls inside a
+          Step; a response may contain several Tool Calls without becoming
+          several Steps. See the <a href="../concepts.md">full terminology and
+          typical flows</a>.</p>
       </section>
 
       <section id="commands">
@@ -139,11 +149,11 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
       <section id="controls">
         <h2>Control a running Agent</h2>
         <div class="resource-grid">
-          <div class="resource-card"><h3>Append</h3><p>Add direction to the next continuation step without starting a second loop.</p></div>
+          <div class="resource-card"><h3>Running input</h3><p>Add direction while work is active. The accepted Incorporate design chooses the current or successor Run without changing modes; implementation is pending.</p></div>
           <div class="resource-card"><h3>Queue</h3><p>Keep an editable message waiting for a later execution turn.</p></div>
           <div class="resource-card"><h3>Interrupt</h3><p>Insert a sent, non-editable instruction at the next supported boundary.</p></div>
           <div class="resource-card"><h3>Pause</h3><p>Finish the active request or tool boundary, then preserve resumable state.</p></div>
-          <div class="resource-card"><h3>Hold</h3><p>Wait before the next model request so a user can append direction.</p></div>
+          <div class="resource-card"><h3>Hold</h3><p>Wait before the next model request so a user can add direction.</p></div>
           <div class="resource-card"><h3>Stop</h3><p>End the current execution loop and retain the available partial result.</p></div>
         </div>
         <p>Use <code>/pause</code>, <code>/hold</code>, <code>/resume</code>, or

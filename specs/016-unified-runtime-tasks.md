@@ -19,6 +19,26 @@ does not own the ordered TODO steps inside a task; those belong to the
 revision-controlled `chat-work-plan` projection defined by Spec 022. A task can
 exist without a plan, while governed coding actions may require one.
 
+### Work Identity Is Not Session Identity
+
+A Task is the smallest independently manageable work unit. It owns an
+objective, scope, lifecycle, completion criteria, result and evidence. A
+Session owns durable interaction and context: conversation records,
+configuration, inputs, attachments, approvals and references to work. A chat
+buffer is only one Session projection.
+
+One Session may own several Tasks. A Task may span several Runs, and controlled
+delegation or transfer may continue that Task through another Session without
+redefining its objective. Run termination, Session closure, plan completion and
+final-looking assistant prose never imply Task completion. The terminal Task
+outcome remains an evidence-backed decision under this contract.
+
+A Run is one admitted execution cycle. A Step is one model decision cycle and
+the complete Tool Batch produced by its accepted response. A Step may contain
+several Model Calls when transport retry is required, and a Tool Batch may
+contain several Tool Calls. The canonical human-facing definitions and examples
+are in [`docs/concepts.md`](../docs/concepts.md).
+
 The unversioned `chat-task` record owns:
 
 - stable task and parent ids;

@@ -171,7 +171,7 @@ Tests must prove:
 - Queue actions, revisions and ordering remain identical between shelf and
   transcript projections;
 - a queued record in `editing` cannot dispatch an older revision;
-- an append-mode sent projection remains below live output, is never editable and
+- an Incorporate Mode sent projection remains below live output, is never editable and
   disappears exactly when the durable user turn appears;
 - the former separate projections are removed, and the full canonical suite passes.
 

@@ -20,7 +20,7 @@ A spec without a status line is stale by definition; this index file is the only
 | `007-prompt-marks-and-model-switching.md` | 007: Prompt Marks And Model Switching Spec | superseded by 030 (delayed model switching): the prompt names the prepared target, and the reasoning in this spec is implemented there. |
 | `008-model-as-a-session-choice.md` | 008: The Model As A Session Choice Spec | superseded by 030 (delayed model switching); the model as a session choice is implemented there |
 | `009-session-scoped-event-log.md` | 009: Session-Scoped Event Log Spec | implemented |
-| `010-send-while-running.md` | 010: 运行中再次发送 Spec | implemented |
+| `010-send-while-running.md` | 010: 运行中再次发送 Spec | accepted redesign; Incorporate Mode implementation pending |
 | `011-command-gate.md` | 011: 命令闸门（Command Gate） | implemented |
 | `012-approval-modes-and-authorizations.md` | 012: Approval Modes And Exact Authorizations | active; exact authorization runtime complete, live qualification pending; `dangerous` widened to unrestricted filesystem reach on 2026-09-17 |
 | `013-guard-model-approval.md` | 013: 由模型代人审批（Guard Model Approval） | implemented (lisp/core/chat-approval-guard.el); the open questions at the end wait on shadow-mode data, and speculative preheating is explicitly out of scope for this version |

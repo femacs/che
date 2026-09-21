@@ -318,17 +318,32 @@ a run that worked into a run that failed while being watched."
                (cons 'parse_error (and (plist-get processed :parse-error) t)))))
       ('followup
        (chat-agent-wire--message-facts (plist-get event :message)))
-      ;; What the reader wants here is which inputs were taken into which
-      ;; step, because that is the question a steered run raises: the user
-      ;; sent four things and got one answer, and this says where they went.
-      ('steering
+      ;; What the reader wants here is which Inputs were admitted or applied,
+      ;; because one Run may consume several Inputs at different boundaries.
+      ((or 'incorporation-admitted 'incorporation-applied)
        (let ((messages (plist-get event :messages)))
-         (list (cons 'count (length messages))
+         (unless messages
+           (setq messages (list (plist-get event :message))))
+         (list (cons 'point (chat-agent-wire--name
+                            (plist-get (plist-get event :point) :kind)))
+               (cons 'run_stage (chat-agent-wire--name
+                                 (plist-get event :run-stage)))
+               (cons 'count (length messages))
                (cons 'message_ids
                      (delq nil (mapcar (lambda (message)
                                          (and (chat-message-p message)
                                               (chat-message-id message)))
                                        messages))))))
+      ('run-stage-changed
+       (list (cons 'previous (chat-agent-wire--name
+                              (plist-get event :previous)))
+             (cons 'current (chat-agent-wire--name
+                             (plist-get event :current)))
+             (cons 'source_step (plist-get event :source-step))
+             (cons 'replayed (and (plist-get event :replayed) t))))
+      ('run-stage-invalid
+       (list (cons 'message
+                   (chat-agent-wire--short (plist-get event :message)))))
       ('prepared-next-turn
        (list (cons 'count (length (plist-get event :messages)))))
       ('work-plan-finalization

@@ -27,8 +27,8 @@ Status: implemented
   只装会进下一次请求的东西:角色、最终内容、工具调用与结果、压缩检查点。它的读者
   是请求构造器。判断标准:**如果它不会被送回模型,它就不属于这里。**
 - **wire —— UI 与回放用的事件流。** 本 spec 新增,按会话落盘。装会话真实发生过的
-  过程:每一步的开始与结束、思考、流式片段的边界、工具调用的每个阶段、steering
-  注入、压缩、取消、错误、每段耗时与 token 用量。它的读者是"这次到底发生了什么"
+  过程:每一步的开始与结束、思考、流式片段的边界、工具调用的每个阶段、运行中输入的
+  纳入、压缩、取消、错误、每段耗时与 token 用量。它的读者是"这次到底发生了什么"
   这个问题——事后重放、事后归因。判断标准:**如果重放这次会话需要它,它属于这里。**
 - **diagnostics —— 程序自身的诊断。** 已存在,`~/.chat/chat.log`,但要收窄。装程序
   自己的健康状况:加载、配置解析、外部命令、异常栈。它的读者是修 bug 的人。判断
@@ -53,7 +53,8 @@ Status: implemented
   `agent-start` `context-transformed` `turn-start` `stream-chunk`
   `stream-reasoning` `stream-result` `tool-batch-start` `tool-event`
   `tool-batch-end` `message-appended` `truncated` `response` `followup`
-  `steering` `agent-end`
+  `incorporation-admitted` `incorporation-applied` `run-stage-changed`
+  `run-stage-invalid` `agent-end`
 - **分段计时。** `chat-log-timing-*`(`lisp/core/chat-log.el`)已经能按阶段打点
   并归因 GC,产出的 `[TIMING]` 行是这套东西里信息密度最高的一行
 
@@ -61,8 +62,8 @@ Status: implemented
 
 - **事件流不落盘。** 唯一的消费者是 UI 的那个回调。UI 没认的七种类型
   (`agent-start` `context-transformed` `turn-start` `stream-result`
-  `tool-batch-start` `tool-batch-end` `steering`)既不显示也不记录,只在兜底分支
-  里被打印一次就消失。会话结束后,"第 2 轮是被 steering 触发的""厂商首字节等了
+  `tool-batch-start` `tool-batch-end` `incorporation-admitted`)既不显示也不记录,只在兜底分支
+  里被打印一次就消失。会话结束后,"第 2 个 Step 是由纳入输入触发的""厂商首字节等了
   38 秒"这类事实无法复原
 - **诊断日志没有容量纪律。** `chat-log.el` 里没有任何 rotate / max-size /
   truncate。119MB 是攒了几个月的结果,不是峰值
@@ -145,13 +146,16 @@ context 流每轮追加几条还能忍,事件流一轮就有几十条,不能走�
 session 结构体一律不得序列化。大内容(消息正文、工具结果)以 context 里的
 `message_id` / `tool_call_id` 引用,不复制。这条要由测试直接断言,而不是靠 review。
 
-**1.6** 每条 `turn-start` 与其后的事件共享 `turn_id`,使一次提问和它引发的所有轮次
-可以被聚合。steering 注入的消息必须带上它注入进的那个 `turn_id` 与 `step`。
+**1.6** 每条 `turn-start` 与其后的事件共享 `turn_id`,使一次 Input 和它引发的所有 Step
+可以被聚合。当前 Run 纳入的消息必须带上接收它的 `turn_id`、`step`、源 Run、admission
+时的 Run Stage 与完整 Incorporation Point；Successor Run 纳入还必须关联后继 Run ID。
 
 ### 2. 过程事实
 
-**2.1** `steering` 事件的 payload 记录:注入了几条、每条的 `message_id`、注入进
-第几个 step。这是"为什么这个 run 多跑了两轮"唯一的可回溯依据。
+**2.1** `incorporation-admitted` 记录每条 Input 的 `message_id`、源 Run、admission 时的
+Run Stage 与 Incorporation Point。`incorporation-applied` 记录实际进入的 Run、Step 与顺序；
+`run-stage-changed` 记录模型声明及 replay 状态。这是"为什么这个 Run 增加了 Step"或
+"为什么输入延迟到 Successor Run"的可回溯依据。
 
 **2.2** 请求的时间事实落到 wire:发出时刻、首字节时刻、结束时刻。首字节延迟是
 厂商侧成本,和本地耗时必须能分开看——实测有 38–53 秒的首字节,而这在现在的日志里
@@ -232,8 +236,8 @@ context 的字节数。列会话只读索引,不遍历会话文件。
 
 ## 验收
 
-- 一次带工具调用、带 steering、带压缩、带取消的会话跑完后,只读 wire 文件就能
-  复原:提问几次、每次几轮、每轮为什么继续、工具跑了什么、首字节等了多久、
+- 一次带工具调用、带运行中纳入、带压缩、带取消的会话跑完后,只读 wire 文件就能
+  复原:有多少 Input、Run 和 Step、每个 Step 为什么继续、工具跑了什么、首字节等了多久、
   压缩发生在哪里、token 花了多少
 - 代码实际发出的每一种事件类型都有投影测试,且断言 payload 里没有 `:run`
 - 一次两轮 Agent Run 产生两条 `model-request-started`，每条都带实际 provider、具体

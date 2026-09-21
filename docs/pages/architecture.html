@@ -27,6 +27,7 @@
       <strong>On this page</strong>
       <a href="#principles">Principles</a>
       <a href="#layers">Layers</a>
+      <a href="#concepts">Concepts</a>
       <a href="#flow">Request flow</a>
       <a href="#identity">Identity</a>
       <a href="#records">Records</a>
@@ -70,6 +71,25 @@
         </table>
       </section>
 
+      <section id="concepts">
+        <h2>Interaction and workload are different dimensions</h2>
+        <p>A <strong>Session</strong> owns durable interaction and context. A
+          chat buffer is one view of it, not its identity. A
+          <strong>Task</strong> is independently manageable work with an
+          objective, scope, lifecycle, acceptance criteria, result, and
+          evidence. One Session may carry several Tasks, while controlled
+          delegation can continue one Task through another Session.</p>
+        <div class="resource-grid">
+          <div class="resource-card"><h3>Task</h3><p>The work unit. It may own requirements, plan revisions, child Tasks, and several Runs.</p></div>
+          <div class="resource-card"><h3>Run</h3><p>One admitted execution cycle, from accepted input to a recorded terminal or intervention boundary.</p></div>
+          <div class="resource-card"><h3>Step</h3><p>One model decision cycle and the complete tool batch produced by its accepted response.</p></div>
+          <div class="resource-card"><h3>Calls</h3><p>A Step may retry more than one Model Call, and one response may contain several Tool Calls.</p></div>
+        </div>
+        <p>Session closure, Run termination, Plan completion, and final-looking
+          prose never prove Task completion on their own. Read the
+          <a href="../concepts.md">complete terminology and typical flows</a>.</p>
+      </section>
+
       <section id="flow">
         <h2>Request flow</h2>
         <div class="flow">
@@ -83,10 +103,13 @@
       </section>
 
       <section id="identity">
-        <h2>Session and execution identity</h2>
+        <h2>Session, work, and execution identity</h2>
         <p>A session root, working directory, detected project root, active work
           target, and optional workspace are different identities. Changing one
           must not silently rewrite the others.</p>
+        <p>Task identity is separate again: unrelated Tasks may share all of
+          those locations, and one Task may continue after a location changes.
+          Input mode and display position do not decide Task identity.</p>
         <p>Approval answers whether an operation may run. It must not alter the
           proposed command, environment, or target. Each request records the
           identity snapshot it actually used.</p>
@@ -98,7 +121,7 @@
           <li>User inputs with identifiers, timestamps, relations, and delivery state.</li>
           <li>Normalized model, tool, request, and execution events.</li>
           <li>Context selection, compaction, and usage accounting.</li>
-          <li>Queue, append, pending, pause, hold, stop, and completion state.</li>
+          <li>Queue, incorporation, pending, pause, hold, stop, and completion state.</li>
           <li>Goals, plans, tasks, work targets, and restart checkpoints.</li>
         </ul>
         <p>Provider traffic, diagnostic logs, user input archives, and visible

@@ -638,7 +638,7 @@ Only typed dispatch facts participate; user prose is never scored for urgency."
                               explicit-user normal-follow-up))
            (active-run
             '(clarification normal merge-current active
-                            "append at the next model continuation"
+                            "incorporate at the Run Stage boundary"
                             explicit-user normal-follow-up))
            (t
             '(new-requirement normal merge-current active

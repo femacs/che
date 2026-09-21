@@ -221,7 +221,7 @@ maintaining a second plan store.
   current item and evidence;
 - context, UI and diagnostic reads never mutate a plan revision, and restart
   recovery completes before the first capability snapshot and tool preflight;
-- an appended normal follow-up appends after the existing DAG leaves without
+- an incorporated normal Input extends the existing DAG leaves without
   changing any prior item, while a queued follow-up acquires no active task or
   plan ownership;
 - an exact append retry creates no second item or revision, and cross-task

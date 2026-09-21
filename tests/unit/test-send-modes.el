@@ -22,8 +22,8 @@
                  (chat-ui--split-send-mode "queue 修一下这个")))
   (should (equal '(interrupt . "算了改这个")
                  (chat-ui--split-send-mode "interrupt 算了改这个")))
-  (should (equal '(append . "补一句")
-                 (chat-ui--split-send-mode "append 补一句"))))
+  (should (equal '(incorporate . "补一句")
+                 (chat-ui--split-send-mode "incorporate 补一句"))))
 
 (ert-deftest chat-send-a-mode-name-alone-names-no-message ()
   "A mode with nothing after it is a mode, not a message.
@@ -56,7 +56,7 @@ queue it, silently eating the word the user typed."
       ;; Asked for explicitly, it is a mode.
       (setq sent nil)
       (let ((chat-ui--input-was-typed nil))
-        (chat-ui--command-send "append the build for tomorrow"))
+        (chat-ui--command-send "incorporate the build for tomorrow"))
       (should (equal "the build for tomorrow" sent)))))
 
 ;; ------------------------------------------------------------------
@@ -64,7 +64,7 @@ queue it, silently eating the word the user typed."
 ;; ------------------------------------------------------------------
 
 (ert-deftest chat-send-modes-agree-when-nothing-is-running ()
-  "There is nothing to append to, wait for, or interrupt."
+  "There is nothing to incorporate into, wait for, or interrupt."
   (dolist (mode chat-ui-send-modes)
     (let ((sent nil))
       (cl-letf (((symbol-function 'chat-ui--send-user-message)
@@ -80,21 +80,21 @@ queue it, silently eating the word the user typed."
 
 (ert-deftest chat-send-queue-waits-instead-of-injecting ()
   "Queued input does not reach the run in progress."
-  (let ((steered nil))
+  (let ((incorporated nil))
     (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_) t))
-              ((symbol-function 'chat-ui--steer-active-agent)
-               (lambda (c) (setq steered c))))
+              ((symbol-function 'chat-ui--incorporate-active-agent)
+               (lambda (c) (setq incorporated c))))
       (with-temp-buffer
         (setq-local chat-ui--queued-sends nil)
         (chat-ui--send-in-mode "等会儿再说" 'queue)
-        (should-not steered)
+        (should-not incorporated)
         (should (equal '("等会儿再说")
                        (mapcar #'chat-ui--draft-text
                                chat-ui--queued-sends)))))))
 
 (ert-deftest chat-send-queue-keeps-arrival-order-and-does-not-merge ()
   "Two queued messages become two runs, in the order they arrived.
-Merging them would be `append', and choosing `queue' is choosing not to."
+Merging them would be `incorporate', and choosing `queue' is choosing not to."
   (let ((sent nil))
     (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_) t))
               ((symbol-function 'chat-ui--send-user-message)
@@ -252,77 +252,209 @@ Merging them would be `append', and choosing `queue' is choosing not to."
        (should (eq (chat-user-input-entry-outcome entry) 'refused))
        (should (eq (chat-requirement-intake-status intake) 'rejected))))))
 
-(ert-deftest chat-send-append-records-the-current-outcome-name ()
-  "Active append persists the sole current outcome name."
+(ert-deftest chat-send-incorporate-records-the-pending-outcome-name ()
+  "Active Incorporate persists its pending outcome until the boundary."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "append-outcome" 'kimi))
-          (run (chat-agent--run-create :provider 'kimi :model "k3-256k")))
+          (session (chat-session-create "incorporate-outcome" 'kimi))
+          (run (chat-agent--run-create :provider 'kimi :model "k3-256k"))
+          admitted)
      (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore)
-               ((symbol-function 'chat-agent-steer) #'ignore))
+               ((symbol-function 'chat-agent-incorporate)
+                (lambda (_run message _point) (setq admitted message))))
        (with-temp-buffer
          (setq-local chat--current-session session)
          (setq-local chat-ui--active-agent-run run)
-         (chat-ui--send-in-mode "continue here" 'append)))
-     (let ((entry (car (chat-user-input--latest-projection session))))
-       (should (eq 'appended (chat-user-input-entry-outcome entry)))
-       (should-not (memq 'inserted chat-user-input-outcomes))))))
+         (chat-ui--send-in-mode "continue here" 'incorporate)
+         (let ((entry (car (chat-user-input--latest-projection session))))
+           (should (eq 'incorporating
+                       (chat-user-input-entry-outcome entry)))
+           (should-not (chat-session-messages session))
+           (chat-ui--commit-incorporated-message admitted 1)
+           (setq entry (chat-user-input-get session
+                                            (chat-user-input-entry-id entry)))
+           (should (eq 'incorporated
+                       (chat-user-input-entry-outcome entry)))
+           (should-not chat-ui--pending-incorporations)
+           (should (equal '("continue here")
+                          (mapcar #'chat-message-content
+                                  (chat-session-messages session)))))))
+     (should (memq 'incorporated chat-user-input-outcomes))
+     (should-not (memq 'inserted chat-user-input-outcomes)))))
 
-(ert-deftest chat-programmatic-send-preserves-append-and-queue-semantics ()
+(ert-deftest chat-send-summary-inputs-start-one-successor-run ()
+  "Summary-stage Inputs stay ordered and enter one new Run before Queue."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "successor-run" 'kimi))
+          (first (make-chat-message :id "successor-1" :role :user
+                                    :content "first"
+                                    :metadata '(:source-input-id "input-1"
+                                                :incorporation-run-id "source-run")
+                                    :timestamp (current-time)))
+          (second (make-chat-message :id "successor-2" :role :user
+                                     :content "second"
+                                     :metadata '(:source-input-id "input-2"
+                                                 :incorporation-run-id "source-run")
+                                     :timestamp (current-time)))
+          (response-count 0))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (setq-local chat-ui--pending-incorporations (list first second))
+       (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+                 ((symbol-function 'chat-ui--get-response)
+                  (lambda () (cl-incf response-count))))
+         (should (chat-ui--start-successor-incorporations
+                  (list first second)))
+         (sit-for 0.02)
+         (should (= 1 response-count))
+         (should-not chat-ui--pending-incorporations)
+         (should (equal '("first" "second")
+                        (mapcar #'chat-message-content
+                                (chat-session-messages session))))
+         (should (equal '(1 1)
+                        (mapcar #'chat-transcript-turn
+                                (chat-session-messages session)))))))))
+
+(ert-deftest chat-send-restart-resumes-one-durable-successor-admission ()
+  "A terminal source Run resumes its exact pending Successor Run once."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "successor-restart" 'kimi))
+          (run-id "source-run")
+          (run (chat-agent--run-create
+                :session session :run-id run-id :provider 'kimi
+                :model "k3-256k" :run-stage 'summary))
+          restored
+          reserved-run-id)
+     (let ((record (chat-run-intervention-open
+                    session run-id :phase 'preparing)))
+       (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+                 ((symbol-function 'chat-agent-incorporate) #'ignore))
+         (with-temp-buffer
+           (setq-local chat--current-session session)
+           (setq-local chat-ui--active-agent-run run)
+           (chat-ui--send-in-mode "continue after summary" 'incorporate)))
+       (let ((entry (car (chat-user-input--latest-projection session))))
+         (should (eq 'incorporation (chat-user-input-entry-action entry)))
+         (should (eq 'incorporating (chat-user-input-entry-outcome entry)))
+         (should (equal '((kind . "successor-run"))
+                        (alist-get
+                         'incorporationPoint
+                         (chat-user-input-entry-dispatch-metadata entry)))))
+       (chat-run-intervention-close
+        session run-id (chat-run-intervention-revision record)
+        "source-run-complete" 'completed))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui--restore-pending-incorporations session)
+       (setq restored chat-ui--recovered-successor-incorporations)
+       (should (= 1 (length restored)))
+       (let* ((admission (chat-ui--ensure-successor-admission session restored))
+              (expected-run-id
+               (chat-ui--successor-admission-value admission 'runId)))
+         ;; This is the crash boundary: the admission is durable before any
+         ;; transcript commit or model request.  Recovery reuses its Run ID.
+         (setq chat-ui--recovered-successor-incorporations nil)
+         (chat-ui--restore-pending-incorporations session)
+         (should (= 1 (length chat-ui--recovered-successor-incorporations)))
+         (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+                   ((symbol-function 'chat-ui--get-response)
+                    (lambda ()
+                      (setq reserved-run-id chat-ui--next-agent-run-id))))
+           (chat-ui--start-successor-incorporations
+            chat-ui--recovered-successor-incorporations)
+           (sit-for 0.02))
+         (should (equal expected-run-id reserved-run-id))
+         (should (= 1 (length (chat-session-messages session))))
+         (should (eq 'incorporated
+                     (chat-user-input-entry-outcome
+                      (car (chat-user-input--latest-projection session))))))))))
+
+(ert-deftest chat-send-restart-refuses-uncertain-current-run-replay ()
+  "A terminal working Run cannot guess whether its Input was consumed."
+  (chat-test-with-temp-dir
+   (let* ((chat-session-directory temp-dir)
+          (session (chat-session-create "incorporation-attention" 'kimi))
+          (run-id "working-source-run")
+          (run (chat-agent--run-create
+                :session session :run-id run-id :provider 'kimi
+                :model "k3-256k" :run-stage 'working)))
+     (let ((record (chat-run-intervention-open
+                    session run-id :phase 'preparing)))
+       (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore)
+                 ((symbol-function 'chat-agent-incorporate) #'ignore))
+         (with-temp-buffer
+           (setq-local chat--current-session session)
+           (setq-local chat-ui--active-agent-run run)
+           (chat-ui--send-in-mode "may already be consumed" 'incorporate)))
+       (chat-run-intervention-close
+        session run-id (chat-run-intervention-revision record)
+        "working-run-complete" 'completed))
+     (with-temp-buffer
+       (setq-local chat--current-session session)
+       (chat-ui--restore-pending-incorporations session)
+       (should-not chat-ui--recovered-successor-incorporations)
+       (should (= 1 (length chat-ui--pending-incorporations))))
+     (should (eq 'needs-attention
+                 (chat-user-input-entry-outcome
+                  (car (chat-user-input--latest-projection session))))))))
+
+(ert-deftest chat-programmatic-send-preserves-incorporate-and-queue-semantics ()
   "The public Emacs API reaches the same active-run state machine as Return."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (session (chat-session-create "programmatic-modes" 'kimi))
           (run (chat-agent--run-create :provider 'kimi :model "k3-256k"))
-          appended
+          incorporated
           queued)
      (cl-letf (((symbol-function 'chat-ui--redraw-conversation) #'ignore))
        (with-temp-buffer
          (setq-local chat--current-session session)
          (chat-ui-setup-buffer session)
          (setq-local chat-ui--active-agent-run run)
-         (setq appended
-               (chat-ui-submit-message "continue here" 'append))
+         (setq incorporated
+               (chat-ui-submit-message "continue here" 'incorporate))
          (setq queued
                (chat-ui-submit-message "run after this" 'queue))
-         (should (eq 'steering
-                     (chat-user-input-entry-action appended)))
-         (should (eq 'appended
-                     (chat-user-input-entry-outcome appended)))
+         (should (eq 'incorporation
+                     (chat-user-input-entry-action incorporated)))
+         (should (eq 'incorporating
+                     (chat-user-input-entry-outcome incorporated)))
          (should (eq 'send (chat-user-input-entry-action queued)))
          (should (eq 'queued (chat-user-input-entry-outcome queued)))
          (should (equal '("run after this")
                         (mapcar #'chat-ui--draft-text
                                 chat-ui--queued-sends)))
+         (should-not
+          (seq-filter
+           (lambda (message) (eq :user (chat-message-role message)))
+           (chat-session-messages session)))
          (should (equal '("continue here")
                         (mapcar #'chat-message-content
-                                (seq-filter
-                                 (lambda (message)
-                                   (eq :user (chat-message-role message)))
-                                 (chat-session-messages session))))))))))
+                                chat-ui--pending-incorporations))))))))
 
-(ert-deftest chat-send-attachments-wait-as-one-typed-draft ()
-  "An attachment submitted during a run starts the next turn intact."
+(ert-deftest chat-send-attachments-are-incorporated-as-one-typed-input ()
+  "An attachment submitted during a working Run keeps its typed content."
   (let* ((digest (make-string 64 ?a))
          (part (chat-content-part-create
                 :type 'image :attachment-id digest :name "screen.png"
                 :mime-type "image/png" :size 12 :sha256 digest))
-         sent-text
-         sent-parts)
+         (run (chat-agent--run-create :provider 'kimi :model "k3-256k"))
+         incorporated)
     (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_) t))
-              ((symbol-function 'chat-ui--send-user-message)
-               (lambda (text &optional parts _metadata)
-                 (setq sent-text text sent-parts parts))))
+              ((symbol-function 'chat-agent-incorporate)
+               (lambda (_run message point)
+                 (setq incorporated (list message point)))))
       (with-temp-buffer
+        (setq-local chat-ui--active-agent-run run)
         (setq-local chat-ui--queued-sends nil)
-        (chat-ui--send-in-mode "look" 'append (list part))
-        (should (= 1 (length chat-ui--queued-sends)))
-        (should (equal (list part)
-                       (chat-ui--draft-parts (car chat-ui--queued-sends))))
-        (chat-ui--drain-queued-sends)
-        (sit-for 0.05)
-        (should (equal "look" sent-text))
-        (should (equal (list part) sent-parts))))))
+        (chat-ui--send-in-mode "look" 'incorporate (list part))
+        (should-not chat-ui--queued-sends)
+        (should (equal '(:kind next-step) (cadr incorporated)))
+        (should (equal "look" (chat-message-content (car incorporated))))
+        (should (equal (chat-content-parts-with-text (list part) "look")
+                       (chat-message-content-parts (car incorporated))))))))
 
 ;; ------------------------------------------------------------------
 ;; interrupt
@@ -411,11 +543,12 @@ nothing to point at."
       (chat-ui--command-send "interrupt"))
     (should (eq 'interrupt (chat-ui-send-mode)))))
 
-(ert-deftest chat-send-default-mode-is-append ()
-  "Append is the only default continuation mode."
-  (should (equal '(append queue interrupt) chat-ui-send-modes))
-  (should (eq 'append chat-send-default-mode))
-  (should-not (chat-ui--split-send-mode "insert old wording")))
+(ert-deftest chat-send-default-mode-is-incorporate ()
+  "Incorporate is the only default continuation mode."
+  (should (equal '(incorporate queue interrupt) chat-ui-send-modes))
+  (should (eq 'incorporate chat-send-default-mode))
+  (should-not (chat-ui--split-send-mode "append old wording"))
+  (should-not (chat-ui--split-send-mode "steer old wording")))
 
 (provide 'test-send-modes)
 ;;; test-send-modes.el ends here

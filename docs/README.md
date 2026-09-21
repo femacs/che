@@ -22,6 +22,7 @@ The public HTML version is available at the
 
 | Document | Scope |
 | --- | --- |
+| [Sessions, Tasks, Runs, and Steps](concepts.md) | Canonical product vocabulary, boundaries, and typical flows |
 | [Architecture](architecture/design.md) | Runtime layers, ownership, data flow, and invariants |
 | [Prompt cache design](architecture/payload-cache-optimization.md) | Planned request-prefix optimization; not implemented |
 | [Context budget](context-budget.md) | Category allowances, overflow policy, and inspection |
@@ -37,6 +38,8 @@ use that behavior and must not silently redefine it.
 
 | Area | Specification entry |
 | --- | --- |
+| Running-input admission | [Spec 010](../specs/010-send-while-running.md) |
+| Unified workload identity | [Spec 016](../specs/016-unified-runtime-tasks.md) |
 | Unified chat and coding surface | [Spec 021](../specs/021-structured-work-context.md) · [Spec 042](../specs/042-phase-one-conversational-coding-readiness.md) |
 | Reading and source navigation | [Spec 003](../specs/003-reading-workflow-and-navigation.md) |
 | Privacy-safe session export | [Spec 024](../specs/024-privacy-safe-session-export.md) |

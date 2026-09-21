@@ -327,7 +327,7 @@ Wiki（/wiki <子命令>）：
    (input-history-empty . "还没有输入历史")
    (input-history-oldest . "已经是最早的输入")
    (send-usage . "用法：/send <消息>；单独写 /send 则把攒下的内容发出。\n\
-运行中再发送：/send append|queue|interrupt <消息>；只写模式名则改默认。")
+运行中再发送：/send incorporate|queue|interrupt <消息>；只写模式名则改默认。")
    (deadline-usage . "用法：/deadline <带时区的 RFC3339 时间> <消息>")
    (deadline-invalid . "截止时间必须是有效的 RFC3339 时间，并带 Z 或数字时区")
    (send-mode-set . "运行中再发送，现在是：%s")
@@ -335,7 +335,7 @@ Wiki（/wiki <子命令>）：
    (send-interrupted . "已打断，保留了已经生成的部分。")
    (request-in-progress . "已有回复正在生成。先取消它再发送新消息。")
    (request-cancelled . "请求已取消。")
-   (message-queued . "消息已排入正在进行的回复。")
+   (message-queued . "消息已纳入正在进行的工作。")
    (response-starting . "正在获取 AI 回复……")
    (query-asking . "🤖 正在问 AI……")
    (error-note . "❌ 出错：%s")

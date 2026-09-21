@@ -372,11 +372,11 @@ The help text has always advertised this command."
          (should-not sent)
          (should-not (chat-session-messages session)))))))
 
-(ert-deftest chat-ui-send-message-steers-active-agent-run ()
-  "Test normal input during an agent run is queued as steering."
+(ert-deftest chat-ui-send-message-incorporates-into-active-agent-run ()
+  "Test normal input during an agent run is queued as incorporation."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Steer Session" 'kimi))
+          (session (chat-session-create "Incorporate Session" 'kimi))
           (run (chat-agent--run-create
                 :provider 'kimi
                 :messages nil
@@ -388,21 +388,22 @@ The help text has always advertised this command."
        (goto-char (point-max))
        (insert "Add this constraint")
        (chat-ui-send-message)
-       (should (= (length (chat-agent-run-state-steering-queue run)) 1))
-       (should (= (length (chat-session-messages session)) 1))
+       (should (= (length (chat-agent-run-state-incorporation-queue run)) 1))
+       (should-not (chat-session-messages session))
+       (should (= 1 (length chat-ui--pending-incorporations)))
        (should (string= (chat-message-content
-                         (car (chat-agent-run-state-steering-queue run)))
+                         (car (chat-agent-run-state-incorporation-queue run)))
                         "Add this constraint"))))))
 
-(ert-deftest chat-ui-steering-binds-task-and-appends-current-plan-tail ()
+(ert-deftest chat-ui-incorporation-binds-task-and-appends-current-plan-tail ()
   "Inserted follow-up work joins the active task and plan without preemption."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
-          (session (chat-session-create "Scoped steering" 'kimi))
+          (session (chat-session-create "Scoped incorporation" 'kimi))
           (run (chat-agent--run-create
                 :provider 'kimi :model "k3-256k" :messages nil
-                :task-id "task-steering" :max-steps 10)))
-     (chat-session-metadata-set session 'activeTaskId "task-steering")
+                :task-id "task-incorporation" :max-steps 10)))
+     (chat-session-metadata-set session 'activeTaskId "task-incorporation")
      (let ((plan
             (chat-work-plan-create
              session "Current work"
@@ -420,7 +421,7 @@ The help text has always advertised this command."
          (insert "Add this acceptance check")
          (chat-ui-send-message)
          (let* ((intake (car (chat-requirement-for-task
-                              session "task-steering")))
+                              session "task-incorporation")))
                 (updated (chat-work-plan-current session))
                 (appended (car (last (chat-work-plan-items updated))))
                 (refresh
@@ -823,7 +824,7 @@ The help text has always advertised this command."
        (should (string-match-p (regexp-quote target-file) captured-prompt))))))
 
 (ert-deftest chat-ui-followup-target-note-excludes-an-inactive-work-target ()
-  "A previous target cannot steer a request after the active target changes."
+  "A previous target cannot incorporate a request after the active target changes."
   (chat-test-with-temp-dir
    (let* ((chat-session-directory temp-dir)
           (active-root (expand-file-name "active" temp-dir))
@@ -1785,7 +1786,7 @@ truth, so the screen is rebuilt from it and the repair is recorded."
        (setq-local chat-ui--pending-content-parts (list pending-part))
        (cl-letf (((symbol-function 'chat-ui--get-response) #'ignore))
          (setq entry
-               (chat-ui-submit-message "  API message  " 'append)))
+               (chat-ui-submit-message "  API message  " 'incorporate)))
        (should (chat-user-input-entry-p entry))
        (should (equal "emacs-api"
                       (chat-user-input-entry-source-surface entry)))
@@ -3009,7 +3010,7 @@ prompt and no way back short of reopening the session."
                  "auto: /cmd"
                  (buffer-substring-no-properties (point-min) (point-max))))))))
 
-(ert-deftest chat-ui-steering-a-live-run-outranks-auto ()
+(ert-deftest chat-ui-incorporation-a-live-run-outranks-auto ()
   "While a run is going, plain input is talking to it.
 
 Auto claims plain input when nothing else has a claim on it.  A live
@@ -3017,15 +3018,16 @@ agent does: sending its input to a shell instead would race the run and
 lose what you meant to tell it."
   (chat-ui-auto-test--with-session
     (chat-ui--dispatch-command (chat-command-parse "!ls"))
-    (let ((steered nil))
+    (let ((incorporated nil))
       (cl-letf (((symbol-function 'chat-agent-active-p) (lambda (_run) t))
-                ((symbol-function 'chat-ui--steer-active-agent)
-                 (lambda (content) (push content steered))))
+                ((symbol-function 'chat-ui--incorporate-active-agent)
+                 (lambda (content &optional _parts _target _metadata)
+                   (push content incorporated))))
         (setq-local chat-ui--active-agent-run 'run)
         (goto-char (point-max))
         (insert "also check the tests")
         (chat-ui-send-message))
-      (should (equal steered '("also check the tests")))
+      (should (equal incorporated '("also check the tests")))
       (should (equal shell-calls '("ls"))))))
 
 (ert-deftest chat-ui-auto-refuses-a-command-that-cannot-be-default ()

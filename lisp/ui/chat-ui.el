@@ -181,18 +181,18 @@ the binding is lexical and does nothing at all.")
 (defvar chat-ui--admission-boundary-active nil
   "Non-nil while one accepted input owns transient admission identities.")
 
-(defconst chat-ui-send-modes '(append queue interrupt)
+(defconst chat-ui-send-modes '(incorporate queue interrupt)
   "How input is handled when a run is already in progress.
 
-append     add it to the run in progress, for the next step to see
+incorporate  add direction to the active work at its selected boundary
 queue      hold it until the run finishes, then send it as a new run
 interrupt  stop the run, keep what it produced, and send this instead")
 
-(defcustom chat-send-default-mode 'append
+(defcustom chat-send-default-mode 'incorporate
   "What pressing return during a run does when no mode is named.
 
-`append' continues the active run at its next model boundary."
-  :type '(choice (const append) (const queue) (const interrupt))
+`incorporate' uses the active Run Stage to select its exact boundary."
+  :type '(choice (const incorporate) (const queue) (const interrupt))
   :group 'chat)
 
 (defvar-local chat-ui--send-mode nil
@@ -201,6 +201,23 @@ See `chat-ui-send-modes'.")
 
 (defvar-local chat-ui--queued-sends nil
   "Messages waiting for the current run to finish, in arrival order.")
+
+(defvar-local chat-ui--pending-incorporations nil
+  "Sent Incorporate Inputs not yet present in the canonical transcript.")
+
+(defvar-local chat-ui--next-agent-run-id nil
+  "Stable Run ID reserved by a pending Successor Run admission.")
+
+(defvar-local chat-ui--recovered-successor-incorporations nil
+  "Ordered Incorporate Inputs whose durable Successor Run must be resumed.")
+
+(defconst chat-ui--successor-admission-metadata-key
+  'incorporation-successor-admission
+  "Session metadata key for the one pending Successor Run decision.")
+
+(defconst chat-ui--successor-admission-fields
+  '(batchId runId sourceRunId inputIds createdAtMs)
+  "Exact fields in a pending Successor Run admission decision.")
 
 (defvar-local chat-ui--pending-content-parts nil
   "Attachment parts staged beside the current input text.")
@@ -1870,6 +1887,7 @@ doubles as the answer to why a reply mentioned a file nobody named."
   (setq chat-ui--work-shelf-expanded-sections (make-hash-table :test 'eq))
   (setq chat-ui--work-shelf-section-ids nil)
   (chat-ui--restore-queued-sends session)
+  (chat-ui--restore-pending-incorporations session)
   (chat-request-panel-close (current-buffer))
   (let ((inhibit-read-only t))
     (erase-buffer)
@@ -1886,7 +1904,10 @@ doubles as the answer to why a reply mentioned a file nobody named."
      (chat-session-messages session))
     (setq chat-ui--live-start (copy-marker (point) nil))
     (setq chat-ui--messages-end (point-marker))
-    (chat-ui--setup-input-area)))
+    (chat-ui--setup-input-area))
+  (when chat-ui--recovered-successor-incorporations
+    (chat-ui--start-successor-incorporations
+     chat-ui--recovered-successor-incorporations)))
 
 (defun chat-ui--insert-message (msg)
   "Insert message MSG into the buffer as transcript parts.
@@ -2501,6 +2522,25 @@ renderer permission to move the reader to the end of the reply."
       'face 'shadow
       'chat-ui-transient-model-switch (alist-get 'id pending)))))
 
+(defun chat-ui--insert-pending-incorporations ()
+  "Draw immutable sent Inputs below live output until incorporation."
+  (dolist (message chat-ui--pending-incorporations)
+    (let* ((metadata (chat-message-metadata message))
+           (point (plist-get metadata :incorporation-point))
+           (label (pcase (plist-get point :kind)
+                    ('next-step "Pending incorporation at next Step")
+                    ('successor-run "Pending incorporation in Successor Run")
+                    (_ "Pending incorporation"))))
+      (insert (propertize (concat "  " label "\n")
+                          'face 'shadow
+                          'chat-ui-pending-incorporation
+                          (chat-message-id message)))
+      (insert (propertize (concat "  " (or (chat-message-content message) "")
+                                  "\n\n")
+                          'face 'chat-ui-role-user-face
+                          'chat-ui-pending-incorporation
+                          (chat-message-id message))))))
+
 (defvar-local chat-ui--live-redraw-pending nil
   "Non-nil when a live redraw was deferred for a reader who is selecting.
 
@@ -2584,6 +2624,7 @@ prose, and the fence that would have closed it is never reconsidered."
             (chat-ui--insert-formatted-response content)
             (insert "\n\n")))
         (chat-ui--insert-live-trailers)
+        (chat-ui--insert-pending-incorporations)
         (chat-ui--insert-pending-model-switch)
         (set-marker chat-ui--messages-end (point)))
       (setq chat-ui--last-render
@@ -2892,7 +2933,7 @@ never been announced by name."
 
 Shown only when it is not the default, and only when something is
 waiting.  A mode that is in force silently is a mode that cannot explain
-why the same keystroke appended this time and queued last time; a mode
+why the same keystroke was incorporated this time and queued last time; a mode
 shown always is clutter on a line most people never change."
   (let ((mode (chat-ui-send-mode))
         (waiting (length chat-ui--queued-sends)))
@@ -3601,7 +3642,7 @@ from it rather than left blank."
                        ((or (eq kind 'slash)
                             (memq kind '(shell shell-repeat))) 'command)
                        ((and (chat-agent-active-p chat-ui--active-agent-run)
-                             (eq send-mode 'append)) 'steering)
+                             (eq send-mode 'incorporate)) 'incorporation)
                        (t 'send))))
     (list :command-name name :model-dispatch-p (and model-dispatch-p t)
           :send-mode send-mode :action action
@@ -4002,7 +4043,14 @@ two settings nobody can talk about."
          (when-let ((count (plist-get metadata :staged-message-count)))
            (cons 'stagedMessageCount count))
          (when-let ((deadline (plist-get metadata :deadline-text)))
-           (cons 'deadlineText deadline)))))
+           (cons 'deadlineText deadline))
+         (when-let ((run-id (plist-get metadata :incorporation-run-id)))
+           (cons 'incorporationRunId run-id))
+         (when-let ((stage (plist-get metadata :run-stage)))
+           (cons 'runStage (symbol-name stage)))
+         (when-let ((point (plist-get metadata :incorporation-point)))
+           (cons 'incorporationPoint
+                 `((kind . ,(symbol-name (plist-get point :kind)))))))))
 
 (defun chat-ui--restore-dispatch-metadata (data)
   "Return message metadata plist reconstructed from durable DATA."
@@ -4013,12 +4061,29 @@ two settings nobody can talk about."
       (setq metadata (plist-put metadata :staged-message-count count)))
     (when-let ((deadline (alist-get 'deadlineText data)))
       (setq metadata (plist-put metadata :deadline-text deadline)))
+    (when-let ((run-id (alist-get 'incorporationRunId data)))
+      (setq metadata (plist-put metadata :incorporation-run-id run-id)))
+    (when-let ((stage (alist-get 'runStage data)))
+      (setq metadata
+            (plist-put metadata :run-stage
+                       (pcase stage
+                         ("working" 'working)
+                         ("summary" 'summary)
+                         (_ (error "Invalid durable Run Stage: %S" stage))))))
+    (when-let ((point (alist-get 'incorporationPoint data)))
+      (setq metadata
+            (plist-put
+             metadata :incorporation-point
+             (pcase (alist-get 'kind point)
+               ("next-step" '(:kind next-step))
+               ("successor-run" '(:kind successor-run))
+               (kind (error "Invalid durable Incorporation Point: %S" kind))))))
     metadata))
 
 (defun chat-ui--active-admission-scope (session send-mode)
-  "Return TASK-ID and PLAN-ID for an active appended follow-up.
+  "Return TASK-ID and PLAN-ID for an active incorporated Input.
 Queued work deliberately receives no current-run ownership."
-  (when (and (eq send-mode 'append)
+  (when (and (eq send-mode 'incorporate)
              (chat-agent-active-p chat-ui--active-agent-run))
     (when-let ((task-id
                 (chat-agent-run-state-task-id chat-ui--active-agent-run)))
@@ -4168,7 +4233,7 @@ is the immutable target captured when the input was submitted."
           (chat-ui--ensure-admission
            content attachments metadata
            :action (or chat-ui--submitted-action 'send)
-           :model-dispatch-p t :send-mode 'append
+           :model-dispatch-p t :send-mode 'incorporate
            :model-target model-target))
          (metadata (chat-ui--admission-message-metadata metadata))
          (metadata (plist-put metadata :model-provider
@@ -4278,20 +4343,34 @@ is what lets the display group them instead of guessing from position."
                         (chat-session-messages chat--current-session)))
    :category 'user))
 
-(defun chat-ui--steer-active-agent (content &optional model-target metadata)
-  "Queue CONTENT and MODEL-TARGET for the response already running."
-  (let* ((model-target (or model-target chat-ui--submitted-model-target))
+(defun chat-ui--incorporate-active-agent
+    (content &optional content-parts model-target metadata)
+  "Admit CONTENT at the active Run's selected Incorporation Point."
+  (let* ((run chat-ui--active-agent-run)
+         (model-target (or model-target chat-ui--submitted-model-target))
+         (point (chat-agent-incorporation-point run))
+         (run-stage (chat-agent-run-state-run-stage run))
+         (metadata (plist-put (copy-tree metadata)
+                              :incorporation-run-id
+                              (chat-agent-run-state-run-id run)))
+         (metadata (plist-put metadata :run-stage run-stage))
+         (metadata (plist-put metadata :incorporation-point point))
          (_admission
           (chat-ui--ensure-admission
-           content nil metadata :action 'steering :model-dispatch-p t
-           :send-mode 'append :model-target model-target))
+           content content-parts metadata
+           :action 'incorporation :model-dispatch-p t
+           :send-mode 'incorporate :model-target model-target))
          (message-metadata
           (chat-ui--admission-message-metadata
-           (and model-target
-                (list :model-provider
-                      (chat-model-target-provider model-target)
-                      :model-name
-                      (chat-model-target-model model-target)))))
+           (let ((value (copy-tree metadata)))
+             (when model-target
+               (setq value
+                     (plist-put value :model-provider
+                                (chat-model-target-provider model-target)))
+               (setq value
+                     (plist-put value :model-name
+                                (chat-model-target-model model-target))))
+             value)))
          (user-msg (make-chat-message
                     :id (or (and chat-ui--submitted-input-entry
                                  (chat-user-input-entry-message-id
@@ -4299,10 +4378,12 @@ is what lets the display group them instead of guessing from position."
                             (chat-session-new-message-id))
                     :role :user
                     :content content
+                    :content-parts
+                    (chat-content-parts-with-text content-parts content)
                     :metadata message-metadata
                     :timestamp (current-time)))
          (event (chat-ui--prompt-event
-                 'user-prompt-submitted user-msg nil 'steering))
+                 'user-prompt-submitted user-msg nil 'incorporation))
          (outcome (chat-event-publish event))
          (user-msg (chat-event-subject event)))
     (if (not (and (chat-event-allowed-p outcome)
@@ -4319,12 +4400,13 @@ is what lets the display group them instead of guessing from position."
       (setf (chat-message-metadata user-msg)
             (chat-ui--admission-message-metadata
              (chat-message-metadata user-msg)))
-      (chat-session-add-message chat--current-session user-msg)
       (chat-ui--transition-admission
-       'appended nil "appended to the active run continuation")
+       'incorporating nil "persisted until the selected incorporation point")
       (chat-ui--reconcile-submitted-plan-tail)
-      (chat-ui--redraw-conversation)
-      (when (and model-target
+      (setq chat-ui--pending-incorporations
+            (append chat-ui--pending-incorporations (list user-msg)))
+      (when (and (eq (plist-get point :kind) 'next-step)
+                 model-target
                  (not
                   (chat-model-selection-target-equal-p
                    model-target
@@ -4353,9 +4435,10 @@ is what lets the display group them instead of guessing from position."
             chat-ui--active-agent-run model-target))
           (chat-ui--render-input-prompt)
           (chat-ui--render-live-region)))
-      (chat-agent-steer chat-ui--active-agent-run user-msg)
+      (chat-agent-incorporate run user-msg point)
+      (chat-ui--render-live-region)
       (message "%s" (chat-i18n 'message-queued
-                            "Message queued for the active response.")))))
+                            "Message accepted into the active work.")))))
 
 ;;; Staging: several editable drafts, one turn
 ;;
@@ -4570,7 +4653,7 @@ is what lets the display group them instead of guessing from position."
                (chat-i18n 'send-usage
                           "Usage: /send <message>, or /send alone to send staged drafts."))
       ;; A staged batch is a new user turn.  If another run owns the
-      ;; executor, it waits in the runtime queue instead of being steered
+      ;; executor, it waits in the runtime queue instead of being incorporated
       ;; into that run or starting concurrently.
       (chat-ui--send-in-mode
        (chat-message-stage-joined-text items)
@@ -5045,7 +5128,7 @@ of one, which changes the mode for later ones."
   "Send CONTENT, handling a run already in progress according to MODE.
 
 With nothing running the three modes are the same thing, because there is
-nothing to append to, wait for, or interrupt."
+nothing to incorporate into, wait for, or interrupt."
   (if (not chat-ui--admission-boundary-active)
       (let ((chat-ui--admission-boundary-active t)
             (chat-ui--submitted-input-entry nil)
@@ -5057,17 +5140,28 @@ nothing to append to, wait for, or interrupt."
             (chat-ui--submitted-action 'send))
         (chat-ui--send-in-mode content mode content-parts metadata))
     (let* ((parts (or content-parts chat-ui--send-content-parts))
-         (active (chat-agent-active-p chat-ui--active-agent-run))
-         (effective-mode (if (and active parts (eq mode 'append))
-                             'queue
-                           mode))
-        (chat-ui--submitted-model-target
-         (and chat--current-session
-              (chat-model-selection-prepared chat--current-session))))
+           (active (chat-agent-active-p chat-ui--active-agent-run))
+           (effective-mode mode)
+           (metadata
+            (if (and active (eq effective-mode 'incorporate))
+                (let* ((run chat-ui--active-agent-run)
+                       (value
+                        (plist-put
+                         (copy-tree metadata) :incorporation-run-id
+                         (chat-agent-run-state-run-id run)))
+                       (value
+                        (plist-put value :run-stage
+                                   (chat-agent-run-state-run-stage run))))
+                  (plist-put value :incorporation-point
+                             (chat-agent-incorporation-point run)))
+              metadata))
+           (chat-ui--submitted-model-target
+            (and chat--current-session
+                 (chat-model-selection-prepared chat--current-session))))
     (chat-ui--ensure-admission
      content parts metadata
      :action (cond (chat-ui--submitted-command-name 'command)
-                   ((and active (eq effective-mode 'append)) 'steering)
+                   ((and active (eq effective-mode 'incorporate)) 'incorporation)
                    (t 'send))
      :model-dispatch-p t :send-mode effective-mode
      :model-target chat-ui--submitted-model-target)
@@ -5078,8 +5172,8 @@ nothing to append to, wait for, or interrupt."
       (chat-ui--queue-send content parts metadata))
      ((eq effective-mode 'interrupt)
       (chat-ui--interrupt-with content parts nil metadata))
-     (parts (chat-ui--queue-send content parts metadata))
-     (t (chat-ui--steer-active-agent content))))))
+     (t (chat-ui--incorporate-active-agent
+         content parts chat-ui--submitted-model-target metadata))))))
 
 (defun chat-ui--programmatic-submit (raw-text dispatch)
   "Run DISPATCH through one API admission boundary for RAW-TEXT.
@@ -5212,6 +5306,230 @@ being converted into model prose.  Return the durable user-input entry."
                             :source-input-id))))
    (chat-session-messages session)))
 
+(defun chat-ui--message-from-incorporating-entry (entry)
+  "Rebuild the pending message represented by user-input ENTRY."
+  (let* ((metadata
+          (chat-ui--restore-dispatch-metadata
+           (chat-user-input-entry-dispatch-metadata entry)))
+         (metadata (plist-put metadata :source-input-id
+                              (chat-user-input-entry-id entry))))
+    (when-let ((provider (chat-user-input-entry-model-provider entry)))
+      (setq metadata (plist-put metadata :model-provider provider)))
+    (when-let ((model (chat-user-input-entry-model-name entry)))
+      (setq metadata (plist-put metadata :model-name model)))
+    (when-let ((intake-id (chat-user-input-entry-intake-id entry)))
+      (setq metadata (plist-put metadata :requirement-intake-id intake-id)))
+    (make-chat-message
+     :id (chat-user-input-entry-message-id entry)
+     :role :user
+     :content (chat-user-input-entry-dispatch-text entry)
+     :content-parts
+     (chat-content-parts-with-text
+      (chat-user-input-content-parts entry)
+      (chat-user-input-entry-dispatch-text entry))
+     :metadata metadata
+     :timestamp
+     (seconds-to-time (/ (chat-user-input-entry-received-at-ms entry) 1000.0)))))
+
+(defun chat-ui--successor-admission-value (record key)
+  "Return KEY from Successor Run admission RECORD."
+  (alist-get key record))
+
+(defun chat-ui--validate-successor-admission (record)
+  "Validate and return the exact pending Successor Run admission RECORD."
+  (when record
+    (unless (and (listp record)
+                 (equal (sort (mapcar #'car record)
+                              (lambda (left right)
+                                (string< (symbol-name left)
+                                         (symbol-name right))))
+                        (sort (copy-sequence chat-ui--successor-admission-fields)
+                              (lambda (left right)
+                                (string< (symbol-name left)
+                                         (symbol-name right)))))
+                 (stringp (chat-ui--successor-admission-value record 'batchId))
+                 (stringp (chat-ui--successor-admission-value record 'runId))
+                 (stringp (chat-ui--successor-admission-value record 'sourceRunId))
+                 (let ((ids (append
+                             (chat-ui--successor-admission-value record 'inputIds)
+                             nil)))
+                   (and ids
+                        (seq-every-p #'stringp ids)
+                        (= (length ids)
+                           (length (delete-dups (copy-sequence ids))))))
+                 (numberp (chat-ui--successor-admission-value record 'createdAtMs)))
+      (error "Invalid durable Successor Run admission")))
+  record)
+
+(defun chat-ui--successor-admission (session)
+  "Return SESSION's validated pending Successor Run admission."
+  (chat-ui--validate-successor-admission
+   (chat-session-metadata-get
+    session chat-ui--successor-admission-metadata-key)))
+
+(defun chat-ui--successor-input-ids (messages)
+  "Return the stable source Input IDs in ordered MESSAGES."
+  (let ((ids
+         (mapcar
+          (lambda (message)
+            (or (plist-get (chat-message-metadata message) :source-input-id)
+                (error "Successor Run Input lacks a stable source Input ID")))
+          messages)))
+    (unless (= (length ids) (length (delete-dups (copy-sequence ids))))
+      (error "Successor Run admission contains duplicate Input IDs"))
+    ids))
+
+(defun chat-ui--ensure-successor-admission (session messages)
+  "Return the durable Successor Run decision for ordered MESSAGES."
+  (let* ((input-ids (chat-ui--successor-input-ids messages))
+         (source-run-ids
+          (delete-dups
+           (mapcar
+            (lambda (message)
+              (or (plist-get (chat-message-metadata message)
+                             :incorporation-run-id)
+                  (error "Successor Run Input lacks its source Run ID")))
+            messages)))
+         (_one-source
+          (unless (= 1 (length source-run-ids))
+            (error "One Successor Run batch must have one source Run")))
+         (source-run-id (car source-run-ids))
+         (existing (chat-ui--successor-admission session)))
+    (if existing
+        (progn
+          (unless (and (equal input-ids
+                              (append
+                               (chat-ui--successor-admission-value
+                                existing 'inputIds)
+                               nil))
+                       (equal source-run-id
+                              (chat-ui--successor-admission-value
+                               existing 'sourceRunId)))
+            (error "A different Successor Run admission is already pending"))
+          existing)
+      (let ((record
+             `((batchId . ,(chat-session-new-message-id
+                            "incorporation-batch"))
+               (runId . ,(chat-session-new-message-id "agent-run"))
+               (sourceRunId . ,source-run-id)
+               (inputIds . ,(vconcat input-ids))
+               (createdAtMs . ,(round (* 1000 (float-time)))))))
+        (chat-session-metadata-set
+         session chat-ui--successor-admission-metadata-key record)
+        (chat-session-save-state session)
+        record))))
+
+(defun chat-ui--clear-successor-admission (session run-id)
+  "Clear SESSION's pending Successor Run decision for RUN-ID."
+  (when-let ((record (chat-ui--successor-admission session)))
+    (when (equal run-id
+                 (chat-ui--successor-admission-value record 'runId))
+      (chat-session-metadata-remove
+       session chat-ui--successor-admission-metadata-key)
+      (chat-session-save-state session)
+      t)))
+
+(defun chat-ui--record-contains-incorporation-p (record input-id point)
+  "Return non-nil when RECORD durably owns INPUT-ID at POINT."
+  (when-let ((context (chat-run-intervention-execution-context record)))
+    (let* ((key (pcase (plist-get point :kind)
+                  ('next-step 'incorporationQueue)
+                  ('successor-run 'successorIncorporationQueue)
+                  (_ (error "Invalid durable Incorporation Point: %S" point))))
+           (messages (append
+                      (chat-run-intervention-execution-context-get context key)
+                      nil)))
+      (seq-some
+       (lambda (message)
+         (equal input-id
+                (alist-get 'source-input-id
+                           (alist-get 'metadata message))))
+       messages))))
+
+(defun chat-ui--mark-incorporation-needs-attention (session entry reason)
+  "Mark pending ENTRY in SESSION as uncertain for REASON."
+  (unless (eq (chat-user-input-entry-outcome entry) 'needs-attention)
+    (setq entry
+          (chat-user-input-transition
+           session (chat-user-input-entry-id entry)
+           (chat-user-input-entry-revision entry) 'needs-attention)))
+  (chat-event-emit
+   'incorporation-recovery-needs-attention
+   :session-id (chat-session-id session)
+   :source 'ui
+   :payload `((inputId . ,(chat-user-input-entry-id entry))
+              (reason . ,reason)))
+  entry)
+
+(defun chat-ui--session-message-for-input (session input-id)
+  "Return SESSION's canonical message sourced from INPUT-ID."
+  (seq-find
+   (lambda (message)
+     (equal input-id
+            (plist-get (chat-message-metadata message) :source-input-id)))
+   (chat-session-messages session)))
+
+(defun chat-ui--successor-admission-messages (session record)
+  "Reconstruct RECORD's ordered Successor Run messages in SESSION."
+  (mapcar
+   (lambda (input-id)
+     (or (chat-ui--session-message-for-input session input-id)
+         (when-let ((entry (chat-user-input-get session input-id)))
+           (chat-ui--message-from-incorporating-entry entry))
+         (error "Successor Run admission references missing Input %s" input-id)))
+   (append (chat-ui--successor-admission-value record 'inputIds) nil)))
+
+(defun chat-ui--restore-pending-incorporations (session)
+  "Restore immutable pending Incorporate projections for SESSION."
+  (setq chat-ui--pending-incorporations nil
+        chat-ui--recovered-successor-incorporations nil)
+  (let* ((query (chat-user-input-query
+                 session :action 'incorporation :outcome 'incorporating
+                 :limit chat-user-input-hard-query-limit))
+         (summaries (plist-get query :entries)))
+    (when (> (or (plist-get query :omitted) 0) 0)
+      (error "Pending incorporation count exceeds the bounded recovery limit"))
+    (dolist (summary (reverse summaries))
+      (let* ((entry (chat-user-input-get session (plist-get summary :id)))
+             (input-id (chat-user-input-entry-id entry))
+             (metadata (chat-ui--restore-dispatch-metadata
+                        (chat-user-input-entry-dispatch-metadata entry)))
+             (run-id (plist-get metadata :incorporation-run-id))
+             (point (plist-get metadata :incorporation-point))
+             (record (and run-id
+                          (chat-run-intervention-current session run-id))))
+        (if (chat-ui--session-has-source-input-p session input-id)
+            (chat-user-input-transition
+             session input-id (chat-user-input-entry-revision entry)
+             'incorporated)
+          (let ((message (chat-ui--message-from-incorporating-entry entry)))
+            (setq chat-ui--pending-incorporations
+                  (append chat-ui--pending-incorporations (list message)))
+            (cond
+             ((null record)
+              (chat-ui--mark-incorporation-needs-attention
+               session entry "source Run record is missing"))
+             ((memq (chat-run-intervention-state record)
+                    chat-run-intervention-terminal-states)
+              (if (eq (plist-get point :kind) 'successor-run)
+                  (setq chat-ui--recovered-successor-incorporations
+                        (append chat-ui--recovered-successor-incorporations
+                                (list message)))
+                (chat-ui--mark-incorporation-needs-attention
+                 session entry
+                 "current-Run consumption cannot be proven after termination")))
+             ((not (chat-ui--record-contains-incorporation-p
+                    record input-id point))
+              (chat-ui--mark-incorporation-needs-attention
+               session entry "source Run context does not own the Input")))))))
+    (when-let ((admission (chat-ui--successor-admission session)))
+      (let* ((run-id (chat-ui--successor-admission-value admission 'runId))
+             (run-record (chat-run-intervention-current session run-id)))
+        (if run-record
+            (chat-ui--clear-successor-admission session run-id)
+          (setq chat-ui--recovered-successor-incorporations
+                (chat-ui--successor-admission-messages session admission)))))))
+
 (defun chat-ui--queued-draft-from-intake (session intake)
   "Reconstruct one queued draft in SESSION from durable INTAKE."
   (let* ((entry (chat-user-input-get
@@ -5295,7 +5613,7 @@ being converted into model prose.  Return the durable user-input entry."
   "Send the first message waiting for a run that has just finished.
 
 One at a time, each as a run of its own.  Combining them would be
-`append', and someone who chose `queue' chose not to combine them.  The
+`incorporate', and someone who chose `queue' chose not to combine them.  The
 rest stay queued and follow as each run ends.
 
 Sent whatever the finished run's status was, cancelled and failed
@@ -6649,6 +6967,95 @@ seven event types reach the clause that reports them."
         (unless (chat-ui--response-active-p)
           (chat-ui--redraw-conversation))))))
 
+(defun chat-ui--remove-pending-incorporation (message)
+  "Remove MESSAGE's temporary projection by stable identity."
+  (setq chat-ui--pending-incorporations
+        (seq-remove
+         (lambda (pending)
+           (equal (chat-message-id pending) (chat-message-id message)))
+         chat-ui--pending-incorporations)))
+
+(defun chat-ui--settle-incorporated-input (message)
+  "Mark MESSAGE's durable Input and Requirement as incorporated."
+  (let* ((metadata (chat-message-metadata message))
+         (input-id (plist-get metadata :source-input-id))
+         (intake-id (plist-get metadata :requirement-intake-id)))
+    (when-let ((entry (and input-id
+                           (chat-user-input-get chat--current-session input-id))))
+      (unless (eq (chat-user-input-entry-outcome entry) 'incorporated)
+        (chat-user-input-transition
+         chat--current-session input-id (chat-user-input-entry-revision entry)
+         'incorporated)))
+    (when-let ((intake (and intake-id
+                            (chat-requirement-get chat--current-session
+                                                  intake-id))))
+      (when (eq (chat-requirement-intake-status intake) 'scheduled)
+        (chat-requirement-transition
+         chat--current-session intake-id
+         (chat-requirement-intake-revision intake) 'active
+         :rationale "Input reached its Incorporation Point")))))
+
+(defun chat-ui--commit-incorporated-message (message turn)
+  "Commit pending MESSAGE to the transcript at TURN exactly once."
+  (let ((input-id (plist-get (chat-message-metadata message)
+                             :source-input-id)))
+    (unless (if input-id
+                (chat-ui--session-has-source-input-p
+                 chat--current-session input-id)
+              (seq-find
+               (lambda (existing)
+                 (equal (chat-message-id existing) (chat-message-id message)))
+               (chat-session-messages chat--current-session)))
+      (chat-session-add-message
+       chat--current-session
+       (chat-transcript-stamp message :turn turn :category 'user)))
+    (chat-ui--settle-incorporated-input message)
+    (chat-ui--remove-pending-incorporation message)))
+
+(defun chat-ui--current-run-turn (run)
+  "Return the transcript turn owned by RUN."
+  (or (chat-agent-run-state-turn run)
+      (when-let ((last-user
+                  (seq-find
+                   (lambda (message) (eq (chat-message-role message) :user))
+                   (reverse (chat-session-messages chat--current-session)))))
+        (chat-transcript-turn last-user))
+      1))
+
+(defun chat-ui--start-successor-incorporations (messages)
+  "Commit ordered MESSAGES and start their one Successor Run."
+  (when messages
+    (let* ((buffer (current-buffer))
+           (admission
+            (chat-ui--ensure-successor-admission
+             chat--current-session messages))
+           (run-id
+            (chat-ui--successor-admission-value admission 'runId)))
+      (run-at-time
+       0 nil
+       (lambda ()
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (let ((turn (1+ (or (apply #'max
+                                        0
+                                        (delq nil
+                                              (mapcar #'chat-transcript-turn
+                                                      (chat-session-messages
+                                                       chat--current-session))))
+                                  0))))
+               (dolist (message messages)
+                 (chat-ui--commit-incorporated-message message turn))
+               (when-let* ((metadata (chat-message-metadata (car (last messages))))
+                           (provider (plist-get metadata :model-provider))
+                           (model (plist-get metadata :model-name)))
+                 (chat-ui--activate-model-target
+                  (make-chat-model-target :provider provider :model model)))
+               (setq chat-ui--next-agent-run-id run-id
+                     chat-ui--recovered-successor-incorporations nil)
+               (chat-ui--redraw-conversation)
+               (chat-ui--get-response)))))))
+    t))
+
 (defun chat-ui--make-agent-event-handler
     (session ui-buffer content-start request-id provider model)
   "Return an agent event handler rendering into UI-BUFFER.
@@ -6776,6 +7183,37 @@ that may be reused by an isolated automatic-title request."
                chat-ui--live-response-content
                tool-events
                (chat-ui--request-live-detail)))))
+         ((eq type 'run-stage-changed)
+          (when request-id
+            (chat-request-diagnostics-record
+             request-id 'run-stage-changed
+             :summary
+             (format "Run Stage: %s -> %s at Step %s"
+                     (plist-get event :previous)
+                     (plist-get event :current)
+                     (plist-get event :source-step))))
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (chat-ui--refresh-live-surfaces))))
+         ((eq type 'run-stage-invalid)
+          (when request-id
+            (chat-request-diagnostics-record
+             request-id 'run-stage-invalid
+             :summary (or (plist-get event :message)
+                          "Invalid Run Stage declaration"))))
+         ((eq type 'incorporation-admitted)
+          ;; The Input projection was created by the submission boundary.
+          ;; This event confirms kernel ownership without duplicating it.
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (chat-ui--refresh-live-surfaces))))
+         ((eq type 'incorporation-applied)
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (let ((turn (chat-ui--current-run-turn (plist-get event :run))))
+                (dolist (message (plist-get event :messages))
+                  (chat-ui--commit-incorporated-message message turn)))
+              (chat-ui--redraw-conversation))))
          ((eq type 'message-appended)
           (chat-agent-transcript-persist-message
            session
@@ -6950,7 +7388,9 @@ that may be reused by an isolated automatic-title request."
           ;; meant waiting for an outcome and every one of these is one.
           (when (buffer-live-p ui-buffer)
             (with-current-buffer ui-buffer
-              (chat-ui--drain-queued-sends))))
+              (unless (chat-ui--start-successor-incorporations
+                       (plist-get event :successor-incorporations))
+                (chat-ui--drain-queued-sends)))))
          ;; Nothing falls off the end.  The agent emits more kinds of event
          ;; than this handler names, and a `cond' with no final clause drops
          ;; the rest without a word -- which is how a minute of reasoning
@@ -6992,6 +7432,7 @@ this -- the event still reaches every observer and every other consumer.")
   "Start an agent run for the current session through TRANSPORT."
   (message "%s" (chat-i18n 'response-starting "Getting response from AI..."))
   (let* ((session chat--current-session)
+         (reserved-run-id chat-ui--next-agent-run-id)
          (provider (chat-session-model-id session))
          (model (or (chat-session-model-name session)
                     (plist-get (chat-llm-get-provider-config provider) :model)))
@@ -7059,37 +7500,42 @@ this -- the event still reaches every observer and every other consumer.")
                 transport (length messages-with-tools))
       (setq chat-ui--active-agent-run
             (chat-agent-start
-             (list :provider provider
-                   :model model
-                   :messages messages-with-tools
-                   :session session
-                   :track-task t
-                   :task-title (chat-session-display-name session)
-                   :task-metadata
-                   (chat-ui--task-admission-metadata messages)
-                   :profile (plist-get (chat-session-tool-config session)
-                                       :profile)
-                   :project-root (chat-ui--path-completion-root)
-                   :context-target-path
-                   (or (chat-session-working-directory session)
-                       default-directory)
-                   :context-fragments (chat-ui--standing-context session)
-                   :transport transport
-                   :send-mode (chat-ui-send-mode)
-                   :max-steps chat-ui-tool-loop-max-steps
-                   :request-options
-                   (append
-                    (list :max-tokens (chat-ui--request-output-budget provider)
-                          :timeout chat-ui-request-timeout)
-                    (when request-id
-                      (list :request-id request-id)))
-                   :followup-request-options
-                   (list :timeout chat-ui-tool-followup-timeout)
-                   :followup-fn (chat-ui--goal-followup-function session)
-                   :on-event
-                   (chat-ui--make-agent-event-handler
-                    session ui-buffer assistant-start request-id
-                    provider model))))
+             (append
+              (list :provider provider
+                    :model model
+                    :messages messages-with-tools
+                    :session session
+                    :track-task t
+                    :task-title (chat-session-display-name session)
+                    :task-metadata
+                    (chat-ui--task-admission-metadata messages)
+                    :profile (plist-get (chat-session-tool-config session)
+                                        :profile)
+                    :project-root (chat-ui--path-completion-root)
+                    :context-target-path
+                    (or (chat-session-working-directory session)
+                        default-directory)
+                    :context-fragments (chat-ui--standing-context session)
+                    :transport transport
+                    :send-mode (chat-ui-send-mode)
+                    :max-steps chat-ui-tool-loop-max-steps
+                    :request-options
+                    (append
+                     (list :max-tokens (chat-ui--request-output-budget provider)
+                           :timeout chat-ui-request-timeout)
+                     (when request-id
+                       (list :request-id request-id)))
+                    :followup-request-options
+                    (list :timeout chat-ui-tool-followup-timeout)
+                    :followup-fn (chat-ui--goal-followup-function session)
+                    :on-event
+                    (chat-ui--make-agent-event-handler
+                     session ui-buffer assistant-start request-id
+                     provider model))
+              (when reserved-run-id (list :run-id reserved-run-id)))))
+      (when reserved-run-id
+        (chat-ui--clear-successor-admission session reserved-run-id)
+        (setq chat-ui--next-agent-run-id nil))
       ;; A queued message owns the model captured when it was submitted.
       ;; If an explicit switch was requested later, its first legal boundary
       ;; is this new run's continuation, not the queued message's first request.

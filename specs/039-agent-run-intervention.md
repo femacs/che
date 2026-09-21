@@ -39,7 +39,7 @@ M23.2 connects that owner to the Agent loop. Completed model responses are
 normalized and persisted before parsing; parsing reaches a second gate before
 effects; the scheduler drains only already-started calls and gates every later
 tool wave; and `hold` stops before the next model request without consuming
-queued steering. Normal completion closes its intervention record instead of
+pending incorporation. Normal completion closes its intervention record instead of
 leaving an active record behind. The process-local continuation is always a
 projection of the durable boundary and never a second pause state.
 

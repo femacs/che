@@ -53,7 +53,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
            :provider provider :model model
            :session session :execution-session session
            :run-id "runtime-run" :task-id "runtime-task"
-           :send-mode 'append :transport 'stream
+           :send-mode 'incorporate :transport 'stream
            :turn 2 :step 3 :step-budget 8 :max-steps 8
            :phase 'preparing :project-root default-directory
            :context-target-path default-directory
@@ -91,7 +91,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
        (should (equal "runtime-task" (alist-get 'taskId run-data)))
        (should (= 2 (alist-get 'turn run-data)))
        (should (= 3 (alist-get 'step run-data)))
-       (should (equal "append" (alist-get 'sendMode input)))
+       (should (equal "incorporate" (alist-get 'sendMode input)))
        (should (= 0 (alist-get 'queueCount input)))
        (should (equal ["text" "image" "file"]
                       (alist-get 'attachmentModalities input)))
@@ -138,7 +138,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
             :provider 'kimi-code :model "k3-256k"
             :session session :execution-session session
             :run-id "runtime-run" :task-id "runtime-task"
-            :send-mode 'append :transport 'stream
+            :send-mode 'incorporate :transport 'stream
             :turn 2 :step 3 :step-budget 8 :max-steps 8
             :phase 'preparing :project-root default-directory
             :context-target-path default-directory
@@ -196,7 +196,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
          (should-not (chat-run-intervention-execution-context-valid-p
                       invalid "runtime-session" "runtime-run" "runtime-task"))
          (chat-agent--restore-execution-context restored context)
-         (should (eq 'append (chat-agent-run-state-send-mode restored)))
+         (should (eq 'incorporate (chat-agent-run-state-send-mode restored)))
          (should
           (equal '(:reason work-target-selected :allowed-fields (workTargets))
                  (chat-agent-run-state-capability-snapshot-refresh-required

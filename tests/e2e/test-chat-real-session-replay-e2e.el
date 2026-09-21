@@ -204,7 +204,7 @@
       (chat-session-id session) 7))))
 
 (ert-deftest chat-real-replay-rs-002-awaits-without-model-polling ()
-  "RS-002 waits by event, accepts steering, and keeps Emacs responsive."
+  "RS-002 waits by event, accepts incorporation, and keeps Emacs responsive."
   (chat-test-with-temp-dir
    (let* ((chat-work-directory (expand-file-name "work/" chat-state-dir))
           (chat-execution-directory
@@ -223,7 +223,7 @@
           (request-number 0)
           (events nil)
           (ui-responsive nil)
-          (steering-visible nil)
+          (incorporation-visible nil)
           (deadline nil)
           (ui-timer nil)
           task-id run)
@@ -252,7 +252,7 @@
                             `(("id" . ,id)
                               ("timeout_ms" . 600000))))))
                (3
-                (setq steering-visible
+                (setq incorporation-visible
                       (chat-real-replay-e2e--message-contains-p
                        messages "Report the exit code too."))
                 (should (chat-real-replay-e2e--message-contains-p
@@ -278,10 +278,10 @@
      (should (eq 'waiting
                  (chat-task-status
                   (chat-task-get (chat-agent-run-state-task-id run)))))
-     (chat-agent-steer
+     (chat-agent-incorporate
       run
       (make-chat-message
-       :id "rs2-steer" :role :user
+       :id "rs2-incorporate" :role :user
        :content "Report the exit code too." :timestamp (current-time)))
      (should (= 2 request-number))
      (setq ui-timer (run-at-time 0.02 nil
@@ -302,7 +302,7 @@
                   events))
        (should (eq 'completed (chat-agent-run-state-status run))))
      (should (= 3 request-number))
-     (should steering-visible)
+     (should incorporation-visible)
      (should (= 2 (length (chat-agent-run-state-tool-calls run))))
      (should-not
       (seq-find

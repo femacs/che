@@ -20,7 +20,9 @@
 ;;   model-retry  execution-retry-refused
 ;;   tool-batch-start  tool-event  tool-batch-end
 ;;   stagnation-detected  stagnation-recovered  stagnation-stopped
-;;   message-appended  truncated  response  followup  steering
+;;   message-appended  truncated  response  followup
+;;   incorporation-admitted  incorporation-applied
+;;   run-stage-changed  run-stage-invalid
 ;;   prepared-next-turn  work-plan-finalization  error  agent-end
 ;;
 ;; `agent-end' :status is one of completed, stopped, error, cancelled.
@@ -75,18 +77,18 @@ beyond the tokens the retry costs."
   goal-projection-revision work-plan-projection-revision progress-state
   failure-state
   (work-plan-finalization-attempts 0)
-  on-event should-stop-fn steering-fn
+  on-event should-stop-fn incorporation-fn
   followup-fn transform-context-fn prepare-next-turn-fn
   max-steps request-options followup-request-options
   ;; What a single input is worth, kept apart from `max-steps' so that a
-  ;; later input can be given the same again.  Steering used to spend the
+  ;; later input can be given the same again.  Incorporation used to spend the
   ;; budget rather than bring any: a question that took six of eight steps
   ;; left the correction two, and the correction is usually the part the
   ;; user actually wanted.
   step-budget
   (step 0)
   ;; Which turn of the session this run answers.  Settled once, because
-  ;; steering adds a user message mid-run and counting them again would
+  ;; incorporation adds a user message mid-run and counting them again would
   ;; report the later steps of one turn as belonging to the next.
   turn
   turn-open
@@ -94,11 +96,13 @@ beyond the tokens the retry costs."
   raw-request raw-response
   handle cancelled done status reason
   phase safe-checkpoint-at-ms safe-checkpoint-basis
+  (run-stage 'working)
   (stream-resume-attempts 0)
   capability-snapshot capability-snapshot-refresh-required connection-profile
   pending-model-switch
   intervention-continuation intervention-boundary-id pending-response-ref
-  (steering-queue nil)
+  (incorporation-queue nil)
+  (successor-incorporation-queue nil)
   (followup-queue nil)
   (queue-mode 'fifo)
   (cancel-functions nil)

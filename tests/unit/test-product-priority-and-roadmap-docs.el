@@ -176,16 +176,20 @@
                         "general Agent rules" "no duplicate prompt builder"))
       (should (string-match-p (regexp-quote required) settings)))))
 
-(ert-deftest test-product-priority-uses-append-as-the-current-send-name ()
-  "Current send design uses append without a replaced mode alias."
-  (dolist (relative '("specs/010-send-while-running.md"
-                      "specs/026-input-work-shelf.md"
-                      "specs/027-session-collaboration-recall-and-admission.md"
-                      "specs/030-delayed-model-switching.md"))
-    (let ((text (test-product-priority--contents relative)))
-      (should (string-match-p (regexp-quote "append") text))
-      (should-not (string-match-p (regexp-quote "/send insert") text))
-      (should-not (string-match-p (regexp-quote "insert-mode") text)))))
+(ert-deftest test-product-priority-defines-one-incorporate-mode ()
+  "Accepted running-input design keeps one stage-aware Incorporate Mode."
+  (let ((spec (test-product-priority--contents
+               "specs/010-send-while-running.md"))
+        (concepts (test-product-priority--contents "docs/concepts.md")))
+    (dolist (required '("纳入 / incorporate" "working -> summary"
+                        "Successor Run" "不是模式切换"
+                        "never changes into Queue"))
+      (should
+       (string-match-p
+        (regexp-quote required)
+        (concat spec "\n" concepts))))
+    (should-not (string-match-p (regexp-quote "/send append") spec))
+    (should-not (string-match-p (regexp-quote "steering") spec))))
 
 (ert-deftest test-product-priority-keeps-computer-use-independent-and-exploratory ()
   "Computer control remains a separate unimplemented application boundary."

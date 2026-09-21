@@ -7,7 +7,7 @@
 
 ;; Stateless-style loop driver for one agent run:
 ;;
-;;   inner: steering -> LLM turn -> tools (or refuse if truncated)
+;;   inner: incorporation -> LLM turn -> tools (or refuse if truncated)
 ;;   outer: follow-up queue after the agent would otherwise stop
 ;;
 ;; Provider-native tool_calls and the explicit MDP text protocol both
@@ -209,6 +209,53 @@
             :allowed-fields
             (mapcar #'intern (append fields nil))))))
 
+(defconst chat-agent--run-stage-control-name "run_stage_set"
+  "Provider tool name reserved for declaring the active Run Stage.")
+
+(defconst chat-agent--run-stage-control-tool
+  '((type . "function")
+    (function
+     (name . "run_stage_set")
+     (description . "Declare that this Run has genuinely entered final synthesis. Call this alone, before the final synthesis response, only when new user input must wait for a Successor Run.")
+     (parameters
+      (type . "object")
+      (properties
+       (stage
+        (type . "string")
+        (enum . ["summary"])
+        (description . "The monotonic Run Stage to enter.")))
+      (required . ["stage"])
+      (additionalProperties . :json-false))))
+  "Kernel-owned provider tool definition for the Run Stage control.")
+
+(defconst chat-agent--run-stage-system-note
+  (concat
+   "Run Stage starts as `working`. Keep it there while new user Input can still"
+   " affect the next Model Call. When, and only when, the Run has genuinely"
+   " entered final synthesis, call `run_stage_set` with `stage` equal to"
+   " `summary`. Make that declaration as the only content and only tool call"
+   " in the Model Response. The declaration does not finish the Run; continue"
+   " with the synthesis afterwards. Do not declare `summary` merely because"
+   " work is long, difficult, or close to its Step limit: an early declaration"
+   " delays user Input to a Successor Run.")
+  "Stable system guidance for the model-owned Run Stage declaration.")
+
+(defun chat-agent--provider-tools ()
+  "Return ordinary provider tools plus the kernel Run Stage control."
+  (vconcat (or (chat-tool-caller-provider-tools) [])
+           (vector chat-agent--run-stage-control-tool)))
+
+(defun chat-agent-incorporation-point (run)
+  "Return RUN's exact structured Incorporation Point."
+  (pcase (chat-agent-run-state-run-stage run)
+    ('working '(:kind next-step))
+    ('summary '(:kind successor-run))
+    (stage (error "Invalid Run Stage: %S" stage))))
+
+(defun chat-agent--incorporation-point-valid-p (point)
+  "Return non-nil when POINT is an implemented exact point value."
+  (member point '((:kind next-step) (:kind successor-run))))
+
 (defun chat-agent--execution-context (run)
   "Return RUN's sealed, non-secret executable restart context."
   (chat-run-intervention-seal-execution-context
@@ -222,6 +269,7 @@
      (transport . ,(symbol-name (chat-agent-run-state-transport run)))
      (sendMode . ,(and (chat-agent-run-state-send-mode run)
                        (symbol-name (chat-agent-run-state-send-mode run))))
+     (runStage . ,(symbol-name (chat-agent-run-state-run-stage run)))
      (step . ,(chat-agent-run-state-step run))
      (stepBudget . ,(chat-agent-run-state-step-budget run))
      (maxSteps . ,(chat-agent-run-state-max-steps run))
@@ -238,9 +286,13 @@
                                   (chat-agent-run-state-followup-request-options
                                    run)))
      (messageSequence . ,(chat-agent--durable-message-sequence run))
-     (steeringQueue . ,(vconcat
+     (incorporationQueue . ,(vconcat
                         (mapcar #'chat-agent--durable-message
-                                (chat-agent-run-state-steering-queue run))))
+                                (chat-agent-run-state-incorporation-queue run))))
+     (successorIncorporationQueue . ,(vconcat
+                        (mapcar #'chat-agent--durable-message
+                                (chat-agent-run-state-successor-incorporation-queue
+                                 run))))
      (content . ,(or (chat-agent-run-state-content run) ""))
      (toolCalls . ,(vconcat
                     (mapcar #'chat-session--serialize-tool-call
@@ -464,9 +516,9 @@ snapshot instead of being mistaken for external drift."
            (chat-log-timing-mark "capability")
            (setf (chat-agent-run-state-step run)
                  (1+ (chat-agent-run-state-step run)))
-           (chat-agent--apply-steering run)
+           (chat-agent--apply-incorporation run)
            (chat-agent--hook-all 'chat-plugin-pre-step-functions run)
-           (chat-log-timing-mark "steer")
+           (chat-log-timing-mark "incorporate")
            (chat-agent--transform-context run)
            (chat-log-timing-mark "transform")
            (setf (chat-agent-run-state-turn-open run) t)
@@ -572,7 +624,7 @@ snapshot instead of being mistaken for external drift."
            request-options
            state-session))
          (chat-tool-caller-current-session execution-session)
-         (tools (chat-tool-caller-provider-tools)))
+         (tools (chat-agent--provider-tools)))
     (when state-session
       (chat-work-target-ensure-active state-session))
     (setf (chat-agent-run-state-connection-profile run) connection)
@@ -647,7 +699,7 @@ declared transition is external drift and stops before another model request."
         (chat-agent--emit run 'context-transformed
                           :message-count (length messages))))))
 
-(defun chat-agent--steering-marker (index total timestamp)
+(defun chat-agent--incorporation-marker (index total timestamp)
   "Return the line that introduces one injected message.
 
 INDEX of TOTAL, sent at TIMESTAMP.  Three messages arriving mid-run used
@@ -663,7 +715,7 @@ same situation look different to different models for no gain."
           (if (> total 1) (format "input %d of %d · " index total) "")
           (format-time-string "%H:%M:%S" timestamp)))
 
-(defun chat-agent--annotate-steering (messages)
+(defun chat-agent--annotate-incorporation (messages)
   "Return MESSAGES with each one introduced by its position in the batch.
 
 Copies rather than edits: the same structs are already in the session and
@@ -677,29 +729,31 @@ on screen, where the marker would be noise.  It belongs on the wire only."
            message
          (let ((copy (copy-chat-message message)))
            (setf (chat-message-content copy)
-                 (concat (chat-agent--steering-marker
+                 (concat (chat-agent--incorporation-marker
                           index total (chat-message-timestamp message))
                          "\n"
                          (or (chat-message-content message) "")))
            copy)))
      messages)))
 
-(defun chat-agent--apply-steering (run)
-  "Inject queued steering messages, then the optional steering callback."
+(defun chat-agent--apply-incorporation (run)
+  "Apply RUN's `next-step' Inputs exactly once before a Model Call."
   (let ((queued (chat-agent--queue-order
                  run
-                 (chat-agent-run-state-steering-queue run)))
+                 (chat-agent-run-state-incorporation-queue run)))
         extra)
-    (setf (chat-agent-run-state-steering-queue run) nil)
-    (when-let ((fn (chat-agent-run-state-steering-fn run)))
+    (setf (chat-agent-run-state-incorporation-queue run) nil)
+    (when-let ((fn (chat-agent-run-state-incorporation-fn run)))
       (setq extra (funcall fn run)))
     (let ((messages (append queued extra)))
       (when messages
         (setf (chat-agent-run-state-messages run)
               (append (chat-agent-run-state-messages run)
-                      (chat-agent--annotate-steering messages)))
-        (chat-agent--emit run 'steering
+                      (chat-agent--annotate-incorporation messages)))
+        (chat-agent--emit run 'incorporation-applied
                           :messages messages
+                          :point '(:kind next-step)
+                          :run-stage (chat-agent-run-state-run-stage run)
                           :max-steps (chat-agent-run-state-max-steps run))))))
 
 (defun chat-agent--forced-stop-p (run processed)
@@ -858,7 +912,11 @@ digest to the next request."
     (when-let* ((session (chat-agent-run-state-session run)))
       (chat-run-intervention-unregister-runtime
        session (chat-agent-run-state-run-id run) run))
-    (chat-agent--emit
+    (let ((successor-inputs
+           (chat-agent--queue-order
+            run (chat-agent-run-state-successor-incorporation-queue run))))
+      (setf (chat-agent-run-state-successor-incorporation-queue run) nil)
+      (chat-agent--emit
      run 'agent-end
      :status status
      :reason reason
@@ -868,7 +926,9 @@ digest to the next request."
      :tool-events (chat-agent-run-state-tool-events run)
      :raw-request (chat-agent-run-state-raw-request run)
      :raw-response (chat-agent-run-state-raw-response run)
-     :steps (chat-agent-run-state-step run))))
+     :steps (chat-agent-run-state-step run)
+     :run-stage (chat-agent-run-state-run-stage run)
+     :successor-incorporations successor-inputs))))
 
 (defun chat-agent--close-turn (run status &optional reason)
   "Close RUN's current turn once with STATUS and REASON."
@@ -1135,10 +1195,13 @@ again even though the native create tool has already disappeared."
            message
          (let ((copy (copy-chat-message message)))
            (setf (chat-message-content copy)
-                 (chat-tool-caller-build-system-prompt
-                  base
-                  (chat-agent-run-state-max-steps run)
-                  (chat-agent-run-execution-session run)))
+                 (concat
+                  (chat-tool-caller-build-system-prompt
+                   base
+                   (chat-agent-run-state-max-steps run)
+                   (chat-agent-run-execution-session run))
+                  "\n\n"
+                  chat-agent--run-stage-system-note))
            copy))))
    messages))
 
@@ -1646,7 +1709,7 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
 
 Counted from the user messages on the session, so it is the session's
 numbering rather than a counter of the loop's own that would restart with
-every run.  Settled on first use and kept: steering adds a user message
+every run.  Settled on first use and kept: incorporation adds a user message
 while the run is going, and counting again afterwards would file the rest
 of this turn under the next one."
   (or (chat-agent-run-state-turn run)
@@ -1749,6 +1812,7 @@ from roles, which cannot tell an intermediate step from a final answer."
    :connection-profile
    (copy-tree (chat-agent-run-state-connection-profile run))
    :request-options (chat-agent--options-for-turn run)
+   :kernel-tool-definitions (vector chat-agent--run-stage-control-tool)
    :capability-snapshot (chat-agent-run-state-capability-snapshot run)
    :capability-snapshot-id
    (when-let* ((snapshot (chat-agent-run-state-capability-snapshot run)))
@@ -2215,9 +2279,10 @@ refused tool be retried with a new directory until the run looped."
   (let ((name (or (plist-get call :name) "")))
     (cond
      (refusal 'refusal)
-     ((string-match-p
-       "\\`\\(?:programming_plan_\\|goal_\\|work_note_\\|todo_\\)"
-       name)
+     ((or (equal name chat-agent--run-stage-control-name)
+          (string-match-p
+           "\\`\\(?:programming_plan_\\|goal_\\|work_note_\\|todo_\\)"
+           name))
       'neutral)
      ((string-prefix-p "programming_verification_" name)
       'progress)
@@ -2410,7 +2475,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
           (chat-agent-run-state-progress-state run)))))
    ((chat-agent--forced-stop-p run processed)
     (chat-agent--finish run 'completed nil))
-   ((chat-agent-run-state-steering-queue run)
+   ((chat-agent-run-state-incorporation-queue run)
     (chat-agent--turn run))
    ((chat-agent--default-stop-p processed)
     (let ((queued (chat-agent--queue-order
@@ -2430,10 +2495,66 @@ TRUNCATED is non-nil when tool calls were refused for length."
     (chat-agent--queue-followup run processed)
     (chat-agent--turn run))))
 
+(defun chat-agent--run-stage-control-call-p (call)
+  "Return non-nil when CALL targets the kernel Run Stage control."
+  (equal (plist-get call :name) chat-agent--run-stage-control-name))
+
+(defun chat-agent--run-stage-control-error (run message)
+  "Stop RUN with a precise Run Stage control error MESSAGE."
+  (chat-agent--emit run 'run-stage-invalid :message message)
+  (chat-agent--finish run 'error message)
+  t)
+
+(defun chat-agent--handle-run-stage-control (run result content calls)
+  "Handle a kernel Run Stage control in CALLS, returning non-nil when owned."
+  (let ((controls (seq-filter #'chat-agent--run-stage-control-call-p calls)))
+    (when controls
+      (cond
+       ((or (/= (length calls) 1)
+            (/= (length controls) 1)
+            (not (string-blank-p content)))
+        (chat-agent--run-stage-control-error
+         run "run_stage_set must be the only content and tool call in its Model Response"))
+       (t
+        (let* ((call (car controls))
+               (arguments (plist-get call :arguments))
+               (keys (and (listp arguments) (mapcar #'car arguments)))
+               (stage (and (= (length keys) 1)
+                           (equal (car keys) "stage")
+                           (cdr (assoc "stage" arguments)))))
+          (if (not (equal stage "summary"))
+              (chat-agent--run-stage-control-error
+               run (format "Invalid run_stage_set arguments: %S" arguments))
+            (let ((previous (chat-agent-run-state-run-stage run)))
+              (unless (memq previous '(working summary))
+                (error "Invalid Run Stage: %S" previous))
+              (unless (eq previous 'summary)
+                (setf (chat-agent-run-state-run-stage run) 'summary)
+                (chat-agent--persist-execution-context run))
+              (chat-agent--emit
+               run 'run-stage-changed
+               :previous previous :current 'summary
+               :replayed (eq previous 'summary)
+               :source-step (chat-agent-run-state-step run))
+              (chat-agent--complete-result
+               run result
+               (list :content ""
+                     :tool-calls calls
+                     :tool-results (list "Run Stage is now summary.")
+                     :tool-content-parts '(nil)
+                     :tool-refusals '(nil)
+                     :tool-failures '(nil)
+                     :tool-progresses '(nil)
+                     :tool-events nil
+                     :parse-error nil)
+               nil)
+              t))))))))
+
 (defun chat-agent--execute-result-plan
     (run result content calls blocker truncated &optional continuation)
   "Execute the already parsed response plan for RUN."
   (cond
+     ((chat-agent--handle-run-stage-control run result content calls))
      (blocker
       (chat-agent--block-for-requirement run blocker))
      (truncated
@@ -2591,9 +2712,17 @@ TRUNCATED is non-nil when tool calls were refused for length."
      (chat-agent-run-state-messages run)
      (chat-agent--restore-message-sequence
       run (funcall get 'messageSequence))
-     (chat-agent-run-state-steering-queue run)
+     (chat-agent-run-state-incorporation-queue run)
      (mapcar #'chat-agent--restore-message
-             (append (funcall get 'steeringQueue) nil))
+             (append (funcall get 'incorporationQueue) nil))
+     (chat-agent-run-state-successor-incorporation-queue run)
+     (mapcar #'chat-agent--restore-message
+             (append (funcall get 'successorIncorporationQueue) nil))
+     (chat-agent-run-state-run-stage run)
+     (pcase (funcall get 'runStage)
+       ("working" 'working)
+       ("summary" 'summary)
+       (value (error "Invalid durable Run Stage: %S" value)))
      (chat-agent-run-state-step run) (funcall get 'step)
      (chat-agent-run-state-step-budget run) (funcall get 'stepBudget)
      (chat-agent-run-state-send-mode run)

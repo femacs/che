@@ -650,7 +650,7 @@ car collects the messages of every request."
                           :task-id task-id)))
        (setq later
              (chat-requirement-admit
-              session later-input :active-run t :send-mode 'append
+              session later-input :active-run t :send-mode 'incorporate
               :model-dispatch-p t :task-id task-id)))
      (funcall success '(:content "done"))
      (should (eq 'completed
@@ -818,7 +818,7 @@ car collects the messages of every request."
                           :task-id task-id)))
        (setq later
              (chat-requirement-admit
-              session later-input :active-run t :send-mode 'append
+              session later-input :active-run t :send-mode 'incorporate
               :model-dispatch-p t :task-id task-id)))
      (let ((linked (chat-requirement-get
                     session (chat-requirement-intake-id intake))))
@@ -1163,10 +1163,10 @@ car collects the messages of every request."
         (should (string-match-p "truncated"
                                 (chat-message-content followup)))))))
 
-(ert-deftest chat-agent-injects-steering-messages ()
-  "Test steering messages are appended before the request is sent."
+(ert-deftest chat-agent-injects-incorporation-messages ()
+  "Test incorporation messages are appended before the request is sent."
   (let ((calls (list nil))
-        (steered nil))
+        (incorporated nil))
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
                 '((:content "回答"))
@@ -1174,11 +1174,11 @@ car collects the messages of every request."
       (chat-agent-start
        (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
-             :steering-fn (lambda (_run)
-                            (unless steered
-                              (setq steered t)
+             :incorporation-fn (lambda (_run)
+                            (unless incorporated
+                              (setq incorporated t)
                               (list (make-chat-message
-                                     :id "steer-1"
+                                     :id "incorporate-1"
                                      :role :user
                                      :content "补充指令"
                                      :timestamp (current-time)))))))
@@ -1193,21 +1193,21 @@ car collects the messages of every request."
         (should (string-match-p "^补充指令$"
                                 (chat-message-content (cadr sent))))))))
 
-(ert-deftest chat-agent-steering-marks-which-input-is-which ()
+(ert-deftest chat-agent-incorporation-marks-which-input-is-which ()
   "Several messages injected at once say how many there were and in
 what order.  Three adjacent user turns with nothing to tell them apart
 left the model unable to say which was the correction."
   (let ((calls (list nil))
-        (steered nil))
+        (incorporated nil))
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport '((:content "回答")) calls)))
       (chat-agent-start
        (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
-             :steering-fn
+             :incorporation-fn
              (lambda (_run)
-               (unless steered
-                 (setq steered t)
+               (unless incorporated
+                 (setq incorporated t)
                  (list (make-chat-message :id "s1" :role :user
                                           :content "first"
                                           :timestamp (current-time))
@@ -1221,12 +1221,12 @@ left the model unable to say which was the correction."
       (should (string-match-p "^\\[input 2 of 2 · "
                               (chat-message-content (nth 2 sent)))))))
 
-(ert-deftest chat-agent-steering-leaves-the-session-copy-unmarked ()
+(ert-deftest chat-agent-incorporation-leaves-the-session-copy-unmarked ()
   "The marker is on the wire, not on the message the user can see.
 The same struct is in the session and on screen, where an explanation of
 when it arrived is noise."
   (let ((calls (list nil))
-        (steered nil)
+        (incorporated nil)
         (original (make-chat-message :id "s1" :role :user
                                     :content "补充"
                                     :timestamp (current-time))))
@@ -1235,18 +1235,18 @@ when it arrived is noise."
       (chat-agent-start
        (list :provider 'kimi-code
              :messages (list (chat-agent-test--user-message))
-             :steering-fn (lambda (_run)
-                            (unless steered
-                              (setq steered t)
+             :incorporation-fn (lambda (_run)
+                            (unless incorporated
+                              (setq incorporated t)
                               (list original))))))
     (should (string= "补充" (chat-message-content original)))))
 
-(ert-deftest chat-agent-steering-gives-the-budget-back ()
+(ert-deftest chat-agent-incorporation-gives-the-budget-back ()
   "A message arriving mid-run gets as many steps as the first one did.
-Steering used to spend the budget rather than bring any: six of eight
+Incorporation used to spend the budget rather than bring any: six of eight
 steps spent on the question left the correction two."
   (let ((run (chat-agent--run-create :max-steps 8 :step-budget 8 :step 5)))
-    (chat-agent-steer run (make-chat-message :id "s1" :role :user
+    (chat-agent-incorporate run (make-chat-message :id "s1" :role :user
                                              :content "改一下"))
     (should (= 13 (chat-agent-run-state-max-steps run)))))
 
@@ -1391,8 +1391,8 @@ steps spent on the question left the correction two."
         (should (string= (chat-message-content (car (last second)))
                          "prepared context"))))))
 
-(ert-deftest chat-agent-lifo-queue-mode-delivers-newest-steering-first ()
-  "Test LIFO queue mode changes steering delivery order."
+(ert-deftest chat-agent-lifo-queue-mode-delivers-newest-incorporation-first ()
+  "Test LIFO queue mode changes incorporation delivery order."
   (let ((calls (list nil))
         saved-success
         run)
@@ -1406,12 +1406,12 @@ steps spent on the question left the correction two."
              (list :provider 'kimi-code
                    :messages (list (chat-agent-test--user-message))
                    :queue-mode 'lifo)))
-      (chat-agent-steer
+      (chat-agent-incorporate
        run
-       (make-chat-message :id "steer-a" :role :user :content "first"))
-      (chat-agent-steer
+       (make-chat-message :id "incorporate-a" :role :user :content "first"))
+      (chat-agent-incorporate
        run
-       (make-chat-message :id "steer-b" :role :user :content "second"))
+       (make-chat-message :id "incorporate-b" :role :user :content "second"))
       (funcall saved-success '(:content "initial"))
       (let ((second-request (cadr (car calls))))
         ;; Matched rather than compared: each injected message now carries
@@ -1607,7 +1607,7 @@ steps spent on the question left the correction two."
       "Unchanged retry refused locally"
       (car (last (chat-agent-run-state-tool-results run))))))))
 
-(ert-deftest chat-agent-steer-and-follow-up-queues ()
+(ert-deftest chat-agent-incorporate-and-follow-up-queues ()
   "Test follow-up runs after the agent would otherwise stop."
   (let ((calls (list nil))
         (queued nil)
@@ -1658,15 +1658,15 @@ steps spent on the question left the correction two."
              "Continue the active objective"
              (chat-message-content (car (last (cadr (car calls)))))))))
 
-(ert-deftest chat-agent-no-tool-steer-runs-before-default-stop ()
-  "Test mid-run steering continues even when the current turn has no tools."
+(ert-deftest chat-agent-no-tool-incorporate-runs-before-default-stop ()
+  "Test mid-run incorporation continues even when the current turn has no tools."
   (let ((calls (list nil))
         (queued nil)
         run)
     (cl-letf (((symbol-function 'chat-llm-request-async)
                (chat-agent-test--stub-transport
                 '((:content "first")
-                  (:content "after steer"))
+                  (:content "after incorporate"))
                 calls)))
       (setq
        run
@@ -1679,10 +1679,10 @@ steps spent on the question left the correction two."
            (when (and (not queued)
                       (eq (plist-get event :type) 'response))
              (setq queued t)
-             (chat-agent-steer
+             (chat-agent-incorporate
               (plist-get event :run)
               (make-chat-message
-               :id "steer-2"
+               :id "incorporate-2"
                :role :user
                :content "new constraint"
                :timestamp (current-time))))))))
@@ -1691,6 +1691,130 @@ steps spent on the question left the correction two."
       (should (string-match-p
                "^new constraint$"
                (chat-message-content (car (last (cadr (car calls))))))))))
+
+(ert-deftest chat-agent-run-stage-control-is-kernel-owned ()
+  "The summary declaration changes Run state without ordinary tool execution."
+  (let ((calls (list nil))
+        (events nil)
+        (ordinary-execution nil)
+        run)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport
+                '((:content "" :tool-calls
+                   ((:id "stage-1" :name "run_stage_set"
+                     :arguments (("stage" . "summary")))))
+                  (:content "final synthesis"))
+                calls))
+              ((symbol-function 'chat-tool-caller-execute-async)
+               (lambda (&rest _)
+                 (setq ordinary-execution t)
+                 (error "Kernel control reached ordinary tool execution"))))
+      (setq run
+            (chat-agent-start
+             (list :provider 'kimi-code
+                   :messages (list (chat-agent-test--user-message))
+                   :on-event
+                   (lambda (event) (setq events (append events (list event))))))))
+    (should (chat-agent-run-state-done run))
+    (should (eq 'summary (chat-agent-run-state-run-stage run)))
+    (should-not ordinary-execution)
+    (should (= 2 (length (car calls))))
+    (let ((changed (seq-find
+                    (lambda (event)
+                      (eq 'run-stage-changed (plist-get event :type)))
+                    events)))
+      (should changed)
+      (should (eq 'working (plist-get changed :previous)))
+      (should (eq 'summary (plist-get changed :current))))))
+
+(ert-deftest chat-agent-run-stage-control-replay-is-idempotent ()
+  "Repeating summary records a replay without another state mutation."
+  (let ((calls (list nil))
+        events
+        run)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport
+                '((:content "" :tool-calls
+                   ((:id "stage-first" :name "run_stage_set"
+                     :arguments (("stage" . "summary")))))
+                  (:content "" :tool-calls
+                   ((:id "stage-replay" :name "run_stage_set"
+                     :arguments (("stage" . "summary")))))
+                  (:content "final synthesis"))
+                calls)))
+      (setq run
+            (chat-agent-start
+             (list :provider 'kimi-code
+                   :messages (list (chat-agent-test--user-message))
+                   :on-event
+                   (lambda (event) (setq events (append events (list event))))))))
+    (should (chat-agent-run-state-done run))
+    (let ((changes
+           (seq-filter
+            (lambda (event)
+              (eq 'run-stage-changed (plist-get event :type)))
+            events)))
+      (should (= 2 (length changes)))
+      (should-not (plist-get (car changes) :replayed))
+      (should (plist-get (cadr changes) :replayed))
+      (should (eq 'summary (plist-get (cadr changes) :previous))))))
+
+(ert-deftest chat-agent-summary-stage-defers-input-to-successor-run ()
+  "Input admitted after summary begins never enters the current Run context."
+  (let ((request-count 0)
+        second-success
+        events
+        run)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (lambda (_model _messages success _error _options)
+                 (cl-incf request-count)
+                 (if (= request-count 1)
+                     (funcall
+                      success
+                      '(:content "" :tool-calls
+                        ((:id "stage-2" :name "run_stage_set"
+                          :arguments (("stage" . "summary"))))))
+                   (setq second-success success))
+                 'stub-handle)))
+      (setq run
+            (chat-agent-start
+             (list :provider 'kimi-code
+                   :messages (list (chat-agent-test--user-message))
+                   :on-event
+                   (lambda (event) (setq events (append events (list event)))))))
+      (should (eq 'summary (chat-agent-run-state-run-stage run)))
+      (should second-success)
+      (let ((message (make-chat-message
+                      :id "successor-input" :role :user
+                      :content "Handle this next"
+                      :timestamp (current-time))))
+        (chat-agent-incorporate run message)
+        (should-not (chat-agent-run-state-incorporation-queue run))
+        (should (equal (list message)
+                       (chat-agent-run-state-successor-incorporation-queue run)))
+        (funcall second-success '(:content "current run final"))
+        (let ((end (car (last events))))
+          (should (eq 'agent-end (plist-get end :type)))
+          (should (equal (list message)
+                         (plist-get end :successor-incorporations))))))))
+
+(ert-deftest chat-agent-run-stage-control-rejects-mixed-output ()
+  "A stage declaration cannot hide beside prose or another tool call."
+  (let ((calls (list nil)) run)
+    (cl-letf (((symbol-function 'chat-llm-request-async)
+               (chat-agent-test--stub-transport
+                '((:content "I am probably done" :tool-calls
+                   ((:id "stage-mixed" :name "run_stage_set"
+                     :arguments (("stage" . "summary"))))))
+                calls)))
+      (setq run
+            (chat-agent-start
+             (list :provider 'kimi-code
+                   :messages (list (chat-agent-test--user-message))))))
+    (should (chat-agent-run-state-done run))
+    (should (eq 'error (chat-agent-run-state-status run)))
+    (should (string-match-p "only content and tool call"
+                            (chat-agent-run-state-reason run)))))
 
 (ert-deftest chat-agent-plugin-can-block-tool-calls ()
   "Test before-tool-call hooks can block execution."
@@ -2429,8 +2553,8 @@ steps spent on the question left the correction two."
                       (mapcar (lambda (call) (alist-get 'result call))
                               (append (alist-get 'calls batch) nil))))))))
 
-(ert-deftest chat-agent-hold-before-next-request-preserves-steering-queue ()
-  "Hold waits at dispatch and leaves queued steering untouched."
+(ert-deftest chat-agent-hold-before-next-request-preserves-incorporation-queue ()
+  "Hold waits at dispatch and leaves queued incorporation untouched."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
          (session (chat-session-create "Hold next request" 'kimi-code "k3-256k"))
@@ -2457,9 +2581,9 @@ steps spent on the question left the correction two."
              (chat-agent-start
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (chat-agent-test--user-message)))))
-       (chat-agent-steer
+       (chat-agent-incorporate
         run
-        (make-chat-message :id "steer-hold" :role :user
+        (make-chat-message :id "incorporate-hold" :role :user
                            :content "new direction" :timestamp (current-time)))
        (let* ((run-id (chat-agent-run-state-run-id run))
               (record (chat-run-intervention-current session run-id)))
@@ -2469,14 +2593,14 @@ steps spent on the question left the correction two."
          (funcall tool-success "observed")
          (setq record (chat-run-intervention-current session run-id))
          (should (eq 'held (chat-run-intervention-state record)))
-         (should (= 1 (length (chat-agent-run-state-steering-queue run))))
+         (should (= 1 (length (chat-agent-run-state-incorporation-queue run))))
          (should
           (= 1
              (length
               (append
                (chat-run-intervention-execution-context-get
                 (chat-run-intervention-execution-context record)
-                'steeringQueue)
+                'incorporationQueue)
                nil))))
          (should (= 1 (length (car transport-calls))))
          (chat-run-intervention-request
@@ -2484,20 +2608,20 @@ steps spent on the question left the correction two."
           'resume "resume-held-request")
          (should (chat-agent-continue-intervention run))
          (should (chat-agent-run-state-done run))
-         (should-not (chat-agent-run-state-steering-queue run))
+         (should-not (chat-agent-run-state-incorporation-queue run))
          (should (= 2 (length (car transport-calls)))))))))
 
-(ert-deftest chat-agent-append-while-held-persists-and-resumes-once ()
-  "Append records its queue and removes a held gate before one continuation."
+(ert-deftest chat-agent-incorporate-while-held-persists-and-resumes-once ()
+  "Incorporation persists its queue and resumes one held continuation."
   (chat-test-with-temp-dir
    (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
-         (session (chat-session-create "Append from hold" 'kimi-code "k3-256k"))
+         (session (chat-session-create "Incorporate from hold" 'kimi-code "k3-256k"))
          (transport-calls (list nil))
          tool-success
          run)
      (chat-test-register-tool
       (make-chat-forged-tool
-       :id 'append-hold-read :name "Append Hold Read" :language 'elisp
+       :id 'incorporate-hold-read :name "Incorporate Hold Read" :language 'elisp
        :effects '(read)
        :async-function
        (lambda (_argv success _error)
@@ -2508,9 +2632,9 @@ steps spent on the question left the correction two."
                 (chat-agent-test--stub-transport
                  (list
                   '(:content "" :tool-calls
-                    ((:id "append-hold-read-1" :name "append-hold-read"
+                    ((:id "incorporate-hold-read-1" :name "incorporate-hold-read"
                       :arguments nil)))
-                  '(:content "continued after append"))
+                  '(:content "continued after incorporation"))
                  transport-calls)))
        (setq run
              (chat-agent-start
@@ -2520,18 +2644,18 @@ steps spent on the question left the correction two."
               (record (chat-run-intervention-current session run-id)))
          (chat-run-intervention-request
           session run-id (chat-run-intervention-revision record)
-          'hold "append-hold-before-request")
+          'hold "incorporate-hold-before-request")
          (funcall tool-success "observed")
          (setq record (chat-run-intervention-current session run-id))
          (should (eq 'held (chat-run-intervention-state record)))
          (should (= 1 (length (car transport-calls))))
-         (chat-agent-steer
+         (chat-agent-incorporate
           run
-          (make-chat-message :id "append-from-hold" :role :user
+          (make-chat-message :id "incorporate-from-hold" :role :user
                              :content "new direction"
                              :timestamp (current-time)))
          (should (chat-agent-run-state-done run))
-         (should-not (chat-agent-run-state-steering-queue run))
+         (should-not (chat-agent-run-state-incorporation-queue run))
          (should (= 2 (length (car transport-calls))))
          (should
           (seq-some
@@ -3148,6 +3272,8 @@ nothing to call."
       (should (string-match-p
                "Do not call `programming_plan_create` again" content))
       (should (string-match-p "programming_plan_transition" content))
+      (should (string-match-p "Run Stage starts as `working`" content))
+      (should (string-match-p "run_stage_set" content))
       (should-not (string-match-p "Before the first gated action" content))
       (should (equal (chat-message-content message) "stale create prompt")))))
 
@@ -3544,10 +3670,10 @@ budget chatter in the saved history."
         (should (= (chat-transcript-step answer) 2))))))
 
 (ert-deftest chat-agent-keeps-one-turn-number-for-the-whole-run ()
-  "Steering adds a user message mid-run; the turn must not advance.
+  "Incorporation adds a user message mid-run; the turn must not advance.
 
 The number is counted from the session's user messages, so recounting
-after a steer would file the rest of this turn under the next one."
+after a incorporate would file the rest of this turn under the next one."
   (let* ((session (chat-session-create "stamp" 'kimi-code))
          (run (chat-agent--run-create :session session)))
     (chat-session-add-message
@@ -3555,7 +3681,7 @@ after a steer would file the rest of this turn under the next one."
                                 :timestamp (current-time)))
     (should (= (chat-agent--turn-number run) 1))
     (chat-session-add-message
-     session (make-chat-message :id "u2" :role :user :content "steered"
+     session (make-chat-message :id "u2" :role :user :content "incorporated"
                                 :timestamp (current-time)))
     (should (= (chat-agent--turn-number run) 1))))
 

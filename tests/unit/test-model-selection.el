@@ -215,7 +215,7 @@
                            (chat-ui--prompt-model-segment))))))))
 
 (ert-deftest chat-ui-send-modes-capture-the-prepared-target-at-submission ()
-  "Idle, append and interrupt dispatch all capture one prepared target."
+  "Idle, Incorporate and interrupt dispatch capture one prepared target."
   (chat-test-with-temp-dir
    (let* ((session (chat-session-create "model-state" 'kimi))
           (target (chat-test-model-target 'deepseek))
@@ -231,9 +231,9 @@
                   (lambda (&rest _)
                     (push (cons 'idle chat-ui--submitted-model-target)
                           captured)))
-                 ((symbol-function 'chat-ui--steer-active-agent)
+                 ((symbol-function 'chat-ui--incorporate-active-agent)
                   (lambda (&rest _)
-                    (push (cons 'append chat-ui--submitted-model-target)
+                    (push (cons 'incorporate chat-ui--submitted-model-target)
                           captured)))
                  ((symbol-function 'chat-ui--interrupt-with)
                   (lambda (&rest _)
@@ -242,7 +242,7 @@
          (setq-local chat-ui--active-agent-run nil)
          (chat-ui--send-in-mode "idle" 'queue)
          (setq-local chat-ui--active-agent-run run)
-         (chat-ui--send-in-mode "append" 'append)
+         (chat-ui--send-in-mode "incorporate" 'incorporate)
          (chat-ui--send-in-mode "interrupt" 'interrupt)))
      (should (= 3 (length captured)))
      (dolist (entry captured)

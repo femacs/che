@@ -362,8 +362,8 @@ postconditions retained.
 
 Spec 027 admission rules apply at runtime:
 
-- ordinary follow-ups are appended to the user-only ledger and queued behind
-  the current atomic item;
+- ordinary Inputs are appended to the user-only ledger and admitted at their
+  explicit send-mode boundary without disturbing the current atomic item;
 - explicit stop, cancel, urgent safety correction or direct preemption can
   interrupt;
 - a status question reads state without changing task, plan or Goal status;
@@ -508,11 +508,12 @@ item stays explicitly pending.
 1. Implement Spec 027 follow-up admission and the user-only ledger. **Complete.**
    Exact source input, normalized dispatch content, typed attachment
    references and frozen model identity are append-only per session. Local,
-   queued, appended, interrupted and refused submissions receive stable linked
+   queued, incorporating, incorporated, interrupted and refused submissions receive stable linked
    intake identities. Scheduled queue entries survive restart and dispatch once.
-   Inserted follow-ups inherit the active task and applicable plan, append after
-   the unchanged future DAG tail and authorize only the resulting plan snapshot
-   refresh. Queued follow-ups remain independent. Critical-runtime and
+   Incorporated inputs retain the active Task and applicable Plan unless their
+   workload semantics establish a different Task. They become effective at the
+   persisted Incorporation Point and authorize only the resulting Plan snapshot
+   refresh. Queued inputs remain independent. Critical-runtime and
    design-conflict proposals now require typed current-task evidence or a
    conflict with the current task/plan/Goal, derive policy fields instead of
    accepting Agent overrides, persist idempotently and block at model/tool safe
@@ -622,7 +623,7 @@ tool calls through workspace inspection, worktree creation, file read,
 revision-checked replacement, re-read, dirty inspection and explicit release;
 the source checkout remains unchanged and the owned worktree is absent at
 closeout. RS-002 starts a real background process, suspends the tracked Agent
-through `programming_task_await`, admits steering while waiting and resumes
+through `programming_task_await`, admits incorporation while waiting and resumes
 from the committed terminal event. It makes exactly three model-boundary
 dispatches, calls no task-output polling tool and proves an unrelated Emacs
 timer can run during the wait. Both replays assert one durable `pre-tool` and

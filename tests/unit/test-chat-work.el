@@ -401,7 +401,7 @@
                   session "The governed target is wrong"
                   :message-id "requirement-tool-input" :task-id task-id))
           (intake (chat-requirement-admit
-                   session input :active-run t :send-mode 'append
+                   session input :active-run t :send-mode 'incorporate
                    :model-dispatch-p t :task-id task-id))
           (chat-tool-caller-current-session session)
           (chat-tool-caller-current-execution-context

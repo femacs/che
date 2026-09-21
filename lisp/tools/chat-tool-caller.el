@@ -1464,7 +1464,11 @@ process before returning."
              :connection-profile
              (plist-get execution-context :connection-profile)
              :request-options (plist-get execution-context :request-options)
-             :tool-definitions (chat-tool-caller-provider-tools))))
+             :tool-definitions
+             (vconcat
+              (or (chat-tool-caller-provider-tools) [])
+              (or (plist-get execution-context :kernel-tool-definitions)
+                  [])))))
       (chat-run-capability-diff snapshot current))))
 
 (defun chat-tool-caller-preflight-call
