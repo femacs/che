@@ -723,6 +723,15 @@ while staying in the document and remaining reachable through an
 exhaustive search. Notes are the long half: topical, categorised, indexed,
 never decayed, and read on demand.
 
+There is no automatic capture and no background work. Knowledge sources are
+installed when a session opens or when you reload them; memory and notes are
+written while work is happening, by the run through `memory_write` and
+`note_write`, or by you through `/memory` and `/notes`.
+
+A claim the run was told or verified is recorded as `user`. A claim it concluded
+itself is recorded as `inferred`, and stays out of the block every request carries
+until you accept it with `/memory accept <id>` or `c` in the memory view.
+
 The prompt carries only the note index -- one line per note with its
 category, title, topics, kind and size -- because the store grows with use
 and anything in every request must not. Bodies are read with `note_read`

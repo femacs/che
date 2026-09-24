@@ -488,7 +488,6 @@ Memory (/memory <subcommand>):
   /memory edit              - Edit the curated memory note
   /memory archive <id>      - Withdraw an item, keeping it findable
   /memory delete <id>       - Remove an item for good
-  /memory auto on|off       - Enable or disable automatic capture
   /memory recall <text>     - Strongest matching items
   /memory exhaustive <text> - Everything matching, with the reasons
 
@@ -954,6 +953,14 @@ how it is drawn, which is why it does not belong in either display."
   ;; nothing is mid-write, and it spares the session being opened.
   (chat-scratch-session-directory session t)
   (chat-scratch-prune (chat-session-id session))
+  ;; Knowledge mounts are validated when a session opens, not when the first
+  ;; request happens to need them.  A mount that was validated for an earlier
+  ;; session in this process would otherwise be reused after the material
+  ;; changed, which is exactly the staleness the revision in every citation
+  ;; exists to make visible.  A source that fails is reported by the catalog
+  ;; and must not stop the session from opening.
+  (when (fboundp 'chat-knowledge-reload)
+    (ignore-errors (chat-knowledge-reload)))
   (setq chat--last-session-id (chat-session-id session)))
 
 (defun chat--open-chat-session (session)

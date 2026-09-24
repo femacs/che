@@ -1,6 +1,6 @@
 # 054 — 记忆：带遗忘的运行时记录
 
-状态: implemented（2026-09-24；记忆层合同由 `lisp/core/chat-memory.el` 实现，M28.1 与 M28.2 两个阶段提交完成并通过门禁；run 末的自动捕获回路仍属 M28.7，默认关闭）
+状态: implemented（2026-09-24；记忆层合同由 `lisp/core/chat-memory.el` 实现。§6.5 已按"只有未启动与工作中两种状态"定稿：没有后台自动捕获回路，开关与候选 API 已删除）
 
 Date: 2026-09-24
 Priority: P1 capability
@@ -36,7 +36,8 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 
 ### 2.2 文档与条目字段
 
-文档字段精确为两个：`automaticEnabled`（布尔）与 `items`（条目数组）。
+文档字段精确为一个：`items`（条目数组）。文档里**没有开关**：记录发生在工作过程中，
+没有任何后台阶段需要一个开关去启动。
 
 条目字段精确为：
 
@@ -139,13 +140,17 @@ strength     = clamp01(importance * recency * boost)
 | boostGain / boostCap | 0.5 / 1.0 | 强化增益与增益上限 |
 | recallThreshold | 0.15 | 降级为 dormant 的强度门槛 |
 | residentMaxItems | 12 | 常驻条目数上限 |
+
 | residentMaxChars | 2400 | 常驻块字符上限 |
 
 ### 4.3 档位
 
 - `dormant`：`status` 不是 `active`，或 `expiresAt ≤ now`，或 `strength < recallThreshold`。
 - `resident`：在本次会话可注入的条目里按强度排前 `residentMaxItems`，且常驻块不超过
-  `residentMaxChars`。
+  `residentMaxChars`。**`sourceKind` 为 `inferred` 的条目（运行自己推断出来的结论）不进入 `resident`**：
+  它们是提议而不是结论，常驻块是每次请求都要背的那部分，只留给被采纳的主张。它们仍然是
+  `recall`、仍然能被彻底查找、仍然出现在注入报告的 `:recall` 里；用户用 `accept` 采纳后
+  才可能常驻。
 - `recall`：其余可取回条目。
 
 排序一律为：档位（resident > recall > dormant）→ 作用域特异性（session > project > global）
@@ -206,6 +211,7 @@ strength     = clamp01(importance * recency * boost)
 | 创建 | 模型（工具）、用户（视图） | 全量校验后追加 |
 | 更新 | 模型、用户 | 保持 `id` 与 `createdAt`，更新 `updatedAt` |
 | 归档 | 模型、用户 | `status` 置 `archived`，仍可彻底查找 |
+| 采纳 | **只有用户**（视图或 `/memory accept`） | 把 `inferred` 改成 `user`，来源改为 `user:accepted`；正文、重要度与历史都不变 |
 | 合并 | 用户 | 生成一条新条目，来源条目归档，新条目记下来源 id |
 | 删除 | **只有用户**，且只在视图里 | 真正移除；这是唯一会让内容消失的动作 |
 
@@ -226,6 +232,24 @@ strength     = clamp01(importance * recency * boost)
 
 `memory.md` 由用户直接编辑，即时生效。`items.json` 的编辑必须仍然满足第 2 节的字段合同，
 否则整份文档在下次读取时被拒绝（见 2.3）；程序不修、不猜、不补。
+
+## 6.5 记录的时机：只有两种状态
+
+这个程序只有两种状态，记忆的合同按这两种状态写：
+
+1. **未启动**。这时可以安装知识源（Spec 056），会话打开时校验一次或由用户显式重载；没有别的
+   动作发生。
+2. **工作中**。这时可以凝练记忆、写笔记：运行中的模型用 `memory_write`、`note_write` 记录，
+   人也随时可以用 `/memory`、`/notes` 记录或修改。
+
+没有第三种"空载运行中"的状态，因此本层**没有定时任务、没有闲忙区分、没有后台自动捕获回路**：
+一个 run 结束之后不会自己再做什么。早先的 `automaticEnabled` 开关与候选捕获 API 已随这条
+设计一并删除，携带该字段的旧文档被整体拒绝。
+
+由此产生的一条区分仍然保留：运行中写下的条目要说明它是**被告知的**还是**自己推断的**。
+`memory_write` 的 `origin` 为 `user` 时（默认，或已核实）记作 `user`；为 `inferred` 时记作
+`inferred`。`inferred` 条目可以常规取回、可以被彻底查找，但不进入常驻块，直到人用
+`accept` 采纳它——见 §4.3。
 
 ## 7. 时间使用方式
 
@@ -248,7 +272,12 @@ strength     = clamp01(importance * recency * boost)
 - 被拒绝的文档不会产生部分加载，也不会被迁移或猜测；
 - 达到容量上限时写入被拒绝，且没有任何其他条目被淘汰；
 - `retention` 不再被接受为字段；携带旧字段集的文档被整体拒绝并报出要求的字段集；
-- 每一次注入决策都能在事件流里找到原因。
+- 每一次注入决策都能在事件流里找到原因；
+- 文档只有一个字段；携带旧 `automaticEnabled` 字段的文档被整体拒绝；
+- 记录只发生在工作中：`memory_write` 以 `origin` 区分被告知与推断，`inferred` 条目可以常规
+  取回、可以被彻底查找，但不进入常驻块；用户 `accept` 之后才可能常驻；
+- 本层没有任何定时器、闲忙判断或后台回路：三个存储模块里不出现 `run-with-timer`、
+  `run-at-time`、`run-with-idle-timer`。
 
 ## 9. 验证方式
 
@@ -263,4 +292,5 @@ strength     = clamp01(importance * recency * boost)
 1. 常驻注入是否也应计入 `recallCount`。初始只记 `recalledAt`，避免常驻集合自我强化压住新条目；
    等真实会话证据再决定是否需要正向偏置。
 2. `importance` 的默认值：模型写入时给多少、用户界面默认显示多少，是否需要一张按作用域的默认表。
-3. `sourceKind` 为 `inferred` 的条目是否允许自动进入 `resident`，还是必须先经一次用户可见的确认。
+3. ~~`sourceKind` 为 `inferred` 的条目是否允许自动进入 `resident`~~ 已在 §4.3 回答：不允许，
+   必须先用 `accept` 采纳。

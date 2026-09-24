@@ -909,6 +909,7 @@ digest to the next request."
     ;; Between turns, with no request in flight, is where a summary can be
     ;; written without racing the turn it describes.
     (chat-agent--maybe-auto-compact run)
+
     (when-let* ((session (chat-agent-run-state-session run)))
       (chat-run-intervention-unregister-runtime
        session (chat-agent-run-state-run-id run) run))

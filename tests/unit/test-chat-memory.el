@@ -404,24 +404,6 @@ run.  Its own test pins what it may and may not change."
 ;; Automatic capture and merge
 ;; ------------------------------------------------------------------
 
-(ert-deftest chat-memory-automatic-capture-is-off-until-enabled ()
-  "Automatic candidates require a durable opt-in and arrive weak."
-  (chat-memory-test-with-store
-   (should-not
-    (chat-memory-capture-candidate "inferred preference" :source-id "turn:1"))
-   (chat-memory-set-automatic t)
-   (let ((item
-          (chat-memory-capture-candidate
-           "inferred preference" :source-id "turn:1")))
-     (should (chat-memory-item-p item))
-     (should (eq 'inferred (chat-memory-item-source-kind item)))
-     (should (eq 'ephemeral (chat-memory-item-decay item)))
-     (should (= 0.5 (chat-memory-item-importance item)))
-     (should (numberp (chat-memory-item-expires-at item))))
-   (should (chat-memory-auto-enabled-p))
-   (chat-memory-set-automatic nil)
-   (should-not (chat-memory-auto-enabled-p))))
-
 (ert-deftest chat-memory-merge-preserves-sources-and-delete-removes-result ()
   "Merge archives inputs, weakens nothing and leaves deletion explicit."
   (chat-memory-test-with-store
@@ -656,10 +638,6 @@ run.  Its own test pins what it may and may not change."
        (should (string-match-p "A claim worth keeping." reported))
        (chat-memory-dispatch "show a")
        (should (string-match-p "user:manual" reported))
-       (chat-memory-dispatch "auto on")
-       (should (chat-memory-auto-enabled-p))
-       (chat-memory-dispatch "auto off")
-       (should-not (chat-memory-auto-enabled-p))
        (chat-memory-dispatch "archive a")
        (should (eq 'archived (chat-memory-item-status (chat-memory-get "a"))))
        (chat-memory-dispatch "状态")
@@ -668,6 +646,52 @@ run.  Its own test pins what it may and may not change."
        (should (string-match-p "No /memory subcommand" reported))
        (chat-memory-dispatch "")
        (should (string-match-p "Usage: /memory" reported))))))
+
+;; ------------------------------------------------------------------
+;; Automatic capture
+;; ------------------------------------------------------------------
+
+
+(ert-deftest chat-memory-document-has-no-switch-field ()
+  "There is no switch in the document, and an obsolete one is refused.
+
+Recording happens while work is happening, so there is no background pass for a
+switch to enable, and a document carrying one is an obsolete shape rather than a
+setting to honour."
+  (chat-memory-test-with-store
+   (chat-memory-add "A claim" :id "a")
+   (let* ((json-object-type 'alist)
+          (json-array-type 'list)
+          (json-key-type 'symbol)
+          (data (json-read-file (chat-memory--items-file))))
+     (should (equal '(items) (mapcar #'car data))))
+   (with-temp-file (chat-memory--items-file)
+     (insert "{\"automaticEnabled\":false,\"items\":[]}"))
+   (let ((err (should-error (chat-memory-list t))))
+     (should (string-match-p "required" (error-message-string err))))))
+
+(ert-deftest chat-memory-tool-write-marks-a-conclusion-as-inferred ()
+  "The writing tool records during work and marks its own conclusions."
+  (chat-memory-test-with-store
+   (should (string-match-p
+            "waiting for the person"
+            (chat-memory-tool-write "A conclusion I reached" nil nil nil
+                                    "inferred")))
+   (let ((item (car (chat-memory-list t))))
+     (should (eq 'inferred (chat-memory-item-source-kind item)))
+     (should-not (member (chat-memory-item-id item)
+                         (plist-get (chat-memory-injection nil) :resident))))
+   (should (string-match-p
+            "Wrote memory"
+            (chat-memory-tool-write "Something the person told me" nil nil nil
+                                    "user")))
+   (let ((told (seq-find (lambda (item)
+                           (equal "Something the person told me"
+                                  (chat-memory-item-content item)))
+                         (chat-memory-list t))))
+     (should (eq 'user (chat-memory-item-source-kind told)))
+     (should (member (chat-memory-item-id told)
+                     (plist-get (chat-memory-injection nil) :resident))))))
 
 (provide 'test-chat-memory)
 ;;; test-chat-memory.el ends here

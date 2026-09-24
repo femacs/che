@@ -28,14 +28,19 @@
 
 ;;; Code:
 
+(require 'chat-session)
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
 
 (defconst chat-memory--document-fields
-  '(automaticEnabled items)
-  "Exact fields in the durable structured memory document.")
+  '(items)
+  "Exact fields in the durable structured memory document.
+
+There is deliberately no switch in here.  Recording happens while work is
+happening, so there is no background pass for a switch to turn on: the program
+is either not started or working, and nothing runs in between.")
 
 (defconst chat-memory--item-fields
   '(id content sourceKind sourceId scope scopeId importance confidence decay
@@ -392,7 +397,7 @@ the stored content keeps the writer's own spacing."
 
 (defun chat-memory--empty-state ()
   "Return a new in-memory state plist."
-  (list :automatic chat-memory-automatic-enabled :items nil))
+  (list :items nil))
 
 (defun chat-memory--load-state ()
   "Read and validate the structured memory document.
@@ -409,21 +414,17 @@ obsolete field is refused as a whole rather than partly loaded."
              (raw-items (alist-get 'items data)))
         (chat-memory--assert-json-fields
          data chat-memory--document-fields "memory document")
-        (unless (memq (alist-get 'automaticEnabled data) '(t :json-false))
-          (error "Invalid automatic memory state"))
         (unless (listp raw-items)
           (error "Invalid memory item collection"))
         (when (> (length raw-items) chat-memory-max-items)
           (error "Memory document exceeds %d items" chat-memory-max-items))
-        (list :automatic (eq t (alist-get 'automaticEnabled data))
-              :items (mapcar #'chat-memory--item-from-json raw-items))))))
+        (list :items (mapcar #'chat-memory--item-from-json raw-items))))))
 
 (defun chat-memory--document-bytes (state)
   "Return the encoded byte size of structured memory STATE."
   (string-bytes
    (json-encode
-    `((automaticEnabled . ,(if (plist-get state :automatic) t :json-false))
-      (items . ,(mapcar #'chat-memory--item-to-json
+    `((items . ,(mapcar #'chat-memory--item-to-json
                         (plist-get state :items)))))))
 
 (defun chat-memory--save-state (state)
@@ -449,9 +450,7 @@ record."
               (let ((coding-system-for-write 'utf-8))
                 (insert
                  (json-encode
-                  `((automaticEnabled
-                     . ,(if (plist-get state :automatic) t :json-false))
-                    (items . ,(mapcar #'chat-memory--item-to-json items)))))))
+                  `((items . ,(mapcar #'chat-memory--item-to-json items)))))))
             (rename-file temp target t))
         (when (file-exists-p temp)
           (delete-file temp)))))
@@ -792,40 +791,14 @@ make a claim look more durable or more certain than the parts it came from."
       (chat-memory--save-state state)
       item)))
 
-(defun chat-memory-auto-enabled-p ()
-  "Return the durable automatic-memory preference."
-  (plist-get (chat-memory--load-state) :automatic))
+(defun chat-memory-accept (id)
+  "Adopt the inferred memory item named ID as the person's own and return it.
 
-(defun chat-memory-set-automatic (enabled)
-  "Persist automatic-memory state ENABLED and return its boolean value."
-  (let ((state (chat-memory--load-state)))
-    (setf (plist-get state :automatic) (and enabled t))
-    (chat-memory--save-state state)
-    (plist-get state :automatic)))
-
-(cl-defun chat-memory-capture-candidate
-    (content &key source-id (scope 'global) scope-id (importance 0.5)
-             (confidence 0.5) (decay 'ephemeral) expires-at
-             (sensitivity 'normal) metadata)
-  "Persist an inferred CONTENT candidate when automatic memory is enabled.
-
-A candidate enters as a weak, short-lived claim: low importance, an ephemeral
-decay class and an expiry horizon, so it has to earn its place by being
-recalled.  It never enters with review-free permanence."
-  (when (chat-memory-auto-enabled-p)
-    (let ((deadline
-           (or expires-at
-               (+ (chat-memory--timestamp-ms)
-                  (* chat-memory-default-retention-days 24 60 60 1000)))))
-      (chat-memory-add content
-                       :source-kind 'inferred
-                       :source-id (or source-id "inferred:unknown")
-                       :scope scope :scope-id scope-id
-                       :importance importance :confidence confidence
-                       :decay decay
-                       :expires-at deadline
-                       :sensitivity sensitivity :status 'active
-                       :metadata metadata))))
+The review is the act.  An inferred candidate cannot enter the resident block,
+which is the part of memory that reaches every request, so a person adopts what
+is worth keeping by saying so.  Accepting changes where the claim came from, not
+what it says: the content, importance and history are untouched."
+  (chat-memory-update id '(:source-kind user :source-id "user:accepted")))
 
 (defun chat-memory-effective-items (&optional session now)
   "Return prompt-eligible structured items for SESSION at NOW.
@@ -1066,6 +1039,12 @@ in one of them, so a prompt that grew can always be explained."
       (let ((size (1+ (length (chat-memory--item-prompt-line
                                (chat-memory-hit-item hit) stamp 'resident)))))
         (cond
+         ;; An inferred candidate was proposed, not adopted.  It stays
+         ;; recallable and appears in the report, but the block every request
+         ;; carries is reserved for claims a person has accepted.
+         ((eq 'inferred (chat-memory-item-source-kind
+                         (chat-memory-hit-item hit)))
+          nil)
          ((and (integerp chat-memory-resident-max-items)
                (> chat-memory-resident-max-items 0)
                (>= (length resident) chat-memory-resident-max-items))
@@ -1142,7 +1121,7 @@ in one of them, so a prompt that grew can always be explained."
       ('session (chat-memory--session-id session))
       (_ nil))))
 
-(defun chat-memory-tool-write (content &optional scope importance decay)
+(defun chat-memory-tool-write (content &optional scope importance decay origin)
   "Write one memory item for a tool call and return the outcome.
 
 IMPORTANCE and DECAY arrive as strings because a tool argument is text.  The
@@ -1162,13 +1141,24 @@ secret fence, the capacity limits and the validation all still apply."
                                 (not (string-empty-p (string-trim decay))))
                            (intern (downcase (string-trim decay)))
                          'normal)
-                :source-kind 'user
-                :source-id "model:memory_write")))
-    (format "Wrote memory %s (%s, importance %.2f, decay %s)."
+                :source-kind (if (equal (downcase
+                                         (string-trim (or origin "")))
+                                        "inferred")
+                                 'inferred
+                               'user)
+                :source-id (if (equal (downcase
+                                       (string-trim (or origin "")))
+                                      "inferred")
+                               "inferred:model"
+                             "model:memory_write"))))
+    (format "Wrote memory %s (%s, importance %.2f, decay %s%s)."
             (chat-memory-item-id item)
             (chat-memory-item-scope item)
             (chat-memory-item-importance item)
-            (chat-memory-item-decay item))))
+            (chat-memory-item-decay item)
+            (if (eq 'inferred (chat-memory-item-source-kind item))
+                "; waiting for the person to accept it"
+              ""))))
 
 (defun chat-memory-tool-recall (&optional query mode)
   "Return the memory text a tool call asked for.
@@ -1203,21 +1193,27 @@ sensitive are withheld in both modes."
      (make-chat-forged-tool
       :id 'memory_write :name "Memory Write"
       :description
-      (concat "Keep one compact claim in long term memory. Memory is small "
-              "and always near the top of what a run knows, so write the "
-              "claim that would have to be worked out again, not the story "
-              "of how you got there. Anything derivable from the current "
-              "code, files or git history does not belong here, and neither "
-              "does detail that needs more than one sentence: write a note "
-              "for that. One claim per item. scope is global, project or "
-              "session; importance is a decimal string from 0 to 1; decay is "
-              "durable, normal or ephemeral and says how fast the claim "
-              "should lose priority when nothing recalls it.")
+      (concat "Keep one compact claim in long term memory, while you are "
+              "working: memory is small and always near the top of what a run "
+              "knows, so write the claim that would have to be worked out "
+              "again, not the story of how you got there. Anything derivable "
+              "from the current code, files or git history does not belong "
+              "here, and neither does detail that needs more than one "
+              "sentence: write a note for that. One claim per item. scope is "
+              "global, project or session; importance is a decimal string from "
+              "0 to 1; decay is durable, normal or ephemeral and says how fast "
+              "the claim should lose priority when nothing recalls it. origin "
+              "is \"user\" when the person told you or you verified it, and "
+              "\"inferred\" when it is your own conclusion: an inferred item "
+              "waits for the person to accept it before it can reach every "
+              "request, so use it for what you worked out rather than what you "
+              "were told.")
       :language 'elisp
       :parameters '((:name "content" :type "string" :required t)
                     (:name "scope" :type "string" :required nil)
                     (:name "importance" :type "string" :required nil)
-                    (:name "decay" :type "string" :required nil))
+                    (:name "decay" :type "string" :required nil)
+                    (:name "origin" :type "string" :required nil))
       :owner 'memory :sensitivity 'project :effects '(write)
       :compiled-function #'chat-memory-tool-write
       :is-active t :usage-count 0))
@@ -1273,8 +1269,9 @@ sensitive are withheld in both modes."
            "  show <id>           - Show one item with its provenance\n"
            "  edit                - Edit the curated memory note\n"
            "  archive <id>        - Withdraw an item, keeping it findable\n"
+           "  accept <id>         - Adopt an inferred item a run proposed\n"
            "  delete <id>         - Remove an item for good\n"
-           "  auto on|off         - Enable or disable automatic capture\n"
+
            "  recall <text>       - Strongest matching items\n"
            "  exhaustive <text>   - Everything matching, with reasons\n")))
 
@@ -1287,12 +1284,14 @@ sensitive are withheld in both modes."
       (chat-memory--report
        (chat-i18n
         'memory-status
-        "Memory: %d items, %d injected, %d recallable, %d omitted; automatic %s.")
+        "Memory: %d items, %d injected, %d recallable, %d omitted, %d waiting to be accepted.")
        (length items)
        (length (plist-get injection :resident))
        (length (plist-get injection :recall))
        (length (plist-get injection :omitted))
-       (if (chat-memory-auto-enabled-p) "on" "off")))))
+       (seq-count (lambda (item)
+                    (eq 'inferred (chat-memory-item-source-kind item)))
+                  items)))))
 
 (defun chat-memory--sub-list (rest)
   "Open the memory view.  REST is unused."
@@ -1352,16 +1351,13 @@ sensitive are withheld in both modes."
     (chat-memory-delete id)
     (chat-memory--report "Deleted %s for good." id)))
 
-(defun chat-memory--sub-auto (rest)
-  "Turn automatic capture on or off.  REST is on, off or empty."
-  (let ((argument (downcase (string-trim rest))))
-    (pcase argument
-      ("on" (chat-memory-set-automatic t)
-            (chat-memory--report "Automatic memory capture is on."))
-      ("off" (chat-memory-set-automatic nil)
-             (chat-memory--report "Automatic memory capture is off."))
-      (_ (chat-memory--report "Automatic memory capture is %s."
-                              (if (chat-memory-auto-enabled-p) "on" "off"))))))
+(defun chat-memory--sub-accept (rest)
+  "Adopt the inferred item named by REST."
+  (let ((id (string-trim rest)))
+    (when (string-empty-p id)
+      (user-error "%s" (chat-memory--usage)))
+    (chat-memory-accept id)
+    (chat-memory--report "Accepted %s: it may become resident now." id)))
 
 (defun chat-memory--sub-recall (rest)
   "Report the strongest matches for REST."
@@ -1386,7 +1382,7 @@ sensitive are withheld in both modes."
     ("edit" . chat-memory--sub-edit)
     ("archive" . chat-memory--sub-archive)
     ("delete" . chat-memory--sub-delete)
-    ("auto" . chat-memory--sub-auto)
+    ("accept" . chat-memory--sub-accept)
     ("recall" . chat-memory--sub-recall)
     ("exhaustive" . chat-memory--sub-exhaustive))
   "What each `/memory' subcommand runs.
@@ -1394,13 +1390,13 @@ sensitive are withheld in both modes."
 The handler takes the rest of the line, which may be empty.")
 
 (defconst chat-memory--subcommand-aliases
-  '(("状态" . "status")
+  '(("接受" . "accept")
+    ("状态" . "status")
     ("列表" . "list")
     ("查看" . "show")
     ("编辑" . "edit")
     ("归档" . "archive")
     ("删除" . "delete")
-    ("自动" . "auto")
     ("检索" . "recall")
     ("彻底查找" . "exhaustive"))
   "Localized names for `/memory' subcommands.")

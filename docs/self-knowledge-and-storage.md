@@ -170,7 +170,94 @@ One class is refused mechanically rather than by judgement: anything that
 looks like a credential is rejected by the same secret fence the memory
 layer uses.
 
-### Not the long term memory file
+### When anything is recorded
+
+The program has two states, and recording belongs to one of them.
+
+When it is not started, a knowledge source can be installed: session open
+validates the declarations once, and an explicit reload validates them again.
+
+While it is working, memory and notes are written: the running model records with
+`memory_write` and `note_write`, and you record or correct with `/memory` and
+`/notes`.  There is no third state in which something waits in the background, so
+nothing here runs on a timer, on an idle hook or after a run has finished.
+
+One distinction survives that design: a claim the run was told (or verified) is
+recorded as `user`, and a claim it concluded is recorded as `inferred`.  Both are
+recallable and exhaustively findable, but an `inferred` item stays out of the
+resident block — the part of memory every request carries — until you accept it
+with `/memory accept <id>` or `c` in the memory view.  Accepting changes where the
+claim came from, not what it says.
+
+## Notes
+
+`chat-notes-directory` holds one Markdown file per note under one
+category, plus a derived index. This is what makes the tool better the
+more it is used: a constraint discovered the hard way, a technique that
+generalizes, an approach that failed and why.
+
+The files are the truth. The index is a cache that can be deleted and
+rebuilt, it carries no timestamp so that rebuilding it over unchanged
+notes writes the same bytes, and a rebuild never writes a note.
+
+### The header is one JSON comment
+
+A note's first line may carry its machine-readable fields:
+
+```markdown
+<!-- chat-note: {"title":"...","kind":"lesson","topics":["build"],"created":"...","updated":"...","sources":[]} -->
+```
+
+A note without that line is still a note: the title comes from the first
+non-empty line, the kind is `note`, and topics and sources are empty. A
+header that exists and is wrong is reported as invalid with its reason
+rather than repaired, and an invalid note stays readable by path while
+staying out of the prompt index.
+
+`kind` is one of `note`, `lesson`, `experience`, `reference`, `entity`,
+`concept`, `source`, `comparison` or `synthesis`.
+
+### General knowledge only
+
+The store is global, and that cuts both ways. A note is visible in every
+future session, including work for entirely unrelated parties, so it must
+be knowledge that stays true away from the work that produced it.
+
+The prompt asks for the technique rather than the case. "A tool's
+parameters arrive positionally, so an implementation reading a keyword
+list mis-binds silently" belongs here. "Service X on host Y needs flag Z"
+does not — it is useless elsewhere and it carries information out of the
+project it came from. Project and repository names, paths, hostnames,
+internal identifiers and credentials are out.
+
+The bar is deliberately high, and the prompt says to prefer writing
+nothing: a small store of durable observations is worth more than a large
+one that has to be distrusted. Start conservative and see whether the
+notes that do get written turn out to be worth reading.
+
+One class is refused mechanically rather than by judgement: anything that
+looks like a credential is rejected by the same secret fence the memory
+layer uses.
+
+### What a run may write by itself
+
+Automatic capture is off by default.  When it is on, a completed run gets one
+bounded pass at its end: one message to the session's own model, no tools, a
+digest of the last few messages, and at most three candidates that may only carry
+a claim, a scope, an importance and a decay class.  A candidate that is malformed,
+too long, secret-looking, a duplicate of something already kept, or one past
+capacity is refused with its reason, and every pass publishes what it created and
+what it refused.
+
+What such a pass writes is deliberately weak: an `inferred` item at importance
+0.5 with the `ephemeral` class and an expiry, so it has to earn its place by being
+recalled.  It is recallable and exhaustively findable, but it never enters the
+resident block, because that block is the part of memory every request carries and
+it is reserved for claims a person has accepted.  Accepting one is a single
+action: `/memory accept <id>`, or `c` in the memory view.  Accepting changes where
+the claim came from, not what it says or when it was made.
+
+## Notes
 
 Both are written from a session, and they are not the same thing. Memory
 is compact, scoped and authoritative-reviewed; notes are long, global and

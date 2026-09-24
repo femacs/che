@@ -630,6 +630,16 @@ through a tool, which is what makes the size of a source free of the prompt's."
   (seq-find (lambda (source) (equal id (alist-get 'id source)))
             (chat-knowledge-mount)))
 
+(defun chat-knowledge--truncate-bytes (text limit)
+  "Return TEXT cut so that it fits LIMIT bytes.
+
+Cutting by characters and counting bytes are different things, and a page of
+Chinese would otherwise come back several times longer than the limit says."
+  (let ((cut (substring text 0 (min (length text) (max 0 limit)))))
+    (while (and (> (string-bytes cut) (max 0 limit)) (> (length cut) 1))
+      (setq cut (substring cut 0 (1- (length cut)))))
+    cut))
+
 (defun chat-knowledge-citation (id revision path)
   "Return the citation line for one page."
   (format "[knowledge:%s@%s:%s]" id revision path))
@@ -736,14 +746,15 @@ is returned up to `chat-knowledge-read-max-bytes'."
                (selected (if (> from 1) (nthcdr (1- from) lines) lines))
                (selected (if (> count 0) (seq-take selected count) selected))
                (body (mapconcat #'identity selected "\n")))
-          (when (> (string-bytes body) chat-knowledge-read-max-bytes)
-            (setq body (concat (truncate-string-to-width
-                                body chat-knowledge-read-max-bytes nil nil)
-                               "\n... [page truncated]")))
-          (format "%s\n%s"
-                  (chat-knowledge-citation
-                   (alist-get 'id source) (alist-get 'revision source) relative)
-                  body))))))
+          (let* ((citation (chat-knowledge-citation
+                            (alist-get 'id source)
+                            (alist-get 'revision source) relative))
+                 (room (- chat-knowledge-read-max-bytes
+                          (string-bytes citation) 1)))
+            (when (> (string-bytes body) room)
+              (setq body (concat (chat-knowledge--truncate-bytes body room)
+                                 "\n... [page truncated]")))
+            (format "%s\n%s" citation body)))))))
 
 (defun chat-knowledge-stale-sources ()
   "Return the notes that cite a revision the mounted source no longer has.

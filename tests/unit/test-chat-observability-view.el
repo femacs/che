@@ -71,6 +71,26 @@
      (should (equal "active"
                     (substring-no-properties (aref columns 9)))))))
 
+(ert-deftest chat-observability-view-keys-all-call-something ()
+  "Every key a view binds reaches a function that exists.
+
+A keymap entry can name a function that is not defined, and nothing fails until
+someone presses the key.  That happened here: a region edit removed the command
+while its binding stayed."
+  (dolist (mode '(chat-memory-view-mode
+                  chat-notes-view-mode
+                  chat-knowledge-view-mode))
+    (should (fboundp mode))
+    (let ((map (symbol-value (intern (format "%s-map" mode))))
+          (unbound nil))
+      (map-keymap
+       (lambda (_event definition)
+         (let ((command (and (symbolp definition) definition)))
+           (when (and command (not (fboundp command)))
+             (push command unbound))))
+       map)
+      (should-not unbound))))
+
 (ert-deftest chat-notes-view-projects-notes-with-their-header-state ()
   "The notes browser lists notes and marks the ones with a broken header."
   (chat-test-with-temp-dir

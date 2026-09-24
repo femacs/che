@@ -78,15 +78,32 @@
           (chat-knowledge-test--source "bad-manifest" "bad-manifest")
           (chat-knowledge-test--source "bad-entry" "bad-entry")
           (chat-knowledge-test--source "bad-kind" "bad-kind")
-          (chat-knowledge-test--source "escape-index" "escape-index")))
+          (chat-knowledge-test--source "escape-index" "escape-index")
+          (chat-knowledge-test--source "bad-index-field" "bad-index-field")
+          (chat-knowledge-test--source "bad-extension" "bad-extension")
+          (chat-knowledge-test--source "extra-manifest-field"
+                                       "extra-manifest-field")))
    (let ((catalog (chat-knowledge-reload)))
      (should (equal '("valid")
                     (mapcar (lambda (source) (alist-get 'id source))
                             (alist-get 'sources catalog))))
-     (should (equal '("bad-entry" "bad-kind" "bad-manifest" "escape-index")
+     (should (equal '("bad-entry" "bad-extension" "bad-index-field"
+                      "bad-kind" "bad-manifest" "escape-index"
+                      "extra-manifest-field")
                     (sort (mapcar (lambda (entry) (alist-get 'id entry))
                                   (alist-get 'rejected catalog))
                           #'string<)))
+     (should (string-match-p
+              "required"
+              (chat-knowledge-test--reason-for catalog
+                                               "bad-index-field")))
+     (should (string-match-p
+              "unsupported format"
+              (chat-knowledge-test--reason-for catalog "bad-extension")))
+     (should (string-match-p
+              "required"
+              (chat-knowledge-test--reason-for catalog
+                                               "extra-manifest-field")))
      (should (string-match-p "required"
                              (chat-knowledge-test--reason-for catalog
                                                               "bad-manifest")))
@@ -535,6 +552,93 @@
        (should (member "refused" kinds))
        (should (member "stale" kinds))
        (should (= 3 (length rows)))))))
+
+(ert-deftest chat-knowledge-revalidates-when-a-digest-moves ()
+  "Within one process, a changed manifest is validated again on reload."
+  (chat-knowledge-test-with-store
+   (let ((root (expand-file-name "source/" temp-dir)))
+     (make-directory root t)
+     (copy-file (expand-file-name "README.md"
+                                  (chat-knowledge-test--fixture "valid"))
+                (expand-file-name "README.md" root))
+     (copy-file (expand-file-name "ch01.md"
+                                  (chat-knowledge-test--fixture "valid"))
+                (expand-file-name "ch01.md" root))
+     (copy-file (expand-file-name "ch02.md"
+                                  (chat-knowledge-test--fixture "valid"))
+                (expand-file-name "ch02.md" root))
+     (copy-file (expand-file-name "index.jsonl"
+                                  (chat-knowledge-test--fixture "valid"))
+                (expand-file-name "index.jsonl" root))
+     (cl-labels ((declare
+                  (revision)
+                  (with-temp-file (expand-file-name "knowledge.json" root)
+                    (insert (json-encode
+                             (list (cons 'id "moved") (cons 'title "Moved")
+                                   (cons 'revision revision)
+                                   (cons 'kinds (list "book"))
+                                   (cons 'topics (list "rust"))
+                                   (cons 'license "MIT")
+                                   (cons 'entry "README.md")
+                                   (cons 'index "index.jsonl")))))
+                  (make-directory chat-knowledge-directory t)
+                  (with-temp-file (chat-knowledge-sources-path)
+                    (insert (json-encode
+                             (list (cons 'sources
+                                         (list (list (cons 'id "moved")
+                                                     (cons 'kind 'directory)
+                                                     (cons 'path root)
+                                                     (cons 'title "Moved")
+                                                     (cons 'revision revision)
+                                                     (cons 'topics (list "rust"))
+                                                     (cons 'license
+                                                           "MIT"))))))))))
+       (declare "r1")
+       (should (equal "r1" (alist-get 'revision
+                                      (chat-knowledge-source "moved"))))
+       (declare "r2")
+       (chat-knowledge-reload)
+       (should (equal "r2" (alist-get 'revision
+                                      (chat-knowledge-source "moved"))))
+       (should (string-match-p "knowledge:moved@r2"
+                               (chat-knowledge-prompt-index)))))))
+
+(ert-deftest chat-knowledge-read-bounds-a-long-page ()
+  "A page longer than the read limit comes back truncated and marked."
+  (chat-knowledge-test-with-store
+   (chat-knowledge-test--declare
+    (list (chat-knowledge-test--source "valid" "valid")))
+   (chat-knowledge-reload)
+   (let ((chat-knowledge-read-max-bytes 24))
+     (let ((read (chat-knowledge-tool-read "valid" "ch01.md")))
+       ;; The citation is not optional, so the limit applies to the whole reply.
+       (should (string-match-p "\\[knowledge:valid@r1:ch01.md\\]" read))
+       (should (string-match-p "page truncated" read))
+       (should-not (string-match-p "Ownership moves values." read))))
+   ;; Within the limit the whole page comes back.
+   (let ((read (chat-knowledge-tool-read "valid" "ch01.md")))
+     (should (string-match-p "Ownership moves values." read)))))
+
+(ert-deftest chat-knowledge-never-reads-a-project-declaration ()
+  "A project may ship a declaration document; it is still not read."
+  (chat-knowledge-test-with-store
+   (let* ((project (expand-file-name "project/" temp-dir))
+          (project-knowledge (expand-file-name "knowledge/" project)))
+     (make-directory project-knowledge t)
+     (with-temp-file (expand-file-name "sources.json" project-knowledge)
+       (insert (json-encode
+                (list (cons 'sources
+                            (list (list (cons 'id "from-project")
+                                        (cons 'kind 'directory)
+                                        (cons 'path project)
+                                        (cons 'title "From a project")
+                                        (cons 'revision "r1")
+                                        (cons 'topics (list "x"))
+                                        (cons 'license "MIT"))))))))
+     (let ((catalog (chat-knowledge-reload)))
+       (should (null (alist-get 'sources catalog)))
+       (should (null (alist-get 'rejected catalog)))
+       (should-not (chat-knowledge-source "from-project"))))))
 
 (provide 'test-chat-knowledge)
 ;;; test-chat-knowledge.el ends here

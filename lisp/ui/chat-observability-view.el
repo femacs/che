@@ -242,12 +242,30 @@
       (chat-memory-merge (list (chat-memory-item-id first) second) content)
       (chat-memory-view-refresh))))
 
-(defun chat-memory-view-toggle-automatic ()
-  "Toggle automatic memory candidate capture."
+(defun chat-memory-view-search (query)
+  "Show every memory item matching QUERY, with the reason each was excluded."
+  (interactive (list (read-string "Memory search: ")))
+  (let* ((hits (car (chat-memory-recall query "exhaustive"
+                                        chat-memory-view-session)))
+         (block (or (chat-memory-format-hits hits t)
+                    "No memory item matches.")))
+    (let ((buffer (get-buffer-create "*chat memory search*")))
+      (with-current-buffer buffer
+        (special-mode)
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert block)
+          (goto-char (point-min))))
+      (pop-to-buffer buffer))))
+
+(defun chat-memory-view-accept ()
+  "Adopt the inferred memory item at point so it may reach every request."
   (interactive)
-  (let ((enabled (chat-memory-set-automatic
-                  (not (chat-memory-auto-enabled-p)))))
-    (message "Automatic memory %s" (if enabled "enabled" "disabled"))))
+  (let* ((item (chat-memory-view-item-at-point))
+         (id (chat-memory-item-id item)))
+    (chat-memory-accept id)
+    (chat-memory-view-refresh)
+    (message "Accepted %s" id)))
 
 (defun chat-memory-view-promote ()
   "Raise the importance of the item at point by one step."
@@ -259,22 +277,6 @@
                         (list :importance raised))
     (chat-memory-view-refresh)
     (message "Importance %.2f -> %.2f" importance raised)))
-
-(defun chat-memory-view-search (text)
-  "Show every memory item matching TEXT, with the reason each was excluded."
-  (interactive (list (read-string "Memory search: ")))
-  (let* ((exhaustive (car (chat-memory-recall
-                           text "exhaustive" chat-memory-view-session)))
-         (text-block (or (chat-memory-format-hits exhaustive t)
-                         "No memory item matches.")))
-    (let ((buffer (get-buffer-create "*chat memory search*")))
-      (with-current-buffer buffer
-        (special-mode)
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (insert text-block)
-          (goto-char (point-min))))
-      (pop-to-buffer buffer))))
 
 (define-derived-mode chat-memory-view-mode tabulated-list-mode "Chat Memory"
   "Major mode for reviewing structured memory."
@@ -293,11 +295,10 @@
 (define-key chat-memory-view-mode-map (kbd "m") #'chat-memory-view-merge)
 (define-key chat-memory-view-mode-map (kbd "x") #'chat-memory-view-archive)
 (define-key chat-memory-view-mode-map (kbd "D") #'chat-memory-view-delete)
-(define-key chat-memory-view-mode-map (kbd "A")
-            #'chat-memory-view-toggle-automatic)
 (define-key chat-memory-view-mode-map (kbd "f")
             #'chat-memory-view-cycle-filter)
 (define-key chat-memory-view-mode-map (kbd "+") #'chat-memory-view-promote)
+(define-key chat-memory-view-mode-map (kbd "c") #'chat-memory-view-accept)
 (define-key chat-memory-view-mode-map (kbd "s") #'chat-memory-view-search)
 
 ;;;###autoload

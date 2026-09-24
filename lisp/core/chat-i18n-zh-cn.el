@@ -247,13 +247,12 @@ Auto（默认命令）：
   M-x chat-ask-current-file   - 就当前文件提问
 
 记忆（/memory <子命令>）：
-  /memory status            - 条数、档位分布与自动捕获状态
+  /memory status            - 条数、档位分布与待采纳条数
   /memory list              - 打开记忆视图
   /memory show <id>         - 查看单条的完整来源
   /memory edit              - 编辑用户策展的记忆文件
   /memory archive <id>      - 撤回一条，但仍可彻底查找
   /memory delete <id>       - 彻底删除一条
-  /memory auto on|off       - 打开或关闭自动捕获
   /memory recall <文本>     - 最强匹配的记忆
   /memory exhaustive <文本> - 全部匹配项及其未被取回的原因
 
@@ -408,16 +407,16 @@ Auto（默认命令）：
    ;; Memory.  The subcommand names themselves stay as typed; these are
    ;; the sentences around them.
    (memory-usage . "用法：/memory <子命令>
-  status              条数、档位分布与自动捕获状态
+  status              条数、档位分布与待采纳条数
   list                打开记忆视图
   show <id>           查看单条及其来源
   edit                编辑用户策展的记忆文件
   archive <id>        撤回一条，仍可彻底查找
+  accept <id>         采纳一条自动捕获的候选
   delete <id>         彻底删除一条
-  auto on|off         打开或关闭自动捕获
   recall <文本>       最强匹配的记忆
   exhaustive <文本>   全部匹配项及其未被取回的原因")
-   (memory-status . "记忆：共 %d 条，注入 %d 条，可取回 %d 条，未注入 %d 条；自动捕获 %s。")
+   (memory-status . "记忆：共 %d 条，注入 %d 条，可取回 %d 条，未注入 %d 条，待采纳 %d 条。")
    (memory-unknown-subcommand . "没有叫 %s 的 /memory 子命令。")
  ))
 

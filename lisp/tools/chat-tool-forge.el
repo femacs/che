@@ -407,12 +407,20 @@
         (insert (chat-forged-tool-source-code tool))))))
 
 (defun chat-tool-forge-load-all ()
-  "Load all saved tools from disk."
+  "Load all saved tools from disk.
+
+A saved tool that does not match the current format is reported and skipped: the
+persisted header is an exact contract, so an artifact written by an older version
+is refused rather than guessed at, and whoever sees the message needs to know what
+to do about it - forge the tool again, or remove the file."
   (chat-tool-forge--ensure-directory)
   (dolist (file (directory-files chat-tool-forge-directory t "\\.el$"))
     (condition-case err
         (chat-tool-forge--load-from-file file)
-      (error (message "Failed to load tool from %s: %s" file err)))))
+      (error
+       (message "Failed to load tool from %s: %s (a saved tool that does not match\nthe current format is not loaded; forge it again or delete the file)"
+                (file-name-nondirectory file)
+                (error-message-string err))))))
 
 (defun chat-tool-forge--load-from-file (filepath)
   "Load tool from FILEPATH."

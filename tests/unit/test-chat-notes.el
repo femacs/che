@@ -109,6 +109,42 @@
      (should (equal "invalid" (cdr (assq 'header entry))))
      (should (cdr (assq 'headerError entry))))))
 
+(ert-deftest chat-notes-invalid-header-names-the-field-set ()
+  "An invalid header reports which fields a header must have."
+  (chat-notes-test-with-store
+   (make-directory (expand-file-name "build" chat-notes-directory) t)
+   (with-temp-file (expand-file-name "build/short.md" chat-notes-directory)
+     (insert "<!-- chat-note: {\"title\":\"Short\",\"kind\":\"note\"} -->\nBody\n"))
+   (let ((note (chat-notes-get "build" "short")))
+     (should (eq 'invalid (chat-notes-note-state note)))
+     (should (string-match-p "required" (chat-notes-note-error note)))
+     (should (string-match-p "sources" (chat-notes-note-error note))))))
+
+(ert-deftest chat-notes-search-order-is-category-then-time-then-slug ()
+  "The order is fixed: category, then modification time, then slug."
+  (chat-notes-test-with-store
+   (chat-notes-create "build" "Older build note" "Body.\n")
+   (chat-notes-create "build" "Newer build note" "Body.\n")
+   (chat-notes-create "debug" "A debug note" "Body.\n")
+   (let ((epoch (seconds-to-time 1700000000)))
+     (set-file-times (expand-file-name "build/older-build-note.md"
+                                       chat-notes-directory)
+                     (seconds-to-time 1600000000))
+     (set-file-times (expand-file-name "build/newer-build-note.md"
+                                       chat-notes-directory)
+                     (seconds-to-time 1700000000))
+     (set-file-times (expand-file-name "debug/a-debug-note.md"
+                                       chat-notes-directory)
+                     (seconds-to-time 1650000000))
+     (ignore epoch))
+   (should (equal '("build/newer-build-note" "build/older-build-note"
+                    "debug/a-debug-note")
+                  (mapcar (lambda (note)
+                            (format "%s/%s"
+                                    (chat-notes-note-category note)
+                                    (chat-notes-note-slug note)))
+                          (chat-notes-search "note"))))))
+
 (ert-deftest chat-notes-index-rebuild-is-idempotent-and-inert ()
   "Rebuilding writes the same bytes and never touches a note."
   (chat-notes-test-with-store
@@ -392,6 +428,17 @@ land in the same second."
        (should (= 1 (plist-get (chat-event-payload event) :total)))
        (should (= 0 (plist-get (chat-event-payload event) :elided))))
      (should (memq 'notes-index chat-event-lifecycle-types)))))
+
+(ert-deftest chat-notes-a-corrupt-index-is-rebuilt-not-trusted ()
+  "The index is a cache: nobody can read it, so it is built again."
+  (chat-notes-test-with-store
+   (chat-notes-create "build" "A note" "Body.\n")
+   (chat-notes-index-rebuild)
+   (with-temp-file (chat-notes-index-path)
+     (insert "{ not json"))
+   (let ((document (chat-notes-index)))
+     (should (= 1 (length (alist-get 'notes document)))))
+   (should (string-match-p "build/a-note" (chat-notes-prompt-index)))))
 
 (provide 'test-chat-notes)
 ;;; test-chat-notes.el ends here

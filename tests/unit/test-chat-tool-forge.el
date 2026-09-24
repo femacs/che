@@ -264,5 +264,47 @@ from the omission and reads as the tool being broken."
        (should (cl-find 'tool-a tools :key #'chat-forged-tool-id))
        (should (cl-find 'tool-b tools :key #'chat-forged-tool-id))))))
 
+(ert-deftest chat-tool-forge-load-all-skips-an-obsolete-artifact ()
+  "A saved tool from an older format is reported with a remedy, not guessed at.
+
+The valid file is written by this version rather than by hand, so the test cannot
+drift away from the format the program actually persists."
+  (chat-test-with-temp-dir
+   (let ((chat-tool-forge-directory temp-dir)
+         (chat-tool-forge--registry (make-hash-table :test 'eq))
+         (reported nil))
+     (chat-tool-forge-register
+      (make-chat-forged-tool
+       :id 'current-tool :name "Current Tool"
+       :description "Written by this version"
+       :language 'elisp :source-code "(lambda (text) text)"
+       :owner 'test :sensitivity 'project :effects '(read)
+       :is-active t))
+     (chat-tool-forge-unload 'current-tool)
+     (with-temp-file (expand-file-name "obsolete.el" chat-tool-forge-directory)
+       (insert ";;; chat-tool: obsolete-tool\n"
+               ";;; name: Obsolete Tool\n"
+               ";;; description: Written by an older version\n"
+               ";;; language: elisp\n"
+               ";;; version: 1.0.0\n"
+               ";;; parameters: []\n"
+               ";;; permissions: {}\n"
+               "\n"
+               "(lambda (text) text)\n"))
+     (cl-letf (((symbol-function 'message)
+                (lambda (format-string &rest args)
+                  (push (apply #'format format-string args) reported))))
+       (chat-tool-forge-load-all))
+     (should (chat-tool-forge-get 'current-tool))
+     (should-not (chat-tool-forge-get 'obsolete-tool))
+     (let ((note (seq-find (lambda (line)
+                             (string-match-p "obsolete" line))
+                           reported)))
+       (should note)
+       (should (string-match-p "obsolete.el" note))
+       (should (string-match-p "Expected forged tool header field" note))
+       (should (string-match-p "forge it again or delete the file" note))
+       (should-not (string-match-p "(error " note))))))
+
 (provide 'test-chat-tool-forge)
 ;;; test-chat-tool-forge.el ends here
