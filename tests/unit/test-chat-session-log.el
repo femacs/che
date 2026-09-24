@@ -129,7 +129,7 @@ conversation it exists to help recover."
                      'system-prompt 131072)))))))
 
 (ert-deftest chat-session-log-storage-note-describes-all-three-places ()
-  "Transcript, scratch and shared knowledge are introduced together.
+  "Transcript, scratch and notes are introduced together.
 
 Described separately, a run tends to put everything in whichever one it
 noticed first."
@@ -137,7 +137,7 @@ noticed first."
                (test-session-log--session))))
     (should (string-match-p "transcript" note))
     (should (string-match-p "[Ss]cratch" note))
-    (should (string-match-p "knowledge" note))))
+    (should (string-match-p "notes" note))))
 
 ;; ------------------------------------------------------------------
 ;; Filters

@@ -54,7 +54,7 @@ with history leaves nothing to answer with."
   :type 'number
   :group 'chat-context-budget)
 
-(defcustom chat-context-protected-max-ratio 0.35
+(defcustom chat-context-protected-max-ratio 0.40
   "Largest share of usable context the fixed region may occupy.
 
 The fixed region is the standing instructions, which compaction never
@@ -148,8 +148,14 @@ its orders than doing the work, so the overflow is reported."
      :share 0.01 :region fixed :policy warn
      :label "Subagent definitions")
     (memory
-     :share 0.01 :region fixed :policy trim
+     :share 0.03 :region fixed :policy trim
      :label "Long term memory")
+    (notes-index
+     :share 0.01 :region fixed :policy warn
+     :label "Notes index")
+    (knowledge-index
+     :share 0.01 :region fixed :policy warn
+     :label "Knowledge index")
     (project-notes
      :share 0.05 :region compactable :policy compact
      :label "Project instructions")
@@ -157,7 +163,7 @@ its orders than doing the work, so the overflow is reported."
      :share 0.20 :region compactable :policy trim
      :label "File context")
     (conversation
-     :share 0.40 :region compactable :policy compact
+     :share 0.36 :region compactable :policy compact
      :label "Conversation"))
   "How usable context is divided, and what happens when a share is exceeded.
 

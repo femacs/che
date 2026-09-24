@@ -224,7 +224,7 @@
      . ((queryTools
          . ,(chat-session-runtime--available-tools
              available-tools
-             '("knowledge_read" "knowledge_search" "knowledge_write")))))))
+             '("note_read" "note_search" "note_write")))))))
 
 (defun chat-session-runtime-data (run)
   "Return bounded, non-secret self-awareness facts for RUN."

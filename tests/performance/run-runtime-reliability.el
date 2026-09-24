@@ -34,7 +34,6 @@
       chat-code-intel-index-directory
       (expand-file-name "index/" chat-runtime-reliability--state)
       chat-log-file (expand-file-name "chat.log" chat-runtime-reliability--state)
-      chat-wiki-root (expand-file-name "wiki/" chat-runtime-reliability--state))
 (setenv "HOME" chat-runtime-reliability--state)
 (dolist (directory (list chat-session-directory chat-tool-forge-directory
                          chat-edit-backup-directory

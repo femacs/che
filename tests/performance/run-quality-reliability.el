@@ -37,7 +37,6 @@
       chat-work-context-directory
       (expand-file-name "work-context/" chat-quality-reliability--state)
       chat-log-file (expand-file-name "chat.log" chat-quality-reliability--state)
-      chat-wiki-root (expand-file-name "wiki/" chat-quality-reliability--state))
 (setenv "HOME" chat-quality-reliability--state)
 (dolist (directory (list chat-session-directory chat-tool-forge-directory
                          chat-edit-backup-directory

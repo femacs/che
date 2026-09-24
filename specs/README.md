@@ -63,6 +63,10 @@ A spec without a status line is stale by definition; this index file is the only
 | `050-session-custom-system-prompt.md` | Session Custom System Prompt | implemented (one frozen custom prompt per session, `/system-prompt status\|reload\|edit`) |
 | `051-two-stage-compaction.md` | 051 — Two-Stage Compaction And The Contracts Around It | implemented（生效 2026-09-16；本文所载决定由维护者授权的设计方作出，代码、测试、文档已同步） |
 | `052-provider-request-preparation-and-service-routing.md` | 052 — Provider Request Preparation And Service Routing | active; request preparation, service routing, custom-gateway Go model selection and request-path convergence are implemented; final canonical suite is blocked only by unrelated local Clojure/Ollama environment failures |
+| `053-memory-notes-and-knowledge.md` | 053 — 记忆、笔记与知识：三层架构与跨层合同 | accepted design; implementation deferred (revises the memory contract of Spec 019 and replaces the flat knowledge and wiki stores; runtime work not started) |
+| `054-memory.md` | 054 — 记忆：带遗忘的运行时记录 | implemented (2026-09-24; the memory layer is what `lisp/core/chat-memory.el` does; the end-of-run capture pass stays in M28.7 and is off by default) |
+| `055-notes.md` | 055 — 笔记：以速度换容量的主题化索引存储 | accepted design; implementation deferred (notes layer of Spec 053; replaces chat-knowledge.el and chat-wiki.el; runtime work not started) |
+| `056-knowledge.md` | 056 — 知识：协议化只读外置知识源 | accepted design; implementation deferred (knowledge layer of Spec 053; runtime work not started) |
 
 ## Retired
 

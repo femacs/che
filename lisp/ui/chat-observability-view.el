@@ -41,18 +41,52 @@
 
 (defvar-local chat-memory-view-session nil)
 
+(defvar-local chat-memory-view-filter 'all
+  "Which items the memory view lists: all, resident, dormant or archived.")
+
+(defun chat-memory-view--tier (item)
+  "Return ITEM's tier as a symbol, marking residency."
+  (let ((tier (chat-memory-tier item)))
+    (if (and (eq tier 'recall)
+             (memq item (chat-memory-resident-items chat-memory-view-session)))
+        'resident
+      tier)))
+
+(defun chat-memory-view--listed-items ()
+  "Return the items the current filter shows."
+  (let ((items (chat-memory-list t)))
+    (pcase chat-memory-view-filter
+      ('resident (seq-filter (lambda (item)
+                                (eq (chat-memory-view--tier item) 'resident))
+                              items))
+      ('dormant (seq-filter (lambda (item)
+                               (eq (chat-memory-tier item) 'dormant))
+                             items))
+      ('archived (seq-filter (lambda (item)
+                                (not (eq (chat-memory-item-status item)
+                                         'active)))
+                              items))
+      (_ items))))
+
 (defun chat-memory-view--row (item)
   "Return a tabulated row for memory ITEM."
   (let ((status (chat-memory-item-status item))
-        (sensitivity (chat-memory-item-sensitivity item)))
+        (sensitivity (chat-memory-item-sensitivity item))
+        (tier (chat-memory-view--tier item)))
     (list
      (chat-memory-item-id item)
      (vector
       (truncate-string-to-width
        (replace-regexp-in-string "[\n\r]+" " "
                                  (chat-memory-item-content item))
-       52 nil nil t)
+       44 nil nil t)
       (symbol-name (chat-memory-item-scope item))
+      (propertize (symbol-name tier)
+                  'face (chat-observability--status-face tier))
+      (format "%.2f" (chat-memory-item-importance item))
+      (format "%.2f" (chat-memory-strength item))
+      (format "%s" (chat-memory-item-recall-count item))
+      (chat-observability--timestamp (chat-memory-item-recalled-at item))
       (format "%.2f" (chat-memory-item-confidence item))
       (propertize (symbol-name sensitivity)
                   'face (chat-observability--status-face sensitivity))
@@ -64,11 +98,23 @@
       (chat-observability--timestamp
        (chat-memory-item-updated-at item))))))
 
+(defun chat-memory-view-cycle-filter ()
+  "Cycle which items the memory view lists."
+  (interactive)
+  (setq chat-memory-view-filter
+        (pcase chat-memory-view-filter
+          ('all 'resident)
+          ('resident 'dormant)
+          ('dormant 'archived)
+          (_ 'all)))
+  (chat-memory-view-refresh)
+  (message "Memory view: %s" chat-memory-view-filter))
+
 (defun chat-memory-view-refresh ()
   "Refresh the structured memory list."
   (interactive)
   (setq tabulated-list-entries
-        (mapcar #'chat-memory-view--row (chat-memory-list t)))
+        (mapcar #'chat-memory-view--row (chat-memory-view--listed-items)))
   (tabulated-list-print t))
 
 (defun chat-memory-view-item-at-point ()
@@ -102,10 +148,13 @@
                  :source-id (chat-memory-item-source-id item)
                  :confidence (chat-memory-item-confidence item)))
           (chat-observability--insert-value
-           "Scope and retention"
+           "Scope and decay"
            (list :scope (chat-memory-item-scope item)
                  :scope-id (chat-memory-item-scope-id item)
-                 :retention (chat-memory-item-retention item)
+                 :importance (chat-memory-item-importance item)
+                 :decay (chat-memory-item-decay item)
+                 :tier (chat-memory-tier item)
+                 :strength (chat-memory-strength item)
                  :sensitivity (chat-memory-item-sensitivity item)
                  :expires-at (chat-memory-item-expires-at item)))
           (chat-observability--insert-value
@@ -198,12 +247,40 @@
                   (not (chat-memory-auto-enabled-p)))))
     (message "Automatic memory %s" (if enabled "enabled" "disabled"))))
 
+(defun chat-memory-view-promote ()
+  "Raise the importance of the item at point by one step."
+  (interactive)
+  (let* ((item (chat-memory-view-item-at-point))
+         (importance (chat-memory-item-importance item))
+         (raised (min 1.0 (+ importance 0.1))))
+    (chat-memory-update (chat-memory-item-id item)
+                        (list :importance raised))
+    (chat-memory-view-refresh)
+    (message "Importance %.2f -> %.2f" importance raised)))
+
+(defun chat-memory-view-search (text)
+  "Show every memory item matching TEXT, with the reason each was excluded."
+  (interactive (list (read-string "Memory search: ")))
+  (let* ((exhaustive (car (chat-memory-recall
+                           text "exhaustive" chat-memory-view-session)))
+         (text-block (or (chat-memory-format-hits exhaustive t)
+                         "No memory item matches.")))
+    (let ((buffer (get-buffer-create "*chat memory search*")))
+      (with-current-buffer buffer
+        (special-mode)
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert text-block)
+          (goto-char (point-min))))
+      (pop-to-buffer buffer))))
+
 (define-derived-mode chat-memory-view-mode tabulated-list-mode "Chat Memory"
   "Major mode for reviewing structured memory."
   (setq tabulated-list-format
-        [("Memory" 52 t) ("Scope" 9 t) ("Confidence" 10 t)
-         ("Sensitivity" 12 t) ("Status" 10 t) ("Source" 28 t)
-         ("Updated" 19 t)])
+        [("Memory" 44 t) ("Scope" 9 t) ("Tier" 9 t) ("Imp" 5 t)
+         ("Strength" 9 t) ("Recalls" 8 t) ("Recalled" 19 t)
+         ("Conf" 5 t) ("Sensitivity" 12 t) ("Status" 10 t)
+         ("Source" 28 t) ("Updated" 19 t)])
   (setq tabulated-list-padding 2)
   (tabulated-list-init-header))
 
@@ -216,6 +293,10 @@
 (define-key chat-memory-view-mode-map (kbd "D") #'chat-memory-view-delete)
 (define-key chat-memory-view-mode-map (kbd "A")
             #'chat-memory-view-toggle-automatic)
+(define-key chat-memory-view-mode-map (kbd "f")
+            #'chat-memory-view-cycle-filter)
+(define-key chat-memory-view-mode-map (kbd "+") #'chat-memory-view-promote)
+(define-key chat-memory-view-mode-map (kbd "s") #'chat-memory-view-search)
 
 ;;;###autoload
 (defun chat-memory-view-open (&optional session)

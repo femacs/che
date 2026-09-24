@@ -353,7 +353,7 @@ The vector is empty when tool calling is disabled."
 
 Three places, described together because the distinction between them is
 the useful part: the transcript is what already happened, scratch space
-is where this run may put things down, and shared knowledge is what
+is where this run may put things down, and notes are what
 should outlive the session.  Told separately, a run tends to keep
 everything in whichever one it noticed first."
   (let ((parts (delq nil
@@ -362,8 +362,8 @@ everything in whichever one it noticed first."
                                  session terse))
                            (and (fboundp 'chat-scratch-prompt-note)
                                 (chat-scratch-prompt-note session terse))
-                           (and (fboundp 'chat-knowledge-prompt-note)
-                                (chat-knowledge-prompt-note terse))))))
+                           (and (fboundp 'chat-notes-prompt-index)
+                                (chat-notes-prompt-index))))))
     (and parts (string-join parts (if terse "\n" "\n\n")))))
 
 (defun chat-tool-caller--durable-storage-note (session)
@@ -452,6 +452,28 @@ specs/005."
     "- No HTML, no LaTeX math, no images, no footnotes: none of these"
     " are rendered.")))
 
+(defun chat-tool-caller--record-memory-injection (injection)
+  "Record INJECTION on the session wire, so a grown prompt is explainable.
+
+Counts and reasons travel; item text does not.  The reasons a candidate was
+left out are the point: a prompt that grew stops being an observation nobody
+can check."
+  (when (and (fboundp 'chat-event-emit) (fboundp 'chat-memory--session-id))
+    (let ((session-id (ignore-errors
+                        (chat-memory--session-id
+                         chat-tool-caller-current-session))))
+      (when (and (stringp session-id) (not (string-empty-p session-id)))
+        (chat-event-emit
+         'memory-injection
+         :session-id session-id
+         :source 'chat-memory
+         :payload
+         (list :resident (length (plist-get injection :resident))
+               :recall (length (plist-get injection :recall))
+               :omitted (length (plist-get injection :omitted))
+               :reasons (delete-dups
+                         (mapcar #'cdr (plist-get injection :omitted)))))))))
+
 (defun chat-tool-caller-build-system-prompt
     (base-prompt &optional step-limit session)
   "Extend BASE-PROMPT with long term memory and tool calling instructions.
@@ -463,14 +485,17 @@ across steps so it costs nothing to repeat.
 
 SESSION, when given, adds what the run can know about itself: where its
 own transcript is, where it may write scratch files, and what shared
-knowledge already exists.  A run that does not know its record is on disk
+notes already exist.  A run that does not know its record is on disk
 will ask again for something it was already told."
-  (let ((chat-tool-caller-current-session
-         (or session chat-tool-caller-current-session))
-        (base (if-let ((memory (and (fboundp 'chat-memory-snippet)
-                                    (chat-memory-snippet session))))
-                  (concat base-prompt "\n\n" memory)
-                base-prompt)))
+  (let* ((chat-tool-caller-current-session
+          (or session chat-tool-caller-current-session))
+         (injection (and (fboundp 'chat-memory-injection)
+                         (ignore-errors (chat-memory-injection session))))
+         (base (if-let ((memory (plist-get injection :block)))
+                   (concat base-prompt "\n\n" memory)
+                 base-prompt)))
+    (when injection
+      (chat-tool-caller--record-memory-injection injection))
     (when-let ((storage (chat-tool-caller--durable-storage-note session)))
       (setq base (concat base "\n\n" storage)))
     (when-let ((language (chat-tool-caller--reply-language-note)))

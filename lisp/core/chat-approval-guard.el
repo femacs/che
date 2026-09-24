@@ -1392,7 +1392,7 @@ come first."
       (and arguments
            (chat-approval-guard--process-effect-paths arguments 'writes))
     (memq tool-id '(files_write files_replace apply_patch
-                    knowledge_write wiki_write))))
+                    note_write))))
 
 (defun chat-approval-guard-never-allow-p (tool-id arguments env)
   "Return a reason to refuse TOOL-ID with ARGUMENTS under ENV, or nil.

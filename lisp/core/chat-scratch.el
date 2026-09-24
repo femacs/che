@@ -103,11 +103,11 @@ the minimum that does not mislead."
          (format
           (concat "It is temporary and removed after %d days of no "
                   "changes. Anything worth keeping belongs in the "
-                  "project or in shared knowledge, not here.")
+                  "project or in notes, not here.")
           chat-scratch-max-age-days)
        (concat "It is not pruned automatically, but it is still scratch "
                "space: anything worth keeping belongs in the project or "
-               "in shared knowledge."))))))
+               "in notes."))))))
 
 (provide 'chat-scratch)
 ;;; chat-scratch.el ends here

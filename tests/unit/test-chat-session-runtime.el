@@ -37,7 +37,7 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
          (tools
           (mapcar #'chat-session-runtime-test--tool
                   '("session_log" "files_read" "files_write"
-                    "knowledge_read" "knowledge_search" "knowledge_write")))
+                    "note_read" "note_search" "note_write")))
          (connection
           (chat-connection-profile-resolve provider model nil session))
          (snapshot

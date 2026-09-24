@@ -310,11 +310,11 @@ became one keymap, one of the two would have lost silently."
   '()
   "Slash names the help promises that no handler answers.
 
-Empty, and meant to stay that way.  It held the five `/wiki-*' names for
-as long as they were documented without being wired to anything; they are
-now one `/wiki' command with subcommands.  A documented command that does
-nothing is a bug report waiting to happen, so either implement it or take
-it out of `chat-commands-help' rather than adding it here.")
+Empty, and meant to stay that way.  It once held a family of documented
+slash names that no handler answered, which is how a help text came to
+promise commands that did nothing.  A documented command that does nothing
+is a bug report waiting to happen, so either implement it or take it out
+of `chat-commands-help' rather than adding it here.")
 
 (defun chat-test--help-slash-names ()
   "Return the slash command names `chat-commands-help' promises."

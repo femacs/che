@@ -75,6 +75,20 @@ two disagree about the same tokens."
   (should (<= (chat-context-allocation-region-share 'fixed)
               chat-context-protected-max-ratio)))
 
+(ert-deftest chat-context-allocation-keeps-the-three-standing-stores ()
+  "Memory, the notes index and the knowledge index each hold a share.
+
+The three standing stores are why the protected ceiling moved: each one is
+standing content, so each one is paid for rather than absorbed."
+  (dolist (category '(memory notes-index knowledge-index))
+    (let ((entry (cdr (assq category chat-context-allocation))))
+      (should entry)
+      (should (> (plist-get entry :share) 0))
+      (should (eq 'fixed (plist-get entry :region)))))
+  (should (= 0.4 chat-context-protected-max-ratio))
+  (should (= 0.36 (plist-get (cdr (assq 'conversation chat-context-allocation))
+                             :share))))
+
 (ert-deftest chat-context-allocation-every-entry-is-complete ()
   "Each category declares a region and a known policy."
   (dolist (entry chat-context-allocation)

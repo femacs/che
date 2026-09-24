@@ -58,11 +58,18 @@
                  :source-kind 'user :source-id "message:m1"))
           (columns (cadr (chat-memory-view--row item))))
      (should (equal "project" (aref columns 1)))
-     (should (equal "0.85" (aref columns 2)))
+     (should (equal "recall" (aref columns 2)))
+     (should (equal "1.00" (aref columns 3)))
+     (should (equal "1.00" (aref columns 4)))
+     (should (equal "0" (aref columns 5)))
+     (should (equal "" (aref columns 6)))
+     (should (equal "0.85" (aref columns 7)))
+     (should (equal "normal"
+                    (substring-no-properties (aref columns 8))))
      (should (equal "user:message:m1"
-                    (substring-no-properties (aref columns 5))))
+                    (substring-no-properties (aref columns 10))))
      (should (equal "active"
-                    (substring-no-properties (aref columns 4)))))))
+                    (substring-no-properties (aref columns 9)))))))
 
 (ert-deftest chat-trace-view-reconstructs-wire-records-into-turn-rows ()
   "The Trace view remains a projection over the canonical wire history."

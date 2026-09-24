@@ -45,7 +45,6 @@
                       "lisp/tools"
                       "lisp/ui"
                       "lisp/code"
-                      "lisp/wiki"
                       "lisp/agent"
                       "lisp/plugin")))
   (dolist (dir module-dirs)
@@ -139,13 +138,12 @@ Returns the list of files that were loaded."
 (require 'chat-context-resident)
 (require 'chat-session-log)
 (require 'chat-scratch)
-(require 'chat-knowledge)
+(require 'chat-notes)
 (require 'chat-files)
 (require 'chat-reading)
 (require 'chat-authorization)
 (require 'chat-approval)
 (require 'chat-approval-guard)
-(require 'chat-wiki)
 
 ;; Load LLM providers.
 (require 'chat-llm-request)
@@ -216,8 +214,7 @@ Returns the list of files that were loaded."
 (chat-subagent-register-tools)
 (chat-capability-register-tools)
 (chat-session-log-register-tools)
-(chat-knowledge-register-tools)
-(chat-wiki-register-tools)
+(chat-memory-register-tools)
 (chat-plugin-provide 'tools t)
 (chat-plugin-load-user-files)
 (chat-plugin-start-enabled)
@@ -480,15 +477,16 @@ Reading Workflow:
   M-x chat-ask-near-point     - Ask about nearby context
   M-x chat-ask-current-file   - Ask about current file
 
-Wiki (/wiki <subcommand>):
-  /wiki index             - Open the generated index
-  /wiki log               - Open the operation log
-  /wiki lint              - Report orphans, broken links, empty pages
-  /wiki search <text>     - List pages matching text
-  /wiki find              - Pick a page to open
-  /wiki new <type> <name> - Create a page
-  /wiki ingest <file>     - Add a document and have it summarized
-  /wiki ask <question>    - Answer using the wiki
+Memory (/memory <subcommand>):
+  /memory status            - Counts, tier breakdown and automatic state
+  /memory list              - Open the memory view
+  /memory show <id>         - Show one item with its provenance
+  /memory edit              - Edit the curated memory note
+  /memory archive <id>      - Withdraw an item, keeping it findable
+  /memory delete <id>       - Remove an item for good
+  /memory auto on|off       - Enable or disable automatic capture
+  /memory recall <text>     - Strongest matching items
+  /memory exhaustive <text> - Everything matching, with the reasons
 
 In the chat buffer, type a message and press RET to send it."
   "Help text displayed for chat commands.
