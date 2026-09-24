@@ -11,6 +11,8 @@
 (require 'subr-x)
 (require 'tabulated-list)
 (require 'chat-memory)
+(require 'chat-notes)
+(require 'chat-knowledge)
 (require 'chat-session)
 (require 'chat-trace)
 (require 'chat-eval)
@@ -310,6 +312,300 @@
                              chat--current-session)))
       (chat-memory-view-refresh))
     (pop-to-buffer buffer)))
+
+;; Notes
+
+(defvar-local chat-notes-view-category nil
+  "Category the notes view lists, or nil for every category.")
+
+(defvar-local chat-notes-view-topic nil
+  "Topic the notes view requires, or nil for notes with any topic.")
+
+(defvar-local chat-notes-view-header 'all
+  "Which header states the notes view lists: all, valid or invalid.")
+
+(defun chat-notes-view--notes ()
+  "Return the notes the current filters select."
+  (let ((notes (chat-notes-list)))
+    (when chat-notes-view-category
+      (setq notes (seq-filter
+                   (lambda (note)
+                     (equal chat-notes-view-category
+                            (chat-notes-note-category note)))
+                   notes)))
+    (when chat-notes-view-topic
+      (setq notes (seq-filter
+                   (lambda (note)
+                     (seq-some (lambda (topic)
+                                 (equal (downcase chat-notes-view-topic)
+                                        (downcase topic)))
+                               (chat-notes-note-topics note)))
+                   notes)))
+    (pcase chat-notes-view-header
+      ('valid (seq-filter (lambda (note)
+                            (eq (chat-notes-note-state note) 'valid))
+                          notes))
+      ('invalid (seq-filter (lambda (note)
+                              (eq (chat-notes-note-state note) 'invalid))
+                            notes))
+      (_ notes))))
+
+(defun chat-notes-view--row (note)
+  "Return a tabulated row for NOTE."
+  (let* ((state (chat-notes-note-state note))
+         (face (pcase state
+                 ('valid 'success)
+                 ('invalid 'error)
+                 (_ 'default))))
+    (list
+     (chat-notes-note-path note)
+     (vector
+      (format "%s/%s" (chat-notes-note-category note)
+              (chat-notes-note-slug note))
+      (truncate-string-to-width (chat-notes-note-title note) 40 nil nil t)
+      (symbol-name (chat-notes-note-kind note))
+      (mapconcat #'identity (or (chat-notes-note-topics note) nil) ",")
+      (format "%d" (chat-notes-note-bytes note))
+      (chat-observability--timestamp (chat-notes-note-mtime note))
+      (propertize (symbol-name state) 'face face)))))
+
+(defun chat-notes-view-refresh ()
+  "Refresh the notes list from the files."
+  (interactive)
+  (setq tabulated-list-entries
+        (mapcar #'chat-notes-view--row (chat-notes-view--notes)))
+  (tabulated-list-print t)
+  (message "Notes: %d shown%s%s"
+           (length tabulated-list-entries)
+           (if chat-notes-view-category
+               (format ", category %s" chat-notes-view-category)
+             "")
+           (if chat-notes-view-topic
+               (format ", topic %s" chat-notes-view-topic)
+             "")))
+
+(defun chat-notes-view-note-at-point ()
+  "Return the note represented by the current row."
+  (let ((id (tabulated-list-get-id)))
+    (unless id (user-error "No note at point"))
+    (chat-notes--note-from-file id)))
+
+(defun chat-notes-view-open-note ()
+  "Open the note at point in its own buffer."
+  (interactive)
+  (find-file (chat-notes-note-path (chat-notes-view-note-at-point))))
+
+(defun chat-notes-view-filter-category (category)
+  "List only CATEGORY; an empty answer lists every category."
+  (interactive (list (read-string "Category (empty for all): ")))
+  (setq chat-notes-view-category
+        (and (not (string-empty-p (string-trim category)))
+             (string-trim category)))
+  (chat-notes-view-refresh))
+
+(defun chat-notes-view-filter-topic (topic)
+  "List only notes with TOPIC; an empty answer clears the filter."
+  (interactive (list (read-string "Topic (empty for all): ")))
+  (setq chat-notes-view-topic
+        (and (not (string-empty-p (string-trim topic)))
+             (string-trim topic)))
+  (chat-notes-view-refresh))
+
+(defun chat-notes-view-cycle-header ()
+  "Cycle which header states the notes view lists."
+  (interactive)
+  (setq chat-notes-view-header
+        (pcase chat-notes-view-header
+          ('all 'valid)
+          ('valid 'invalid)
+          (_ 'all)))
+  (chat-notes-view-refresh)
+  (message "Notes view: %s headers" chat-notes-view-header))
+
+(defun chat-notes-view-create (category title)
+  "Create a note in CATEGORY with TITLE and open it."
+  (interactive (list (read-string "Category: ")
+                     (read-string "Title: ")))
+  (let ((note (chat-notes-create category title "")))
+    (chat-notes-index-rebuild)
+    (chat-notes-view-refresh)
+    (find-file (chat-notes-note-path note))))
+
+(defun chat-notes-view-rebuild ()
+  "Rebuild the derived index and refresh the list."
+  (interactive)
+  (chat-notes-index-rebuild)
+  (chat-notes-view-refresh))
+
+(defun chat-notes-view-index-status ()
+  "Report how many notes the store holds and how many headers are invalid."
+  (interactive)
+  (let* ((notes (chat-notes-list))
+         (invalid (seq-count (lambda (note)
+                               (eq (chat-notes-note-state note) 'invalid))
+                             notes)))
+    (message "Notes: %d total, %d with an invalid header."
+             (length notes) invalid)))
+
+(define-derived-mode chat-notes-view-mode tabulated-list-mode "Chat Notes"
+  "Major mode for browsing topical notes."
+  (setq tabulated-list-format
+        [("Note" 32 t) ("Title" 40 t) ("Kind" 11 t) ("Topics" 24 t)
+         ("Bytes" 7 t) ("Updated" 19 t) ("Header" 8 t)])
+  (setq tabulated-list-padding 2)
+  (tabulated-list-init-header))
+
+(define-key chat-notes-view-mode-map (kbd "g") #'chat-notes-view-rebuild)
+(define-key chat-notes-view-mode-map (kbd "RET") #'chat-notes-view-open-note)
+(define-key chat-notes-view-mode-map (kbd "c") #'chat-notes-view-filter-category)
+(define-key chat-notes-view-mode-map (kbd "t") #'chat-notes-view-filter-topic)
+(define-key chat-notes-view-mode-map (kbd "h") #'chat-notes-view-cycle-header)
+(define-key chat-notes-view-mode-map (kbd "n") #'chat-notes-view-create)
+(define-key chat-notes-view-mode-map (kbd "i") #'chat-notes-view-index-status)
+
+;;;###autoload
+(defun chat-notes-view-open ()
+  "Open the notes browser."
+  (interactive)
+  (let ((buffer (get-buffer-create "*chat notes*")))
+    (with-current-buffer buffer
+      (chat-notes-view-mode)
+      (chat-notes-view-refresh))
+    (pop-to-buffer buffer)))
+
+
+;; Knowledge
+
+(defun chat-knowledge-view--rows ()
+  "Return one row per mounted source, refusal and stale reference."
+  (let ((mounted (chat-knowledge-mount))
+        (catalog (ignore-errors (chat-knowledge--read-catalog)))
+        (rows nil))
+    (dolist (source mounted)
+      (push (list (format "source:%s" (alist-get 'id source))
+                  (vector "source"
+                          (alist-get 'id source)
+                          (format "%s" (alist-get 'revision source))
+                          (format "%s (%d pages%s%s)"
+                                  (alist-get 'title source)
+                                  (alist-get 'pageCount source)
+                                  (if (eq t (alist-get 'indexed source))
+                                      ""
+                                    ", no index")
+                                  (if (> (alist-get 'missing source) 0)
+                                      (format ", %d missing"
+                                              (alist-get 'missing source))
+                                    ""))
+                          (format "%d" (alist-get 'pageCount source))))
+            rows))
+    (dolist (entry (alist-get 'rejected catalog))
+      (push (list (format "refused:%s" (alist-get 'id entry))
+                  (vector (propertize "refused" 'face 'error)
+                          (format "%s" (alist-get 'id entry))
+                          "-"
+                          (format "%s" (alist-get 'reason entry))
+                          "-"))
+            rows))
+    (dolist (entry (chat-knowledge-stale-sources))
+      (push (list (format "stale:%s" (alist-get 'note entry))
+                  (vector (propertize "stale" 'face 'warning)
+                          (format "%s" (alist-get 'source entry))
+                          (format "%s -> %s" (alist-get 'cited entry)
+                                  (alist-get 'mounted entry))
+                          (format "%s cites a revision that is gone"
+                                  (alist-get 'note entry))
+                          "-"))
+            rows))
+    (nreverse rows)))
+
+(defun chat-knowledge-view-refresh ()
+  "Reload the mount state, then refresh the list."
+  (interactive)
+  (ignore-errors (chat-knowledge-reload))
+  (setq tabulated-list-entries (chat-knowledge-view--rows))
+  (tabulated-list-print t)
+  (message "Knowledge: %d rows" (length tabulated-list-entries)))
+
+(defun chat-knowledge-view-row-at-point ()
+  "Return the row at point as (ID . COLUMNS)."
+  (let ((id (tabulated-list-get-id)))
+    (unless id (user-error "No knowledge row at point"))
+    id))
+
+(defun chat-knowledge-view-show-detail ()
+  "Show the row at point in a read-only detail buffer."
+  (interactive)
+  (let* ((id (chat-knowledge-view-row-at-point))
+         (source (and (string-prefix-p "source:" id)
+                      (chat-knowledge-source (substring id 7))))
+         (catalog (and (string-prefix-p "refused:" id)
+                       (ignore-errors (chat-knowledge--read-catalog))))
+         (refusal (and catalog
+                       (seq-find (lambda (entry)
+                                   (equal (substring id 8)
+                                          (alist-get 'id entry)))
+                                 (alist-get 'rejected catalog))))
+         (buffer (get-buffer-create (format "*chat knowledge %s*" id))))
+    (with-current-buffer buffer
+      (special-mode)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert
+         (cond (source (pp-to-string source))
+               (refusal (pp-to-string refusal))
+               (t id)))
+        (goto-char (point-min))))
+    (pop-to-buffer buffer)))
+
+(defun chat-knowledge-view-open-root ()
+  "Open the mounted source's directory in Dired."
+  (interactive)
+  (let ((id (chat-knowledge-view-row-at-point)))
+    (unless (string-prefix-p "source:" id)
+      (user-error "Only a mounted source has a directory"))
+    (let ((source (chat-knowledge-source (substring id 7))))
+      (unless source (user-error "No mounted source named %s" (substring id 7)))
+      (dired (alist-get 'root source)))))
+
+(defun chat-knowledge-view-search (text)
+  "Search the mounted index for TEXT and show the answer in its own buffer."
+  (interactive (list (read-string "Knowledge search: ")))
+  (let ((buffer (get-buffer-create "*chat knowledge search*")))
+    (with-current-buffer buffer
+      (special-mode)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (chat-knowledge-tool-search text))
+        (goto-char (point-min))))
+    (pop-to-buffer buffer)))
+
+(define-derived-mode chat-knowledge-view-mode tabulated-list-mode "Chat Knowledge"
+  "Major mode for reviewing mounted knowledge sources."
+  (setq tabulated-list-format
+        [("Kind" 9 t) ("Source" 20 t) ("Revision" 12 t)
+         ("Detail" 56 t) ("Pages" 7 t)])
+  (setq tabulated-list-padding 2)
+  (tabulated-list-init-header))
+
+(define-key chat-knowledge-view-mode-map (kbd "g")
+            #'chat-knowledge-view-refresh)
+(define-key chat-knowledge-view-mode-map (kbd "RET")
+            #'chat-knowledge-view-show-detail)
+(define-key chat-knowledge-view-mode-map (kbd "o")
+            #'chat-knowledge-view-open-root)
+(define-key chat-knowledge-view-mode-map (kbd "s")
+            #'chat-knowledge-view-search)
+
+;;;###autoload
+(defun chat-knowledge-view-open ()
+  "Open the knowledge mount browser."
+  (interactive)
+  (let ((buffer (get-buffer-create "*chat knowledge*")))
+    (with-current-buffer buffer
+      (chat-knowledge-view-mode)
+      (chat-knowledge-view-refresh))
+    (pop-to-buffer buffer)))
+
 
 ;; Trace
 

@@ -75,6 +75,16 @@ two disagree about the same tokens."
   (should (<= (chat-context-allocation-region-share 'fixed)
               chat-context-protected-max-ratio)))
 
+(ert-deftest chat-context-budget-measures-the-notes-index ()
+  "The notes index is measured as its own category."
+  (chat-test-with-temp-dir
+   (let ((chat-notes-directory (expand-file-name "notes/" temp-dir)))
+     (require 'chat-notes)
+     (chat-notes-create "build" "Release flags" "Use --release.\n")
+     (let ((measured (chat-context-budget-measurements nil)))
+       (should (assq 'notes-index measured))
+       (should (> (cdr (assq 'notes-index measured)) 0))))))
+
 (ert-deftest chat-context-allocation-keeps-the-three-standing-stores ()
   "Memory, the notes index and the knowledge index each hold a share.
 

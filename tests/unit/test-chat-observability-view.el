@@ -71,6 +71,29 @@
      (should (equal "active"
                     (substring-no-properties (aref columns 9)))))))
 
+(ert-deftest chat-notes-view-projects-notes-with-their-header-state ()
+  "The notes browser lists notes and marks the ones with a broken header."
+  (chat-test-with-temp-dir
+   (let ((chat-notes-directory (expand-file-name "notes/" temp-dir)))
+     (require 'chat-notes)
+     (chat-notes-create "build" "A good note" "Body.\n"
+                        :kind 'lesson :topics '("release"))
+     (make-directory (expand-file-name "build" chat-notes-directory) t)
+     (with-temp-file (expand-file-name "build/broken.md" chat-notes-directory)
+       (insert "<!-- chat-note: {oops} -->\nBody\n"))
+     (should (commandp 'chat-notes-view-open))
+     (should (fboundp 'chat-notes-view-mode))
+     (let* ((note (chat-notes-get "build" "a-good-note"))
+            (columns (cadr (chat-notes-view--row note))))
+       (should (equal "build/a-good-note" (aref columns 0)))
+       (should (equal "lesson" (aref columns 2)))
+       (should (equal "release" (aref columns 3)))
+       (should (equal "valid" (substring-no-properties (aref columns 6)))))
+     (let* ((broken (chat-notes-get "build" "broken"))
+            (columns (cadr (chat-notes-view--row broken))))
+       (should (equal "invalid"
+                      (substring-no-properties (aref columns 6))))))))
+
 (ert-deftest chat-trace-view-reconstructs-wire-records-into-turn-rows ()
   "The Trace view remains a projection over the canonical wire history."
   (chat-observability-test-with-store

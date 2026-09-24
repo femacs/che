@@ -4,6 +4,9 @@
 (require 'test-helper)
 (require 'chat-notes)
 (require 'chat-memory)
+(require 'chat-event)
+(require 'chat-tool-forge)
+(require 'chat-tool-caller)
 
 (defmacro chat-notes-test-with-store (&rest body)
   "Run BODY with an isolated notes directory and memory store."
@@ -189,21 +192,27 @@
                                     :topics (number-sequence 1 13)))))
 
 (ert-deftest chat-notes-append-keeps-existing-lines ()
-  "Appending adds a section and rewrites nothing above it."
+  "Appending adds a section and rewrites nothing above it.
+
+What must not change is the content and the creation time, not the raw first
+byte: the header's `updated` field is expected to move, and asserting on the
+header line would make this test depend on whether the two writes happened to
+land in the same second."
   (chat-notes-test-with-store
    (chat-notes-create "build" "Growing note" "First section.\n")
    (let* ((path (expand-file-name "build/growing-note.md" chat-notes-directory))
-          (before (chat-notes-test--file-text path))
+          (created (chat-notes-note-created
+                    (chat-notes-get "build" "growing-note")))
           (note (chat-notes-append "build" "growing-note" "Second section.\n"))
-          (after (chat-notes-test--file-text path)))
-     (should (string-prefix-p (chat-notes-note-body
-                               (chat-notes-get "build" "growing-note"))
-                              (concat (chat-notes-note-body note) "")))
+          (after (chat-notes-test--file-text path))
+          (reread (chat-notes-get "build" "growing-note")))
+     (should (equal created (chat-notes-note-created reread)))
+     (should (equal (chat-notes-note-body note)
+                    (chat-notes-note-body reread)))
      (should (string-match-p "First section." after))
      (should (string-match-p "Second section." after))
-     (should (string-prefix-p
-              (car (split-string before "\n"))
-              after)))))
+     (should (< (string-match "First section." after)
+                (string-match "Second section." after))))))
 
 (ert-deftest chat-notes-absorb-archives-memory-and-records-the-source ()
   "Merging memory into a note moves the detail and keeps the record."
@@ -235,6 +244,154 @@
    (let* ((chat-notes-index-max-chars 60)
           (index (chat-notes-prompt-index)))
      (should (<= (length index) 200)))))
+
+;; ------------------------------------------------------------------
+;; Tools
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-notes-tools-are-registered-with-their-effects ()
+  "The four note tools exist and declare what they do."
+  (chat-notes-register-tools)
+  (dolist (id '(note_read note_write note_search note_list))
+    (let ((tool (chat-tool-forge-get id)))
+      (should tool)
+      (should (eq 'notes (chat-forged-tool-owner tool)))
+      (should (chat-forged-tool-is-active tool))))
+  (should (equal '(read)
+                 (chat-forged-tool-effects (chat-tool-forge-get 'note_read))))
+  (should (equal '(write)
+                 (chat-forged-tool-effects (chat-tool-forge-get 'note_write)))))
+
+(ert-deftest chat-notes-tools-create-read-list-and-search ()
+  "The tool surface writes, reads back, lists and searches."
+  (chat-notes-test-with-store
+   (should (string-match-p
+            "Created note build/release-flags"
+            (chat-notes-tool-write "build" "Release flags" "Use --release.\n"
+                                   nil nil "lesson" "release, build")))
+   (should (string-match-p "use --release"
+                           (downcase (chat-notes-tool-read
+                                      "build" "release-flags"))))
+   (should (string-match-p "lesson" (chat-notes-tool-read
+                                     "build" "release-flags")))
+   (should (string-match-p "build/release-flags"
+                           (chat-notes-tool-list)))
+   (should (string-match-p "build/release-flags"
+                           (chat-notes-tool-list "build")))
+   (should (string-match-p "No notes yet"
+                           (chat-notes-tool-list "nothing")))
+   (should (string-match-p "build/release-flags"
+                           (chat-notes-tool-search "release")))
+   (should (string-match-p "No note matches"
+                           (chat-notes-tool-search "unrelated")))
+   (should (string-match-p
+            "Appended to note build/release-flags"
+            (chat-notes-tool-write "build" "Release flags" "More.\n"
+                                   "append")))
+   (should (string-match-p
+            "Replaced note build/release-flags"
+            (chat-notes-tool-write "build" "Release flags" "Rewritten.\n"
+                                   "replace")))
+   (should (string-match-p "Rewritten"
+                           (chat-notes-tool-read "build" "release-flags")))))
+
+(ert-deftest chat-notes-tools-refuse-what-the-store-refuses ()
+  "A tool call cannot write past the store's rules."
+  (chat-notes-test-with-store
+   (should-error (chat-notes-tool-write "" "Title" "body"))
+   (should-error (chat-notes-tool-write "Build" "Title" "body"))
+   (should-error (chat-notes-tool-write "build" "Title" "api_key=abcdefghijklmnop"))
+   (should-error (chat-notes-tool-write "build" "Title" "body" "nonsense"))
+   (should-error (chat-notes-tool-write "build" "Title" "body" nil nil "poem"))
+   (should-error (chat-notes-tool-read "build" "no-such-note"))
+   (should-not (file-exists-p (chat-notes-index-path)))))
+
+;; ------------------------------------------------------------------
+;; Command
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-notes-command-dispatches-subcommands ()
+  "The command lists, reads, searches and refuses unknown subcommands."
+  (chat-notes-test-with-store
+   (let (reported)
+     (cl-letf (((symbol-function 'chat-notes--report)
+                (lambda (format-string &rest args)
+                  (setq reported (apply #'format format-string args)))))
+       (chat-notes-create "build" "A note worth keeping" "Body.\n")
+       (chat-notes-dispatch "list")
+       (should (string-match-p "build/a-note-worth-keeping" reported))
+       (chat-notes-dispatch "read build/a-note-worth-keeping")
+       (should (string-match-p "Body." reported))
+       (chat-notes-dispatch "search note")
+       (should (string-match-p "a-note-worth-keeping" reported))
+       (chat-notes-dispatch "index rebuild")
+       (should (string-match-p "1 entries indexed" reported))
+       (chat-notes-dispatch "ingest some-source")
+       (should (string-match-p "some-source" reported))
+       (chat-notes-dispatch "列表")
+       (should (string-match-p "build/a-note-worth-keeping" reported))
+       (chat-notes-dispatch "nonsense")
+       (should (string-match-p "No /notes subcommand" reported))
+       (chat-notes-dispatch "")
+       (should (string-match-p "Usage: /notes" reported))
+       (should-error (chat-notes-dispatch "index nonsense"))
+       (should-error (chat-notes-dispatch "read without-a-slash"))))))
+
+;; ------------------------------------------------------------------
+;; Prompt wiring
+;; ------------------------------------------------------------------
+
+(ert-deftest chat-notes-index-report-counts-lines-and-elisions ()
+  "The report explains the index without anyone reading it."
+  (chat-notes-test-with-store
+   (dotimes (n 4)
+     (chat-notes-create "build" (format "Note %d" n) (format "Body %d.\n" n)))
+   (make-directory (expand-file-name "build" chat-notes-directory) t)
+   (with-temp-file (expand-file-name "build/broken.md" chat-notes-directory)
+     (insert "<!-- chat-note: {oops} -->\nBody\n"))
+   (let ((chat-notes-index-max-lines 2))
+     (let ((report (chat-notes-index-report)))
+       (should (= 2 (plist-get report :lines)))
+       (should (= 4 (plist-get report :total)))
+       (should (= 2 (plist-get report :elided)))
+       (should (= 1 (plist-get report :invalid)))
+       (should (string-match-p "Notes (4" (plist-get report :text)))))))
+
+(ert-deftest chat-notes-index-reaches-the-prompt-and-the-budget ()
+  "The index is its own prompt block and its own measured category."
+  (chat-notes-test-with-store
+   (chat-notes-create "build" "Release flags" "Use --release.\n")
+   (let* ((chat-tool-caller-current-session nil)
+          (prompt (chat-tool-caller-build-system-prompt "Base.")))
+     (should (string-match-p "Notes (1, index only" prompt))
+     (should (string-match-p "build/release-flags" prompt))
+     (should-not (string-match-p "Use --release." prompt)))
+   (let ((measured (chat-context-budget-measurements nil)))
+     (should (assq 'notes-index measured))
+     (should (> (cdr (assq 'notes-index measured)) 0)))))
+
+(ert-deftest chat-notes-index-decision-is-recorded-on-the-wire ()
+  "Building a prompt publishes what the notes index did."
+  (chat-notes-test-with-store
+   (let* ((session (chat-session-create "notes-wire"))
+          (chat-tool-caller-current-session session)
+          (published nil))
+     (chat-notes-create "build" "Release flags" "Use --release.\n")
+     (cl-letf (((symbol-function 'chat-event-publish)
+                (lambda (event)
+                  (push event published)
+                  (list :decision 'observe))))
+       (chat-tool-caller-build-system-prompt "Base."))
+     (let ((event (seq-find (lambda (candidate)
+                              (eq 'notes-index (chat-event-type candidate)))
+                            published)))
+       (should event)
+       (should (equal (chat-session-id session)
+                      (chat-event-session-id event)))
+       (should (= 1 (plist-get (chat-event-payload event) :lines)))
+       (should (= 1 (plist-get (chat-event-payload event) :total)))
+       (should (= 0 (plist-get (chat-event-payload event) :elided))))
+     (should (memq 'notes-index chat-event-lifecycle-types)))))
 
 (provide 'test-chat-notes)
 ;;; test-chat-notes.el ends here

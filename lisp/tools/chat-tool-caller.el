@@ -361,9 +361,7 @@ everything in whichever one it noticed first."
                                 (chat-session-log-self-description
                                  session terse))
                            (and (fboundp 'chat-scratch-prompt-note)
-                                (chat-scratch-prompt-note session terse))
-                           (and (fboundp 'chat-notes-prompt-index)
-                                (chat-notes-prompt-index))))))
+                                (chat-scratch-prompt-note session terse))))))
     (and parts (string-join parts (if terse "\n" "\n\n")))))
 
 (defun chat-tool-caller--durable-storage-note (session)
@@ -474,6 +472,56 @@ can check."
                :reasons (delete-dups
                          (mapcar #'cdr (plist-get injection :omitted)))))))))
 
+(defun chat-tool-caller--record-notes-index (report)
+  "Record the notes index decision for REPORT on the session wire.
+
+Counts travel, note text does not.  The numbers are what make a claim about
+the index not growing a checkable statement rather than a hope."
+  (when (and (fboundp 'chat-event-emit) (fboundp 'chat-memory--session-id))
+    (let ((session-id (ignore-errors
+                        (chat-memory--session-id
+                         chat-tool-caller-current-session))))
+      (when (and (stringp session-id) (not (string-empty-p session-id)))
+        (chat-event-emit
+         'notes-index
+         :session-id session-id
+         :source 'chat-notes
+         :payload (list :lines (plist-get report :lines)
+                        :total (plist-get report :total)
+                        :elided (plist-get report :elided)
+                        :invalid (plist-get report :invalid)))))))
+
+(defun chat-tool-caller--record-knowledge-index (report)
+  "Record the mounted knowledge sources for REPORT on the session wire.
+
+Counts travel, page text does not.  Which sources were refused is the part a
+person needs when a search comes back empty."
+  (when (and (fboundp 'chat-event-emit) (fboundp 'chat-memory--session-id))
+    (let ((session-id (ignore-errors
+                        (chat-memory--session-id
+                         chat-tool-caller-current-session))))
+      (when (and (stringp session-id) (not (string-empty-p session-id)))
+        (chat-event-emit
+         'knowledge-index
+         :session-id session-id
+         :source 'chat-knowledge
+         :payload (list :sources (length (alist-get 'sources report))
+                        :refused (length (alist-get 'rejected report))))))))
+
+(defun chat-tool-caller--knowledge-index-report ()
+  "Return the mounted knowledge sources, or nil when the layer is absent."
+  (when (fboundp 'chat-knowledge-mount)
+    (ignore-errors
+      (list (cons 'sources (chat-knowledge-mount))
+            (cons 'rejected
+                  (alist-get 'rejected
+                             (chat-knowledge--read-catalog)))))))
+
+(defun chat-tool-caller--notes-index-report ()
+  "Return the notes index report, or nil when the notes layer is absent."
+  (when (fboundp 'chat-notes-index-report)
+    (ignore-errors (chat-notes-index-report))))
+
 (defun chat-tool-caller-build-system-prompt
     (base-prompt &optional step-limit session)
   "Extend BASE-PROMPT with long term memory and tool calling instructions.
@@ -491,11 +539,24 @@ will ask again for something it was already told."
           (or session chat-tool-caller-current-session))
          (injection (and (fboundp 'chat-memory-injection)
                          (ignore-errors (chat-memory-injection session))))
-         (base (if-let ((memory (plist-get injection :block)))
-                   (concat base-prompt "\n\n" memory)
-                 base-prompt)))
+         (notes (chat-tool-caller--notes-index-report))
+         (knowledge (chat-tool-caller--knowledge-index-report))
+         (knowledge-index (and knowledge (ignore-errors
+                                           (chat-knowledge-prompt-index))))
+         (base (let ((text base-prompt))
+                 (when-let ((memory (plist-get injection :block)))
+                   (setq text (concat text "\n\n" memory)))
+                 (when-let ((index (plist-get notes :text)))
+                   (setq text (concat text "\n\n" index)))
+                 (when knowledge-index
+                   (setq text (concat text "\n\n" knowledge-index)))
+                 text)))
     (when injection
       (chat-tool-caller--record-memory-injection injection))
+    (when notes
+      (chat-tool-caller--record-notes-index notes))
+    (when knowledge
+      (chat-tool-caller--record-knowledge-index knowledge))
     (when-let ((storage (chat-tool-caller--durable-storage-note session)))
       (setq base (concat base "\n\n" storage)))
     (when-let ((language (chat-tool-caller--reply-language-note)))

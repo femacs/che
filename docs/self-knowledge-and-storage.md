@@ -1,16 +1,25 @@
 # Self-knowledge and storage
 
-A run has three places it can reach outside its own context, and the
+A run has four places it can reach outside its own context, and the
 distinction between them is the part worth internalizing:
 
 | Place | Lifetime | Written by | Purpose |
 | --- | --- | --- | --- |
 | Session transcript | Permanent, per session | The system | What already happened, in full |
 | Scratch space | Days, per session | The model | Somewhere to put things down |
-| Shared knowledge | Permanent, global | The model | What should outlive the session |
+| Memory | Long term, decays | The model, reviewed by the user | What is most worth remembering now |
+| Notes | Permanent, global | The model | What should outlive the session |
+| Knowledge | Until it is unmounted | The user | Material that was written outside the run |
 
-All three are named in the system prompt. A capability the model is not
+All four are named in the system prompt. A capability the model is not
 told about does not exist as far as a run is concerned.
+
+Memory and notes are different sizes of the same intention. Memory is the
+small one: compact, scoped, and the only one that forgets, by losing
+priority rather than by deletion, so a long-forgotten item is still
+reachable through an exhaustive search. Notes are the large one: topical,
+categorised, indexed, and never decayed, so they are read on demand
+instead of being carried.
 
 ## The session transcript
 
@@ -89,12 +98,55 @@ Writing something down and re-reading the part that matters costs far
 less context than carrying it through every request, so the prompt says
 so explicitly.
 
-## Shared knowledge
+## Memory
 
-`chat-knowledge-directory` holds Markdown notes that persist across every
-session and project. This is what makes the tool better the more it is
-used: a constraint discovered the hard way, a technique that generalizes,
-an approach that failed and why.
+`chat-memory-file` is the file the user curates. It states what the
+assistant should do, it is authoritative, and nothing else writes it.
+
+`chat-memory-directory` holds the structured items: one claim each, with a
+scope, an importance, a confidence, a decay class, a recall count and a
+source. Strength is derived from those fields and the current time, never
+stored, so the same facts always produce the same ordering.
+
+Forgetting is a demotion. An item that stops being recalled loses priority
+until it stops entering the prompt, and it stays in the document: the
+recall tool's exhaustive mode returns it with the reason it was not
+surfaced. Nothing ages anything out of the file, no background job runs,
+and deletion is a deliberate user action.
+
+The two recall modes exist because one mode cannot do both jobs. The
+ordinary one reinforces what it returns, at most once per item per
+interaction. The exhaustive one reports everything, including archived and
+expired items, and reinforces nothing, so searching the whole store cannot
+undo forgetting.
+
+## Notes
+
+`chat-notes-directory` holds one Markdown file per note under one
+category, plus a derived index. This is what makes the tool better the
+more it is used: a constraint discovered the hard way, a technique that
+generalizes, an approach that failed and why.
+
+The files are the truth. The index is a cache that can be deleted and
+rebuilt, it carries no timestamp so that rebuilding it over unchanged
+notes writes the same bytes, and a rebuild never writes a note.
+
+### The header is one JSON comment
+
+A note's first line may carry its machine-readable fields:
+
+```markdown
+<!-- chat-note: {"title":"...","kind":"lesson","topics":["build"],"created":"...","updated":"...","sources":[]} -->
+```
+
+A note without that line is still a note: the title comes from the first
+non-empty line, the kind is `note`, and topics and sources are empty. A
+header that exists and is wrong is reported as invalid with its reason
+rather than repaired, and an invalid note stays readable by path while
+staying out of the prompt index.
+
+`kind` is one of `note`, `lesson`, `experience`, `reference`, `entity`,
+`concept`, `source`, `comparison` or `synthesis`.
 
 ### General knowledge only
 
@@ -114,54 +166,89 @@ nothing: a small store of durable observations is worth more than a large
 one that has to be distrusted. Start conservative and see whether the
 notes that do get written turn out to be worth reading.
 
-Policy is a prompt-level control, since what counts as project-specific
-needs judgement. Two classes do not, and are refused mechanically by
-`chat-knowledge-reject-patterns` and a home-directory path check:
-credential-looking material, and absolute paths that name one machine.
-The tilde form stays allowed — `~/.chat/` is generic, and refusing it
-would block notes about the tool's own configuration, which are exactly
-the reusable kind.
+One class is refused mechanically rather than by judgement: anything that
+looks like a credential is rejected by the same secret fence the memory
+layer uses.
 
 ### Not the long term memory file
 
-`chat-memory-file` is curated by the user and states what the assistant
-should do. Knowledge notes are written by the model and record what it
-found out. Keeping them apart matters because the trust differs: a user
-instruction is authoritative, and a note a run wrote about its own
-findings is evidence that may be stale or wrong. The prompt says so, and
-invites correction rather than accumulation.
+Both are written from a session, and they are not the same thing. Memory
+is compact, scoped and authoritative-reviewed; notes are long, global and
+evidence. Keeping them apart matters because the trust differs: a memory
+item is a claim the run decided to keep, and a note is a record that may
+be stale or wrong. Merging memory into a note is an explicit action, and
+it archives the items rather than deleting them.
 
 ### Why the prompt carries an index
 
 The store grows with use, and anything injected into every request must
-not. So the prompt lists note names and titles; bodies are read on demand
-with `knowledge_read`.
+not. So the prompt lists each note as one line — category, slug, title,
+topics, kind and size — and bodies are read on demand with `note_read`.
 
-Injecting the whole store would put a monotonically growing block into
-the fixed region of the context and slowly starve the working space —
-exactly the failure [the context budget](context-budget.md) exists to
-prevent. An index costs about a line per note and stays useful at a
-hundred of them. It is capped at `chat-knowledge-index-max-entries`
-anyway, listing the most recently changed notes past that point.
-
-A note's first line is its title, which is what the index shows. That
-keeps the format its own metadata and the store editable by hand.
+Injecting the whole store would put a monotonically growing block into the
+fixed region of the context and slowly starve the working space — exactly
+the failure [the context budget](context-budget.md) exists to prevent. The
+index is capped at `chat-notes-index-max-lines` lines and
+`chat-notes-index-max-chars` characters, and the number of notes left out
+is written into the block itself.
 
 ### Tools
 
 | Tool | Does |
 | --- | --- |
-| `knowledge_read` | Open one note by name |
-| `knowledge_write` | Create or, with `mode: "append"`, extend one |
-| `knowledge_search` | Find notes mentioning some text |
+| `note_read` | Read one note by category and slug |
+| `note_write` | Create a note, append a section, or replace one body |
+| `note_search` | Find notes by indexed fields, then by body text |
+| `note_list` | List the index, optionally for one category |
 
 Append exists because a note earns its value by being corrected and
 extended. A run that can only replace will either clobber what it did not
 write or start a near-duplicate note.
 
-Note names come from the model, so they are reduced to a safe file base
-rather than sanitized around: a name that cannot produce a path inside
-the store produces no path at all.
+## Knowledge
+
+Knowledge is the only one of the five a run did not produce. It is material prepared
+outside the run — a book, an article, a tutorial, documentation, reference code — and it is
+mounted read-only.
+
+A source is a directory with three reserved names: `knowledge.json`, an optional
+`index.jsonl` and an entry page. The manifest declares the source's id, revision, kinds,
+topics, licence, entry page and index; each index line is one page with its path, title,
+topics and summary. Material formats are a closed list, because a reader that cannot tell
+what it is looking at should say so rather than guess.
+
+### Mounting is a user act
+
+Declarations live in `~/.chat/knowledge/sources.json`, which is yours and only yours. A
+project's configuration can never mount a source into a session, which is stronger than
+proving a project was trusted and much easier to check.
+
+Each source is validated on its own. A path that resolves outside the source root is
+refused, an unparsable index line is a validation failure rather than a line to skip, and a
+source that fails is reported with the step that failed while the others mount anyway. The
+catalog caches by digest, so an unchanged source is reused and a changed one is validated
+again — nothing here expires by age.
+
+### Tools and the prompt
+
+| Tool | Does |
+| --- | --- |
+| `knowledge_list` | Mounted sources, and why anything else was refused |
+| `knowledge_search` | Search the sources that declare an index, naming the ones that do not |
+| `knowledge_read` | Read one page; the reply starts with the citation to keep |
+
+The prompt carries one line per source and never a page body. A note written from a page
+records `knowledge:<id>@<revision>:<path>` in its sources, and when the mounted revision
+changes, the note is reported stale rather than rewritten: which version of the material a
+note was written against is the note's business.
+
+`/knowledge` exposes the same surface from the chat buffer, and
+`M-x chat-knowledge-view-open` shows mounted sources, refusals and stale references in one
+list — which is usually what someone needs when a search comes back empty.
+
+`/notes ingest <source>` creates a note from a mounted source with its citation and page
+map, then asks the run, as a recorded turn, to distil it. The distillation is the model's
+work; what the command guarantees is that the citation is there from the beginning.
 
 ## Fitting the prompt share
 
@@ -188,5 +275,8 @@ the file.
 ## Inspecting it
 
 - `M-x chat-context-budget-panel` — where these blocks land in the budget
-- `M-x chat-knowledge-open` — the shared notes as a directory
+- `M-x chat-notes-open` — the notes as a directory
+- `M-x chat-knowledge-view-open` — mounted sources, refusals and stale notes
+- `M-x chat-notes-view-open` — the notes as a filterable list
+- `M-x chat-memory-view-open` — memory with tiers, strength and omissions
 - `M-x chat-edit-memory` — the user-curated memory file, which is separate

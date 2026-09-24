@@ -10,6 +10,7 @@
                "lisp/ui"
                "lisp/code"
                "lisp/agent"
+               "lisp/knowledge"
                "lisp/plugin"))
   (add-to-list 'load-path (expand-file-name dir chat-test-root-dir)))
 (provide 'test-paths)

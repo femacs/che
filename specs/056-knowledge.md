@@ -1,12 +1,12 @@
 # 056 — 知识：协议化只读外置知识源
 
-状态: accepted design; implementation deferred (Spec 053 三层架构中的知识层；运行时工作未开始)
+状态: implemented（2026-09-24；知识层合同由 `lisp/knowledge/chat-knowledge.el` 实现，M28.5 与 M28.6 两个阶段提交完成并通过门禁：协议与挂载、三个只读工具、`/knowledge`、`/notes ingest`、三层共同装配与故障注入）
 
 Date: 2026-09-24
 Priority: P1 capability
 Roadmap: M28
 Decision: 0037
-Depends on: Specs 023, 047, 053, 055
+Depends on: Specs 023, 053, 055（挂载声明独立成文档后不再依赖 Spec 047 的设置存储）
 Owns: 知识源协议、源侧保留文件名、挂载与校验、运行时目录、查找方式、读写方式、时间使用方式、容量
 Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与省略报告、clean break 映射（Spec 053）；记忆层（Spec 054）；笔记层（Spec 055）
 
@@ -46,7 +46,7 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 
 ### 2.2 清单字段
 
-`knowledge.json` 的字段精确为七个：
+`knowledge.json` 的字段精确为八个：
 
 ```json
 {"id":"rust-book","title":"The Rust Book","revision":"2024-03","kinds":["book"],
@@ -82,13 +82,16 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 
 ### 3.1 声明
 
-知识源在应用设置文档 `~/.chat/settings.json` 中以 `knowledge-source` 记录类型声明，字段精确为六个：
+挂载声明在用户私有文档 `~/.chat/knowledge/sources.json` 里，文档字段精确为 `sources`，
+每条声明字段精确为七个：
 
 ```json
 {"id":"rust-book","kind":"directory","path":"/绝对路径","title":"The Rust Book",
  "revision":"2024-03","topics":["rust"],"license":"CC-BY-4.0"}
 ```
 
+- 它**不**放在设置文档里。设置文档承载的是有权威的指令，知识源是只读材料；两者同处一份带作用域
+  与权威的记录里，迟早会被当成同一种东西。分开存放使"知识不授予权威"成为结构事实，而不是约定。
 - `kind` 是闭合枚举。当前**只实现** `directory`。任何其他取值（含将来可能的网络源）必须被
   明确拒绝并报告"不支持"，不得静默忽略、不得降级为别的 kind。
 - 声明里的 `revision` 与清单里的 `revision` 必须一致；不一致视为校验失败，防止声明与材料脱节。
@@ -97,8 +100,9 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 ### 3.2 挂载时机与信任
 
 - 挂载发生在会话开始与显式重载时，属于**会话装配**而不是运行时中途动作。
-- 用户作用域声明的源通过校验后直接可用；项目作用域声明的源必须先有项目信任
-  （沿用现有扩展信任合同），未信任的项目不能通过设置给会话挂上知识源。
+- 声明只能来自上面那份用户私有文档：项目里的配置文件（例如 `chat-config.local.el`）**永远不能**
+  给会话挂上知识源。这比"先拿到项目信任"更强，也更好检查——一个仓库没有办法让你的会话挂载
+  它自带的知识源。
 - 挂载是只读的：不写入源、不联网、不复制源内容到别处（除按需返回的有界正文）。
 
 ### 3.3 校验清单
@@ -107,7 +111,7 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 
 1. 路径存在且是目录；
 2. `knowledge.json` 存在、可解析、字段集精确、`kinds` 与 `license` 合法；
-3. 清单 `id`、`revision` 与设置声明一致；
+3. 清单 `id`、`revision` 与声明一致；
 4. `entry` 存在且在源根内、扩展名允许；
 5. `index` 若声明：文件存在、每行可解析、字段集精确、路径相对且不逃出源根、
    路径扩展名允许、行数不超过索引上限；
@@ -205,6 +209,7 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 - 夹具源能被挂载：清单、索引、入口页都合法时目录报告页数、`missing` 与 `unindexed`；
 - 未知 `kind`、清单字段缺失或多余、`id`/`revision` 与声明不一致、`entry` 不存在、
   索引行字段非法、索引路径逃出源根、扩展名不允许——每一种都被拒绝且不影响其他源挂载；
+- 声明只从 `~/.chat/knowledge/sources.json` 读取：项目配置里的同名声明不会挂载任何源；
 - 没有 `index.jsonl` 的源可读不可检索，且检索结果明确报告它不可检索；
 - `knowledge_read` 的正文有界，并且总是带 `[knowledge:<id>@<revision>:<path>]` 引用；
 - 笔记引用的 revision 与挂载源不一致时被报告为 `stale-source`，且笔记不被改写；

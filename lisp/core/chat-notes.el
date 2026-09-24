@@ -696,14 +696,19 @@ it came from stayed."
             (chat-notes-note-kind note)
             (chat-notes-note-bytes note))))
 
-(defun chat-notes-prompt-index ()
-  "Return the bounded prompt index for the store, or nil.
+(defun chat-notes-index-report ()
+  "Return the prompt index and the numbers behind it.
 
-Only valid notes appear.  The bodies never do: a note is read through a tool,
-which is what makes the store's capacity free of the prompt's."
+The plist carries `:text', the number of `:lines' that made it, the `:total'
+number of valid notes, the `:invalid' notes with a broken header, and the
+`:elided' count the text itself only hints at.  A prompt that grew has to be
+explainable by numbers, not by reading it."
   (let* ((notes (seq-filter
                  (lambda (note) (eq (chat-notes-note-state note) 'valid))
                  (chat-notes-list)))
+         (invalid (seq-filter
+                   (lambda (note) (eq (chat-notes-note-state note) 'invalid))
+                   (chat-notes-list)))
          (ordered
           (sort notes
                 (lambda (left right)
@@ -716,28 +721,464 @@ which is what makes the store's capacity free of the prompt's."
                               (or (chat-notes-note-mtime right) 0)))
                           (t (string< (chat-notes-note-slug left)
                                       (chat-notes-note-slug right)))))))))
-    (when ordered
-      (let ((lines nil)
-            (used 0)
-            (room chat-notes-index-max-lines))
-        (while (and ordered (> room 0))
-          (let* ((line (chat-notes--prompt-line (car ordered)))
-                 (size (+ (length line) 1)))
-            (if (> (+ used size) chat-notes-index-max-chars)
-                (setq ordered nil)
-              (push line lines)
-              (setq used (+ used size)
-                    room (1- room)
-                    ordered (cdr ordered)))))
-        (when lines
-          (let ((elided (- (length notes) (length lines))))
-            (concat
-             (format "Notes (%d, index only; use note_search and note_read):\n"
-                     (length notes))
-             (mapconcat #'identity (nreverse lines) "\n")
-             (if (> elided 0)
-                 (format "\n... %d further notes are not listed here." elided)
-               ""))))))))
+    (list :text (chat-notes--prompt-index-text ordered)
+          :lines (length (or (chat-notes--prompt-index-lines ordered) nil))
+          :total (length notes)
+          :invalid (length invalid)
+          :elided (- (length notes)
+                     (length (or (chat-notes--prompt-index-lines ordered)
+                                 nil))))))
+
+(defun chat-notes--prompt-index-lines (ordered)
+  "Return the lines of the prompt index for ORDERED notes."
+  (let ((lines nil)
+        (used 0)
+        (room chat-notes-index-max-lines))
+    (while (and ordered (> room 0))
+      (let* ((line (chat-notes--prompt-line (car ordered)))
+             (size (+ (length line) 1)))
+        (if (> (+ used size) chat-notes-index-max-chars)
+            (setq ordered nil)
+          (push line lines)
+          (setq used (+ used size)
+                room (1- room)
+                ordered (cdr ordered)))))
+    (nreverse lines)))
+
+(defun chat-notes--prompt-index-text (ordered)
+  "Return the prompt index text for ORDERED notes, or nil."
+  (let* ((lines (chat-notes--prompt-index-lines ordered))
+         (elided (- (length ordered) (length lines))))
+    (when lines
+      (concat
+       (format "Notes (%d, index only; use note_search and note_read):\n"
+               (length ordered))
+       (mapconcat #'identity lines "\n")
+       (if (> elided 0)
+           (format "\n... %d further notes are not listed here." elided)
+         "")))))
+
+(defun chat-notes-prompt-index ()
+  "Return the bounded prompt index for the store, or nil.
+
+Only valid notes appear.  The bodies never do: a note is read through a tool,
+which is what makes the store's capacity free of the prompt's."
+  (plist-get (chat-notes-index-report) :text))
+
+(defun chat-notes--tool-category (category)
+  "Return CATEGORY as a string a tool argument can carry."
+  (when (or (not (stringp category)) (string-empty-p (string-trim category)))
+    (error "A note needs a category"))
+  (string-trim category))
+
+(defun chat-notes--tool-topics (topics)
+  "Return TOPICS, a comma separated tool argument, as a list."
+  (when (and (stringp topics) (not (string-empty-p (string-trim topics))))
+    (delete-dups
+     (seq-remove #'string-empty-p
+                 (mapcar #'string-trim (split-string topics ","))))))
+
+(defun chat-notes-tool-read (category slug)
+  "Return one note for a tool call, with its header state."
+  (let ((note (chat-notes-get (chat-notes--tool-category category)
+                              (string-trim slug))))
+    (unless note
+      (error "No note at %s/%s" category slug))
+    (format "%s/%s [%s, %s, %s]\n%s"
+            (chat-notes-note-category note)
+            (chat-notes-note-slug note)
+            (symbol-name (chat-notes-note-kind note))
+            (symbol-name (chat-notes-note-state note))
+            (if (chat-notes-note-topics note)
+                (mapconcat #'identity (chat-notes-note-topics note) ",")
+              "no topics")
+            (chat-notes-note-body note))))
+
+(defun chat-notes-tool-write (category title content &optional mode slug kind
+                                       topics)
+  "Write a note for a tool call and return the outcome.
+
+MODE is `create' unless it says `append' or `replace', in which case SLUG names
+the note to extend and the title only has to match when it is the slug source."
+  (let* ((category (chat-notes--tool-category category))
+         (mode (downcase (string-trim (or mode "create"))))
+         (slug (and (stringp slug) (not (string-empty-p (string-trim slug)))
+                    (string-trim slug))))
+    (pcase mode
+      ("append"
+       (let ((note (chat-notes-append category (or slug
+                                                   (chat-notes--slug title))
+                                      content)))
+         (format "Appended to note %s/%s."
+                 (chat-notes-note-category note)
+                 (chat-notes-note-slug note))))
+      ("replace"
+       (let ((note (chat-notes-replace category (or slug
+                                                    (chat-notes--slug title))
+                                       content)))
+         (format "Replaced note %s/%s."
+                 (chat-notes-note-category note)
+                 (chat-notes-note-slug note))))
+      ((or "create" "")
+       (let ((note (chat-notes-create category title content
+                                      :kind (and kind
+                                                 (not (string-empty-p
+                                                       (string-trim kind)))
+                                                 (intern (downcase
+                                                          (string-trim kind))))
+                                      :topics (chat-notes--tool-topics topics))))
+         (format "Created note %s/%s."
+                 (chat-notes-note-category note)
+                 (chat-notes-note-slug note))))
+      (_ (error "Unknown note write mode: %s" mode)))))
+
+(defun chat-notes-tool-search (&optional query limit)
+  "Return matching notes for a tool call, or say that none matched."
+  (let* ((matches (chat-notes-search (or query "")
+                                     (and (stringp limit)
+                                          (not (string-empty-p limit))
+                                          (string-to-number limit))))
+         (lines (mapcar (lambda (note)
+                          (format "- %s/%s - %s [%s]"
+                                  (chat-notes-note-category note)
+                                  (chat-notes-note-slug note)
+                                  (chat-notes-note-title note)
+                                  (symbol-name
+                                   (chat-notes-note-state note))))
+                        matches)))
+    (if lines
+        (concat (mapconcat #'identity lines "\n")
+                "\nUse note_read with a category and slug to read one.")
+      "No note matches.")))
+
+(defun chat-notes-tool-list (&optional category)
+  "Return the note index for a tool call, optionally for one CATEGORY."
+  (let* ((notes (seq-filter
+                 (lambda (note)
+                   (or (not (and (stringp category)
+                                 (not (string-empty-p
+                                       (string-trim category)))))
+                       (equal (string-trim category)
+                              (chat-notes-note-category note))))
+                 (chat-notes-list))))
+    (if (null notes)
+        "No notes yet."
+      (let ((invalid (seq-filter (lambda (note)
+                                   (eq (chat-notes-note-state note) 'invalid))
+                                 notes)))
+        (concat
+         (format "%d notes%s.\n" (length notes)
+                 (if invalid
+                     (format ", %d with an invalid header" (length invalid))
+                   ""))
+         (mapconcat
+          (lambda (note)
+            (format "- %s/%s - %s (%s, %s)"
+                    (chat-notes-note-category note)
+                    (chat-notes-note-slug note)
+                    (chat-notes-note-title note)
+                    (symbol-name (chat-notes-note-kind note))
+                    (symbol-name (chat-notes-note-state note))))
+          notes "\n"))))))
+
+(defun chat-notes-register-tools ()
+  "Register the note tools."
+  (when (fboundp 'chat-tool-forge-register)
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'note_read :name "Note Read"
+      :description
+      (concat "Read one note by category and slug. The system prompt lists "
+              "only an index, so this is how a note's body is read. A note "
+              "whose header is invalid is still readable here; the reply "
+              "says so.")
+      :language 'elisp
+      :parameters '((:name "category" :type "string" :required t)
+                    (:name "slug" :type "string" :required t))
+      :owner 'notes :sensitivity 'project :effects '(read)
+      :compiled-function #'chat-notes-tool-read
+      :is-active t :usage-count 0))
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'note_write :name "Note Write"
+      :description
+      (concat "Write or extend a topical note. Notes are the large half of "
+              "what outlives a session: experience, lessons, information, "
+              "comparisons and synthesis that would be too long for memory. "
+              "Nothing about them decays, so they must stay desensitized: "
+              "no project or repository names, paths, hostnames, internal "
+              "identifiers or credentials. Prefer what stays true away from "
+              "the work that produced it. mode is create by default; use "
+              "append to add a section to an existing note without "
+              "rewriting it, and replace to rewrite one body. kind is one "
+              "of note, lesson, experience, reference, entity, concept, "
+              "source, comparison, synthesis. topics is a comma separated "
+              "list.")
+      :language 'elisp
+      :parameters '((:name "category" :type "string" :required t)
+                    (:name "title" :type "string" :required t)
+                    (:name "content" :type "string" :required t)
+                    (:name "mode" :type "string" :required nil)
+                    (:name "slug" :type "string" :required nil)
+                    (:name "kind" :type "string" :required nil)
+                    (:name "topics" :type "string" :required nil))
+      :owner 'notes :sensitivity 'project :effects '(write)
+      :compiled-function #'chat-notes-tool-write
+      :is-active t :usage-count 0))
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'note_search :name "Note Search"
+      :description
+      (concat "Find notes by title, topic, category or body text. Search "
+              "narrows by the index first and then scans bodies, so it stays "
+              "deterministic and has no embedding behind it.")
+      :language 'elisp
+      :parameters '((:name "query" :type "string" :required t)
+                    (:name "limit" :type "string" :required nil))
+      :owner 'notes :sensitivity 'project :effects '(read)
+      :compiled-function #'chat-notes-tool-search
+      :is-active t :usage-count 0))
+    (chat-tool-forge-register
+     (make-chat-forged-tool
+      :id 'note_list :name "Note List"
+      :description
+      "List the note index, optionally for one category."
+      :language 'elisp
+      :parameters '((:name "category" :type "string" :required nil))
+      :owner 'notes :sensitivity 'project :effects '(read)
+      :compiled-function #'chat-notes-tool-list
+      :is-active t :usage-count 0))))
+
+;; ------------------------------------------------------------------
+;; Command
+;; ------------------------------------------------------------------
+
+(defun chat-notes--report (format-string &rest args)
+  "Show FORMAT-STRING with ARGS where the reader is looking."
+  (let ((text (apply #'format format-string args)))
+    (if (and (fboundp 'chat-ui--insert-system-message)
+             (derived-mode-p 'chat-mode))
+        (chat-ui--insert-system-message text)
+      (message "%s" text))))
+
+(defun chat-notes--usage ()
+  "Return the `/notes' usage text."
+  (chat-i18n
+   'notes-usage
+   (concat "Usage: /notes <subcommand>\n"
+           "  list                - List the note index\n"
+           "  read <category/slug> - Read one note\n"
+           "  new <category> <title> - Create a note and edit its body\n"
+           "  search <text>       - Find notes by index fields or body\n"
+           "  index rebuild       - Rebuild the derived index\n"
+           "  open                - Open the notes directory in Dired\n"
+           "  ingest <source>     - Distil a knowledge source into a note\n")))
+
+(defun chat-notes--sub-list (rest)
+  "List the index, optionally for one category named by REST."
+  (let ((category (and (not (string-empty-p (string-trim rest)))
+                       (string-trim rest))))
+    (chat-notes--report "%s" (chat-notes-tool-list category))))
+
+(defun chat-notes--split-reference (rest)
+  "Return the (CATEGORY . SLUG) REST names, or nil."
+  (let ((text (string-trim rest)))
+    (when (string-match "\\`\\([^/]+\\)/\\([^/]+\\)\\'" text)
+      (cons (match-string 1 text) (match-string 2 text)))))
+
+(defun chat-notes--sub-read (rest)
+  "Read one note named by REST as category/slug."
+  (let ((reference (chat-notes--split-reference rest)))
+    (unless reference
+      (user-error "Name a note as category/slug"))
+    (chat-notes--report "%s"
+                        (chat-notes-tool-read (car reference)
+                                              (cdr reference)))))
+
+(defun chat-notes--sub-new (rest)
+  "Create a note in the category named by REST and open it for editing."
+  (let* ((parts (split-string (string-trim rest) "[ \t]+" t))
+         (category (car parts))
+         (title (string-join (cdr parts) " ")))
+    (unless (and category (not (string-empty-p title)))
+      (user-error "Usage: /notes new <category> <title>"))
+    (let ((note (chat-notes-create category title "")))
+      (chat-notes-index-rebuild)
+      (find-file (chat-notes-note-path note))
+      (chat-notes--report "Created %s/%s."
+                          (chat-notes-note-category note)
+                          (chat-notes-note-slug note)))))
+
+(defun chat-notes--sub-search (rest)
+  "Search the notes for REST."
+  (if (string-empty-p (string-trim rest))
+      (user-error "Usage: /notes search <text>")
+    (chat-notes--report "%s"
+                        (chat-notes-tool-search (string-trim rest)))))
+
+(defun chat-notes--sub-index (rest)
+  "Rebuild the index.  REST may name the rebuild subcommand."
+  (let ((argument (downcase (string-trim rest))))
+    (unless (or (string-empty-p argument) (equal argument "rebuild"))
+      (user-error "%s" (chat-notes--usage)))
+    (let* ((document (chat-notes-index-rebuild))
+           (entries (alist-get 'notes document))
+           (invalid (seq-count
+                     (lambda (entry)
+                       (equal "invalid" (cdr (assq 'header entry))))
+                     entries)))
+      (chat-notes--report "Notes: %d entries indexed, %d with an invalid header."
+                          (length entries) invalid))))
+
+(defun chat-notes--sub-open (rest)
+  "Open the notes directory.  REST is unused."
+  (ignore rest)
+  (chat-notes-open))
+
+(defun chat-notes--mounted-source (id)
+  "Return the mounted knowledge source named ID, or nil."
+  (when (fboundp 'chat-knowledge-source)
+    (ignore-errors (chat-knowledge-source id))))
+
+(defun chat-notes--knowledge-refusal (id)
+  "Return why the knowledge source ID is not mounted, or nil."
+  (when (fboundp 'chat-knowledge-catalog)
+    (let ((catalog (ignore-errors (chat-knowledge--read-catalog))))
+      (cdr (assq 'reason
+                 (seq-find (lambda (entry) (equal id (alist-get 'id entry)))
+                           (alist-get 'rejected catalog)))))))
+
+(defun chat-notes--ingest-skeleton (source)
+  "Return the note body that maps SOURCE before anything is distilled.
+
+The command writes the map and the citation; the distillation is the model's
+work, asked for as a recorded turn so both the request and the tool calls that
+answer it end up on screen."
+  (let ((pages (and (fboundp 'chat-knowledge-entries)
+                    (ignore-errors (chat-knowledge-entries source)))))
+    (concat
+     (format "Source: %s@%s — %s (%s).\n"
+             (alist-get 'id source) (alist-get 'revision source)
+             (alist-get 'title source)
+             (alist-get 'license source))
+     (if pages
+         (concat "\nPages:\n"
+                 (mapconcat
+                  (lambda (entry)
+                    (format "- %s — %s"
+                            (alist-get 'path entry) (alist-get 'title entry)))
+                  pages "\n")
+                 "\n\n")
+       "\nNo index: read the entry page and then the pages you need by path.\n\n")
+     "Distil what is worth keeping, in your own words, and keep the citation:\n")))
+
+(defun chat-notes--sub-ingest (rest)
+  "Distil a mounted knowledge source into a note named by REST.
+
+REST is `<source>` or `<source> <category>`.  The note is created with the
+source's citation and its page map, and the model is then asked, as a recorded
+turn, to read the pages it needs and write what is worth keeping.  Nothing is
+fetched from the network and nothing is written into the source."
+  (let* ((parts (split-string (string-trim rest) "[ \t]+" t))
+         (id (car parts))
+         (category (or (cadr parts) "reading"))
+         (source (and id (chat-notes--mounted-source id))))
+    (cond
+     ((or (null id) (string-empty-p id))
+      (user-error "Usage: /notes ingest <source> [category]"))
+     ((null source)
+      (chat-notes--report
+       "%s"
+       (chat-i18n
+        'notes-ingest-unmounted
+        (format "No mounted knowledge source called %s%s."
+                id
+                (if-let ((reason (chat-notes--knowledge-refusal id)))
+                    (format " It was refused: %s" reason)
+                  "")))))
+     (t
+      (condition-case err
+          (let* ((title (format "%s@%s" (alist-get 'title source)
+                                (alist-get 'revision source)))
+                 (note (chat-notes-create
+                        category title
+                        (chat-notes--ingest-skeleton source)
+                        :kind 'source
+                        :topics (alist-get 'topics source)
+                        :sources (list (format "knowledge:%s@%s:%s"
+                                               (alist-get 'id source)
+                                               (alist-get 'revision source)
+                                               (or (alist-get 'entry source)
+                                                   "README.md"))))))
+            (chat-notes-index-rebuild)
+            (chat-notes--report
+             "Created %s/%s from %s@%s."
+             (chat-notes-note-category note) (chat-notes-note-slug note)
+             (alist-get 'id source) (alist-get 'revision source))
+            (if (fboundp 'chat-ui--send-user-message)
+                (chat-ui--send-user-message
+                 (chat-i18n
+                  'notes-ingest-request
+                  (concat "Distil the knowledge source %s@%s into the note "
+                          "%s/%s. Read the pages you need with knowledge_read, "
+                          "keep the citation on anything you take from them, "
+                          "and use note_write with mode append. Leave out "
+                          "anything that is not worth keeping.")
+                  (alist-get 'id source) (alist-get 'revision source)
+                  (chat-notes-note-category note)
+                  (chat-notes-note-slug note)))
+              (chat-notes--report
+               "%s"
+               (chat-i18n 'notes-no-surface
+                          "Open a chat buffer to have it distilled."))))
+        (error (chat-notes--report "%s" (error-message-string err))))))))
+
+(defconst chat-notes--subcommands
+  '(("list" . chat-notes--sub-list)
+    ("read" . chat-notes--sub-read)
+    ("new" . chat-notes--sub-new)
+    ("search" . chat-notes--sub-search)
+    ("index" . chat-notes--sub-index)
+    ("open" . chat-notes--sub-open)
+    ("ingest" . chat-notes--sub-ingest))
+  "What each `/notes' subcommand runs.
+
+The handler takes the rest of the line, which may be empty.")
+
+(defconst chat-notes--subcommand-aliases
+  '(("列表" . "list")
+    ("查看" . "read")
+    ("新建" . "new")
+    ("检索" . "search")
+    ("索引" . "index")
+    ("打开" . "open")
+    ("导入" . "ingest"))
+  "Localized names for `/notes' subcommands.")
+
+(defun chat-notes-dispatch (arg)
+  "Run the `/notes' subcommand at the head of ARG.
+
+The subcommand name belongs to this program's vocabulary, so it folds from
+fullwidth, matches case-insensitively and accepts a localized alias.  What
+follows it is the subcommand's own argument and is passed on untouched: a
+category, a title or a phrase is data, and folding data is how you corrupt it."
+  (let* ((text (string-trim (or arg "")))
+         (split (string-match "[ \t]" text))
+         (head (if split (substring text 0 split) text))
+         (rest (if split (string-trim (substring text split)) ""))
+         (name (downcase (chat-command-fold-name head)))
+         (canonical (or (cdr (assoc name chat-notes--subcommand-aliases)) name))
+         (handler (cdr (assoc canonical chat-notes--subcommands))))
+    (cond
+     ((string-empty-p name)
+      (chat-notes--report "%s" (chat-notes--usage)))
+     ((null handler)
+      (chat-notes--report
+       "%s\n%s"
+       (chat-i18n 'notes-unknown-subcommand
+                  "No /notes subcommand called %s." head)
+       (chat-notes--usage)))
+     (t (funcall handler rest)))))
 
 ;;;###autoload
 (defun chat-notes-open ()

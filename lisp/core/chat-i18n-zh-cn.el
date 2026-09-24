@@ -63,6 +63,8 @@
    ("规划" . "plan")
    ("交互解释器" . "repl")
    ("记忆" . "memory")
+   ("笔记" . "notes")
+   ("知识" . "knowledge")
    ("审批" . "approve")
    ("自动" . "auto")))
 
@@ -255,6 +257,24 @@ Auto（默认命令）：
   /memory recall <文本>     - 最强匹配的记忆
   /memory exhaustive <文本> - 全部匹配项及其未被取回的原因
 
+笔记（/notes <子命令>）：
+  /notes list               - 列出笔记索引
+  /notes read <分类/slug>   - 读一条笔记
+  /notes new <分类> <标题>  - 新建一条并编辑
+  /notes search <文本>      - 按索引字段或正文查找
+  /notes index rebuild      - 重建派生索引
+  /notes open               - 打开笔记目录
+  /notes ingest <来源>      - 把知识源的页提炼成笔记
+
+知识（/knowledge <子命令>）：
+  /knowledge list           - 已挂载的源与被拒绝的源
+  /knowledge status         - 挂载状态、页数与引用过期的笔记
+  /knowledge show <源>      - 查看某个源的细节
+  /knowledge search <文本>  - 检索建立了索引的页
+  /knowledge read <源> <路径> - 读一页
+  /knowledge reload         - 重新校验声明
+  /knowledge open           - 打开知识目录
+
 在聊天缓冲区里输入消息，按 RET 发送。")
 
    ;; Auto, the default command.
@@ -362,6 +382,28 @@ Auto（默认命令）：
    (tool-forge-creating . "🔨 正在根据你的描述创建工具……")
    (tool-forge-created . "✅ 工具 '%s'（%s）已创建并注册！")
    (tool-forge-failed . "❌ 创建工具失败。请把描述写得更清楚一些再试。")
+
+   (knowledge-usage . "用法：/knowledge <子命令>
+  list                已挂载的源与被拒绝的源
+  status              挂载状态、页数与引用过期的笔记
+  show <源>           查看某个源的细节
+  search <文本>       检索建立了索引的页
+  read <源> <路径>    读一页
+  reload              重新校验声明
+  open                打开知识目录")
+   (knowledge-unknown-subcommand . "没有叫 %s 的 /knowledge 子命令。")
+   (notes-usage . "用法：/notes <子命令>
+  list                列出笔记索引
+  read <分类/slug>    读一条笔记
+  new <分类> <标题>   新建一条并编辑
+  search <文本>       按索引字段或正文查找
+  index rebuild       重建派生索引
+  open                打开笔记目录
+  ingest <来源>       把知识源的页提炼成笔记")
+   (notes-unknown-subcommand . "没有叫 %s 的 /notes 子命令。")
+   (notes-ingest-unmounted . "没有叫 %s 的已挂载知识源。")
+   (notes-ingest-request . "把知识源 %s@%s 提炼进笔记 %s/%s。用 knowledge_read 读你需要的页，取自其中的内容都要保留引用，然后用 note_write 的 append 模式写入。不值得留存的内容不要写。")
+   (notes-no-surface . "请在聊天缓冲区里做这个提炼。")
 
    ;; Memory.  The subcommand names themselves stay as typed; these are
    ;; the sentences around them.

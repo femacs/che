@@ -46,6 +46,7 @@
                       "lisp/ui"
                       "lisp/code"
                       "lisp/agent"
+                      "lisp/knowledge"
                       "lisp/plugin")))
   (dolist (dir module-dirs)
     (add-to-list 'load-path (expand-file-name dir chat-root))))
@@ -139,6 +140,7 @@ Returns the list of files that were loaded."
 (require 'chat-session-log)
 (require 'chat-scratch)
 (require 'chat-notes)
+(require 'chat-knowledge)
 (require 'chat-files)
 (require 'chat-reading)
 (require 'chat-authorization)
@@ -215,6 +217,8 @@ Returns the list of files that were loaded."
 (chat-capability-register-tools)
 (chat-session-log-register-tools)
 (chat-memory-register-tools)
+(chat-notes-register-tools)
+(chat-knowledge-register-tools)
 (chat-plugin-provide 'tools t)
 (chat-plugin-load-user-files)
 (chat-plugin-start-enabled)
@@ -487,6 +491,24 @@ Memory (/memory <subcommand>):
   /memory auto on|off       - Enable or disable automatic capture
   /memory recall <text>     - Strongest matching items
   /memory exhaustive <text> - Everything matching, with the reasons
+
+Knowledge (/knowledge <subcommand>):
+  /knowledge list           - Mounted sources and what was refused
+  /knowledge status         - Mount state, page counts and stale notes
+  /knowledge show <source>  - One source in detail
+  /knowledge search <text>  - Search the indexed pages
+  /knowledge read <source> <path> - Read one page
+  /knowledge reload         - Validate the declarations again
+  /knowledge open           - Open the knowledge directory
+
+Notes (/notes <subcommand>):
+  /notes list               - List the note index
+  /notes read <category/slug> - Read one note
+  /notes new <category> <title> - Create a note and edit it
+  /notes search <text>      - Find notes by index fields or body
+  /notes index rebuild      - Rebuild the derived index
+  /notes open               - Open the notes directory
+  /notes ingest <source>    - Distil a knowledge source into a note
 
 In the chat buffer, type a message and press RET to send it."
   "Help text displayed for chat commands.

@@ -34,7 +34,7 @@
     requirement-blocked
     subagent-started subagent-ended
     pre-compact post-compact compaction-identity-stale context-budget-updated
-    memory-injection
+    memory-injection notes-index knowledge-index
     presentation-invariant-repaired
     checkpoint-created checkpoint-file-captured checkpoint-updated
     checkpoint-rolled-back

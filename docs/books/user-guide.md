@@ -18,7 +18,7 @@ Copyright 2026 chat.el contributors.
 - typed file, process, VCS, Emacs, MCP, workflow, and sub-agent tools
 - manual, guarded, and explicitly dangerous approval modes
 - run-aware input admission, queue, interrupt, pause, hold, resume, and stop controls
-- context budgets, resident instructions, memory, scratch space, and knowledge notes
+- context budgets, resident instructions, memory, scratch space, and notes
 - project-aware coding context in the same chat buffer as ordinary conversation
 - scoped plugins and capability profiles
 - durable tasks, Goals, governed plans, and request diagnostics
@@ -710,110 +710,88 @@ Two directories back that up. Each session gets scratch space under
 `chat-scratch-directory` that the model may write freely -- drafts,
 intermediate output, anything cheaper to re-read than to carry -- pruned
 after `chat-scratch-max-age-days` and always sparing the session in use.
-`chat-knowledge-directory` holds Markdown notes that persist across every
+`chat-notes-directory` holds Markdown notes that persist across every
 session and project, which is what makes the tool better the more it is
 used.
 
-Knowledge notes are separate from `chat-memory-file` because the trust
-differs: the memory file is curated by the user and is authoritative,
-while a note the model wrote about its own findings is evidence that may
-be stale. The prompt carries only the note index -- names and titles --
-and bodies are read on demand, since the store grows with use and anything
-in every request must not.
+Notes are separate from `chat-memory-file` because the trust and the
+lifetime differ. The memory file is curated by the user and is
+authoritative. Structured memory items are the compact, scoped claims the
+run decided to keep, and they are the only thing here that forgets: an
+item that stops being recalled loses priority until it leaves the prompt,
+while staying in the document and remaining reachable through an
+exhaustive search. Notes are the long half: topical, categorised, indexed,
+never decayed, and read on demand.
+
+The prompt carries only the note index -- one line per note with its
+category, title, topics, kind and size -- because the store grows with use
+and anything in every request must not. Bodies are read with `note_read`
+when they are needed.
 
 Because notes are visible in every later session, including unrelated
 work, they are held to general desensitized knowledge: the technique
 rather than the case, no project names, paths, hostnames or credentials.
 The bar is deliberately high and the prompt says to prefer writing
 nothing -- a small store of durable observations beats a large one that
-has to be distrusted. Credentials and machine-specific absolute paths are
-refused outright.
+has to be distrusted. Credential-looking content is refused outright.
 
-The whole block is measured against the system prompt share and falls back
-to paths alone on a small window. At 8K the full text would be larger than
-the entire share, and a block explaining how to recover a lost
-conversation is worthless if it crowds out the conversation.
+A note's machine-readable fields live in one JSON comment on its first
+line, and a note without it is still a note. The category is a structural
+key: lowercase ASCII with hyphens, one level deep. The slug comes from
+the title, and a second note with the same title takes the next free
+suffix rather than replacing the first.
+
+```
+/notes list                list the note index
+/notes read <category/slug> read one note
+/notes new <category> <title> create a note and edit it
+/notes search <text>       find notes by index fields or body
+/notes index rebuild       rebuild the derived index
+/notes open                open the notes directory in Dired
+/notes ingest <source>     distil a knowledge source into a note
+```
+
+### Knowledge
+
+Knowledge is material prepared outside the run: a book, an article, a tutorial,
+documentation or reference code. It is mounted read-only, and mounting is your
+act: declarations live in `~/.chat/knowledge/sources.json`, so a project's
+configuration can never put a source in front of a session.
+
+A source is a directory with `knowledge.json`, an optional `index.jsonl` and an
+entry page. Each source is validated on its own, and one that fails is reported
+with the step that failed while the others keep working.
+
+```
+/knowledge list                 mounted sources and what was refused
+/knowledge status               mount state, page counts, stale notes
+/knowledge show <source>        one source in detail
+/knowledge search <text>        search the indexed pages
+/knowledge read <source> <path> read one page
+/knowledge reload               validate the declarations again
+/knowledge open                 open the knowledge directory
+```
+
+The model reaches the same material through `knowledge_list`,
+`knowledge_search` and `knowledge_read`; a read always starts with the citation
+to keep. The prompt carries one line per source, never a page body.
+
+`/notes ingest <source>` creates a note from a source with its citation and page
+map and asks the run to distil it, so the request and the tool calls that answer
+it are both on screen. `M-x chat-knowledge-view-open` shows mounted sources,
+refusals and notes whose cited revision is gone in one list.
+
+`M-x chat-notes-view-open` browses the same store as a list you can filter
+by category, topic or header state, and `M-x chat-notes-open` opens the
+directory as ordinary files.
+
+The whole storage block -- transcript, scratch and notes -- is measured
+against the system prompt share and falls back to paths and tool names
+alone on a small window. At 8K the full text would be larger than the
+entire share, and a block explaining how to recover a lost conversation is
+worthless if it crowds out the conversation.
 
 See [self-knowledge-and-storage.md](../self-knowledge-and-storage.md).
-
-## Wiki
-
-A structured knowledge base under `chat-wiki-root`, one command with
-subcommands:
-
-```
-/wiki index             open the generated index
-/wiki log               open the operation log
-/wiki lint              report orphans, broken links, empty pages
-/wiki search <text>     list pages matching text
-/wiki find              pick a page to open
-/wiki new <type> <name> create a page
-/wiki ingest <file>     add a document and have it summarized
-/wiki ask <question>    answer using the wiki
-```
-
-Pages are Markdown with YAML frontmatter, filed under `sources/`,
-`entities/`, `concepts/`, `comparisons/` and `synthesis/`, linked to each
-other as `[[Title]]`. Being ordinary files is the point: the store stays
-greppable, versionable and editable by hand rather than living inside this
-program.
-
-`/wiki ingest` creates the source page and then asks the model to fill in
-its summary, entities and concepts using the wiki tools, as a recorded
-turn -- so both the request and the tool calls that answer it are on
-screen. It used to write `Key takeaway 1` into the page and stop, which
-also meant a freshly created page failed the module's own lint.
-
-The model reaches the wiki through `wiki_search`, `wiki_read` and
-`wiki_write` rather than through an index in the system prompt. This is
-the opposite choice from knowledge notes, and deliberately: that store is
-bounded by what runs happen to learn, while a wiki is meant to grow for
-years, and a growing block in the fixed region of the context steadily
-shrinks the room left to work in. `wiki_search` returns titles, never
-bodies, for the same reason.
-
-Subcommand names fold from fullwidth and take a localized alias, so
-`/wiki search`, `/wiki ｓｅａｒｃｈ` and `/知识库 搜索` are one command.
-What follows the subcommand does not fold: a path, a title or a question
-is data. See [Fullwidth Input](#fullwidth-input).
-
-## File Access Defaults
-
-By default file tools can access:
-
-- the current project directory
-- `/tmp/`
-- `/var/tmp/`
-
-You can override this with `chat-files-allowed-directories`.
-
-## Recommended Local Config
-
-```elisp
-(setq chat-default-model 'kimi)
-(setq chat-llm-enabled-providers
-      '(kimi openai deepseek qwen grok claude gemini glm doubao hunyuan minimax mistral))
-(setq chat-ui-use-streaming t)
-(setq chat-session-auto-save t)
-(setq chat-files-allowed-directories
-      (list default-directory "/tmp/" "/var/tmp/"))
-```
-
-Committed messages are immutable.  Each recorded message is drawn once and
-later output is appended at the committed boundary, so a reader's point, window
-start and screen-reader position survive streaming and every recorded tool step.
-Only an explicit display action -- opening a fold or rebuilding the buffer --
-redraws text that is already on screen.
-
-## Choosing The Working Directory
-
-Creating a session asks for a working directory.  The minibuffer starts empty,
-so a path pasted from the clipboard is taken as it stands; the directory you are
-in is the default and is shown in the prompt, so RET alone chooses it.  `M-n`
-pulls that default into the minibuffer when the path needs editing -- drop its
-last component, complete the next one with TAB -- and TAB completes against the
-current directory.  The answer is always one canonical directory: expanded,
-resolved through symlinks, and slash-terminated.
 
 ## Sessions From An Earlier Version
 

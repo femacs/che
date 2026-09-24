@@ -1,6 +1,6 @@
 # 053 — 记忆、笔记与知识：三层架构与跨层合同
 
-状态: accepted design; implementation deferred (修订 Spec 019 的记忆合同，替换扁平 knowledge 存储与 wiki 存储；运行时工作未开始)
+状态: implemented（2026-09-24；跨层合同生效：权威阶梯、三条受控通道、共享密钥栅栏、预算表修订、注入与省略报告、clean break 映射与阶段顺序都已落地。三层各自的合同见 Spec 054、055、056，本文只保留跨层内容）
 
 Date: 2026-09-24
 Priority: P1 capability

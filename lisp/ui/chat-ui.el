@@ -1229,6 +1229,8 @@ design was.")
     (:name "plan"     :handler chat-ui--command-plan)
     (:name "repl"     :handler chat-ui--command-repl :while-busy t)
     (:name "memory"   :handler chat-memory-dispatch)
+    (:name "notes"    :handler chat-notes-dispatch)
+    (:name "knowledge" :handler chat-knowledge-dispatch)
     (:name "approve"  :handler chat-ui--command-approve)
     (:name "auto"     :handler chat-ui--command-auto))
   "What each slash command is, declared rather than listed per property.

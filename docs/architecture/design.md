@@ -47,7 +47,8 @@ and tests should converge in the same development stage.
 | Provider adapters | `lisp/llm/` | Request construction, transport contracts, response normalization |
 | Tool runtime | `lisp/tools/` | Registry, schemas, approval, execution, MCP, workflows, sub-agents |
 | Coding support | `lisp/code/` | Project context, source navigation, diagnostics, code workflows |
-| Local knowledge | `lisp/wiki/` | Linked session and project knowledge records |
+| Notes | `lisp/core/chat-notes.el` | Topical notes with a derived index |
+| Knowledge | `lisp/knowledge/chat-knowledge.el` | Read-only mounted external sources |
 
 Dependencies flow inward through explicit interfaces. Provider-specific wire
 formats stay in `lisp/llm/`; UI code consumes normalized events; tool code does

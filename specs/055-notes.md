@@ -1,6 +1,6 @@
 # 055 — 笔记：以速度换容量的主题化索引存储
 
-状态: accepted design; implementation deferred (Spec 053 三层架构中的笔记层；运行时工作未开始)
+状态: implemented（2026-09-24；笔记层合同由 `lisp/core/chat-notes.el` 实现，M28.3 与 M28.4 两个阶段提交完成并通过门禁；`/notes ingest` 依赖 Spec 056 的知识源，当前明确报告"没有可挂载的知识源"）
 
 Date: 2026-09-24
 Priority: P1 capability

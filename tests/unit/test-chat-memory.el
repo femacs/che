@@ -583,13 +583,18 @@ run.  Its own test pins what it may and may not change."
      (chat-memory-add "weak claim" :id "weak" :importance 0.01)
      (cl-letf (((symbol-function 'chat-event-publish)
                 (lambda (event)
-                  (setq published event)
+                  (push event published)
                   (list :decision 'observe))))
        (chat-tool-caller-build-system-prompt "Base."))
-     (should (eq 'memory-injection (chat-event-type published)))
-     (should (equal (chat-session-id session) (chat-event-session-id published)))
-     (should (= 1 (plist-get (chat-event-payload published) :resident)))
-     (should (= 1 (plist-get (chat-event-payload published) :omitted)))
+     (let ((event (seq-find (lambda (candidate)
+                              (eq 'memory-injection
+                                  (chat-event-type candidate)))
+                            published)))
+       (should event)
+       (should (equal (chat-session-id session)
+                      (chat-event-session-id event)))
+       (should (= 1 (plist-get (chat-event-payload event) :resident)))
+       (should (= 1 (plist-get (chat-event-payload event) :omitted))))
      (should (memq 'memory-injection chat-event-lifecycle-types)))))
 
 ;; ------------------------------------------------------------------
