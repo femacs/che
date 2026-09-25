@@ -284,6 +284,15 @@ Handles format: data: {...} or data:{...} (with or without space)"
                                            'chat-stream-reasoning-parts))))
     (apply #'concat (reverse parts))))
 
+(defun chat-stream-raw-request (proc)
+  "Return the request body PROC sent, or nil."
+  (and proc (process-get proc 'chat-stream-raw-request)))
+
+(defun chat-stream-raw-response (proc)
+  "Return the response events PROC received, as one JSON array."
+  (when-let ((parts (and proc (process-get proc 'chat-stream-raw-response-parts))))
+    (concat "[\n" (mapconcat #'identity (nreverse parts) ",\n") "\n]")))
+
 (defun chat-stream-native-result (proc)
   "Return accumulated native tool-calls and finish-reason from PROC."
   (let* ((acc (and proc (process-get proc 'chat-stream-tool-calls-acc)))
@@ -537,6 +546,7 @@ Both paths return structured terminal state on the process."
        (kill-buffer buffer)
        (signal (car err) (cdr err))))
     (chat-log-timing-mark "spawn")
+    (process-put process 'chat-stream-raw-request body-str)
     (when request-id
       (process-put process 'chat-request-id request-id)
       (chat-request-diagnostics-record
@@ -584,6 +594,10 @@ Both paths return structured terminal state on the process."
                      (data (chat-stream--parse-sse-line clean-line)))
                 (if data
                     (progn
+                      (process-put proc 'chat-stream-raw-response-parts
+                                   (cons data
+                                         (process-get
+                                          proc 'chat-stream-raw-response-parts)))
                       (when request-id
                         (chat-request-diagnostics-record-raw
                          request-id 'response data "text/event-stream"))

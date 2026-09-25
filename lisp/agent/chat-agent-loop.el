@@ -1196,12 +1196,10 @@ again even though the native create tool has already disappeared."
            message
          (let ((copy (copy-chat-message message)))
            (setf (chat-message-content copy)
-                 (concat
-                  (chat-tool-caller-build-system-prompt
-                   base
-                   (chat-agent-run-state-max-steps run)
-                   (chat-agent-run-execution-session run))
-                  "\n\n"
+                 (chat-tool-caller-build-system-prompt
+                  base
+                  (chat-agent-run-state-max-steps run)
+                  (chat-agent-run-execution-session run)
                   chat-agent--run-stage-system-note))
            copy))))
    messages))
@@ -1459,9 +1457,15 @@ for the historical curl exit codes in saved logs."
     (run stream stream-content stream-reasoning payload request-id)
   "Persist and continue one completed model PAYLOAD for RUN."
   (condition-case err
-      (let ((result
-             (chat-agent--materialize-provider-result
-              run (plist-get payload :result))))
+      (let* ((incoming (plist-get payload :result))
+             (result
+              (chat-agent--materialize-provider-result run incoming)))
+        ;; The restart copy drops the wire bodies.  The transcript message
+        ;; still keeps them, which is what the exchange page reads.
+        (setf (chat-agent-run-state-raw-request run)
+              (plist-get incoming :raw-request)
+              (chat-agent-run-state-raw-response run)
+              (plist-get incoming :raw-response))
         (chat-context-budget-record-provider-usage
          (chat-agent-run-state-session run)
          (chat-agent-run-state-provider run)
@@ -1477,10 +1481,12 @@ for the historical curl exit codes in saved logs."
            :content (plist-get result :content)
            :reasoning (plist-get result :reasoning)
            :native result))
-        (setf (chat-agent-run-state-raw-request run)
-              (plist-get result :raw-request)
-              (chat-agent-run-state-raw-response run)
-              (plist-get result :raw-response))
+        (unless (chat-agent-run-state-raw-request run)
+          (setf (chat-agent-run-state-raw-request run)
+                (plist-get result :raw-request)))
+        (unless (chat-agent-run-state-raw-response run)
+          (setf (chat-agent-run-state-raw-response run)
+                (plist-get result :raw-response)))
         (if (chat-agent--durable-intervention-p run)
             (let* ((response-ref
                     (format "response-%s-%d"
@@ -2412,8 +2418,10 @@ TRUNCATED is non-nil when tool calls were refused for length."
      run
      (plist-get processed :content)
      (plist-get processed :tool-calls)
-     (plist-get result :raw-request)
-     (plist-get result :raw-response)
+     (or (plist-get result :raw-request)
+         (chat-agent-run-state-raw-request run))
+     (or (plist-get result :raw-response)
+         (chat-agent-run-state-raw-response run))
      (and (null (plist-get processed :tool-calls))
           (let ((plan (chat-agent--applicable-open-work-plan run)))
             (and plan (eq (chat-work-plan-status plan) 'active))))

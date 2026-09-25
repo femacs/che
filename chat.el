@@ -228,6 +228,7 @@ Returns the list of files that were loaded."
 (require 'chat-mdp-view)
 (require 'chat-task-view)
 (require 'chat-observability-view)
+(require 'chat-context-view)
 (require 'chat-settings-view)
 (require 'chat-system-prompt-editor)
 (require 'chat-ui)

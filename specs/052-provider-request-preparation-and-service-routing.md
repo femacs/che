@@ -35,7 +35,7 @@ The envelope contains:
 
 - concrete provider symbol;
 - concrete model string;
-- wire protocol, currently `openai-chat-completions` or `anthropic-messages`;
+- wire protocol. The live plist symbols are `openai`, `anthropic`, and `gemini`. The names `openai-chat-completions` and `anthropic-messages` refer to the first two families. Field placement and the compatible-host table are owned by 057;
 - final URL after connection-profile override and endpoint choice;
 - HTTP method, currently `POST`;
 - canonical HTTP headers;

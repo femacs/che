@@ -12,8 +12,26 @@
 (require 'chat-llm-gemini)
 (ert-deftest chat-llm-registers-mainstream-providers ()
   "Test that mainstream providers are registered."
-  (dolist (provider '(openai kimi kimi-code deepseek qwen grok mistral glm doubao hunyuan minimax claude gemini))
+  (dolist (provider '(openai kimi kimi-code deepseek deepseek-intl deepseek-intl-anthropic qwen grok mistral glm doubao hunyuan minimax claude gemini))
     (should (assoc provider chat-llm-providers))))
+(ert-deftest chat-llm-deepseek-intl-is-its-own-vendor ()
+  "The international site carries its own vendor, next to the official one.
+
+Sharing the official vendor would fold both entries into one switcher slot
+and hide one of them, so the two must stay separate vendors with their own
+marks."
+  (dolist (provider '(deepseek-intl deepseek-intl-anthropic))
+    (let ((config (chat-llm-get-provider-config provider)))
+      (should config)
+      (should (eq 'deepseek-intl (chat-llm-provider-vendor provider)))
+      (should (equal '("deepseek-flash" "deepseek-v4-pro")
+                     (chat-llm-provider-models provider)))))
+  (should-not (eq (chat-llm-provider-vendor 'deepseek)
+                  (chat-llm-provider-vendor 'deepseek-intl)))
+  ;; Same two ids on both entries: the site is the difference, not the models.
+  (should (equal (chat-llm-provider-models 'deepseek)
+                 (chat-llm-provider-models 'deepseek-intl))))
+
 (ert-deftest chat-llm-enabled-providers-filter-registry ()
   "Test enabled provider filter gates access without removing registration."
   (let ((chat-llm-enabled-providers '(kimi claude)))

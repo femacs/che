@@ -98,6 +98,17 @@ no business competing with one."
   "Face for DeepSeek."
   :group 'chat-mark)
 
+(defface chat-mark-brand-deepseek-intl
+  '((((background light)) :foreground "#3B4252")
+    (((background dark)) :foreground "#9AA5B1"))
+  "Face for DeepSeek Intl.
+
+The colour lands on the half of its mark that follows the theme.  It is a
+neutral rather than a second brand hue on purpose: the other half already
+carries DeepSeek's own blue, and a second invented brand colour would be a
+wrong fact stated confidently."
+  :group 'chat-mark)
+
 ;; ------------------------------------------------------------------
 ;; Displayability
 ;; ------------------------------------------------------------------
@@ -159,7 +170,9 @@ instead of a symbol invented to fill the row.")
     (kimi-code . chat-mark-brand-kimi)
     (kimi-code-anthropic . chat-mark-brand-kimi)
     (claude . chat-mark-brand-claude)
-    (deepseek . chat-mark-brand-deepseek))
+    (deepseek . chat-mark-brand-deepseek)
+    (deepseek-intl . chat-mark-brand-deepseek-intl)
+    (deepseek-intl-anthropic . chat-mark-brand-deepseek-intl))
   "Providers with a known brand colour.
 
 Absence means the mark inherits the surrounding text, which is the right
@@ -222,7 +235,7 @@ future providers possible without changing chat.el."
   "Directory containing logos for the providers chat.el registers.")
 
 (defconst chat-mark-packaged-logo-identities
-  '(ai21 ark baichuan cerebras claude cohere deepseek doubao ernie gemini
+  '(ai21 ark baichuan cerebras claude cohere deepseek deepseek-intl doubao ernie gemini
          glm grok groq hunyuan kimi llama mimo minimax mistral nova nvidia
          openai pangu perplexity qwen sambanova sensenova spark stepfun yi)
   "Canonical product identities covered by the built-in logo set.")
@@ -238,6 +251,7 @@ future providers possible without changing chat.el."
     (byteplus . ark)
     (chatglm . glm)
     (dashscope . qwen)
+    (deepseek-intl-anthropic . deepseek-intl)
     (google-ai . gemini)
     (google-gemini . gemini)
     (huawei . pangu)

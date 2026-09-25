@@ -188,14 +188,20 @@ key 查询失败（比如钥匙串没解锁）按不可用处理。这是在画�
 内置资源。提示符表达的是当前模型产品，不是母公司的业务集合：Qwen、Gemini、
 GLM、MiMo 分别使用自己的产品标识，不能退化成 Alibaba、Google、Zhipu、Xiaomi
 的公司标识。同一产品的多种协议、公司名、历史名和常见 provider 名通过别名归一，
-再选择同一个 logo。
+再选择同一个 logo；同一服务在另一个站点另开一个入口时（DeepSeek Intl）例外，
+它是独立身份、配自己的标记，而不是借用官方的——两条入口需要能并列出现并分清。
 
 内置目录除覆盖模型切换器当前能出现的厂商外，还预置主流模型产品与推理厂商，供
 后续 provider 直接复用：AI21、Ark、Baichuan、Cerebras、Claude、Cohere、DeepSeek、
-Doubao、ERNIE、Gemini、GLM、Grok、Groq、Hunyuan、Kimi、Llama、MiMo、MiniMax、
-Mistral、Nova、NVIDIA、OpenAI、Pangu、Perplexity、Qwen、SambaNova、SenseNova、
-Spark、StepFun、Yi。新增 provider 应声明其中的 `:vendor`；目录外的身份仍走用户
+DeepSeek Intl、Doubao、ERNIE、Gemini、GLM、Grok、Groq、Hunyuan、Kimi、Llama、
+MiMo、MiniMax、Mistral、Nova、NVIDIA、OpenAI、Pangu、Perplexity、Qwen、SambaNova、
+SenseNova、Spark、StepFun、Yi。新增 provider 应声明其中的 `:vendor`；目录外的身份仍走用户
 覆盖或字符降级，而不是猜一个相似图形。
+
+DeepSeek Intl 的标记与官方**同形**：左边半身用当前主题前景色（与内置单色资源
+同一规则），右边半身是 DeepSeek 已发布的品牌蓝 `#4D6BFE`。两个半身的颜色不同
+是这对标记唯一的信息——它说明“同一个产品、另一个入口”，而不用第二个图形让
+人去猜。
 
 没有图形能力、关闭图片或找不到资源时，仍退回 2.2 的单列字符。内置单色 SVG 使用
 当前主题前景色绘制，保证明暗主题下均可见；产品只发布紧凑彩色图标时保留其颜色，
@@ -288,6 +294,8 @@ Spark、StepFun、Yi。新增 provider 应声明其中的 `:vendor`；目录外�
 24e. 开关关闭时不画
 24f. 内置目录中的每个规范产品身份都有同名、可读的图形资源；单色 SVG 可随主题着色
 24g. 同一产品的协议名、公司名、历史名和常见 provider 别名选择同一个 logo
+24ga. DeepSeek Intl 与官方同形不同色：左半身是当前主题前景色，右半身是固定
+      的 DeepSeek 蓝 `#4D6BFE`，且官方标记保持单色
 24ga. Qwen、Gemini、GLM、MiMo 使用产品标识，不折叠成母公司标识
 24h. 用户目录下有 logo 文件时优先使用，且对已有内置资源的厂商同样生效
 24ha. 内置单色 SVG 使用当前主题前景色，不残留 `currentColor`

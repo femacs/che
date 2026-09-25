@@ -522,19 +522,83 @@ person needs when a search comes back empty."
   (when (fboundp 'chat-notes-index-report)
     (ignore-errors (chat-notes-index-report))))
 
+(defun chat-tool-caller--native-tool-api-p ()
+  "Return non-nil when provider tool schemas travel beside the prompt."
+  (and (boundp 'chat-agent-native-tools) chat-agent-native-tools))
+
+(defun chat-tool-caller--tool-contract (tools step-limit)
+  "Return the standing tool rules for TOOLS and STEP-LIMIT.
+
+Decision sentences stay even when the provider already has schemas: a
+schema names parameters and does not say when to prefer one tool.  The
+prose catalog is the second copy of those names, so it is omitted while
+native tool calling is on.  Without a tool API the catalog is the only
+place argument names exist."
+  (concat
+   (if step-limit
+       (concat (chat-agent-budget-system-note step-limit) "\n\n")
+     "")
+   (chat-context-budget-policy-note)
+   "\n\n"
+   "You can call tools when they are necessary.\n"
+   "Prefer the provider tool-calling API. Multiple tools may be issued in one response.\n"
+   "If the provider has no tool API, respond with an MDP tool-call payload of the form below.\n"
+   "After a tool runs, the system will send the tool result back to you as a tool message.\n"
+   "You may then either answer normally or call more tools.\n"
+   "Some tools may require user approval before execution.\n"
+   "Read files before editing them.\n"
+   "Use `open_file` when the user wants you to open a relevant file in Emacs.\n"
+   "Use `files_write` for new files or whole-file rewrites.\n"
+   "Use `files_replace` for exact text replacements with strong match constraints.\n"
+   "Use `apply_patch` for precise existing-file edits across one or more hunks.\n"
+   "Use files_find for recursive directory text search and use files_grep for one known file.\n"
+   "After editing, inspect the result or diff before declaring success.\n"
+   (chat-tool-caller--tool-usage-guidance)
+   (if-let ((plan-guidance
+             (chat-tool-caller--plan-usage-guidance tools)))
+       (concat "\n" plan-guidance)
+     "")
+   "\n"
+   "Use this exact MDP shape:\n"
+   "- tool_call:\n"
+   "  - name: TOOL_NAME\n"
+   "  - arguments:\n"
+   "    - param: value\n"
+   "For `apply_patch`, pass `patch` as one quoted MDP string. Keep the patch envelope and encode its newlines as `\\n`:\n"
+   "    - patch: \"*** Begin Patch\\n*** Update File: path/to/file\\n@@\\n-old line\\n+new line\\n*** End Patch\"\n"
+   "Rules:\n"
+   (if (chat-tool-caller--native-tool-api-p)
+       (concat "- Use only tool names from the provider tool list.\n"
+               "- Use the argument names in that tool's schema.\n")
+     (concat "- Use only tool names from the list below.\n"
+             "- Use the exact argument names shown for that tool.\n"))
+   "- You may issue multiple tool calls in one response.\n"
+   "- Do not rename keys.\n"
+   "- Do not print raw file contents in chat when a write tool should be used.\n"
+   "- If editing an existing file, prefer `apply_patch` or `files_replace` over `files_write`.\n"
+   "- If no tool is needed, answer normally.\n"
+   (unless (chat-tool-caller--native-tool-api-p)
+     (concat "Available tools:\n"
+             (mapconcat #'chat-tool-caller--format-tool-line tools "\n")))))
+
 (defun chat-tool-caller-build-system-prompt
-    (base-prompt &optional step-limit session)
-  "Extend BASE-PROMPT with long term memory and tool calling instructions.
+    (base-prompt &optional step-limit session stable-tail)
+  "Extend BASE-PROMPT with standing rules, then session identity.
 
 STEP-LIMIT, when given, is the step ceiling of the run this prompt opens.
 It is stated here rather than counted down per step: a run should know
 from the start that it has to converge, and the wording stays identical
 across steps so it costs nothing to repeat.
 
-SESSION, when given, adds what the run can know about itself: where its
-own transcript is, where it may write scratch files, and what shared
-notes already exist.  A run that does not know its record is on disk
-will ask again for something it was already told."
+STABLE-TAIL is inserted after the standing rules and before session
+identity.  The kernel uses it for the Run Stage note, which does not name
+the current stage.
+
+SESSION, when given, adds the id and the transcript and scratch paths.
+The display name, start time and model stay out of this block: they change
+without changing the rules, and a prefix cache compares from the front.
+Memory, notes and knowledge follow the paths because they change more
+often than the session id."
   (let* ((chat-tool-caller-current-session
           (or session chat-tool-caller-current-session))
          (injection (and (fboundp 'chat-memory-injection)
@@ -543,82 +607,31 @@ will ask again for something it was already told."
          (knowledge (chat-tool-caller--knowledge-index-report))
          (knowledge-index (and knowledge (ignore-errors
                                            (chat-knowledge-prompt-index))))
-         (base (let ((text base-prompt))
-                 (when-let ((memory (plist-get injection :block)))
-                   (setq text (concat text "\n\n" memory)))
-                 (when-let ((index (plist-get notes :text)))
-                   (setq text (concat text "\n\n" index)))
-                 (when knowledge-index
-                   (setq text (concat text "\n\n" knowledge-index)))
-                 text)))
+         (text base-prompt))
     (when injection
       (chat-tool-caller--record-memory-injection injection))
     (when notes
       (chat-tool-caller--record-notes-index notes))
     (when knowledge
       (chat-tool-caller--record-knowledge-index knowledge))
-    (when-let ((storage (chat-tool-caller--durable-storage-note session)))
-      (setq base (concat base "\n\n" storage)))
     (when-let ((language (chat-tool-caller--reply-language-note)))
-      (setq base (concat base "\n\n" language)))
-    ;; Beside the language note and on the same footing: both say how to
-    ;; answer rather than what to answer, and both apply whether or not
-    ;; there are tools.
-    (setq base (concat base "\n\n" (chat-tool-caller--output-format-note)))
-    (if (not chat-tool-caller-enabled)
-        base
-      (let ((tools (chat-tool-caller--available-tools)))
-        (if (null tools)
-            base
-          (concat
-           base
-         "\n\n"
-         ;; Only stated when tools exist: without them a run is a single
-         ;; step and there is no budget to plan against.
-         (if step-limit
-             (concat (chat-agent-budget-system-note step-limit) "\n\n")
-           "")
-         ;; The policy is stated here and the numbers are not: usage changes
-         ;; every step, and a figure baked into the prompt would be wrong by
-         ;; the time it is read.
-         (chat-context-budget-policy-note)
-         "\n\n"
-         "You can call tools when they are necessary.\n"
-         "Prefer the provider tool-calling API. Multiple tools may be issued in one response.\n"
-         "If the provider has no tool API, respond with an MDP tool-call payload of the form below.\n"
-         "After a tool runs, the system will send the tool result back to you as a tool message.\n"
-         "You may then either answer normally or call more tools.\n"
-         "Some tools may require user approval before execution.\n"
-         "Read files before editing them.\n"
-         "Use `open_file` when the user wants you to open a relevant file in Emacs.\n"
-         "Use `files_write` for new files or whole-file rewrites.\n"
-         "Use `files_replace` for exact text replacements with strong match constraints.\n"
-         "Use `apply_patch` for precise existing-file edits across one or more hunks.\n"
-         "Use files_find for recursive directory text search and use files_grep for one known file.\n"
-         "After editing, inspect the result or diff before declaring success.\n"
-         (chat-tool-caller--tool-usage-guidance)
-         (if-let ((plan-guidance
-                   (chat-tool-caller--plan-usage-guidance tools)))
-             (concat "\n" plan-guidance)
-           "")
-         "\n"
-         "Use this exact MDP shape:\n"
-         "- tool_call:\n"
-         "  - name: TOOL_NAME\n"
-         "  - arguments:\n"
-         "    - param: value\n"
-         "For `apply_patch`, pass `patch` as one quoted MDP string. Keep the patch envelope and encode its newlines as `\\n`:\n"
-         "    - patch: \"*** Begin Patch\\n*** Update File: path/to/file\\n@@\\n-old line\\n+new line\\n*** End Patch\"\n"
-         "Rules:\n"
-         "- Use only tool names from the list below.\n"
-         "- You may issue multiple tool calls in one response.\n"
-         "- Use the exact argument names shown for that tool.\n"
-         "- Do not rename keys.\n"
-         "- Do not print raw file contents in chat when a write tool should be used.\n"
-         "- If editing an existing file, prefer `apply_patch` or `files_replace` over `files_write`.\n"
-         "- If no tool is needed, answer normally.\n"
-         "Available tools:\n"
-         (mapconcat #'chat-tool-caller--format-tool-line tools "\n")))))))
+      (setq text (concat text "\n\n" language)))
+    (setq text (concat text "\n\n" (chat-tool-caller--output-format-note)))
+    (when chat-tool-caller-enabled
+      (when-let ((tools (chat-tool-caller--available-tools)))
+        (setq text (concat text "\n\n"
+                           (chat-tool-caller--tool-contract tools step-limit)))))
+    (when (and (stringp stable-tail) (not (string-empty-p stable-tail)))
+      (setq text (concat text "\n\n" stable-tail)))
+    (when-let ((storage (chat-tool-caller--durable-storage-note session)))
+      (setq text (concat text "\n\n" storage)))
+    (when-let ((memory (plist-get injection :block)))
+      (setq text (concat text "\n\n" memory)))
+    (when-let ((index (plist-get notes :text)))
+      (setq text (concat text "\n\n" index)))
+    (when knowledge-index
+      (setq text (concat text "\n\n" knowledge-index)))
+    text))
 
 (defconst chat-tool-caller-parse-error-followup-text
   (concat

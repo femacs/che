@@ -366,4 +366,5 @@ the file.
 - `M-x chat-knowledge-view-open` — mounted sources, refusals and stale notes
 - `M-x chat-notes-view-open` — the notes as a filterable list
 - `M-x chat-memory-view-open` — memory with tiers, strength and omissions
+- `M-x chat-context-view-open` — each user and assistant request and response as folded JSON
 - `M-x chat-edit-memory` — the user-curated memory file, which is separate

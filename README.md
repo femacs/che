@@ -73,6 +73,7 @@ Keep credentials outside the repository. `auth-source` is preferred:
 
 ```text
 machine deepseek-api user api-key password YOUR_KEY
+machine deepseek-intl-api user api-key password YOUR_KEY
 machine kimi-api user api-key password YOUR_KEY
 machine openai-api user api-key password YOUR_KEY
 machine custom-gateway user api-key password YOUR_KEY

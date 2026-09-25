@@ -68,7 +68,9 @@ reports its own transcript as missing."
   (let* ((session (test-session-log--session))
          (text (chat-session-log-self-description session)))
     (should (string-match-p "log-test" text))
-    (should (string-match-p "Log Test" text))
+    (should-not (string-match-p "Log Test" text))
+    (should-not (string-match-p "started" text))
+    (should-not (string-match-p "k3-256k" text))
     (should (string-match-p "log-test\\.jsonl" text))
     (should (string-match-p "session_log" text))))
 

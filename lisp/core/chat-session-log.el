@@ -82,22 +82,13 @@ without which nothing else in the block can be acted on."
   (when session
     (let ((path (chat-session-log-path session)))
       (if terse
-          (format (concat "Session %s (%s). Full transcript: %s -- "
+          (format (concat "Session id %s. Full transcript: %s -- "
                           "read it with session_log when you are missing "
                           "something from earlier.")
-                  (or (chat-session-name session) "untitled")
                   (chat-session-id session)
                   path)
       (concat
-       (format "Session: %s (id %s)"
-               (or (chat-session-name session) "untitled")
-               (chat-session-id session))
-       (when-let ((created (chat-session-log--time-string
-                            (chat-session-created-at session))))
-         (format ", started %s" created))
-       (when-let ((model (chat-session-model-id session)))
-         (format ", model %s" model))
-       ".\n"
+       (format "Session id %s.\n" (chat-session-id session))
        (format "Full transcript: %s\n" path)
        "\n"
        "That file is the complete record, including turns that were "

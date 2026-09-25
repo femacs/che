@@ -133,7 +133,8 @@ that back."
   "A brand colour unreadable on a dark theme is worse than no colour."
   (dolist (face '(chat-mark-brand-kimi
                   chat-mark-brand-claude
-                  chat-mark-brand-deepseek))
+                  chat-mark-brand-deepseek
+                  chat-mark-brand-deepseek-intl))
     (let ((spec (get face 'face-defface-spec)))
       (should spec)
       (dolist (background '(light dark))
@@ -143,6 +144,30 @@ that back."
                                spec)))
           (should entry)
           (should (plist-get (cdr entry) :foreground)))))))
+
+(ert-deftest chat-mark-deepseek-intl-shares-the-shape-but-not-the-colour ()
+  "Official and international DeepSeek must be told apart at a glance.
+
+Same product, other endpoint: the mark keeps the official whale so nobody
+has to learn a second glyph, and only the colouring differs -- one half
+follows the theme, the other keeps DeepSeek's published blue."
+  (let* ((official (chat-mark--logo-file 'deepseek))
+         (intl (chat-mark--logo-file 'deepseek-intl))
+         (intl-anthropic (chat-mark--logo-file 'deepseek-intl-anthropic)))
+    (should intl)
+    (should-not (equal official intl))
+    ;; The protocol variant resolves to the product's own mark.
+    (should (equal intl intl-anthropic))
+    (should (member 'deepseek-intl chat-mark-packaged-logo-identities))
+    (should (eq 'chat-mark-brand-deepseek-intl
+                (cdr (chat-mark-for-provider 'deepseek-intl "DeepSeek Intl"))))
+    (with-temp-buffer
+      (insert-file-contents intl)
+      ;; One half takes the theme colour, the other the published blue.
+      (goto-char (point-min))
+      (should (search-forward "currentColor" nil t))
+      (goto-char (point-min))
+      (should (search-forward "#4D6BFE" nil t)))))
 
 (ert-deftest chat-mark-a-brand-colour-is-never-borrowed ()
   "A trademark colour used for our own interface would be claiming it.

@@ -360,8 +360,10 @@ failure."
                                                        (nreverse
                                                         provider-parts))
                                                 :usage usage
-                                                :raw-request nil
-                                                :raw-response nil)
+                                                :raw-request
+                                                (chat-stream-raw-request process)
+                                                :raw-response
+                                                (chat-stream-raw-response process))
                                           native)))
                                    (funcall finish 'completed
                                             (list

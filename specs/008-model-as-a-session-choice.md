@@ -50,6 +50,9 @@ Anthropic 那条会一直用旧值。"
 同一家厂商的多条协议通道共享一个 vendor 符号。缺省是 provider 符号本身，所以
 只有确实有变体的注册需要写这个字段。
 
+同一服务在另一个站点另开一个入口时（DeepSeek Intl）写自己的 vendor：它不是同一
+条通道的第二套协议，而是菜单里需要与官方并列、并且带自己标记的另一种可达方式。
+
 vendor 是**分组依据**，不是新的选择维度：用户选的是"哪家的哪个模型"。
 
 ### 1.3 新增 `:protocol`：走哪套协议
@@ -145,6 +148,8 @@ non-blocking 约束。
 3. OpenAI 兼容工厂注册出的 provider，`:protocol` 是 `openai`
 4. Anthropic 兼容工厂注册出的 provider，`:protocol` 是 `anthropic`
 5. 同一 vendor 的两条协议通道，vendor 相同、protocol 不同
+5a. 同一服务的独立站点身份（DeepSeek Intl）写自己的 vendor，官方与它在菜单里
+    并列出现，互不覆盖
 
 ### 会话
 

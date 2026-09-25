@@ -543,9 +543,10 @@ turn one repeated call into two executions."
        :compiled-function (lambda (_command) "ok")
        :is-active t
        :usage-count 0))
-     (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
-       (should (string-match-p "\"command\"" prompt))
-       (should (string-match-p "demo-tool" prompt))))))
+     (cl-letf (((symbol-value 'chat-agent-native-tools) nil))
+       (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
+         (should (string-match-p "\"command\"" prompt))
+         (should (string-match-p "demo-tool" prompt)))))))
 
 (ert-deftest chat-tool-caller-hides-session-disabled-tools ()
   "Test per-session overlays filter provider-visible tools."
@@ -566,8 +567,9 @@ turn one repeated call into two executions."
        :compiled-function (lambda (_command) "ok")
        :is-active t
        :usage-count 0))
-     (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
-       (should-not (string-match-p "demo-tool" prompt))))))
+     (cl-letf (((symbol-value 'chat-agent-native-tools) nil))
+       (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
+         (should-not (string-match-p "demo-tool" prompt)))))))
 
 (ert-deftest chat-tool-caller-refuses-session-disabled-execution ()
   "Test per-session overlays block direct tool execution."
@@ -615,14 +617,42 @@ turn one repeated call into two executions."
   (let ((chat-tool-forge--registry (make-hash-table :test 'eq))
         (chat-tool-shell-enabled nil))
     (chat-files-register-built-in-tools)
-    (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
+    (cl-letf (((symbol-value 'chat-agent-native-tools) nil))
+     (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
       (should (string-match-p "files_read" prompt))
       (should (string-match-p "files_find" prompt))
       (should (string-match-p "apply_patch" prompt))
       (should (string-match-p "Use files_find for recursive directory text search" prompt))
       (should (string-match-p "`files_grep` searches one known file path" prompt))
       (should (string-match-p "Read files before editing" prompt))
-      (should (string-match-p "\"path\"" prompt)))))
+      (should (string-match-p "\"path\"" prompt))
+      (should (string-match-p "Available tools:" prompt))))))
+
+(ert-deftest chat-tool-caller-orders-standing-rules-before-session-identity ()
+  "Stable rules lead.  The title and the tool catalog do not."
+  (let* ((chat-agent-native-tools t)
+         (chat-tool-forge--registry (make-hash-table :test 'eq))
+         (chat-tool-shell-enabled nil)
+         (session (make-chat-session
+                   :id "field-order"
+                   :name "A title that changes"
+                   :model-id 'kimi-code
+                   :created-at (current-time)))
+         (prompt (progn
+                   (chat-files-register-built-in-tools)
+                   (chat-tool-caller-build-system-prompt
+                    "PERSONA" 8 session "Run Stage stays here."))))
+    (should (< (string-match "PERSONA" prompt)
+               (string-match "Markdown" prompt)))
+    (should (< (string-match "Markdown" prompt)
+               (string-match "apply_patch" prompt)))
+    (should (< (string-match "apply_patch" prompt)
+               (string-match "Run Stage stays here" prompt)))
+    (should (< (string-match "Run Stage stays here" prompt)
+               (string-match "field-order" prompt)))
+    (should-not (string-match-p "Available tools:" prompt))
+    (should-not (string-match-p "A title that changes" prompt))
+    (should (string-match-p "provider tool list" prompt))))
 
 (ert-deftest chat-tool-caller-asks-for-markdown-in-the-system-prompt ()
   "The answer format is stated, not left to the model's habit.

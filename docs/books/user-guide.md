@@ -79,6 +79,8 @@ Or use `auth-source`:
 machine kimi-api user api-key password YOUR_KEY
 machine claude-api user api-key password YOUR_KEY
 machine gemini-api user api-key password YOUR_KEY
+machine deepseek-api user api-key password YOUR_KEY
+machine deepseek-intl-api user api-key password YOUR_KEY
 machine kimi-code-api user api-key password YOUR_KEY
 machine openai-api user api-key password YOUR_KEY
 machine custom-gateway user api-key password YOUR_KEY
@@ -168,6 +170,7 @@ boundary rules, and additional flows.
 | `M-x chat-settings` | Manage scoped personalization and general Agent rules |
 | `M-x chat-show-help` | Open the native chat help buffer |
 | `M-x chat-view-raw-message` | Inspect the last raw API exchange |
+| `M-x chat-context-view-open` | Open every user and assistant request and response as folded JSON |
 | `M-x chat-view-last-raw-exchange` | Open the latest assistant request and response |
 | `M-x chat-ui-cancel-response` | Cancel the active response |
 | `M-x chat-pause` | Pause the Agent run at its next safe persisted boundary |

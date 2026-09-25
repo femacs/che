@@ -106,6 +106,51 @@ identity shared with another protocol, or the model list it serves."
                 'deepseek
                 'chat-llm-deepseek-api-key
                 'chat-llm-deepseek-api-key-fn)))
+;; The international site of the same service: its own account, its own key,
+;; and its own vendor, because it has to sit next to the official entry in the
+;; switcher instead of sharing its slot, and carries a mark of its own.
+(chat-llm-compatible--define-provider
+ deepseek-intl
+ "DeepSeek Intl"
+ "https://api.deepseek.com/v1"
+ "deepseek-flash"
+ :vendor 'deepseek-intl
+ :models '("deepseek-flash"
+           "deepseek-v4-pro")
+ :max-output-tokens 393216
+ :model-capabilities
+ '( ("deepseek-flash" .
+     (:context-window 1048576
+      :reasoning t :reasoning-replay all-assistant :tool-choice (auto)
+      :thinking-options (enabled disabled)
+      :reasoning-efforts (none low high max)
+      :structured-output (json-object)
+      :supported-options (:thinking :reasoning-effort :max-tokens)))
+    ("deepseek-v4-pro" .
+     (:context-window 1048576
+      :reasoning t :reasoning-replay all-assistant :tool-choice (auto)
+      :thinking-options (enabled disabled)
+      :reasoning-efforts (none low high max)
+      :structured-output (json-object)
+      :supported-options (:thinking :reasoning-effort :max-tokens)))))
+;; Same host and same Anthropic path as the official entry; kept out of menus,
+;; reachable by name, exactly like `deepseek-anthropic'.
+(chat-llm-register-anthropic-compatible-provider
+ 'deepseek-intl-anthropic
+ "DeepSeek Intl (Anthropic)"
+ "https://api.deepseek.com/anthropic"
+ chat-llm-deepseek-intl-default-model
+ :vendor 'deepseek-intl
+ :models '("deepseek-flash"
+           "deepseek-v4-pro")
+ :model-capabilities
+ '(("deepseek-flash" . (:context-window 1048576))
+   ("deepseek-v4-pro" . (:context-window 1048576)))
+ :api-key-fn (lambda ()
+               (chat-llm-compatible--api-key
+                'deepseek-intl
+                'chat-llm-deepseek-intl-api-key
+                'chat-llm-deepseek-intl-api-key-fn)))
 (chat-llm-compatible--define-provider
  qwen
  "Qwen"
