@@ -47,7 +47,8 @@
                       "lisp/code"
                       "lisp/agent"
                       "lisp/knowledge"
-                      "lisp/plugin")))
+                      "lisp/plugin"
+                      "lisp/cli")))
   (dolist (dir module-dirs)
     (add-to-list 'load-path (expand-file-name dir chat-root))))
 
@@ -232,6 +233,7 @@ Returns the list of files that were loaded."
 (require 'chat-settings-view)
 (require 'chat-system-prompt-editor)
 (require 'chat-ui)
+(require 'chat-cli)
 
 ;; Load code capability (optional)
 (when (locate-library "chat-code")

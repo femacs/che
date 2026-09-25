@@ -31,7 +31,7 @@ Copyright 2026 chat.el contributors.
 
 ## Requirements
 
-- Emacs 27 or newer
+- Emacs 31 or newer, the current stable release and later
 - an API key for at least one configured model provider
 - optional project tools such as Git, language runtimes, and LSP clients when a
   workflow needs them

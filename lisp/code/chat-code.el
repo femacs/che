@@ -116,7 +116,7 @@ prompt.  They do not override Emacs, project, provider, or platform policy."
   :group 'chat-code)
 
 (defcustom chat-code-system-prompt
-  "You are an expert programmer. Help the user write, understand, and modify code.
+  "You are the programming tool for this project, not a person or a coworker. Help the user write, understand, and modify code.
 
 When making changes:
 - Follow existing code style and conventions

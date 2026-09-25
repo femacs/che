@@ -68,6 +68,7 @@ A spec without a status line is stale by definition; this index file is the only
 | `055-notes.md` | 055 — 笔记：以速度换容量的主题化索引存储 | implemented (2026-09-24; the notes layer is what `lisp/core/chat-notes.el` does; `/notes ingest` waits on Spec 056 and says so) |
 | `056-knowledge.md` | 056 — 知识：协议化只读外置知识源 | implemented (2026-09-24; the knowledge layer is what `lisp/knowledge/chat-knowledge.el` does: read-only mounts, three tools, `/knowledge`, ingest, composed assembly and fault cases) |
 | `057-provider-protocols-and-session-fields.md` | 057 — Provider 协议、兼容接口与会话字段 | implemented (2026-09-25; three wire symbols, compatible hosts, envelope boundary, and session-field order) |
+| `058-cli.md` | 058 — 命令行入口 | implemented (2026-09-25; `chat` one-shot print, resume by id or name) |
 
 ## Retired
 

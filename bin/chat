@@ -1,0 +1,10 @@
+#!/bin/sh
+":"; LANG=en_US.UTF-8 exec emacs -Q --batch --script "$0" -- "$@" # -*- mode: emacs-lisp; lexical-binding: t -*-
+(setq load-prefer-newer t)
+(let* ((inhibit-message t)
+       (script (file-truename (or load-file-name buffer-file-name)))
+       (root (file-name-directory script)))
+  (when (string-equal (file-name-nondirectory (directory-file-name root)) "bin")
+    (setq root (file-name-directory (directory-file-name root))))
+  (load (expand-file-name "chat.el" root) nil t))
+(kill-emacs (chat-cli-main))

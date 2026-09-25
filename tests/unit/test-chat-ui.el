@@ -1030,7 +1030,7 @@ both arrive from the same place."
          (setq captured-context (chat-ui--code-context session)))
        ;; The coding rules replace the generic assistant preamble.
        (should (string-match-p "Editing protocol" captured-prompt))
-       (should-not (string-match-p "You are a helpful AI assistant"
+       (should-not (string-match-p "not a person, coworker, or companion"
                                    captured-prompt))
        ;; Code context remains typed until the Agent request boundary.
        (should-not (string-match-p "Project files: main.el" captured-prompt))
@@ -1065,7 +1065,7 @@ both arrive from the same place."
                     (setq captured-prompt prompt)
                     prompt)))
          (chat-ui--prepare-messages-with-tools nil))
-       (should (string-match-p "You are a helpful AI assistant" captured-prompt))
+       (should (string-match-p "not a person, coworker, or companion" captured-prompt))
        (should-not (string-match-p "Editing protocol" captured-prompt))))))
 
 (ert-deftest chat-ui-handle-shell-command-cd-special-case ()
@@ -3315,7 +3315,7 @@ one that reads slightly less faithfully on all of them."
                 (base (plist-get (chat-message-metadata system)
                                  :tool-system-prompt-base)))
            (should (stringp base))
-           (should (string-match-p "helpful AI assistant" base))
+           (should (string-match-p "not a person, coworker, or companion" base))
            (should (string-suffix-p "expanded"
                                     (chat-message-content system)))))))))
 

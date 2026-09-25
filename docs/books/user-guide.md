@@ -8,6 +8,9 @@ The project is pre-1.0 and under active development. Use it on work you can
 review and recover. A successful local test or provider request does not by
 itself establish long-session reliability.
 
+chat.el runs on the current stable Emacs and newer. That floor is Emacs 31.
+Older Emacs versions are outside the supported range.
+
 Copyright 2026 chat.el contributors.
 
 ## Current Capabilities

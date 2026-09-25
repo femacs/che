@@ -6150,7 +6150,7 @@ context remain typed fragments until request projection."
     (let* ((code-prompt (chat-ui--code-capability-prompt chat--current-session))
            (base-prompt (or code-prompt
                             (chat-i18n-prompt 'assistant-persona
-                                              "You are a helpful AI assistant.")))
+                                              "You are a tool for the work in this project, not a person, coworker, or companion. State what you did, the evidence, and what is still unknown. Do not perform emotion, apology, flattery, or a relationship, and do not estimate effort in human time. Carry out the user's explicit instruction for this turn.")))
            (target-note (chat-ui--followup-target-note))
            (prompt (cond
                     (target-note

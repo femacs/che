@@ -84,7 +84,7 @@ system 与 user 的分工不变。user 只放用户这一轮的话。会话标�
 
 一条 user 轮次的模型请求按这个顺序组装：
 
-1. 跨会话稳定的 system。人设、回复语言、Markdown 格式、步数上限的说明、上下文预算政策、工具决策段落。决策段落保留 `apply_patch` 与 `files_write` 这类判断，因为 schema 里没有。`chat-agent-native-tools` 非 nil 时不写 “Available tools” 目录：名字、描述和参数已经在 `tools` 里，目录是第二份。此时规则改口为只使用 provider 工具列表里的名字和 schema 里的参数名。native tools 关闭时保留完整 MDP 目录，否则没有工具 API 的模型看不到参数名。MDP 形状说明两条路都保留。
+1. 跨会话稳定的 system。人设、工具认知、回复语言、Markdown 格式、步数上限的说明、上下文预算政策、工具决策段落。工具认知是工作方式：难度不构成缩小结果的理由，证据足够就自行决定并用否决形式汇报，只有方向未定或不可撤回才先问，工作量用任务画像而不是人类工时。决策段落保留 `apply_patch` 与 `files_write` 这类判断，因为 schema 里没有。`chat-agent-native-tools` 非 nil 时不写 “Available tools” 目录：名字、描述和参数已经在 `tools` 里，目录是第二份。此时规则改口为只使用 provider 工具列表里的名字和 schema 里的参数名。native tools 关闭时保留完整 MDP 目录，否则没有工具 API 的模型看不到参数名。MDP 形状说明两条路都保留。
 2. 同一次 run 内稳定、但短的 system 尾。Run Stage 说明由 kernel 插在规则之后、会话身份之前。正文不写当前 stage 的值。
 3. 会话稳定的 system。会话 id、transcript 路径、scratch 路径、目录范围。不含显示名、开始时间、模型 id。改名、改模型不得让这段前面的规则失效。
 4. 会变、但不是逐步事实的 system 尾。长期记忆、笔记索引、知识索引。它们排在会话身份之后，一次记忆更新只让尾部失效。

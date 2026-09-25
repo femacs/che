@@ -654,6 +654,18 @@ turn one repeated call into two executions."
     (should-not (string-match-p "A title that changes" prompt))
     (should (string-match-p "provider tool list" prompt))))
 
+(ert-deftest chat-tool-caller-states-the-tool-cognition ()
+  "The standing prompt carries the work system, not only the identity line."
+  (let ((prompt (chat-tool-caller-build-system-prompt "Base")))
+    (should (string-match-p "not reasons to shrink" prompt))
+    (should (string-match-p "literal instruction" prompt))
+    (should (string-match-p "task profile" prompt))
+    (should (string-match-p "person-days" prompt))
+    (should (< (string-match "Base" prompt)
+               (string-match "Tool cognition" prompt)))
+    (should (< (string-match "Tool cognition" prompt)
+               (string-match "Markdown" prompt)))))
+
 (ert-deftest chat-tool-caller-asks-for-markdown-in-the-system-prompt ()
   "The answer format is stated, not left to the model's habit.
 

@@ -134,6 +134,7 @@
         <details open><summary>Provider boundary</summary><div>Adapters own endpoints, authentication shape, message and tool formats, streaming parsers, token fields, and declared capabilities. Critical behavior is never guessed from a model-name substring.</div></details>
         <details><summary>Tool boundary</summary><div>Every effect has a stable schema and lifecycle: validate, resolve, classify, approve, execute asynchronously, and record a normalized result.</div></details>
         <details><summary>UI boundary</summary><div>The persistent transcript, bounded live region, and composer shelf are independent projections. Streaming preserves reading position unless explicit follow mode is active.</div></details>
+        <details><summary>Host boundary</summary><div>chat.el runs on the current stable Emacs and newer. The floor is Emacs 31. Older Emacs versions are not supported, and the code does not keep a second path for them.</div></details>
       </section>
 
       <section id="verification">
