@@ -1,3 +1,5 @@
+;;; test-che-reading.el --- Tests for reading captures -*- lexical-binding: t; -*-
+
 (require 'ert)
 (require 'test-helper)
 (require 'che-reading)

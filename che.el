@@ -975,8 +975,9 @@ how it is drawn, which is why it does not belong in either display."
   (setq che--last-session-id (che-session-id session)))
 
 (defun che--open-che-session (session)
-  "Open SESSION on the plain chat surface."
-  (pop-to-buffer (che--ensure-session-buffer session)))
+  "Open SESSION on the plain chat surface, filling the frame."
+  (pop-to-buffer (che--ensure-session-buffer session)
+                 '(display-buffer-full-frame)))
 
 (defun che--session-buffer (session)
   "Return the live buffer presenting SESSION, or nil."

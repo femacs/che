@@ -1,3 +1,18 @@
+;;; che-reading.el --- Shared reading workflow helpers -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 che contributors
+;; License: 1PL (One Public License) - https://license.pub/1pl/
+
+;; Author: che contributors
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; Capture a region, defun, nearby lines, or the current file for a session.
+
+;;; Code:
+
 (require 'seq)
 (require 'subr-x)
 (require 'thingatpt)
@@ -191,3 +206,5 @@
      (or question ""))))
 
 (provide 'che-reading)
+
+;;; che-reading.el ends here
