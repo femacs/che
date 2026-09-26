@@ -1,6 +1,6 @@
 ;;; test-clean-break-surface.el --- No dead compatibility shims -*- lexical-binding: t -*-
 
-;; Copyright (C) 2026 chat.el contributors
+;; Copyright (C) 2026 che contributors
 
 ;;; Commentary:
 
@@ -13,7 +13,7 @@
 ;; The guard is narrow on purpose.  It looks only at *internal* definitions (the
 ;; double-dash names) whose names advertise the fact that they exist for
 ;; compatibility, and asks that something still uses them.  Provider
-;; compatibility factories (`chat-llm-register-openai-compatible-provider' and
+;; compatibility factories (`che-llm-register-openai-compatible-provider' and
 ;; friends) are public API and deliberately outside it, as is interactive
 ;; recovery tooling, and both are named accordingly.
 

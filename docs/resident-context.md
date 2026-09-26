@@ -57,7 +57,7 @@ Only that line is resident.
 
 ### Heading name
 
-A heading whose text matches `chat-context-resident-headings` is resident
+A heading whose text matches `che-context-resident-headings` is resident
 with no marker at all:
 
 ```markdown
@@ -76,7 +76,7 @@ stops guaranteeing things.
 
 Declared text is placed in the fixed region of the request context. Nothing
 summarizes it, and it is exempt from
-`chat-project-instructions-max-chars`.
+`che-project-instructions-max-chars`.
 
 Undeclared text from the same file becomes compactable. When context gets
 tight it is summarized rather than truncated -- which is a real improvement
@@ -87,7 +87,7 @@ character count and whatever sat at the end disappeared without a word.
 
 A declaration is a request, not a command.
 
-Resident text is honoured up to `chat-context-protected-max-ratio` of the
+Resident text is honoured up to `che-context-protected-max-ratio` of the
 usable context window (35% by default). Past that the excess is demoted to
 compactable and a warning names the overflow. A file that declared more
 than the window can hold must not be able to leave a session with no room
@@ -112,7 +112,7 @@ at blank lines.
 
 ## Inspecting it
 
-`M-x chat-context-budget-report` prints what the current session spends,
+`M-x che-context-budget-report` prints what the current session spends,
 how much of that is fixed, and the warning if the fixed region is over its
 cap.
 
@@ -120,8 +120,8 @@ cap.
 
 | Variable | Meaning |
 |---|---|
-| `chat-context-resident-headings` | Heading names that imply residency |
-| `chat-context-protected-max-ratio` | Largest share of usable context the fixed region may hold |
-| `chat-model-default-context-window` | Selected window, validated against the exact model maximum |
-| `chat-context-reply-reserve-ratio` | Share of the window held back for the reply |
-| `chat-context-compact-at-ratio` | Usage that triggers compaction |
+| `che-context-resident-headings` | Heading names that imply residency |
+| `che-context-protected-max-ratio` | Largest share of usable context the fixed region may hold |
+| `che-model-default-context-window` | Selected window, validated against the exact model maximum |
+| `che-context-reply-reserve-ratio` | Share of the window held back for the reply |
+| `che-context-compact-at-ratio` | Usage that triggers compaction |

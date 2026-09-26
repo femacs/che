@@ -1,0 +1,331 @@
+;;; test-che-tool-process.el --- Typed process tool tests -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'test-helper)
+(require 'che-checkpoint)
+(require 'che-tool-caller)
+(require 'che-tool-process)
+
+(defun che-tool-process-test--run (operation)
+  "Run normalized OPERATION and return its asynchronous result."
+  (let (result failure)
+    (che-tool-process--run-async
+     (list (che-process-plan-normalize operation))
+     (lambda (value) (setq result value))
+     (lambda (message) (setq failure message)))
+    (let ((deadline (+ (float-time) 5)))
+      (while (and (not result) (not failure) (< (float-time) deadline))
+        (accept-process-output nil 0.01)))
+    (when failure (ert-fail failure))
+    (should result)
+    result))
+
+(defun che-tool-process-test--fail (operation)
+  "Run OPERATION and return its asynchronous failure text."
+  (let (result failure)
+    (che-tool-process--run-async
+     (list (che-process-plan-normalize operation))
+     (lambda (value) (setq result value))
+     (lambda (message) (setq failure message)))
+    (let ((deadline (+ (float-time) 5)))
+      (while (and (not result) (not failure) (< (float-time) deadline))
+        (accept-process-output nil 0.01)))
+    (should-not result)
+    (should failure)
+    failure))
+
+(defun che-tool-process-test--run-operation (directory executable argv)
+  "Return one valid process_run in DIRECTORY for EXECUTABLE and ARGV."
+  `((operation . "process_run")
+    (executable . ,executable)
+    (argv . ,argv)
+    (directory . ,directory)
+    (environmentKeys . ("PATH" "LANG"))
+    (timeoutMs . 3000)
+    (reads . ("."))
+    (writes . ())))
+
+(defun che-tool-process-test--with-writes (operation writes)
+  "Set OPERATION declared WRITES and return it."
+  (setcdr (assq 'writes operation) writes)
+  operation)
+
+(ert-deftest che-tool-process-registers-only-typed-agent-process-tools ()
+  "Provider exposure has typed process tools and no Agent shell string tool."
+  (should (che-tool-forge-get 'process_run))
+  (should (che-tool-forge-get 'process_pipeline))
+  (should-not (che-tool-forge-get 'shell_execute))
+  (dolist (id '(process_run process_pipeline))
+    (let* ((tool (che-tool-forge-get id))
+           (params (che-forged-tool-parameters tool)))
+      (should (che-forged-tool-prepare-function tool))
+      (should (che-forged-tool-async-function tool))
+      (should-not (seq-find (lambda (param)
+                              (equal (plist-get param :name) "grammarVersion"))
+                            params)))))
+
+(ert-deftest che-tool-process-prepares-dynamic-effects-before-approval ()
+  "Approval receives canonical arguments and effects derived from writes."
+  (che-test-with-temp-dir
+   (let* ((call
+           (list :id "call-1" :name "process_run"
+                 :arguments
+                 `(("operation" . "process_run")
+                   ("executable" . "/usr/bin/printf")
+                   ("argv" . ["ok"])
+                   ("directory" . ,temp-dir)
+                   ("environmentKeys" . ["PATH"])
+                   ("timeoutMs" . 3000)
+                   ("reads" . ["."])
+                   ("writes" . ["result.txt"]))))
+          (che-files-allowed-directories (list temp-dir))
+          (che-tool-caller-current-session (make-che-session :id "process"))
+          (prepared
+           (che-tool-caller--prepare-call
+            (che-tool-forge-get 'process_run) call))
+          (tool (plist-get prepared :tool))
+          (approved-call (plist-get prepared :call))
+          (plan (cdr (assoc "__normalized_plan"
+                            (plist-get approved-call :arguments)))))
+     (should (equal (che-forged-tool-effects tool) '(read write)))
+     (should (equal (alist-get 'operation plan) "process_run"))
+     (should (= (length (alist-get 'digest plan)) 64))
+     (should (equal (che-tool-process-call-write-paths approved-call)
+                    (list (file-truename
+                           (expand-file-name "result.txt" temp-dir))))))))
+
+(ert-deftest che-tool-process-prepares-provider-list-pipeline-shape ()
+  "Decoded JSON arrays represented as lists retain nested object structure."
+  (che-test-with-temp-dir
+   (let* ((stage
+           (lambda (id executable argv)
+             `(("id" . ,id) ("executable" . ,executable) ("argv" . ,argv)
+               ("directory" . ,temp-dir) ("environmentKeys" . ("PATH"))
+               ("timeoutMs" . 3000) ("reads" . (".")) ("writes" . ()))))
+          (call
+           (list :name "process_pipeline"
+                 :arguments
+                 `(("operation" . "process_pipeline")
+                   ("stages" . (,(funcall stage "one" "/usr/bin/printf" '("ok"))
+                                  ,(funcall stage "two" "/usr/bin/cat" ())))
+                   ("pipes" . ((
+                     ("fromStage" . "one") ("fromStream" . "stdout")
+                     ("toStage" . "two") ("toStream" . "stdin")))))))
+          (prepared
+           (che-tool-caller--prepare-call
+            (che-tool-forge-get 'process_pipeline) call))
+          (plan (cdr (assoc "__normalized_plan"
+                            (plist-get (plist-get prepared :call) :arguments)))))
+     (should (= (length (alist-get 'stages plan)) 2))
+     (should (equal (alist-get 'id (car (alist-get 'stages plan))) "one")))))
+
+(ert-deftest che-tool-process-caller-authorizes-the-normalized-plan ()
+  "The shared caller sends derived effects and canonical arguments to approval."
+  (che-test-with-temp-dir
+   (let* ((session (make-che-session :id "process-approval"))
+          (che-files-allowed-directories (list temp-dir))
+          approved-tool approved-call result)
+     (cl-letf (((symbol-function 'che-approval-authorize-async)
+                (lambda (tool call _session _observer callback)
+                  (setq approved-tool tool approved-call call)
+                  (funcall callback nil "test stop" nil)
+                  nil)))
+       (che-tool-caller-execute-async
+        (list :id "approval-call" :name "process_run"
+              :arguments
+              (che-tool-process-test--with-writes
+               (che-tool-process-test--run-operation
+                temp-dir "/usr/bin/printf" '("ok"))
+               '("result.txt")))
+        session nil (lambda (value) (setq result value)) #'ert-fail))
+     (should (equal (che-forged-tool-effects approved-tool) '(read write)))
+     (should (assoc "__normalized_plan" (plist-get approved-call :arguments)))
+     (should (string-match-p "Denied:" result)))))
+
+(ert-deftest che-tool-process-preserves-outside-resources-for-approval ()
+  "Preparation exposes the complete plan instead of denying it before approval."
+  (che-test-with-temp-dir
+   (let* ((outside (make-temp-file "che-process-outside-" t))
+          (che-files-allowed-directories (list temp-dir))
+          (che-tool-caller-current-session (make-che-session :id "process"))
+          prepared)
+     (unwind-protect
+         (progn
+           (setq prepared
+                 (che-tool-caller--prepare-call
+                  (che-tool-forge-get 'process_run)
+                  (list :name "process_run"
+                        :arguments
+                        (che-tool-process-test--run-operation
+                         outside "/usr/bin/printf" '("no")))))
+           (should (plist-get prepared :call)))
+       (when (file-directory-p outside) (delete-directory outside t))))))
+
+(ert-deftest che-tool-process-automatic-call-enforces-session-boundary ()
+  "A process allowed only by deterministic rules remains inside its session."
+  (che-test-with-temp-dir
+   (let* ((outside (make-temp-file "che-process-outside-" t))
+          (che-files-allowed-directories (list temp-dir))
+          (che-tool-caller-current-session (make-che-session :id "process")))
+     (unwind-protect
+         (should-error
+          (che-tool-process--run-async
+           (list
+            (che-process-plan-normalize
+             (che-tool-process-test--run-operation
+              outside "/usr/bin/printf" '("no"))))
+           #'ignore #'ignore)
+          :type 'error)
+       (when (file-directory-p outside) (delete-directory outside t))))))
+
+(ert-deftest che-tool-process-explicit-approval-uses-normal-host-request ()
+  "A specifically approved process uses local backend and inherited environment."
+  (che-test-with-temp-dir
+   (let* ((che-approval-consent 'human)
+          (che-tool-caller-current-session (make-che-session :id "process"))
+          (process-environment '("HOME=/real/home" "PATH=/real/bin" "TOKEN=hidden"))
+          (plan (che-process-plan-normalize
+                 (che-tool-process-test--run-operation
+                  temp-dir "/usr/bin/printf" '("ok"))))
+          (request (che-tool-process--stage-request
+                    plan (car (alist-get 'stages plan)) 0)))
+     (should (eq (che-execution-request-backend request) 'local))
+     (should (eq (che-execution-request-policy request) 'local))
+     (should (equal (che-execution-request-environment request)
+                    process-environment)))))
+
+(ert-deftest che-tool-process-rule-approval-keeps-isolated-request ()
+  "Automatic approval does not silently widen the command environment."
+  (che-test-with-temp-dir
+   (let* ((che-approval-consent 'rule)
+          (process-environment '("HOME=/real/home" "PATH=/real/bin" "TOKEN=hidden"))
+          (plan (che-process-plan-normalize
+                 (che-tool-process-test--run-operation
+                  temp-dir "/usr/bin/printf" '("ok"))))
+          (request (che-tool-process--stage-request
+                    plan (car (alist-get 'stages plan)) 0)))
+     (should-not (eq (che-execution-request-backend request) 'local))
+     (should (eq (che-execution-request-policy request) 'build))
+     (should (equal (che-execution-request-environment request)
+                    '("PATH=/real/bin"))))))
+
+(ert-deftest che-tool-process-runs-direct-executable-through-durable-runtime ()
+  "One typed stage returns output and leaves one completed execution record."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" che-state-dir))
+         (che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal)))
+     (let* ((result
+             (che-tool-process-test--run
+              (che-tool-process-test--run-operation
+               temp-dir "/usr/bin/printf" '("hello"))))
+            (stage (car (alist-get 'stages result))))
+       (should (equal (alist-get 'stdout stage) "hello"))
+       (should (equal (alist-get 'status stage) "completed"))
+       (should (= (hash-table-count che-execution--records) 1))))))
+
+(ert-deftest che-tool-process-reports-nonzero-stage-as-a-durable-failure ()
+  "A nonzero stage fails the operation and retains its execution record."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" che-state-dir))
+         (che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal)))
+     (let ((failure
+            (che-tool-process-test--fail
+             (che-tool-process-test--run-operation
+              temp-dir "/usr/bin/false" nil))))
+       (should (string-match-p "Typed process failed" failure))
+       (let ((record (car (hash-table-values che-execution--records))))
+         (should (eq (che-execution-record-status record) 'failed)))))))
+
+(ert-deftest che-tool-process-runs-linear-pipeline-and-redirection ()
+  "Pipeline bytes flow in declaration order and explicit output is complete."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" che-state-dir))
+         (che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (output (expand-file-name "result.txt" temp-dir)))
+     (let* ((first
+             `((id . "source") (executable . "/usr/bin/printf")
+               (argv . ("alpha\nbeta\n")) (directory . ,temp-dir)
+               (environmentKeys . ("PATH")) (timeoutMs . 3000)
+               (reads . (".")) (writes . ())))
+            (second
+             `((id . "upper") (executable . "/usr/bin/tr")
+               (argv . ("a-z" "A-Z")) (directory . ,temp-dir)
+               (environmentKeys . ("PATH")) (timeoutMs . 3000)
+               (reads . (".")) (writes . ("result.txt"))
+               (stdout . ((kind . "file") (path . "result.txt")
+                          (mode . "truncate")))))
+            (result
+             (che-tool-process-test--run
+              `((operation . "process_pipeline")
+                (stages . (,first ,second))
+                (pipes . (((fromStage . "source") (fromStream . "stdout")
+                            (toStage . "upper") (toStream . "stdin"))))))))
+       (should (= (length (alist-get 'stages result)) 2))
+       (should (= (hash-table-count che-execution--records) 2))
+       (should (equal (with-temp-buffer
+                        (insert-file-contents output)
+                        (buffer-string))
+                      "ALPHA\nBETA\n"))))))
+
+(ert-deftest che-tool-process-checkpoint-tracks-declared-write-targets ()
+  "Typed process writes participate in checkpoint ownership and change facts."
+  (che-test-with-temp-dir
+   (let* ((che-checkpoint-directory
+           (expand-file-name "checkpoints/" che-state-dir))
+          (che-checkpoint--registry (make-hash-table :test 'equal))
+          (che-changed-files--registry (make-hash-table :test 'equal))
+          (che-files-allowed-directories (list temp-dir))
+          (session (che-session-create "Process checkpoint" 'test-model))
+          (path (expand-file-name "result.txt" temp-dir))
+          (call
+           (list :name "process_run"
+                 :arguments
+                 (che-tool-process-test--with-writes
+                  (che-tool-process-test--run-operation
+                   temp-dir "/usr/bin/printf" '("changed"))
+                  '("result.txt")))))
+     (che-session-metadata-set session 'project-root temp-dir)
+     (che-session-metadata-set session 'working-directory temp-dir)
+     (che-checkpoint-create session :turn-id 1)
+     (che-checkpoint-before-tool session 1 call)
+     (with-temp-file path (insert "changed"))
+     (should (eq (che-checkpoint-tool-change-status session 1 call) 'changed))
+     (che-checkpoint-complete-tool session 1 call)
+     (should (equal (mapcar #'che-changed-file-entry-path
+                            (che-changed-file-ledger-entries
+                             (che-changed-files-current session)))
+                    '("result.txt"))))))
+
+
+(ert-deftest che-tool-process-keeps-truncated-output-reachable ()
+  "A long stream keeps its ends and the whole of it lands in a spill file.
+
+The preview used to keep only the first characters, so the tail of a build log
+-- the part that says what failed -- was dropped with no way to reach it."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" che-state-dir))
+         (che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal)))
+     (let* ((result
+             (che-tool-process-test--run
+              (che-tool-process-test--run-operation
+               temp-dir "/usr/bin/seq" '("1" "3000"))))
+            (stdout (alist-get 'stdout (car (alist-get 'stages result)))))
+       (should (string-prefix-p "1\n2\n" stdout))
+       ;; The tail is the part a build log explains itself with.
+       (should (string-match-p "2999\n3000\n" stdout))
+       ;; `string-match-p' would not publish its match data to read the path.
+       (should (string-match "full output saved to \\([^]]+\\)" stdout))
+       (let ((spill (match-string 1 stdout)))
+         (should (file-exists-p spill))
+         (with-temp-buffer
+           (insert-file-contents spill)
+           (should (string-prefix-p "1\n2\n" (buffer-string)))
+           (should (string-suffix-p "3000\n" (buffer-string)))))))))
+
+
+(provide 'test-che-tool-process)
+;;; test-che-tool-process.el ends here

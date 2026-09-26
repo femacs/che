@@ -95,7 +95,7 @@
         "src/Sample.java"
       ],
       "generatedPaths": [
-        ".chat-eval-build/java"
+        ".che-eval-build/java"
       ],
       "judges": [
         {
@@ -149,7 +149,7 @@
         "sample.c"
       ],
       "generatedPaths": [
-        ".chat-eval-build/c"
+        ".che-eval-build/c"
       ],
       "judges": [
         {
@@ -177,7 +177,7 @@
         "sample.cpp"
       ],
       "generatedPaths": [
-        ".chat-eval-build/cpp"
+        ".che-eval-build/cpp"
       ],
       "judges": [
         {

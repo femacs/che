@@ -9,7 +9,7 @@
 (defun test-run-intervention-design--root ()
   "Return the repository root."
   (locate-dominating-file
-   (or load-file-name buffer-file-name default-directory) "chat.el"))
+   (or load-file-name buffer-file-name default-directory) "che.el"))
 
 (defun test-run-intervention-design--contents (relative)
   "Return text from RELATIVE under the repository root."
@@ -49,7 +49,7 @@
                "specs/036-session-root-and-current-directory.md")))
     (dolist (required '("session group" "session root" "working directory"
                         "work target" "active target" "owned workspace"
-                        "chat-switch-session-workdir" "Workspace Return"))
+                        "che-switch-session-workdir" "Workspace Return"))
       (should (string-match-p (regexp-quote required) text)))
     (should-not (string-match-p "one-root-equals-one-project assumption.*remain"
                                 text))))
@@ -60,11 +60,11 @@
                   "specs/040-session-control-and-introspection.md"))
         (provider (test-run-intervention-design--contents
                    "specs/041-provider-connectivity-and-local-runtime.md")))
-    (dolist (required '("chat-send" "chat-cmd" "Session Runtime Projection"
+    (dolist (required '("che-send" "che-cmd" "Session Runtime Projection"
                         "Buffer And Prompt Invariants" "Role Presentation"))
       (should (string-match-p (regexp-quote required) control)))
     (dolist (required '("Connection Profiles" "Exact-Model Tuning"
-                        "external" "managed" "chat-ollama-launch"
+                        "external" "managed" "che-ollama-launch"
                         "does not install the CLI"))
       (should (string-match-p (regexp-quote required) provider)))))
 

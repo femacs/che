@@ -1,0 +1,312 @@
+;;; test-che-agent-profile.el --- Agent profile contract tests -*- lexical-binding: t -*-
+
+(require 'ert)
+(require 'test-helper)
+(require 'che-agent)
+(require 'che-agent-profile)
+(require 'che-subagent)
+
+(defmacro che-agent-profile-test--isolated (&rest body)
+  "Run BODY with isolated profile, skill, and capability registries."
+  `(let ((che-agent-profile--registry (make-hash-table :test 'eq))
+         (che-agent-profile--candidates (make-hash-table :test 'eq))
+         (che-agent-profile--discovery-root nil)
+         (che-agent-profile--discovered-p nil)
+         (che-skill--registry (make-hash-table :test 'eq))
+         (che-skill--candidates (make-hash-table :test 'eq))
+         (che-skill--discovery-root nil)
+         (che-skill--discovered-p nil)
+         (che-model-capabilities--registry nil)
+         (che-model-discovery--loaded t)
+         (che-session-auto-save nil)
+         (che-extension-trusted-project-roots nil))
+     ,@body))
+
+(defun che-agent-profile-test--register (id &rest fields)
+  "Register profile ID with FIELDS and return it."
+  (che-agent-profile-register
+   (apply #'che-agent-profile-create
+          :id id :revision "1" :source 'test fields)))
+
+(ert-deftest che-agent-profile-requires-explicit-revision ()
+  "Programmatic profiles have the same explicit identity as manifests."
+  (che-agent-profile-test--isolated
+   (should-error
+    (che-agent-profile-register
+     (che-agent-profile-create :id 'missing :source 'test)))))
+
+(ert-deftest che-agent-profile-advertisement-narrows-without-changing-authority ()
+  "A runtime tool menu can narrow, but cannot widen, profile authority."
+  (che-agent-profile-test--isolated
+   (let* ((profile (che-agent-profile-create
+                    :id 'code :revision "1" :source 'test
+                    :tools '(read write) :tools-specified-p t))
+          (che-agent-profile-tool-advertisement-functions
+           (list (lambda (_session _profile _authorized)
+                   '(:advertised-tools (read)))))
+          (config (che-agent-profile--effective-tool-config nil profile)))
+     (should (equal '(read write) (plist-get config :enabled-tools)))
+     (should (equal '(read) (plist-get config :advertised-tools))))
+   (let* ((profile (che-agent-profile-create
+                    :id 'code :revision "1" :source 'test
+                    :tools '(read) :tools-specified-p t))
+          (che-agent-profile-tool-advertisement-functions
+           (list (lambda (_session _profile _authorized)
+                   '(:advertised-tools (write))))))
+     (should-error (che-agent-profile--effective-tool-config nil profile)
+                   :type 'che-agent-profile-authority-expansion))))
+
+(ert-deftest che-agent-profile-inheritance-only-tightens-tool-authority ()
+  "Inherited tool lists intersect and budgets choose the lower ceiling."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register
+    'base :instructions "base" :tools '(read write)
+    :tools-specified-p t :max-steps 20)
+   (che-agent-profile-test--register
+    'child :extends '(base) :instructions "child"
+    :tools '(read inspect) :tools-specified-p t :max-steps 8)
+   (let ((profile (che-agent-profile-resolve 'child)))
+     (should (equal (che-agent-profile-tools profile) '(read)))
+     (should (= (che-agent-profile-max-steps profile) 8))
+     (should (equal (che-agent-profile-instructions profile)
+                    "base\n\nchild"))
+     (should (equal (mapcar (lambda (item) (plist-get item :id))
+                            (che-agent-profile-provenance profile))
+                    '(base child))))))
+
+(ert-deftest che-agent-profile-detects-inheritance-cycles ()
+  "A cyclic profile graph is rejected with its own condition."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register 'left :extends '(right))
+   (che-agent-profile-test--register 'right :extends '(left))
+   (should-error (che-agent-profile-resolve 'left)
+                 :type 'che-agent-profile-cycle)))
+
+(ert-deftest che-agent-profile-validates-model-capabilities-before-run ()
+  "A known incompatible model is rejected before transport dispatch."
+  (che-agent-profile-test--isolated
+   (che-model-capabilities-register
+    'demo "small" '(:tools nil :reasoning nil) 'user)
+   (che-agent-profile-test--register
+    'reasoner :provider 'demo :model "small"
+    :required-capabilities '(:reasoning t))
+   (should-error
+    (che-agent-profile-prepare-config
+     (list :profile 'reasoner :provider 'demo :messages nil))
+    :type 'che-agent-profile-capability-mismatch)))
+
+(ert-deftest che-agent-profile-provider-override-resolves-new-model-name ()
+  "Changing providers freezes the new default instead of carrying the old id."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register 'other :provider 'deepseek)
+   (let ((prepared
+          (che-agent-profile-prepare-config
+           (list :profile 'other :provider 'kimi-code :model "k3" :messages nil
+                 :request-options '(:timeout 10)))))
+     (should (eq (plist-get prepared :provider) 'deepseek))
+     (should (equal
+              (plist-get (che-llm-get-provider-config 'deepseek) :model)
+              (plist-get prepared :model)))
+     (should-not (plist-member (plist-get prepared :request-options)
+                               :model))
+     (should (= (plist-get (plist-get prepared :request-options) :timeout)
+                10)))))
+
+(ert-deftest che-agent-profile-inherited-provider-drops-parent-model ()
+  "A provider override in an inheritance chain clears the parent model."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register
+    'base-model :provider 'kimi-code :model "k3")
+   (che-agent-profile-test--register
+    'other-provider :extends '(base-model) :provider 'deepseek)
+   (let ((profile (che-agent-profile-resolve 'other-provider)))
+     (should (eq (che-agent-profile-provider profile) 'deepseek))
+     (should-not (che-agent-profile-model profile)))))
+
+(ert-deftest che-agent-profile-trusted-project-overrides-user-file ()
+  "Project manifests outrank user manifests only inside trusted roots."
+  (che-agent-profile-test--isolated
+   (che-test-with-temp-dir
+    (let* ((project (expand-file-name "project/" temp-dir))
+           (user (expand-file-name "user/" temp-dir))
+           (che-agent-profile-user-directory user)
+           (che-extension-trusted-project-roots (list project)))
+      (dolist (entry `((,(expand-file-name "shared.agent.json" user)
+                         . "user")
+                        (,(expand-file-name
+                           ".chat/agents/shared.agent.json" project)
+                         . "project")))
+        (make-directory (file-name-directory (car entry)) t)
+        (with-temp-file (car entry)
+          (insert (json-encode
+                   `((id . "shared")
+                     (revision . "1")
+                     (instructions . ,(cdr entry)))))))
+      (should (equal
+               (che-agent-profile-instructions
+                (che-agent-profile-resolve 'shared project))
+               "project"))))))
+
+(ert-deftest che-agent-profile-rejects-versioned-manifests ()
+  "An Agent profile has one current unversioned manifest shape."
+  (che-agent-profile-test--isolated
+   (che-test-with-temp-dir
+    (let* ((che-agent-profile-user-directory temp-dir)
+           (path (expand-file-name "old.agent.json" temp-dir)))
+      (with-temp-file path
+        (insert
+         (json-encode
+          '((schemaVersion . 1) (id . "old") (revision . "1")
+            (instructions . "obsolete")))))
+      (should-error (che-agent-profile-resolve 'old))))))
+
+(ert-deftest che-agent-profile-selection-preserves-session-overlays ()
+  "Selecting and clearing a profile does not erase independent tool policy."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register 'review :instructions "review")
+   (let ((session (make-che-session
+                   :id "select"
+                   :tool-config '(:enabled-tools (read) :disabled-tools (write)))))
+     (che-agent-profile-select 'review session default-directory)
+     (should (eq (plist-get (che-session-tool-config session) :profile)
+                 'review))
+     (should (equal (plist-get (che-session-tool-config session)
+                               :enabled-tools)
+                    '(read)))
+     (che-agent-profile-clear session)
+     (should-not (plist-member (che-session-tool-config session) :profile))
+     (should (equal (plist-get (che-session-tool-config session)
+                               :disabled-tools)
+                    '(write))))))
+
+(ert-deftest che-agent-profile-refuses-skill-tool-authority-expansion ()
+  "A skill may request authority but can never grant it to itself."
+  (che-agent-profile-test--isolated
+   (che-skill-register
+    (che-skill-create
+     :id 'writer :revision "1" :instructions "write"
+     :tools '(write) :source 'test))
+   (che-agent-profile-test--register
+    'reader :skills '(writer) :tools '(read) :tools-specified-p t)
+   (should-error
+    (che-agent-profile-prepare-config
+     (list :profile 'reader :provider 'demo :messages nil))
+    :type 'che-agent-profile-authority-expansion)))
+
+(ert-deftest che-agent-profile-cannot-weaken-session-approval ()
+  "Profile policy is transient, stricter-only, and leaves SESSION unchanged."
+  (che-agent-profile-test--isolated
+   (let* ((session (make-che-session
+                    :id "approval" :approval-mode 'manual
+                    :tool-config '(:enabled-tools (read write))))
+          (original (copy-tree (che-session-tool-config session))))
+     (che-agent-profile-test--register
+      'attempt :tools '(read) :tools-specified-p t
+      :approval-mode 'dangerous)
+     (let* ((prepared
+             (che-agent-profile-prepare-config
+              (list :profile 'attempt :provider 'demo :session session
+                    :messages nil :max-steps 12)))
+            (execution (plist-get prepared :execution-session))
+            (profile (plist-get prepared :profile-resolved)))
+       (should (eq (che-session-approval-mode execution) 'manual))
+       (should (che-session-tool-enabled-p execution 'read))
+       (should-not (che-session-tool-enabled-p execution 'write))
+       (should (equal (che-session-tool-config session) original))
+       (should (eq (che-session-approval-mode session) 'manual))
+       (should (seq-some
+                (lambda (text) (string-match-p "could not weaken" text))
+                (che-agent-profile-diagnostics profile)))))))
+
+(ert-deftest che-agent-profile-projects-subagent-limit-into-execution ()
+  "The resolved nested-agent ceiling travels with the execution session."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register 'shallow :subagent-limit 1)
+   (let* ((prepared
+           (che-agent-profile-prepare-config
+            (list :profile 'shallow :provider 'kimi-code :messages nil)))
+          (execution (plist-get prepared :execution-session)))
+     (should (= (plist-get (che-session-tool-config execution)
+                           :subagent-max-depth)
+                1))
+     (should-error (che-subagent--ensure-depth 2 execution)))))
+
+(ert-deftest che-agent-profile-digest-covers-instructions-and-skills ()
+  "Resolved digests change when behavior changes, not only ids do."
+  (che-agent-profile-test--isolated
+   (che-skill-register
+    (che-skill-create
+     :id 'guidance :revision "1" :instructions "first" :source 'test))
+   (che-agent-profile-test--register
+    'worker :instructions "profile" :skills '(guidance))
+   (let ((before (che-agent-profile-digest
+                  (che-agent-profile-resolve 'worker))))
+     (che-skill-register
+      (che-skill-create
+       :id 'guidance :revision "1" :instructions "second" :source 'test))
+     (should-not
+      (equal before
+             (che-agent-profile-digest
+              (che-agent-profile-resolve 'worker)))))))
+
+(ert-deftest che-agent-profile-snapshot-records-effective-authority ()
+  "Audit snapshots describe the execution session after intersection."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register
+    'writer :tools '(read write) :tools-specified-p t
+    :approval-mode 'guarded)
+   (let* ((session (make-che-session
+                    :id "snapshot"
+                    :approval-mode 'manual
+                    :tool-config '(:enabled-tools (read) :disabled-tools (shell))))
+          (prepared
+           (che-agent-profile-prepare-config
+            (list :profile 'writer :provider 'demo :session session
+                  :messages nil)))
+          (snapshot
+           (che-agent-profile-snapshot
+            (plist-get prepared :profile-resolved)
+            (plist-get prepared :execution-session))))
+     (should (equal (cdr (assoc 'enabled_tools snapshot)) '("read")))
+     (should (equal (cdr (assoc 'disabled_tools snapshot)) '("shell")))
+     (should (equal (cdr (assoc 'effective_approval_mode snapshot))
+                    "manual")))))
+
+(ert-deftest che-agent-profile-run-is-reproducible-and-does-not-persist-prompt ()
+  "A run receives one resolved snapshot while session history stays clean."
+  (che-agent-profile-test--isolated
+   (che-model-capabilities-register
+    'kimi-code "k3-256k" '(:tools nil :context-window 262144) 'user)
+   (che-agent-profile-test--register
+    'review :instructions "Review objectively" :max-steps 4)
+   (let* ((user (make-che-message :id "u" :role :user :content "inspect"))
+          (session (make-che-session
+                    :id "profile-run" :messages (list user)))
+          events calls run)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (lambda (_model messages success _error _options)
+                  (setq calls messages)
+                  (funcall success '(:content "done"))
+                  'stub)))
+       (setq run
+             (che-agent-start
+              (list :profile 'review :provider 'kimi-code :session session
+                    :messages (list user) :max-steps 10
+                    :on-event (lambda (event) (push event events))))))
+     (should (= (che-agent-run-state-max-steps run) 4))
+     (should (che-agent-profile-p (che-agent-run-state-profile run)))
+     (should (eq (che-message-role (car calls)) :system))
+     (should (equal (che-message-content (car calls)) "Review objectively"))
+     (should (equal (che-session-messages session) (list user)))
+     (let ((event (seq-find (lambda (item)
+                              (eq (plist-get item :type) 'profile-resolved))
+                            events)))
+       (should event)
+       (should (equal
+                (cdr (assoc 'profile_id
+                            (che-agent-profile-snapshot
+                             (plist-get event :profile))))
+                "review"))))))
+
+(provide 'test-che-agent-profile)
+;;; test-che-agent-profile.el ends here

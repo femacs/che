@@ -1,6 +1,6 @@
 # 054 — 记忆：带遗忘的运行时记录
 
-状态: implemented（2026-09-24；记忆层合同由 `lisp/core/chat-memory.el` 实现。§6.5 已按"只有未启动与工作中两种状态"定稿：没有后台自动捕获回路，开关与候选 API 已删除）
+状态: implemented（2026-09-24；记忆层合同由 `lisp/core/che-memory.el` 实现。§6.5 已按"只有未启动与工作中两种状态"定稿：没有后台自动捕获回路，开关与候选 API 已删除）
 
 Date: 2026-09-24
 Priority: P1 capability
@@ -25,14 +25,14 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 
 | 文件 | 角色 | 谁写 | 形态 |
 |---|---|---|---|
-| `~/.chat/memory.md` | 用户策展的全局记忆 | 只有用户 | 人类可读 Markdown |
-| `~/.chat/memory/items.json` | 唯一的结构化记忆文档 | 运行时与用户 | 一份 JSON 文档 |
+| `~/.che/memory.md` | 用户策展的全局记忆 | 只有用户 | 人类可读 Markdown |
+| `~/.che/memory/items.json` | 唯一的结构化记忆文档 | 运行时与用户 | 一份 JSON 文档 |
 
 - `memory.md` 不被解析成条目。它的全部非空内容作为一个策展块参与注入，运行时对它只读；
   用户通过 `/memory edit` 或直接编辑文件修改，下一次文档装配即时生效。
-- `~/.chat/memory/` 下**不得出现其他文件**：没有每条目一个文件、没有日志、没有第二份索引、
+- `~/.che/memory/` 下**不得出现其他文件**：没有每条目一个文件、没有日志、没有第二份索引、
   没有备份文件。条目是文档里的记录，不是文件。
-- `~/.chat/memory/` 之外的任何位置都不构成记忆存储。
+- `~/.che/memory/` 之外的任何位置都不构成记忆存储。
 
 ### 2.2 文档与条目字段
 
@@ -194,7 +194,7 @@ strength     = clamp01(importance * recency * boost)
 ### 5.3 注入
 
 常驻块由 `memory.md` 的策展块与 `resident` 档条目组成，整体同时受预算份额与
-`chat-memory-max-chars` 约束，取更紧的一侧，并报告是哪一侧截断。
+`che-memory-max-chars` 约束，取更紧的一侧，并报告是哪一侧截断。
 
 常驻注入只更新 `recalledAt`（常驻条目不应该在运行脚下自己过期掉），**不增加** `recallCount`：
 "一直被注入"与"反复被用到"必须是两件事，否则常驻集合会自我强化到永远占位。
@@ -281,9 +281,9 @@ strength     = clamp01(importance * recency * boost)
 
 ## 9. 验证方式
 
-- 新增或扩展 `tests/unit/test-chat-memory.el`：衰减、强化、档位、彻底查找、容量拒绝、
+- 新增或扩展 `tests/unit/test-che-memory.el`：衰减、强化、档位、彻底查找、容量拒绝、
   字段拒绝、重复判定、密钥栅栏；
-- `tests/unit/test-chat-observability-view.el`：记忆视图的新列、过滤与命令；
+- `tests/unit/test-che-observability-view.el`：记忆视图的新列、过滤与命令；
 - 改动模块必须源码加载与整仓库 load-path 字节编译通过；
 - canonical 套件全绿，零 provider 请求。
 

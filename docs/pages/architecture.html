@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Architecture and request lifecycle of chat.el.">
-  <title>Architecture | chat.el</title>
+  <meta name="description" content="Architecture and request lifecycle of che.">
+  <title>Architecture | che</title>
   <link rel="icon" type="image/svg+xml" href="assets/images/favicon.svg">
   <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>
   <header class="site-header">
     <div class="header-inner">
-      <a class="brand" href="../index.html"><img src="assets/images/logo.svg" alt=""><span>chat.el</span></a>
+      <a class="brand" href="../index.html"><img src="assets/images/logo.svg" alt=""><span>che</span></a>
       <nav class="site-nav" aria-label="Primary navigation">
         <a href="../index.html">Overview</a>
         <a href="docs.html">Guide</a>
         <a href="architecture.html" aria-current="page">Architecture</a>
         <a href="development.html">Development</a>
-        <a href="https://github.com/liuchong/chat.el">GitHub</a>
+        <a href="https://github.com/liuchong/che">GitHub</a>
       </nav>
     </div>
   </header>
@@ -134,7 +134,7 @@
         <details open><summary>Provider boundary</summary><div>Adapters own endpoints, authentication shape, message and tool formats, streaming parsers, token fields, and declared capabilities. Critical behavior is never guessed from a model-name substring.</div></details>
         <details><summary>Tool boundary</summary><div>Every effect has a stable schema and lifecycle: validate, resolve, classify, approve, execute asynchronously, and record a normalized result.</div></details>
         <details><summary>UI boundary</summary><div>The persistent transcript, bounded live region, and composer shelf are independent projections. Streaming preserves reading position unless explicit follow mode is active.</div></details>
-        <details><summary>Host boundary</summary><div>chat.el runs on the current stable Emacs and newer. The floor is Emacs 31. Older Emacs versions are not supported, and the code does not keep a second path for them.</div></details>
+        <details><summary>Host boundary</summary><div>che runs on the current stable Emacs and newer. The floor is Emacs 31. Older Emacs versions are not supported, and the code does not keep a second path for them.</div></details>
       </section>
 
       <section id="verification">
@@ -150,6 +150,6 @@
     </article>
   </main>
 
-  <footer class="site-footer"><div class="footer-inner"><p>chat.el architecture</p><p><a href="../README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p></div></footer>
+  <footer class="site-footer"><div class="footer-inner"><p>che architecture</p><p><a href="../README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p></div></footer>
 </body>
 </html>

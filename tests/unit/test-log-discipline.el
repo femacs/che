@@ -13,38 +13,38 @@
 ;;; Code:
 
 (require 'ert)
-(require 'chat-log)
+(require 'che-log)
 
-(ert-deftest chat-log-off-does-not-evaluate-its-arguments ()
+(ert-deftest che-log-off-does-not-evaluate-its-arguments ()
   "With logging off, nothing a log line would have said is computed.
-It was a function, so `(chat-log \"%S\" (build-the-payload))' built the
+It was a function, so `(che-log \"%S\" (build-the-payload))' built the
 payload regardless.  As a macro the argument is inside the condition."
   (let ((computed 0))
     (cl-flet ((expensive () (cl-incf computed) "x"))
-      (let ((chat-log-enabled nil))
-        (chat-log "value: %s" (expensive)))
+      (let ((che-log-enabled nil))
+        (che-log "value: %s" (expensive)))
       (should (= 0 computed))
-      (chat-test-with-temp-dir
-       (let ((chat-log-enabled t))
-         (chat-log "value: %s" (expensive))))
+      (che-test-with-temp-dir
+       (let ((che-log-enabled t))
+         (che-log "value: %s" (expensive))))
       (should (= 1 computed)))))
 
-(ert-deftest chat-log-starts-a-new-file-when-the-day-turns ()
+(ert-deftest che-log-starts-a-new-file-when-the-day-turns ()
   "Yesterday's log is set aside rather than appended to forever.
 Per day rather than per size, because the question asked of this file is
 always \"what happened when I saw it\", and a date answers that."
-  (chat-test-with-temp-dir
-   (let ((chat-log-enabled t)
-         (chat-log--day nil))
-     (chat-log "today")
-     (let* ((file (expand-file-name chat-log-file))
+  (che-test-with-temp-dir
+   (let ((che-log-enabled t)
+         (che-log--day nil))
+     (che-log "today")
+     (let* ((file (expand-file-name che-log-file))
             (yesterday (format-time-string
                         "%Y-%m-%d" (time-subtract (current-time)
                                                   (days-to-time 1)))))
        ;; Backdate the file, then log again as though the day had turned.
        (set-file-times file (time-subtract (current-time) (days-to-time 1)))
-       (setq chat-log--day nil)
-       (chat-log "tomorrow")
+       (setq che-log--day nil)
+       (che-log "tomorrow")
        (should (file-exists-p (concat file "." yesterday)))
        (should (file-exists-p file))
        (with-temp-buffer
@@ -52,15 +52,15 @@ always \"what happened when I saw it\", and a date answers that."
          (should (string-match-p "tomorrow" (buffer-string)))
          (should-not (string-match-p "today" (buffer-string))))))))
 
-(ert-deftest chat-log-drops-the-oldest-rotations-past-its-cap ()
+(ert-deftest che-log-drops-the-oldest-rotations-past-its-cap ()
   "Rotations are bounded in total, so the log cannot grow without end."
-  (chat-test-with-temp-dir
-   (let* ((file (expand-file-name chat-log-file))
-          (chat-log-max-total-bytes 100))
+  (che-test-with-temp-dir
+   (let* ((file (expand-file-name che-log-file))
+          (che-log-max-total-bytes 100))
      (dolist (day '("2026-01-01" "2026-01-02" "2026-01-03"))
        (write-region (make-string 80 ?x) nil (concat file "." day)
                      nil 'silent))
-     (chat-log--prune)
+     (che-log--prune)
      (should-not (file-exists-p (concat file ".2026-01-01")))
      (should (file-exists-p (concat file ".2026-01-03"))))))
 

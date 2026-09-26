@@ -1,10 +1,10 @@
-# chat.el
+# che
 
 <p align="center">
-  <img src="assets/logo.png" alt="chat.el" width="192">
+  <img src="assets/logo.png" alt="che" width="192">
 </p>
 
-`chat.el` is a pure Emacs Lisp AI chat client for long-running conversations
+`che` is a pure Emacs Lisp AI chat client for long-running conversations
 and coding work. It keeps the conversation, tool activity, approvals, plans,
 context accounting, and recovery state in one Emacs session instead of hiding
 the agent loop behind a separate terminal process.
@@ -13,7 +13,7 @@ The project is pre-1.0 and under active development. Use it on work you can
 review and recover, and report failures with the request diagnostics and session
 record when possible.
 
-Copyright 2026 chat.el contributors.
+Copyright 2026 che contributors.
 
 ## Highlights
 
@@ -41,33 +41,14 @@ are capabilities used by particular tools, not package startup dependencies.
 
 ## Install
 
-The recommended install is a **git submodule of your configuration repository**,
-pinned at a commit:
-
-```console
-cd ~/.config/dotfiles        # whichever repository holds your Emacs config
-git submodule add git@github.com:liuchong/chat.el chat.el
-```
+Load the package from a checkout:
 
 ```elisp
-(add-to-list 'load-path (expand-file-name "chat.el" "~/.config/dotfiles"))
-(require 'chat)
+(add-to-list 'load-path "/path/to/che")
+(require 'che)
 ```
 
-Updating is then a deliberate act -- fetch, check out the commit you want, commit
-the new pin in the configuration repository, restart Emacs -- instead of a side
-effect of editing files:
-
-```console
-cd ~/.config/dotfiles/chat.el && git fetch && git checkout <commit-or-tag>
-cd ~/.config/dotfiles && git add chat.el && git commit -m "chat.el: update to <version>"
-```
-
-A plain `git clone` plus `load-path` works the same way. What does not work well
-is pointing `load-path` at a **working tree you edit**: every half-written change
-is in use by the next request, before review or tests or commit. Loading a working
-tree is a development convenience; use it for that, and load the pinned copy in
-the Emacs you actually work in.
+Then `M-x che` or `M-x che-new-session`.
 
 Keep credentials outside the repository. `auth-source` is preferred:
 
@@ -79,33 +60,33 @@ machine openai-api user api-key password YOUR_KEY
 machine custom-gateway user api-key password YOUR_KEY
 ```
 
-Provider configuration can live in `~/.chat.el`, `~/.chat/config.el`, or a
-git-ignored `chat-config.local.el` in this checkout. Later files override earlier
-files. Start from [chat-config.local.el.example](chat-config.local.el.example).
+Provider configuration can live in `~/.che.el`, `~/.che/config.el`, or a
+git-ignored `che-config.local.el` in this checkout. Later files override earlier
+files. Start from [che-config.local.el.example](che-config.local.el.example).
 
 ## Start
 
 Run:
 
 ```text
-M-x chat-new-session
+M-x che-new-session
 ```
 
 Choose or paste the working directory. A new session starts anonymously and can
 receive a short generated title after its first successful request. Rename it at
-any time with `M-x chat-rename-session`.
+any time with `M-x che-rename-session`.
 
 Useful Emacs commands:
 
 | Command | Purpose |
 | --- | --- |
-| `M-x chat` | Open or resume the current chat buffer |
-| `M-x chat-new-session` | Create an anonymous session for a working directory |
-| `M-x chat-list-sessions` | Open another saved session |
-| `M-x chat-show-help` | Show the complete in-Emacs command guide |
-| `M-x chat-settings` | Edit scoped personalization and Agent rules |
-| `M-x chat-show-current-request-status` | Inspect the active request |
-| `M-x chat-export-session` | Export a privacy-safe Markdown transcript |
+| `M-x che` | Open or resume the current chat buffer |
+| `M-x che-new-session` | Create an anonymous session for a working directory |
+| `M-x che-list-sessions` | Open another saved session |
+| `M-x che-show-help` | Show the complete in-Emacs command guide |
+| `M-x che-settings` | Edit scoped personalization and Agent rules |
+| `M-x che-show-current-request-status` | Inspect the active request |
+| `M-x che-export-session` | Export a privacy-safe Markdown transcript |
 
 Common input commands:
 
@@ -123,7 +104,7 @@ Common input commands:
 
 Any slash-prefixed input must name a registered command. Unknown commands fail
 locally instead of being sent to the model. Fullwidth command punctuation and
-letters are normalized only where chat.el owns the syntax; prompt and shell data
+letters are normalized only where che owns the syntax; prompt and shell data
 remain unchanged.
 
 ## Configuration
@@ -131,18 +112,18 @@ remain unchanged.
 A small configuration is enough to begin:
 
 ```elisp
-(setq chat-default-model 'deepseek)
-(setq chat-llm-enabled-providers '(deepseek kimi openai custom-gateway))
-(setq chat-llm-custom-gateway-default-model "glm-5.3-flash"
-      chat-llm-custom-gateway-models
+(setq che-default-model 'deepseek)
+(setq che-llm-enabled-providers '(deepseek kimi openai custom-gateway))
+(setq che-llm-custom-gateway-default-model "glm-5.3-flash"
+      che-llm-custom-gateway-models
       '(("glm-5.3-flash" . openai)
         ("glm-5.3" . openai)
         ("deepseek-v4.1-flash" . openai)
         ("deepseek-v4-pro" . openai)
         ("deepseek-v4-flash" . openai)
         ("union-alpha" . anthropic)))
-(setq chat-ui-use-streaming t)
-(setq chat-session-auto-save t)
+(setq che-ui-use-streaming t)
+(setq che-session-auto-save t)
 ```
 
 The package includes registrations for common providers and lets local
@@ -150,7 +131,7 @@ configuration register additional OpenAI-compatible or Anthropic-compatible
 endpoints. Model capabilities are declared or discovered; behavior is not guessed
 from a model-name substring.
 
-custom-gateway Go is opt-in as `custom-gateway`. chat.el contains no custom-gateway model
+custom-gateway Go is opt-in as `custom-gateway`. che contains no custom-gateway model
 catalog: configuration supplies each exact model id and marks it as `openai` for
 Chat Completions or `anthropic` for Messages. The example uses the current
 official Go ids for GLM 5.3, three non-vision DeepSeek V4 variants and Union
@@ -184,7 +165,7 @@ detail you need:
   responsiveness evidence
 
 The same public guide is available through the
-[GitHub Pages documentation site](https://liuchong.github.io/chat.el/).
+[GitHub Pages documentation site](https://liuchong.github.io/che/).
 
 ## Architecture
 
@@ -192,7 +173,7 @@ The repository keeps one root entry point and divides runtime ownership by
 domain:
 
 ```text
-chat.el                 package entry and public wiring
+che                     package entry and public wiring
 lisp/agent/             Agent loop, profiles, failure control, evaluation
 lisp/core/              sessions, events, context, approvals, tasks, persistence
 lisp/llm/               provider contracts and wire adapters

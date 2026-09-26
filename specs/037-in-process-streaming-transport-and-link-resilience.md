@@ -17,10 +17,10 @@ Decision: —
 
 ## Scope
 
-- 替换的唯一路径：`chat-stream-request` 的 curl 子进程实现。所有流式请求
+- 替换的唯一路径：`che-stream-request` 的 curl 子进程实现。所有流式请求
   （OpenAI 兼容、Anthropic 兼容、Kimi Code）都走这一条，替换后全部改走
   进程内传输。
-- 不在本期范围：`chat-llm--post-async-curl` 承载的非流式异步路径
+- 不在本期范围：`che-llm--post-async-curl` 承载的非流式异步路径
   （`:async-transport 'curl` 的 kimi-code 注册）保持原样；它是另一份合同，
   不是流式链路。
 
@@ -46,10 +46,10 @@ family after a failure.
 - 传输由 `open-network-stream`（TLS 经 GnuTLS）实现，协议为 HTTP/1.1：
   `Connection: close`，请求体一次性发送，响应按流读取。
 - 支持 chunked transfer-encoding 的增量拆包；SSE 行解析复用既有的
-  半行缓冲逻辑（`chat-stream--handle-output`）。
+  半行缓冲逻辑（`che-stream--handle-output`）。
 - 密钥不再落临时配置文件：请求头直接写入进程输入。
-- 传输的终止状态是结构化的：进程属性 `chat-stream-terminal` 携带
-  `(:status ok|:error :message ...)`。运行时包装（chat-model-runtime）
+- 传输的终止状态是结构化的：进程属性 `che-stream-terminal` 携带
+  `(:status ok|:error :message ...)`。运行时包装（che-model-runtime）
   读取该属性，不再解析进程事件字符串。
 - 连接建立非阻塞（`:nowait`），任何时候都不得卡住 Emacs 主循环。
 
@@ -69,16 +69,16 @@ family after a failure.
 
 - 慢速提示与请求截止时间相互独立：首个 token 慢（大上下文预填）或流中途
   慢都是常见且合法的；超过
-  `chat-stream-slow-notice-seconds`（默认 120 秒）没有新数据时，写入一条
+  `che-stream-slow-notice-seconds`（默认 120 秒）没有新数据时，写入一条
   "超出预期、仍在等待"的诊断提示并随实时状态展示。请求仍必须服从已冻结
   connection profile 或本轮显式 `:timeout`；到达截止时间时产生唯一的
   `timeout` 终态并关闭底层进程。用户也可在截止前手动 C-g / C-c C-c。
 - 无字节重试（既有合同不变）：一个 payload 都没收到的瞬态失败，按
-  `chat-agent-model-transport-retry-delays` 退避自动重发。瞬态判定扩展为
+  `che-agent-model-transport-retry-delays` 退避自动重发。瞬态判定扩展为
   新的错误分类文本（见 §4），不再匹配 curl 退出码。
 - 半截续传：已经流出部分内容后连接被对端断开（`mid-stream-close`）
   切断的模型回合，自动整体重发该回合，上限
-  `chat-agent-model-stream-resume-retries`（默认 2）次。重发不携带半截
+  `che-agent-model-stream-resume-retries`（默认 2）次。重发不携带半截
   内容、不写入会话记录——模型重新生成，用户看到回答重新开始并收到一条
   断流重试提示。工具调用不会在半截回合里发生（工具只在回合完成后执行），
   因此重发没有副作用风险；代价是重复的 token 消耗，这是用户选择保护的
@@ -89,9 +89,9 @@ family after a failure.
 - 每个端点（base URL 的 host+path）有一张内存健康记录：最近的传输类失败
   （`dns`/`connect`/`tls`/`mid-stream-close`/HTTP 5xx）计数与
   冷却截止时间。HTTP 4xx 不计入——那不是端点不稳。
-- 同一端点连续传输类失败达到 `chat-stream-endpoint-failure-threshold`
+- 同一端点连续传输类失败达到 `che-stream-endpoint-failure-threshold`
   （默认 3）次，进入冷却：选择端点时跳过它，冷却期
-  `chat-stream-endpoint-cooldown-seconds`（默认 60 秒）随连续失败翻倍、
+  `che-stream-endpoint-cooldown-seconds`（默认 60 秒）随连续失败翻倍、
   上限 30 分钟。
 - provider 可注册 `:base-urls`（有序列表）。请求按序选第一个未冷却的
   端点；全部在冷却时取冷却最早结束的一个放行（半开试探）：成功则清除

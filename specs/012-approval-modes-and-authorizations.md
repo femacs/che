@@ -1,7 +1,7 @@
 # 012: Approval Modes And Exact Authorizations
 
 Status: active; exact authorization runtime complete, live qualification pending; `dangerous` widened to unrestricted filesystem reach on 2026-09-17
-Owner: chat.el contributors
+Owner: che contributors
 Roadmap: M22.3
 
 ## Goal
@@ -66,7 +66,7 @@ keep the run inside a working scope:
 Exactly two things still apply, and neither of them is a question about
 permission:
 
-- **credential and secret patterns.** `chat-files-deny-patterns` still refuses
+- **credential and secret patterns.** `che-files-deny-patterns` still refuses
   reads and writes of key material, private keys and environment files. This is
   the one retained boundary, and it is retained deliberately: it protects the
   operator's credentials rather than asking the operator's opinion, and a
@@ -132,7 +132,7 @@ directory-wide or similarity matching.
 ### Lifetime
 
 - Session records live only in the session object and are never serialized.
-- Persistent records live in `~/.chat/authorizations.eld`.
+- Persistent records live in `~/.che/authorizations.eld`.
 - Session records default to an eight-hour TTL.
 - Persistent records default to a twenty-four-hour TTL.
 - Both default to 32 future uses.
@@ -273,30 +273,30 @@ therefore observable capability drift at a continuation boundary.
 
 ## Interfaces
 
-### `chat-authorization.el`
+### `che-authorization.el`
 
 | Interface | Contract |
 |---|---|
-| `chat-authorization-match` | exact live proposal match only |
-| `chat-authorization-add` | add to explicit `session` or `persistent` storage |
-| `chat-authorization-consume` | decrement exactly one stored record |
-| `chat-authorization-revoke` | remove one owned record |
-| `chat-authorization-issue-receipt` | mint one short-lived exact outbound decision receipt |
-| `chat-authorization-consume-receipt` | spend one registered receipt before network-token minting |
-| `chat-authorization-discard-receipt` | revoke an abandoned registered receipt without executing |
-| `chat-authorization-clear-persistent` | clear only persistent exact records |
-| `chat-authorization-list` | display live records and bounded lifetime facts |
+| `che-authorization-match` | exact live proposal match only |
+| `che-authorization-add` | add to explicit `session` or `persistent` storage |
+| `che-authorization-consume` | decrement exactly one stored record |
+| `che-authorization-revoke` | remove one owned record |
+| `che-authorization-issue-receipt` | mint one short-lived exact outbound decision receipt |
+| `che-authorization-consume-receipt` | spend one registered receipt before network-token minting |
+| `che-authorization-discard-receipt` | revoke an abandoned registered receipt without executing |
+| `che-authorization-clear-persistent` | clear only persistent exact records |
+| `che-authorization-list` | display live records and bounded lifetime facts |
 
-### `chat-approval.el`
+### `che-approval.el`
 
 | Interface | Contract |
 |---|---|
-| `chat-approval-authorize-async` | canonical asynchronous decision entry; returns consent, reason and optional outbound receipt |
-| `chat-approval-authorize` | synchronous entry only where asynchronous guard work is impossible |
-| `chat-approval-effective-mode` | resolve explicit session/global mode |
-| `chat-approval-rule-authorized` | optional explicit exact-match rule |
-| `chat-approval-command-consent-p` | true for one-time human, Guard, matching exact human authorization or dangerous consent |
-| `chat-approval-local-execution-p` | true when the exact call or whole session has explicit host execution authority |
+| `che-approval-authorize-async` | canonical asynchronous decision entry; returns consent, reason and optional outbound receipt |
+| `che-approval-authorize` | synchronous entry only where asynchronous guard work is impossible |
+| `che-approval-effective-mode` | resolve explicit session/global mode |
+| `che-approval-rule-authorized` | optional explicit exact-match rule |
+| `che-approval-command-consent-p` | true for one-time human, Guard, matching exact human authorization or dangerous consent |
+| `che-approval-local-execution-p` | true when the exact call or whole session has explicit host execution authority |
 
 ## Acceptance
 
@@ -308,7 +308,7 @@ therefore observable capability drift at a continuation boundary.
 4. A match decrements one use; the final use removes the record.
 5. Persistent consumption is atomically reflected on disk.
 6. Session records are absent after session reload.
-7. Old broad grant files are rejected with `chat-authorization-invalid`.
+7. Old broad grant files are rejected with `che-authorization-invalid`.
 8. Remembered decisions without a session fail explicitly.
 9. No interactive action can create tool-wide, prefix or directory authority.
 10. Human shell whitelist updates do not change Agent authorizations.
@@ -320,7 +320,7 @@ therefore observable capability drift at a continuation boundary.
 14. Capability snapshots change when authorization ids, expiry or remaining
     uses change, and expose no command, path or credential text.
 15. The focused approval, guard, request-panel and capability suites pass with
-    no write to live `~/.chat` state.
+    no write to live `~/.che` state.
 16. Only an approved outbound call receives a receipt; cancellation, startup
     error, expiry and one successful claim all leave no reusable receipt.
 17. One outer approval enables exactly one matching network execution without a

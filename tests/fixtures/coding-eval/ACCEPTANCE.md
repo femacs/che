@@ -124,7 +124,7 @@ it immediately before transport, and compares message-content bytes plus the
 provider-tool JSON bytes with `request-footprint-baseline.json`.
 
 ```sh
-state=$(mktemp -d /tmp/chat-request-footprint-XXXXXX)
+state=$(mktemp -d /tmp/che-request-footprint-XXXXXX)
 trap 'find "$state" -depth -delete' EXIT
 HOME="$state/home" CHAT_REQUEST_FOOTPRINT_OUTPUT="$state/result.json" \
   /path/to/projects/.agent-tools/capped.sh 1600 \

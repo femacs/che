@@ -50,7 +50,7 @@ memory store.
 
 ## Subscription Contract
 
-`chat-subscription` has one unversioned closed shape containing:
+`che-subscription` has one unversioned closed shape containing:
 
 - stable subscription ID, revision, owner session ID and optional Goal ID;
 - source adapter kind and immutable source descriptor digest;
@@ -94,7 +94,7 @@ resulting gap risk before activation.
 
 ## Observation And Trigger Records
 
-Each source result becomes a `chat-subscription-observation` record containing:
+Each source result becomes a `che-subscription-observation` record containing:
 
 - observation ID, subscription ID, subscription revision and source generation;
 - source event ID when supplied, otherwise a deterministic content identity;

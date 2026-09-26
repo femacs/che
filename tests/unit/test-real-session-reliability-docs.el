@@ -8,7 +8,7 @@
 (defun test-real-session-reliability--root ()
   "Return the repository root."
   (locate-dominating-file
-   (or load-file-name buffer-file-name default-directory) "chat.el"))
+   (or load-file-name buffer-file-name default-directory) "che.el"))
 
 (defun test-real-session-reliability--contents (relative)
   "Return text from RELATIVE under the repository root."
@@ -46,7 +46,7 @@
                         "M22.0: Freeze Anonymized Replays (complete)"
                         "M22.1" "M22.2" "M22.3"
                         "M22.4" "M22.5" "M22.6"
-                        "chat-real-session-replay"
+                        "che-real-session-replay"
                         "Deterministic replay" "Persistence and context"
                         "Live qualification" "Implementation Map"
                         "account-capacity block"

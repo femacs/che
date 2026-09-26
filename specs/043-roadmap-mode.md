@@ -92,7 +92,7 @@ history or silently truncates domain facts.
 
 ## Durable Contract
 
-`chat-roadmap` has one unversioned closed shape containing at least:
+`che-roadmap` has one unversioned closed shape containing at least:
 
 ```text
 id, revision, title
@@ -107,26 +107,26 @@ created-at, updated-at, paused-at, blocked-at, attention-at, completed-at
 blocker-reason, unblock-condition, attention-reason, metadata
 ```
 
-Every cross-owner reference is a `chat-roadmap-ref` containing owner kind,
+Every cross-owner reference is a `che-roadmap-ref` containing owner kind,
 stable ID, observed revision or immutable digest when the owner supplies one,
 relationship kind and optional required flag. A bare copied title, status or
 evidence string is not a reference. Dereferencing revalidates owner, scope and
 revision; stale or unavailable required references block the dependent transition
 instead of being trusted from the snapshot.
 
-Each `chat-roadmap-milestone` contains stable ID and revision, objective,
+Each `che-roadmap-milestone` contains stable ID and revision, objective,
 priority, dependency IDs, acceptance criteria, required typed Goal references,
 status, evidence references and bounded schedule metadata. Dependencies form an
 acyclic graph. A milestone may not complete while a required dependency or Goal
 is incomplete, an acceptance criterion lacks current evidence, or a referenced
 owner revision has changed since validation.
 
-`chat-roadmap-horizon` is a bounded planning window, not a date promise. It owns
+`che-roadmap-horizon` is a bounded planning window, not a date promise. It owns
 selected milestone IDs, work-in-progress limits, budget allocation and an exact
 review trigger for `now`, `next` or `later`. Only one horizon is current. Only the
 current horizon is projected into routine model context.
 
-`chat-roadmap-phase-slice` binds one immutable selection manifest of admitted
+`che-roadmap-phase-slice` binds one immutable selection manifest of admitted
 requirement references and acceptance criteria to one proposed next Goal. It
 stores selection reasons and omissions but no copied request bodies. Activation
 revalidates the manifest so omitted, duplicated, reopened or newly invented scope

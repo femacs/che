@@ -1,13 +1,13 @@
 # 055 — 笔记：以速度换容量的主题化索引存储
 
-状态: implemented（2026-09-24；笔记层合同由 `lisp/core/chat-notes.el` 实现，M28.3 与 M28.4 两个阶段提交完成并通过门禁；`/notes ingest` 依赖 Spec 056 的知识源，当前明确报告"没有可挂载的知识源"）
+状态: implemented（2026-09-24；笔记层合同由 `lisp/core/che-notes.el` 实现，M28.3 与 M28.4 两个阶段提交完成并通过门禁；`/notes ingest` 依赖 Spec 056 的知识源，当前明确报告"没有可挂载的知识源"）
 
 Date: 2026-09-24
 Priority: P1 capability
 Roadmap: M28
 Decision: 0037
 Depends on: Specs 021, 023, 053
-Replaces: `lisp/core/chat-knowledge.el`（扁平笔记存储）、`lisp/wiki/chat-wiki.el`（YAML frontmatter 页面存储）、`~/.chat/knowledge/` 与 `~/.chat/wiki/` 两个数据目录
+Replaces: `lisp/core/che-knowledge.el`（扁平笔记存储）、`lisp/wiki/che-wiki.el`（YAML frontmatter 页面存储）、`~/.che/knowledge/` 与 `~/.che/wiki/` 两个数据目录
 Owns: 笔记层的文件与字段、存储方式、查找方式、读写方式、组织结构、时间使用方式、容量
 Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与省略报告、clean break 映射（Spec 053）；记忆层（Spec 054）；知识层（Spec 056）
 
@@ -32,11 +32,11 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 ### 2.1 只有两种文件形态
 
 ```
-~/.chat/notes/<category>/<slug>.md      每条笔记一个文件
-~/.chat/notes/index.json                唯一的派生索引
+~/.che/notes/<category>/<slug>.md      每条笔记一个文件
+~/.che/notes/index.json                唯一的派生索引
 ```
 
-- `~/.chat/notes/` 下**不得出现其他文件或目录**：没有每条笔记的旁挂元数据文件、没有第二份索引、
+- `~/.che/notes/` 下**不得出现其他文件或目录**：没有每条笔记的旁挂元数据文件、没有第二份索引、
   没有锁文件、没有日志文件；分类目录只有一层，不得嵌套。
 - 笔记正文是事实来源，索引是缓存。任何派生量都可以从文件重建，索引本身不承载无法重建的事实。
 - 存储是全局的、跨项目的：一份索引、一个库。
@@ -56,7 +56,7 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 第一行是机器可读的 JSON 注释头，其后是 Markdown 正文：
 
 ```markdown
-<!-- chat-note: {"title":"…","kind":"note","topics":["a","b"],"created":"2026-09-24T10:00:00+08:00","updated":"2026-09-24T10:00:00+08:00","sources":["knowledge:rust-book@2024-03:ch03.md","memory:memory-20260924T020000-4f2a1c"]} -->
+<!-- che-note: {"title":"…","kind":"note","topics":["a","b"],"created":"2026-09-24T10:00:00+08:00","updated":"2026-09-24T10:00:00+08:00","sources":["knowledge:rust-book@2024-03:ch03.md","memory:memory-20260924T020000-4f2a1c"]} -->
 ```
 
 头部字段精确为六个：
@@ -236,14 +236,14 @@ slug 升序返回，同一次检索在同一份存储上结果一致。
 - 笔记正文从不进入系统提示词，提示词里只有有界索引与略过条数；
 - 库中笔记数量增长不影响提示词里索引的行数与字符上限；
 - 合并记忆后，被并入的记忆条目为 `archived` 且本笔记的 `sources` 记录了它们的 id；
-- `~/.chat/notes/` 下不出现本合同清单以外的文件或嵌套目录。
+- `~/.che/notes/` 下不出现本合同清单以外的文件或嵌套目录。
 
 ## 9. 验证方式
 
-- 新增 `tests/unit/test-chat-notes.el`：索引派生、头部三态、反链、检索上限与排序、写入拒绝、
+- 新增 `tests/unit/test-che-notes.el`：索引派生、头部三态、反链、检索上限与排序、写入拒绝、
   容量、合并来源、密钥栅栏；
-- `tests/unit/test-chat-observability-view.el`：笔记视图（分类树、主题过滤、索引状态、打开）；
-- 同步删除 `chat-knowledge.el` 与 `chat-wiki.el` 的相关测试与其命令测试；
+- `tests/unit/test-che-observability-view.el`：笔记视图（分类树、主题过滤、索引状态、打开）；
+- 同步删除 `che-knowledge.el` 与 `che-wiki.el` 的相关测试与其命令测试；
 - 改动模块必须源码加载与整仓库 load-path 字节编译通过；
 - canonical 套件全绿，零 provider 请求。
 

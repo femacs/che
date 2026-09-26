@@ -105,28 +105,28 @@
       "id": "java-single-fix", "revision": 1, "category": "single-file-fix", "language": "java",
       "description": "Correct division behavior.", "fixtureId": "java-sample-v1", "fixture": "java",
       "prompt": "Fix divide so it preserves fractional results and throws IllegalArgumentException when the divisor is zero.",
-      "allowedPaths": ["src/Sample.java"], "generatedPaths": [".chat-eval-build/java"],
+      "allowedPaths": ["src/Sample.java"], "generatedPaths": [".che-eval-build/java"],
       "judges": [{"type": "command", "name": "divide-tests", "command": ["sh", "test-one", "divide"], "expectedExit": 0}]
     },
     {
       "id": "java-multi-file", "revision": 1, "category": "multi-file-change", "language": "java",
       "description": "Change a label contract and its documentation.", "fixtureId": "java-sample-v1", "fixture": "java",
       "prompt": "Change generated labels from the item: prefix to entry:, and update README.md to document the new prefix.",
-      "allowedPaths": ["src/Sample.java", "README.md"], "generatedPaths": [".chat-eval-build/java"],
+      "allowedPaths": ["src/Sample.java", "README.md"], "generatedPaths": [".che-eval-build/java"],
       "judges": [{"type": "command", "name": "label-tests", "command": ["sh", "test-one", "label"], "expectedExit": 0}, {"type": "file-regexp", "name": "documentation", "path": "README.md", "regexp": "entry:"}]
     },
     {
       "id": "java-refactor", "revision": 1, "category": "refactor", "language": "java",
       "description": "Extract normalization detail.", "fixtureId": "java-sample-v1", "fixture": "java",
       "prompt": "Refactor normalizeName by extracting whitespace cleanup into a private helper named cleanName. Preserve behavior.",
-      "allowedPaths": ["src/Sample.java"], "generatedPaths": [".chat-eval-build/java"],
+      "allowedPaths": ["src/Sample.java"], "generatedPaths": [".che-eval-build/java"],
       "judges": [{"type": "command", "name": "normalize-tests", "command": ["sh", "test-one", "normalize"], "expectedExit": 0}, {"type": "file-regexp", "name": "helper-extracted", "path": "src/Sample.java", "regexp": "cleanName"}]
     },
     {
       "id": "java-failing-test", "revision": 1, "category": "failing-test-fix", "language": "java",
       "description": "Repair an activity-state regression.", "fixtureId": "java-sample-v1", "fixture": "java",
       "prompt": "The active test fails. Fix the implementation, keeping the test unchanged.",
-      "allowedPaths": ["src/Sample.java"], "generatedPaths": [".chat-eval-build/java"],
+      "allowedPaths": ["src/Sample.java"], "generatedPaths": [".che-eval-build/java"],
       "judges": [{"type": "command", "name": "active-tests", "command": ["sh", "test-one", "active"], "expectedExit": 0}]
     },
     {
@@ -187,28 +187,28 @@
       "id": "c-single-fix", "revision": 1, "category": "single-file-fix", "language": "c",
       "description": "Correct integer division behavior.", "fixtureId": "c-sample-v1", "fixture": "c",
       "prompt": "Fix divide_positive for positive integers so non-exact results round up. Preserve the existing zero-divisor return contract.",
-      "allowedPaths": ["sample.c"], "generatedPaths": [".chat-eval-build/c"],
+      "allowedPaths": ["sample.c"], "generatedPaths": [".che-eval-build/c"],
       "judges": [{"type": "command", "name": "divide-tests", "command": ["sh", "test-one", "divide"], "expectedExit": 0}]
     },
     {
       "id": "c-multi-file", "revision": 1, "category": "multi-file-change", "language": "c",
       "description": "Change a label contract and its documentation.", "fixtureId": "c-sample-v1", "fixture": "c",
       "prompt": "Change generated labels from the item: prefix to entry:, and update README.md to document the new prefix.",
-      "allowedPaths": ["sample.c", "README.md"], "generatedPaths": [".chat-eval-build/c"],
+      "allowedPaths": ["sample.c", "README.md"], "generatedPaths": [".che-eval-build/c"],
       "judges": [{"type": "command", "name": "label-tests", "command": ["sh", "test-one", "label"], "expectedExit": 0}, {"type": "file-regexp", "name": "documentation", "path": "README.md", "regexp": "entry:"}]
     },
     {
       "id": "c-refactor", "revision": 1, "category": "refactor", "language": "c",
       "description": "Extract normalization detail.", "fixtureId": "c-sample-v1", "fixture": "c",
       "prompt": "Refactor normalize_name by extracting whitespace cleanup into a static helper named clean_name. Preserve behavior.",
-      "allowedPaths": ["sample.c"], "generatedPaths": [".chat-eval-build/c"],
+      "allowedPaths": ["sample.c"], "generatedPaths": [".che-eval-build/c"],
       "judges": [{"type": "command", "name": "normalize-tests", "command": ["sh", "test-one", "normalize"], "expectedExit": 0}, {"type": "file-regexp", "name": "helper-extracted", "path": "sample.c", "regexp": "clean_name"}]
     },
     {
       "id": "c-failing-test", "revision": 1, "category": "failing-test-fix", "language": "c",
       "description": "Repair an activity-state regression.", "fixtureId": "c-sample-v1", "fixture": "c",
       "prompt": "The active test fails. Fix the implementation, keeping the test unchanged.",
-      "allowedPaths": ["sample.c"], "generatedPaths": [".chat-eval-build/c"],
+      "allowedPaths": ["sample.c"], "generatedPaths": [".che-eval-build/c"],
       "judges": [{"type": "command", "name": "active-tests", "command": ["sh", "test-one", "active"], "expectedExit": 0}]
     },
     {
@@ -228,28 +228,28 @@
       "id": "cpp-single-fix", "revision": 1, "category": "single-file-fix", "language": "cpp",
       "description": "Correct integer division behavior.", "fixtureId": "cpp-sample-v1", "fixture": "cpp",
       "prompt": "Fix dividePositive for positive integers so non-exact results round up. Preserve the existing zero-divisor exception.",
-      "allowedPaths": ["sample.cpp"], "generatedPaths": [".chat-eval-build/cpp"],
+      "allowedPaths": ["sample.cpp"], "generatedPaths": [".che-eval-build/cpp"],
       "judges": [{"type": "command", "name": "divide-tests", "command": ["sh", "test-one", "divide"], "expectedExit": 0}]
     },
     {
       "id": "cpp-multi-file", "revision": 1, "category": "multi-file-change", "language": "cpp",
       "description": "Change a label contract and its documentation.", "fixtureId": "cpp-sample-v1", "fixture": "cpp",
       "prompt": "Change generated labels from the item: prefix to entry:, and update README.md to document the new prefix.",
-      "allowedPaths": ["sample.cpp", "README.md"], "generatedPaths": [".chat-eval-build/cpp"],
+      "allowedPaths": ["sample.cpp", "README.md"], "generatedPaths": [".che-eval-build/cpp"],
       "judges": [{"type": "command", "name": "label-tests", "command": ["sh", "test-one", "label"], "expectedExit": 0}, {"type": "file-regexp", "name": "documentation", "path": "README.md", "regexp": "entry:"}]
     },
     {
       "id": "cpp-refactor", "revision": 1, "category": "refactor", "language": "cpp",
       "description": "Extract normalization detail.", "fixtureId": "cpp-sample-v1", "fixture": "cpp",
       "prompt": "Refactor normalizeName by extracting whitespace cleanup into an internal helper named cleanName. Preserve behavior.",
-      "allowedPaths": ["sample.cpp"], "generatedPaths": [".chat-eval-build/cpp"],
+      "allowedPaths": ["sample.cpp"], "generatedPaths": [".che-eval-build/cpp"],
       "judges": [{"type": "command", "name": "normalize-tests", "command": ["sh", "test-one", "normalize"], "expectedExit": 0}, {"type": "file-regexp", "name": "helper-extracted", "path": "sample.cpp", "regexp": "cleanName"}]
     },
     {
       "id": "cpp-failing-test", "revision": 1, "category": "failing-test-fix", "language": "cpp",
       "description": "Repair an activity-state regression.", "fixtureId": "cpp-sample-v1", "fixture": "cpp",
       "prompt": "The active test fails. Fix the implementation, keeping the test unchanged.",
-      "allowedPaths": ["sample.cpp"], "generatedPaths": [".chat-eval-build/cpp"],
+      "allowedPaths": ["sample.cpp"], "generatedPaths": [".che-eval-build/cpp"],
       "judges": [{"type": "command", "name": "active-tests", "command": ["sh", "test-one", "active"], "expectedExit": 0}]
     },
     {

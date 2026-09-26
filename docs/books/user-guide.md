@@ -1,6 +1,6 @@
-# chat.el User Guide
+# che User Guide
 
-`chat.el` is a pure Emacs Lisp client for ordinary AI conversation and
+`che` is a pure Emacs Lisp client for ordinary AI conversation and
 project-aware coding work. It keeps messages, model events, tool activity,
 approvals, context accounting, and recovery state in one durable session.
 
@@ -8,10 +8,10 @@ The project is pre-1.0 and under active development. Use it on work you can
 review and recover. A successful local test or provider request does not by
 itself establish long-session reliability.
 
-chat.el runs on the current stable Emacs and newer. That floor is Emacs 31.
+che runs on the current stable Emacs and newer. That floor is Emacs 31.
 Older Emacs versions are outside the supported range.
 
-Copyright 2026 chat.el contributors.
+Copyright 2026 che contributors.
 
 ## Current Capabilities
 
@@ -32,8 +32,8 @@ Copyright 2026 chat.el contributors.
 Load the package:
 
 ```elisp
-(add-to-list 'load-path "/path/to/chat.el")
-(require 'chat)
+(add-to-list 'load-path "/path/to/che")
+(require 'che)
 ```
 
 Supported providers:
@@ -55,25 +55,25 @@ Supported providers:
 - `mistral`
 
 Two protocol adapters cover most vendors: any OpenAI compatible API
-registers through `chat-llm-register-openai-compatible-provider`, and
+registers through `che-llm-register-openai-compatible-provider`, and
 any Anthropic Messages compatible API registers through
-`chat-llm-register-anthropic-compatible-provider`.  Adding a new
+`che-llm-register-anthropic-compatible-provider`.  Adding a new
 vendor is a base URL, a key function, and a model name.
 
 Configure providers in one of these files:
 
-- `~/.chat.el`
-- `~/.chat/config.el`
-- `chat-config.local.el` in the repository root
+- `~/.che.el`
+- `~/.che/config.el`
+- `che-config.local.el` in the repository root
 
 Later files override earlier ones.
 
 Minimal local config:
 
 ```elisp
-(setq chat-default-model 'kimi)
-(setq chat-llm-enabled-providers '(kimi openai deepseek qwen grok claude gemini))
-(setq chat-llm-kimi-api-key "sk-kimi-...")
+(setq che-default-model 'kimi)
+(setq che-llm-enabled-providers '(kimi openai deepseek qwen grok claude gemini))
+(setq che-llm-kimi-api-key "sk-kimi-...")
 ```
 
 Or use `auth-source`:
@@ -93,8 +93,8 @@ custom-gateway Go is selected as `custom-gateway`. Model ids and their protocols
 configuration rather than the package:
 
 ```elisp
-(setq chat-llm-custom-gateway-default-model "glm-5.3-flash"
-      chat-llm-custom-gateway-models
+(setq che-llm-custom-gateway-default-model "glm-5.3-flash"
+      che-llm-custom-gateway-models
       '(("glm-5.3-flash" . openai)
         ("glm-5.3" . openai)
         ("deepseek-v4.1-flash" . openai)
@@ -110,7 +110,7 @@ another model, protocol, provider or Zen endpoint.
 Start an anonymous session by choosing or pasting its working directory:
 
 ```text
-M-x chat-new-session
+M-x che-new-session
 ```
 
 ## Session And Work Concepts
@@ -163,33 +163,33 @@ boundary rules, and additional flows.
 
 | Command | Purpose |
 |---------|---------|
-| `M-x chat` | Open or resume the current chat buffer |
-| `M-x chat-new-session` | Paste or enter a working directory and create an anonymous session |
-| `M-x chat-rename-session` | Give the current session a durable manual name |
-| `M-x chat-list-sessions` | Switch to an existing session |
-| `M-x chat-session-tree-open` | Browse saved sessions as a parent/branch tree |
-| `M-x chat-export-session` | Export the current visible transcript as privacy-safe Markdown |
-| `M-x chat-context-compact-current-session` | Summarize compactable history with the session model |
-| `M-x chat-settings` | Manage scoped personalization and general Agent rules |
-| `M-x chat-show-help` | Open the native chat help buffer |
-| `M-x chat-view-raw-message` | Inspect the last raw API exchange |
-| `M-x chat-context-view-open` | Open every user and assistant request and response as folded JSON |
-| `M-x chat-view-last-raw-exchange` | Open the latest assistant request and response |
-| `M-x chat-ui-cancel-response` | Cancel the active response |
-| `M-x chat-pause` | Pause the Agent run at its next safe persisted boundary |
-| `M-x chat-hold` | Hold the Agent run before its next model request |
-| `M-x chat-resume` | Resume the current paused or held Agent run |
-| `M-x chat-stop` | Force-stop the Agent run and its controllable owned work |
-| `M-x chat-show-current-request-status` | Show the active request diagnostics buffer |
-| `M-x chat-ui-enter-plan-mode` | Enter read-only Plan Mode through the standard state machine |
-| `M-x chat-quote-region` | Quote the active region into a chat session |
-| `M-x chat-quote-defun` | Quote the defun at point into a chat session |
-| `M-x chat-quote-near-point` | Quote nearby context around point into a chat session |
-| `M-x chat-quote-current-file` | Quote the current file into a chat session |
-| `M-x chat-ask-region` | Ask AI about the active region in a chat session |
-| `M-x chat-ask-defun` | Ask AI about the defun at point in a chat session |
-| `M-x chat-ask-near-point` | Ask AI about nearby context in a chat session |
-| `M-x chat-ask-current-file` | Ask AI about the current file in a chat session |
+| `M-x che` | Open or resume the current chat buffer |
+| `M-x che-new-session` | Paste or enter a working directory and create an anonymous session |
+| `M-x che-rename-session` | Give the current session a durable manual name |
+| `M-x che-list-sessions` | Switch to an existing session |
+| `M-x che-session-tree-open` | Browse saved sessions as a parent/branch tree |
+| `M-x che-export-session` | Export the current visible transcript as privacy-safe Markdown |
+| `M-x che-context-compact-current-session` | Summarize compactable history with the session model |
+| `M-x che-settings` | Manage scoped personalization and general Agent rules |
+| `M-x che-show-help` | Open the native chat help buffer |
+| `M-x che-view-raw-message` | Inspect the last raw API exchange |
+| `M-x che-context-view-open` | Open every user and assistant request and response as folded JSON |
+| `M-x che-view-last-raw-exchange` | Open the latest assistant request and response |
+| `M-x che-ui-cancel-response` | Cancel the active response |
+| `M-x che-pause` | Pause the Agent run at its next safe persisted boundary |
+| `M-x che-hold` | Hold the Agent run before its next model request |
+| `M-x che-resume` | Resume the current paused or held Agent run |
+| `M-x che-stop` | Force-stop the Agent run and its controllable owned work |
+| `M-x che-show-current-request-status` | Show the active request diagnostics buffer |
+| `M-x che-ui-enter-plan-mode` | Enter read-only Plan Mode through the standard state machine |
+| `M-x che-quote-region` | Quote the active region into a chat session |
+| `M-x che-quote-defun` | Quote the defun at point into a chat session |
+| `M-x che-quote-near-point` | Quote nearby context around point into a chat session |
+| `M-x che-quote-current-file` | Quote the current file into a chat session |
+| `M-x che-ask-region` | Ask AI about the active region in a chat session |
+| `M-x che-ask-defun` | Ask AI about the defun at point in a chat session |
+| `M-x che-ask-near-point` | Ask AI about nearby context in a chat session |
+| `M-x che-ask-current-file` | Ask AI about the current file in a chat session |
 
 In the session tree, press `e` to export the session at point.  Session
 exports preserve visible user and assistant Markdown plus bounded attachment
@@ -262,22 +262,22 @@ turn `RET` into directory traversal. Blank input uses the current directory.
 Quoted paths with spaces, `~` and environment variables are normalized before
 the existing-directory check and canonical persistence.
 
-File tools still honor `chat-files-allowed-directories`, so pointing a
+File tools still honor `che-files-allowed-directories`, so pointing a
 session at a directory does not by itself grant the model access to it.
 
 ### Shell Commands And Trust
 
-A command the model proposes goes through one gate, `chat-command-gate`,
+A command the model proposes goes through one gate, `che-command-gate`,
 whichever tool it arrives at. `shell_execute` runs a single program from
-`chat-tool-shell-allowed-commands` and rejects shell metacharacters, with
+`che-tool-shell-allowed-commands` and rejects shell metacharacters, with
 one `cd DIR && COMMAND` prefix as the exception; `work_task_start` runs a
 shell line, so `&&`, `||`, `;` and `|` are accepted there and every
 command in the chain is checked against
-`chat-work-task-allowed-commands`. Redirection, background jobs and
+`che-work-task-allowed-commands`. Redirection, background jobs and
 command substitution are refused on both. A command a person typed is
 treated as a different trust level: by default it runs through the system
 shell, so pipes, redirection and variables work. Set
-`chat-ui-shell-unrestricted` to nil to hold typed commands to the same
+`che-ui-shell-unrestricted` to nil to hold typed commands to the same
 restrictions as the model.
 
 Read-only `git` is available, per subcommand rather than as a word:
@@ -309,8 +309,8 @@ project and reassuring in all of them. If you run unattended, add what
 this machine needs:
 
 ```elisp
-(add-to-list 'chat-work-task-allowed-commands "cargo")
-(add-to-list 'chat-work-task-allowed-commands "make")
+(add-to-list 'che-work-task-allowed-commands "cargo")
+(add-to-list 'che-work-task-allowed-commands "make")
 ```
 
 Tool subprocesses run on a pipe rather than the pty Emacs hands out by
@@ -335,16 +335,16 @@ either width, in any combination:
 `！ls`, `！！`, `？why`, `＼literal` and a name separated by an ideographic
 space all work the same way.
 
-What gets folded is decided by ownership: a string is folded when chat.el
-is the thing that interprets it. In `！ls`, the `！` is a chat.el command —
+What gets folded is decided by ownership: a string is folded when che
+is the thing that interprets it. In `！ls`, the `！` is a che command —
 it is shorthand for `/cmd` — so it folds. The `ls` after it is that
 command's argument, the content handed to whatever executes it, so it does
 not.
 
 | Position | Folded | Whose is it |
 | --- | --- | --- |
-| Prefix, slash command name, separator | yes | chat.el's syntax |
-| `/auto`, `/stage`, `/model`, `/help` argument | yes | names a chat.el command, keyword, model or topic |
+| Prefix, slash command name, separator | yes | che's syntax |
+| `/auto`, `/stage`, `/model`, `/help` argument | yes | names a che command, keyword, model or topic |
 | `/cd` argument | `／` and `～` only | separator and home are syntax; the rest is a name on disk |
 | Shell body, prompt, queued note, literal | no | on its way out |
 
@@ -516,14 +516,14 @@ denial costs an attempt rather than the task.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `chat-approval-guard-provider` | nil | Which provider to ask; nil follows the session's model |
-| `chat-approval-guard-model` | nil | Remote model name, when it differs from the provider default |
-| `chat-approval-guard-timeout` | 20 | Seconds before a missing verdict becomes a refusal |
-| `chat-approval-guard-extra-rules` | nil | Policy rules of yours, added after the built-in ones |
-| `chat-approval-guard-allow-command-entries` | `("make test")` | Exact whole commands allowed without a model request |
-| `chat-approval-guard-deny-command-entries` | `("git push" "git reset --hard")` | Exact whole commands refused without a model request |
-| `chat-approval-guard-untrusted-instruction-markers` | built in | Narrow phrases in tool arguments that force a local abstention |
-| `chat-approval-guard-never-allow-extra` | nil | Predicates that tighten the floor; they cannot loosen it |
+| `che-approval-guard-provider` | nil | Which provider to ask; nil follows the session's model |
+| `che-approval-guard-model` | nil | Remote model name, when it differs from the provider default |
+| `che-approval-guard-timeout` | 20 | Seconds before a missing verdict becomes a refusal |
+| `che-approval-guard-extra-rules` | nil | Policy rules of yours, added after the built-in ones |
+| `che-approval-guard-allow-command-entries` | `("make test")` | Exact whole commands allowed without a model request |
+| `che-approval-guard-deny-command-entries` | `("git push" "git reset --hard")` | Exact whole commands refused without a model request |
+| `che-approval-guard-untrusted-instruction-markers` | built in | Narrow phrases in tool arguments that force a local abstention |
+| `che-approval-guard-never-allow-extra` | nil | Predicates that tighten the floor; they cannot loosen it |
 
 Your rules are added as data and labelled as yours. They can add effects
 and boundaries; they cannot change the discipline above them, because a
@@ -541,7 +541,7 @@ verdict is outstanding. Nothing blocks: you can keep typing.
 
 ### Shadow Running: Tuning The Guard
 
-`chat-approval-guard-shadow` runs the guard alongside whatever mode is in
+`che-approval-guard-shadow` runs the guard alongside whatever mode is in
 force. It is not a fourth mode — the mode still decides — and it is off by
 default. Turning it on has three consequences worth knowing before you do:
 it makes an extra model request for every call that reaches the approval
@@ -563,7 +563,7 @@ mode:
 calls that reach you under `manual` are the same set that reaches the
 guard under `guarded`, so a prompt tuned on them transfers.
 
-`M-x chat-approval-guard-export-shadow-log` writes the samples as JSON
+`M-x che-approval-guard-export-shadow-log` writes the samples as JSON
 lines — the verdict, the rule it matched, its confidence, what actually
 decided and what sort of answer that was, and whether the call ran.
 Verdicts that decided are logged on the same terms as shadow ones; the
@@ -573,11 +573,11 @@ person's fortieth allow is a noisy label.
 
 Every review is also appended immediately to the session event stream as
 an `approval-guard-review` record under
-`~/.chat/sessions/wire/<session-id>.jsonl`. It includes the source
+`~/.che/sessions/wire/<session-id>.jsonl`. It includes the source
 (`entry` or `model`), decision, matched rule, reason, confidence, model,
 latency, shadow/reference fields and the effective outcome. Arguments are
 kept as bounded summaries rather than copied in full. Lisp callers can use
-`chat-approval-guard-session-reviews` to read just these records for a
+`che-approval-guard-session-reviews` to read just these records for a
 loaded session.
 
 With the defaults — `manual` and shadow off — no guard request is ever
@@ -594,29 +594,29 @@ operation, declared resource set and prepared command plan. Every field must
 match; there are no tool-wide, command-prefix or directory-wide records.
 
 Session authorizations remain in the session. Persistent authorizations are
-stored atomically in `~/.chat/authorizations.eld`. Both have an expiry and a
+stored atomically in `~/.che/authorizations.eld`. Both have an expiry and a
 remaining-use count, and incompatible record versions are rejected instead of
 being interpreted broadly.
 
-`M-x chat-authorization-list` shows currently usable records.
-`M-x chat-authorization-clear-persistent` revokes the persistent store. A
+`M-x che-authorization-list` shows currently usable records.
+`M-x che-authorization-clear-persistent` revokes the persistent store. A
 record skips the question, not the command gate: only a person approving the
 particular call may override that gate for the one execution.
 
-`chat-tool-shell-whitelist` is separate human runtime policy. It can permit a
+`che-tool-shell-whitelist` is separate human runtime policy. It can permit a
 command typed directly by the user, but it cannot authorize an Agent tool
 call.
 
 ## Step Budget
 
 A run works in steps: one model turn, which may call tools, then another
-turn that reads the results. `chat-agent-max-steps` caps how many steps one
+turn that reads the results. `che-agent-max-steps` caps how many steps one
 run may take and defaults to 300. Set it to `unlimited` to lift the ceiling
 while keeping the parameter in place:
 
 ```elisp
-(setq chat-agent-max-steps 300)        ; the default
-(setq chat-agent-max-steps 'unlimited) ; no ceiling
+(setq che-agent-max-steps 300)        ; the default
+(setq che-agent-max-steps 'unlimited) ; no ceiling
 ```
 
 The final step withdraws the tools, so a run that reaches its ceiling still
@@ -626,7 +626,7 @@ a new round from that summary.
 
 How much of this the model is told is configurable:
 
-| `chat-agent-budget-disclosure` | Behaviour |
+| `che-agent-budget-disclosure` | Behaviour |
 |---|---|
 | `nearing` (default) | Silent until the budget is tight, then asks the run to converge |
 | `always` | Reports the step count on every step |
@@ -634,10 +634,10 @@ How much of this the model is told is configurable:
 | `never` | Keeps the budget entirely on this side |
 
 `nearing` is the default because a countdown delivered early makes runs wrap
-up work they had not finished. `chat-agent-budget-nearing-ratio` (default
+up work they had not finished. `che-agent-budget-nearing-ratio` (default
 `0.75`) sets when "tight" begins.
 
-`chat-ui-tool-loop-max-steps` and `chat-code-tool-loop-max-steps` default to
+`che-ui-tool-loop-max-steps` and `che-code-tool-loop-max-steps` default to
 nil and follow the global budget. Set one only to hold that display to a
 tighter ceiling.
 
@@ -660,11 +660,11 @@ summarized:
 
 The marker is an HTML comment, so Markdown hides it and tools that do not
 implement the scheme see an ordinary comment and behave as before.
-Declared spans are also exempt from `chat-project-instructions-max-chars`,
+Declared spans are also exempt from `che-project-instructions-max-chars`,
 which previously cut instructions at a character count and silently dropped
 whatever sat at the end.
 
-A declaration is bounded: `chat-context-protected-max-ratio` (35% of usable
+A declaration is bounded: `che-context-protected-max-ratio` (35% of usable
 context by default) caps the fixed region, and the excess is demoted to
 compactable in document order rather than obeyed, so no file can leave a
 session with no room to work in.
@@ -675,7 +675,7 @@ again, resident text demotes in document order, and tool schemas only warn,
 because a missing definition produces a call that fails at the provider
 rather than a context that fits.
 
-`M-x chat-context-budget-panel` shows the allowances beside what the
+`M-x che-context-budget-panel` shows the allowances beside what the
 session actually holds, and names the window an oversized tool set would
 need.
 
@@ -686,7 +686,7 @@ syntax.
 
 ## User Settings
 
-`M-x chat-settings` opens one native buffer for personalization and general
+`M-x che-settings` opens one native buffer for personalization and general
 Agent rules. Personalization records contain response language, explanation
 density, interaction defaults and workflow preferences. Agent rules contain a
 bounded instruction body. Both can be global or narrowed to their supported
@@ -713,14 +713,14 @@ a question stays with the steps that answered it instead of being
 interleaved with everything else that happened.
 
 Two directories back that up. Each session gets scratch space under
-`chat-scratch-directory` that the model may write freely -- drafts,
+`che-scratch-directory` that the model may write freely -- drafts,
 intermediate output, anything cheaper to re-read than to carry -- pruned
-after `chat-scratch-max-age-days` and always sparing the session in use.
-`chat-notes-directory` holds Markdown notes that persist across every
+after `che-scratch-max-age-days` and always sparing the session in use.
+`che-notes-directory` holds Markdown notes that persist across every
 session and project, which is what makes the tool better the more it is
 used.
 
-Notes are separate from `chat-memory-file` because the trust and the
+Notes are separate from `che-memory-file` because the trust and the
 lifetime differ. The memory file is curated by the user and is
 authoritative. Structured memory items are the compact, scoped claims the
 run decided to keep, and they are the only thing here that forgets: an
@@ -770,7 +770,7 @@ suffix rather than replacing the first.
 
 Knowledge is material prepared outside the run: a book, an article, a tutorial,
 documentation or reference code. It is mounted read-only, and mounting is your
-act: declarations live in `~/.chat/knowledge/sources.json`, so a project's
+act: declarations live in `~/.che/knowledge/sources.json`, so a project's
 configuration can never put a source in front of a session.
 
 A source is a directory with `knowledge.json`, an optional `index.jsonl` and an
@@ -793,11 +793,11 @@ to keep. The prompt carries one line per source, never a page body.
 
 `/notes ingest <source>` creates a note from a source with its citation and page
 map and asks the run to distil it, so the request and the tool calls that answer
-it are both on screen. `M-x chat-knowledge-view-open` shows mounted sources,
+it are both on screen. `M-x che-knowledge-view-open` shows mounted sources,
 refusals and notes whose cited revision is gone in one list.
 
-`M-x chat-notes-view-open` browses the same store as a list you can filter
-by category, topic or header state, and `M-x chat-notes-open` opens the
+`M-x che-notes-view-open` browses the same store as a list you can filter
+by category, topic or header state, and `M-x che-notes-open` opens the
 directory as ordinary files.
 
 The whole storage block -- transcript, scratch and notes -- is measured
@@ -813,15 +813,15 @@ See [self-knowledge-and-storage.md](../self-knowledge-and-storage.md).
 This project is pre-1.0 and does not migrate its own state: a session file
 written by an earlier version is refused rather than converted.  The files are
 left where they are (nothing is deleted), and the refusal is reported where it
-matters -- the `chat` command, `/sessions` and the session prompt all say how
+matters -- the `che` command, `/sessions` and the session prompt all say how
 many files were refused, which directory holds them and what the first refusal
 said, so an empty picker can be told apart from an empty history.
 
 ### Getting The Text Out Of A Refused Session
 
-Refusing to load does not have to mean losing.  `M-x chat-export-legacy-sessions`
+Refusing to load does not have to mean losing.  `M-x che-export-legacy-sessions`
 reads the records this version will not load -- the only place a permissive
-reader exists -- and writes Markdown into `~/.chat/legacy-export/` (both
+reader exists -- and writes Markdown into `~/.che/legacy-export/` (both
 directories are asked for).  The output stands alone: session id, name,
 timestamps, and every message with its role and any tool call it recorded.  It
 is read-only in the other direction too: the session store is never written to,
@@ -834,21 +834,21 @@ Two mechanisms keep a long conversation inside the model window, and they run
 at different moments.
 
 **Before the wall.** When a request would take more than
-`chat-context-compact-at-ratio` of the usable window, the older part of the
+`che-context-compact-at-ratio` of the usable window, the older part of the
 conversation is replaced by a summary.  The summary is written by the session's
-own model (`chat-context-auto-summary`, default `model`), which is asked to
+own model (`che-context-auto-summary`, default `model`), which is asked to
 keep exact paths, identifiers and error text in fixed sections; when that
 request cannot be made or fails, the local digest takes its place, so the turn
 is never made worse by trying.  `/compact` runs the same summarization on
 demand.  Nothing is deleted from the session: the summary records the message
 it covers, and the conversation as recorded stays whole.
-`chat-context-compaction-keep-share` decides how much recent history stays
+`che-context-compaction-keep-share` decides how much recent history stays
 verbatim; the default keeps roughly a sixth of the window.
 
 The summarizer is given one directory to read: the dump it was asked to
 summarize.  It cannot read the project, and it is not asked to -- a summary
 written from one dump is what the next request carries in place of that
-conversation.  What it writes is bounded (`chat-context-summary-max-chars`) and
+conversation.  What it writes is bounded (`che-context-summary-max-chars`) and
 must be non-empty; a summary that leaves out some of the sections the prompt
 asked for is still kept, and the gaps are written to the log
 (`[COMPACT] summary (...) is missing: ...`) rather than silently accepted.
@@ -862,7 +862,7 @@ the summarization request itself is small enough to be sent even though the
 conversation was not.  The precise summary replaces the digest and the same turn
 is sent once more.  If the request is refused again, the run fails with the
 provider's own message, and there is no retry loop.  Set
-`chat-agent-overflow-recovery` to nil to disable it.
+`che-agent-overflow-recovery` to nil to disable it.
 
 A model the provider cannot prepare -- one whose window nobody declared -- is
 marked ` (unavailable)` in the switch menu instead of being offered as a choice
@@ -1037,7 +1037,7 @@ The mark is the provider's own where a character resembles it, and the
 initial of its name otherwise; `✦` stands in when there is no provider
 configuration to read. A glyph the frame cannot draw is dropped rather
 than shown as a hollow box, so the prompt degrades to `▸ cmd>` and
-`▸ moonshot-v1-8k>` on a terminal without them. `chat-ui-prompt-model-width`
+`▸ moonshot-v1-8k>` on a terminal without them. `che-ui-prompt-model-width`
 truncates a long model name, and hovering shows it in full.
 
 On a graphical frame an initial is drawn as a rounded badge in the
@@ -1047,11 +1047,11 @@ theme. The four glyphs above are left alone: each was chosen because it
 resembles the mark it stands for, and a letter in a box is not an
 improvement on a resemblance.
 
-No vendor logo ships with chat.el -- a trademark belongs to its owner, and
+No vendor logo ships with che -- a trademark belongs to its owner, and
 a redrawn approximation is a worse answer than an honest badge. Put the
-real file in `chat-mark-logo-directory` named after the provider
+real file in `che-mark-logo-directory` named after the provider
 (`deepseek.svg`, `kimi.png`) and it is used in place of anything drawn
-here, for any provider. `chat-mark-logo-enabled` turns drawing off.
+here, for any provider. `che-mark-logo-enabled` turns drawing off.
 
 The badge is displayed over the glyph rather than inserted beside it, so
 the prompt is the same text either way. That is what keeps it safe in a
@@ -1060,9 +1060,9 @@ area, and it is also why a terminal frame, a build without librsvg, and a
 yank of the prompt line all give you the character.
 
 Clicking the model name opens a menu and switches this session to the
-model picked, which is the same thing `M-x chat-set-model` does -- the
+model picked, which is the same thing `M-x che-set-model` does -- the
 model was visible in one place and changeable in another. It is refused
-mid-response for the same reason `chat-set-model` refuses: the reply
+mid-response for the same reason `che-set-model` refuses: the reply
 would come back from a model that was never asked.
 
 The menu is grouped by vendor, one item per model, with the session's
@@ -1072,8 +1072,8 @@ two companies, and the several models each one serves were nowhere to be
 seen. A vendor therefore appears once, under its own name, listing what
 it serves.
 
-Configured means a key can be fetched for it. chat.el registers every
-vendor it knows how to speak to at load time, so `chat-llm-providers`
+Configured means a key can be fetched for it. che registers every
+vendor it knows how to speak to at load time, so `che-llm-providers`
 holds sixteen while a typical machine reaches two, and offering the
 register would be offering a catalogue rather than a choice. The list is
 sensed rather than declared -- there is nothing to keep in step, and a
@@ -1085,8 +1085,8 @@ from.
 
 The protocol is not in the menu. A vendor serving both the OpenAI and the
 Anthropic shape is reached through the OpenAI one, because that is the
-path the rest of chat.el is exercised against; the other stays reachable
-by name through `M-x chat-set-model`, since it is a genuinely different
+path the rest of che is exercised against; the other stays reachable
+by name through `M-x che-set-model`, since it is a genuinely different
 code path and has to be testable. "I want `k3`" is the request; which
 wire format carries it is not.
 
@@ -1106,13 +1106,13 @@ over, `k3` would be sent to DeepSeek, which can only refuse it. Naming a
 model the provider does not serve is refused outright, and the session is
 left where it was rather than half-moved.
 
-`chat-llm-provider-models` is the one place that answers what a provider
+`che-llm-provider-models` is the one place that answers what a provider
 serves. Today it reads a list written into the registration; both vendors
 above also answer `GET /models` with exactly that list, so replacing the
 written list with what the vendor says is a change in one function rather
 than everywhere a menu is built.
 
-`:default sticky` in `chat-ui--command-table` says a command may claim
+`:default sticky` in `che-ui--command-table` says a command may claim
 plain input; `:default reset` says using it hands the claim back. `/quick`
 resets rather than sticking: as a sticky default it would answer every
 following line and record none of them, and nothing on screen
@@ -1121,7 +1121,7 @@ distinguishes an answer that was written down from one that was not.
 ## Task Discipline
 
 Code-capable sessions begin their system prompt with
-`chat-code-highest-priority-rules`, ahead of the persona, ordinary hard
+`che-code-highest-priority-rules`, ahead of the persona, ordinary hard
 rules and project instructions. The defaults make objective, correct task
 completion the sole goal; keep responses concise and objective;
 appeasement and comfort; require errors, contradictions and ambiguous
@@ -1130,35 +1130,35 @@ the developer has broken down emotionally; strike back directly at abuse;
 and keep output strictly task-relevant.
 
 Unlike the technical rule lists, this section is pure interaction prose,
-so it follows `chat-prompt-language`: a Simplified Chinese translation
-ships in `lisp/core/chat-i18n-zh-cn.el`, and a customized list wins over
+so it follows `che-prompt-language`: a Simplified Chinese translation
+ships in `lisp/core/che-i18n-zh-cn.el`, and a customized list wins over
 any translation, on the same principle as the persona.
 
 The section is a customizable list so a local configuration can audit or
 replace individual rules without copying the rest of the coding prompt:
 
 ```elisp
-(setq chat-code-highest-priority-rules
+(setq che-code-highest-priority-rules
       '("Complete tasks according to objective evidence and observable results."
         "State errors and unresolved ambiguity directly; do not guess."))
 ```
 
-The source definition lives in `lisp/code/chat-code.el`. These are the
-highest-priority rules emitted by chat.el for a code-capable session; they
+The source definition lives in `lisp/code/che-code.el`. These are the
+highest-priority rules emitted by che for a code-capable session; they
 do not supersede Emacs, project, provider or platform policy.
 
 ## Language
 
 ```elisp
-(setq chat-language 'zh-CN)      ; or 'en, or 'auto (the default)
-(setq chat-reply-language 'follow)   ; what the model is told to answer in
-(setq chat-prompt-language 'follow)  ; the language of the instructions sent
+(setq che-language 'zh-CN)      ; or 'en, or 'auto (the default)
+(setq che-reply-language 'follow)   ; what the model is told to answer in
+(setq che-prompt-language 'follow)  ; the language of the instructions sent
 ```
 
 `auto` follows the Emacs language environment, then `LC_ALL`,
 `LC_MESSAGES` and `LANG`. A key with no entry in the chosen catalog reads
 as English rather than as nothing, so a partial translation degrades to
-readable. `M-x chat-i18n-report` says how complete each catalog is.
+readable. `M-x che-i18n-report` says how complete each catalog is.
 
 **Command names** have translations: `/auto` and `/自动` are the same
 command, resolved to one table entry so every property of it is declared
@@ -1168,10 +1168,10 @@ order to be consistent about locale is pedantry with no upside. Key
 sequences stay in ASCII -- they are what you press, not what you read.
 
 **What the model is told** is switched separately, because it is not
-cosmetic. `chat-reply-language` is the reliable lever: models follow
+cosmetic. `che-reply-language` is the reliable lever: models follow
 "answer in Japanese" well regardless of what language the instruction
 arrived in, and stating it beats leaving the model to infer it from
-phrasing. `chat-prompt-language` is the language of the instructions
+phrasing. `che-prompt-language` is the language of the instructions
 themselves, and translated guidance changes what a model does in ways
 that cannot be measured from inside Emacs -- pin it to `en` if a
 translated prompt starts behaving worse than the English one.
@@ -1186,8 +1186,8 @@ would have to carry all of them through untouched for no change in what
 the model does.
 
 Simplified Chinese ships complete. Adding a language means calls to
-`chat-i18n-register`, `chat-i18n-register-aliases` and optionally
-`chat-i18n-register-prompts`; the tests require any shipped translation
+`che-i18n-register`, `che-i18n-register-aliases` and optionally
+`che-i18n-register-prompts`; the tests require any shipped translation
 of the help to name exactly the keys and slash commands the English one
 does, and require every command to have an alias so a half-translated
 command list cannot ship.
@@ -1214,7 +1214,7 @@ Press `RET` on a summary row, or click it, to open that group; press
 again to fold it. `C-c C-d` opens or folds everything at once. A group
 stays as you left it while later parts of the same kind arrive.
 
-Fold defaults are configurable through `chat-transcript-fold-styles`,
+Fold defaults are configurable through `che-transcript-fold-styles`,
 which also offers `latest-expanded` for keeping only the newest part of a
 channel in view.
 
@@ -1265,10 +1265,10 @@ the provider's structured API. When no native tool API exists, MDP is the
 only assistant-text protocol: explanations are comments in the same payload,
 while JSON-looking prose is never guessed, repaired, hidden, or executed.
 
-`chat-mdp-parse` and `chat-mdp-encode` are the codec; the round trip is
+`che-mdp-parse` and `che-mdp-encode` are the codec; the round trip is
 lossless in the value, not in the text, since comments are dropped when
 parsing and no encoder can put them back.
-`chat-mdp-machine-view` shows what the parser actually extracted, which
+`che-mdp-machine-view` shows what the parser actually extracted, which
 is the only way to check that the two readings agree: a payload that
 reads correctly to a person while parsing one field short has no other
 symptom. Its record tables share the document renderer's display-width
@@ -1277,7 +1277,7 @@ and nesting budgets, and large flat objects use constant-time duplicate-key
 checks rather than repeatedly scanning the fields already seen.
 
 To compare them directly, select one complete MDP payload and run
-`M-x chat-mdp-preview-region`. The preview shows the Markdown document
+`M-x che-mdp-preview-region`. The preview shows the Markdown document
 reading first and the parsed, typed machine reading below it. A malformed
 payload keeps its document reading visible and replaces the machine section
 with the exact MDP error code and line number.
@@ -1290,7 +1290,7 @@ the same chat buffer; everything else -- rendering, streaming, status,
 tool display, keys -- is the one implementation every session uses.
 
 The capability travels with the session, so a coding session reopened
-from `M-x chat-list-sessions` still knows its project root, focus file
+from `M-x che-list-sessions` still knows its project root, focus file
 and context strategy.
 
 Refactoring, git assistance, indexing extras and performance helpers are
@@ -1300,27 +1300,27 @@ still under repair and should be treated as experimental.
 
 | Command | Description |
 |---------|-------------|
-| `M-x chat-code-start` | Start a session with the current project's context |
-| `M-x chat-code-for-file` | Focus on a specific file |
-| `M-x chat-code-for-selection` | Use the current selection as context |
-| `M-x chat-code-from-chat` | Give the current session code capability, without restarting the conversation |
+| `M-x che-code-start` | Start a session with the current project's context |
+| `M-x che-code-for-file` | Focus on a specific file |
+| `M-x che-code-for-selection` | Use the current selection as context |
+| `M-x che-code-from-chat` | Give the current session code capability, without restarting the conversation |
 
-Reading commands are not code-specific: `M-x chat-quote-region`,
-`chat-quote-defun`, `chat-quote-near-point` and
-`chat-quote-current-file` fill the input area so you can refine the
-question, and the matching `chat-ask-*` commands send immediately.
-`M-x chat-show-help` covers every key in one place.
+Reading commands are not code-specific: `M-x che-quote-region`,
+`che-quote-defun`, `che-quote-near-point` and
+`che-quote-current-file` fill the input area so you can refine the
+question, and the matching `che-ask-*` commands send immediately.
+`M-x che-show-help` covers every key in one place.
 
 ### Inline Editing Commands
 
 | Command | Description |
 |---------|-------------|
-| `M-x chat-edit-explain` | Explain code at point |
-| `M-x chat-edit-refactor` | Refactor with instruction |
-| `M-x chat-edit-fix` | Fix code issues |
-| `M-x chat-edit-docs` | Generate documentation |
-| `M-x chat-edit-tests` | Generate unit tests |
-| `M-x chat-edit-complete` | Complete code at point |
+| `M-x che-edit-explain` | Explain code at point |
+| `M-x che-edit-refactor` | Refactor with instruction |
+| `M-x che-edit-fix` | Fix code issues |
+| `M-x che-edit-docs` | Generate documentation |
+| `M-x che-edit-tests` | Generate unit tests |
+| `M-x che-edit-complete` | Complete code at point |
 
 For section-by-section documentation drafting and revision, see
 [long-document-workflow.md](../tips/long-document-workflow.md).
@@ -1333,26 +1333,26 @@ These commands exist in the repository but are still being repaired and validate
 
 | Command | Description |
 |---------|-------------|
-| `M-x chat-code-rename-symbol` | Rename symbol across project |
-| `M-x chat-code-extract-to-file` | Extract code to new file |
-| `M-x chat-code-move-function` | Move function between files |
+| `M-x che-code-rename-symbol` | Rename symbol across project |
+| `M-x che-code-extract-to-file` | Extract code to new file |
+| `M-x che-code-move-function` | Move function between files |
 
 ### Git Integration
 
 | Command | Description |
 |---------|-------------|
-| `M-x chat-code-git-commit-suggest` | AI-suggested commit message |
-| `M-x chat-code-git-review` | Review changes with AI |
-| `M-x chat-code-git-pre-commit` | Run pre-commit checks |
+| `M-x che-code-git-commit-suggest` | AI-suggested commit message |
+| `M-x che-code-git-review` | Review changes with AI |
+| `M-x che-code-git-pre-commit` | Run pre-commit checks |
 
 ### Code Intelligence
 
 | Command | Description |
 |---------|-------------|
-| `M-x chat-code-index-project` | Index project symbols |
-| `M-x chat-code-find-symbol` | Find symbol definition |
-| `M-x chat-code-find-references` | Find symbol references |
-| `M-x chat-code-incremental-index` | Update index incrementally |
+| `M-x che-code-index-project` | Index project symbols |
+| `M-x che-code-find-symbol` | Find symbol definition |
+| `M-x che-code-find-references` | Find symbol references |
+| `M-x che-code-incremental-index` | Update index incrementally |
 
 ### Coding Session Features
 
@@ -1373,7 +1373,7 @@ These commands exist in the repository but are still being repaired and validate
 - **Status discipline** - persistent status surfaces are reserved for blocking states; transient activity stays in the request panel or echo area
 - **Detailed request diagnostics** - `C-c C-s` opens the full current-request status buffer
 - **Project rooted guardrails** - Prompt and tool execution stay anchored to the active project root
-- **Stacked project rules** - `AGENTS.md` files are collected from the filesystem root down to the working file (root first, deduplicated, capped at 32 KiB), plus an optional global `~/.chat/AGENTS.md`; plain chat injects them too
+- **Stacked project rules** - `AGENTS.md` files are collected from the filesystem root down to the working file (root first, deduplicated, capped at 32 KiB), plus an optional global `~/.che/AGENTS.md`; plain chat injects them too
 
 ### Chat Mode Updates
 
@@ -1388,10 +1388,10 @@ See `../../specs/021-structured-work-context.md`, `specs/022-durable-work-plans.
 ## External Capabilities
 
 Configure MCP servers in a normal chat configuration file. Connections
-are lazy: no process or network request starts while loading chat.el.
+are lazy: no process or network request starts while loading che.
 
 ```elisp
-(setq chat-mcp-servers
+(setq che-mcp-servers
       '((:id "local-tools"
          :transport stdio
          :command ("server-command" "--stdio"))
@@ -1410,17 +1410,17 @@ The `subagent_run` tool starts an isolated nested kernel run with a bounded
 step budget. The parent receives only the final summary; child messages
 remain in the child session. External subprocess agents use one JSONL
 request on stdin and keep their JSONL output in
-`chat-subagent-directory`. Starting or cancelling either backend uses the
+`che-subagent-directory`. Starting or cancelling either backend uses the
 same scoped tool and approval policy as other capabilities.
 
 ## Optional app-bridge Control Surface
 
 The repository-root `app-bridge.el` is an optional control surface for a local
-app-bridge App Server. Loading `chat.el` alone does not load this integration or
+app-bridge App Server. Loading `che` alone does not load this integration or
 start a process. Load the entry point explicitly, then connect:
 
 ```elisp
-(load "/path/to/chat.el/app-bridge.el")
+(load "/path/to/che/app-bridge.el")
 ```
 
 The main commands are `app-bridge-connect`, `app-bridge-disconnect`,
@@ -1448,13 +1448,13 @@ automatically replays a mutating request.
 
 ## License
 
-Copyright 2026 chat.el contributors.
+Copyright 2026 che contributors.
 This project is licensed under the [One Public License (1PL)](../../LICENSE).
 
 ## 2026-09-16 的行为变化（真机验证过的）
 
 - **命令提示**：输入 `/` 会列出命令（最多 10 行，画在输入行的上方或下方），继续输入前缀会收窄；**规范名与当前语言的译名都参与匹配**（`/cm` 能找到 `cmd`，即使它显示为 `/命令`），TAB 补全同样两种名字都提供。这是**被动列表**：不可用方向键选择、不夺焦点、`RET` 仍是发送——`specs/025` 明确否决了弹窗式交互（夺焦点、`RET` 变选候选、多一步提交）。若窗口确实没有可用行（或提示层放不下），候选会退到**状态栏（echo 区）**显示；那条路只是最后手段。
-  回归测试：`chat-ui-a-real-chat-buffer-paints-the-command-list`（真实缓冲里画得出来且重绘后仍在）、`chat-ui-a-localized-command-list-still-matches-what-is-typed`（本地化会话按规范名也能找到）、`chat-input-hint-overlay-survives-being-created`（overlay 必须真的"已放置"）。
+  回归测试：`che-ui-a-real-che-buffer-paints-the-command-list`（真实缓冲里画得出来且重绘后仍在）、`che-ui-a-localized-command-list-still-matches-what-is-typed`（本地化会话按规范名也能找到）、`che-input-hint-overlay-survives-being-created`（overlay 必须真的"已放置"）。
 - **流式期间可以复制**：只要选区落在正在生长的尾部，重绘就会推迟，松手后一次性补齐——不再"边流边选、选一次失败一次"。
 - **被拒绝的工具调用会被劝退**：路由拒绝（例如 `Access denied: path outside allowed directories`）的**第一次**结果里就会写明"这是本会话的边界，同一个工具对任何别的路径都会被拒，不要换路径重试"；同类失败第 2 次会在下一个请求里再次要求换思路，第 4 次**自己终止**并把操作名写进停止原因；只有真正做成事才会清零计数。
 - **取消会带走这次请求的一切**：live 尾巴、刷新计时器、请求 id 都清掉并重绘；另有兜底——run 已不在且尾部连续 5 次刷新没变化，即视为被放弃并停止计时（此前一个会话空转计时 66 分钟，就是这个原因）。

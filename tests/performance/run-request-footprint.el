@@ -13,42 +13,42 @@
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
-(require 'chat)
-(require 'chat-coding-eval)
+(require 'che)
+(require 'che-coding-eval)
 
-(defconst chat-request-footprint--project-root
+(defconst che-request-footprint--project-root
   (file-name-as-directory
    (file-truename
     (expand-file-name "../.." (file-name-directory load-file-name)))))
 
-(defconst chat-request-footprint--baseline-path
+(defconst che-request-footprint--baseline-path
   (expand-file-name
    "tests/fixtures/coding-eval/request-footprint-baseline.json"
-   chat-request-footprint--project-root))
+   che-request-footprint--project-root))
 
-(defun chat-request-footprint--git-output (&rest args)
+(defun che-request-footprint--git-output (&rest args)
   "Return trimmed Git output for ARGS in the implementation checkout."
-  (let ((default-directory chat-request-footprint--project-root))
+  (let ((default-directory che-request-footprint--project-root))
     (with-temp-buffer
       (unless (zerop (apply #'process-file "git" nil t nil args))
         (error "Git command failed: %s" (string-join args " ")))
       (string-trim (buffer-string)))))
 
-(defun chat-request-footprint--read-json (path)
+(defun che-request-footprint--read-json (path)
   "Read one JSON object from PATH."
   (with-temp-buffer
     (insert-file-contents path)
     (json-parse-buffer :object-type 'alist :array-type 'list
                        :null-object nil :false-object :json-false)))
 
-(defun chat-request-footprint--message-bytes (messages)
+(defun che-request-footprint--message-bytes (messages)
   "Return content bytes across typed MESSAGES."
   (apply #'+
          (mapcar (lambda (message)
-                   (string-bytes (or (chat-message-content message) "")))
+                   (string-bytes (or (che-message-content message) "")))
                  messages)))
 
-(defun chat-request-footprint--tool-record (tool)
+(defun che-request-footprint--tool-record (tool)
   "Return bounded byte metrics for provider TOOL."
   (let* ((function (alist-get 'function tool))
          (description (or (alist-get 'description function) ""))
@@ -58,76 +58,76 @@
       (descriptionBytes . ,(string-bytes description))
       (schemaBytes . ,(string-bytes (json-encode parameters))))))
 
-(defun chat-request-footprint--measure ()
+(defun che-request-footprint--measure ()
   "Return the current first-request footprint without network access."
-  (let* ((root (make-temp-file "chat-request-footprint-" t))
-         (default-directory chat-request-footprint--project-root)
+  (let* ((root (make-temp-file "che-request-footprint-" t))
+         (default-directory che-request-footprint--project-root)
          (fixture-root (expand-file-name "tests/fixtures/coding-eval/"
                                          default-directory))
-         (suite (chat-coding-eval-load-suite
+         (suite (che-coding-eval-load-suite
                  (expand-file-name "manifest.json" fixture-root)))
          (task (seq-find
                 (lambda (item)
                   (equal "elisp-single-fix"
-                         (chat-coding-eval-task-id item)))
+                         (che-coding-eval-task-id item)))
                 suite))
          (workspace (expand-file-name "workspace/" root))
-         (chat-session-directory (expand-file-name "sessions/" root))
-         (chat-task-directory (expand-file-name "tasks/" root))
-         (chat-eval-directory (expand-file-name "evaluations/" root))
-         (chat-code-intel-index-directory (expand-file-name "index/" root))
-         (chat-session-auto-save nil)
-         (chat-task-auto-save nil)
+         (che-session-directory (expand-file-name "sessions/" root))
+         (che-task-directory (expand-file-name "tasks/" root))
+         (che-eval-directory (expand-file-name "evaluations/" root))
+         (che-code-intel-index-directory (expand-file-name "index/" root))
+         (che-session-auto-save nil)
+         (che-task-auto-save nil)
          captured-messages
          captured-options)
     (unwind-protect
         (progn
           (copy-directory
-           (expand-file-name (chat-coding-eval-task-fixture-directory task)
+           (expand-file-name (che-coding-eval-task-fixture-directory task)
                              fixture-root)
            workspace nil nil t)
           (let* ((session
-                  (chat-session-create "Request footprint" 'deepseek
+                  (che-session-create "Request footprint" 'deepseek
                                        "deepseek-flash"))
                  (prompt
                   (format
                    (concat "%s\n\nWork only inside the current workspace. "
                            "The only paths you may change are: %s. "
                            "Finish with a concise answer describing the result.%s")
-                   (chat-coding-eval-task-prompt task)
-                   (string-join (chat-coding-eval-task-allowed-paths task) ", ")
-                   (chat-coding-eval--verification-guidance task))))
-            (chat-session-set-working-directory session workspace)
-            (chat-code-enable session workspace)
-            (setf (chat-session-approval-mode session) 'guarded)
-            (cl-letf (((symbol-function 'chat-model-request-events)
+                   (che-coding-eval-task-prompt task)
+                   (string-join (che-coding-eval-task-allowed-paths task) ", ")
+                   (che-coding-eval--verification-guidance task))))
+            (che-session-set-working-directory session workspace)
+            (che-code-enable session workspace)
+            (setf (che-session-approval-mode session) 'guarded)
+            (cl-letf (((symbol-function 'che-model-request-events)
                        (lambda (_provider messages callback options)
                          (setq captured-messages messages
                                captured-options options)
                          (funcall
                           callback
-                          (chat-model-event-create
+                          (che-model-event-create
                            :type 'completed
                            :payload '(:result (:content "done"
                                               :reasoning ""))))
                          'request-footprint-handle)))
-              (chat-agent-start
+              (che-agent-start
                (list
                 :provider 'deepseek
                 :model "deepseek-flash"
                 :messages
-                (list (make-chat-message
+                (list (make-che-message
                        :id "request-footprint-user" :role :user
                        :content prompt :timestamp (current-time)))
                 :session session :profile 'code :project-root workspace
                 :transport 'stream))))
           (let* ((tools (append (plist-get captured-options :tools) nil))
                  (message-bytes
-                  (chat-request-footprint--message-bytes captured-messages))
+                  (che-request-footprint--message-bytes captured-messages))
                  (tool-bytes (string-bytes (json-encode (vconcat tools))))
-                 (records (mapcar #'chat-request-footprint--tool-record tools)))
-            `((taskId . ,(chat-coding-eval-task-id task))
-              (authorizedToolCount . ,(length chat-capability-programming-tools))
+                 (records (mapcar #'che-request-footprint--tool-record tools)))
+            `((taskId . ,(che-coding-eval-task-id task))
+              (authorizedToolCount . ,(length che-capability-programming-tools))
               (messageCount . ,(length captured-messages))
               (messageBytes . ,message-bytes)
               (toolCount . ,(length tools))
@@ -141,11 +141,11 @@
       (when (file-directory-p root)
         (delete-directory root t)))))
 
-(defun chat-request-footprint-run ()
+(defun che-request-footprint-run ()
   "Measure, report and enforce the frozen first-request footprint gate."
-  (let* ((baseline (chat-request-footprint--read-json
-                    chat-request-footprint--baseline-path))
-         (measurement (chat-request-footprint--measure))
+  (let* ((baseline (che-request-footprint--read-json
+                    che-request-footprint--baseline-path))
+         (measurement (che-request-footprint--measure))
          (baseline-bytes (alist-get 'combinedBytes baseline))
          (current-bytes (alist-get 'combinedBytes measurement))
          (ratio (/ (float current-bytes) baseline-bytes))
@@ -154,11 +154,11 @@
          (record
           `((schemaVersion . 1)
             (implementationRevision .
-                                    ,(chat-request-footprint--git-output
+                                    ,(che-request-footprint--git-output
                                       "rev-parse" "HEAD"))
             (implementationTreeClean .
                                      ,(if (string-empty-p
-                                           (chat-request-footprint--git-output
+                                           (che-request-footprint--git-output
                                             "status" "--porcelain"))
                                           t :json-false))
             (measuredAt . ,(format-time-string "%FT%T%z"))
@@ -181,7 +181,7 @@
     passed))
 
 (condition-case err
-    (kill-emacs (if (chat-request-footprint-run) 0 1))
+    (kill-emacs (if (che-request-footprint-run) 0 1))
   (error
    (message "Request footprint gate failed: %s" (error-message-string err))
    (kill-emacs 2)))

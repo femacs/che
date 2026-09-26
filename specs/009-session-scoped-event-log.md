@@ -8,13 +8,13 @@ Status: implemented
 1.4MB。这不是日志写多了,是日志没有形状:所有会话往同一个文件追加自由文本,没有
 轮转,没有分片,没有 schema,诊断信息和对话内容混在一起,写完就再也查不回来。
 
-但要先把话说准:**chat.el 并不是没有 per-session 存储。**
-`~/.chat/sessions/<id>.jsonl` 早就是分会话的、带类型的 JSONL。真正缺的是另一半 ——
-一份**按会话记录的事件流**。`~/.chat/chat.log` 一直在试图充当那一半,而它是用
-`chat-log` 这个自由格式的字符串接口写的,所以它注定只能被人眼读一次,不能被程序查。
+但要先把话说准:**che 并不是没有 per-session 存储。**
+`~/.che/sessions/<id>.jsonl` 早就是分会话的、带类型的 JSONL。真正缺的是另一半 ——
+一份**按会话记录的事件流**。`~/.che/chat.log` 一直在试图充当那一半,而它是用
+`che-log` 这个自由格式的字符串接口写的,所以它注定只能被人眼读一次,不能被程序查。
 
 这份 spec 要做的事,不是发明一套记录格式,而是**把已经存在的事件流落到盘上**。
-`chat-agent--emit` 已经是所有事件的唯一出口,十五种事件类型全从那里过。它现在只喂
+`che-agent--emit` 已经是所有事件的唯一出口,十五种事件类型全从那里过。它现在只喂
 给 UI 一个回调,UI 认识八种,剩下七种落进一个 `cond` 的兜底分支——而那个兜底分支就是
 上面那 106.6MB 的来源,因为每个事件都挂着 `:run`,`:run` 里是整个会话。
 
@@ -23,14 +23,14 @@ Status: implemented
 三种东西必须分成三个流。它们的读者不同、生命周期不同、容量纪律不同,混在一起就是
 现在这个局面。
 
-- **context —— 模型续跑用的上下文。** 已存在,`~/.chat/sessions/<id>.jsonl`。
+- **context —— 模型续跑用的上下文。** 已存在,`~/.che/sessions/<id>.jsonl`。
   只装会进下一次请求的东西:角色、最终内容、工具调用与结果、压缩检查点。它的读者
   是请求构造器。判断标准:**如果它不会被送回模型,它就不属于这里。**
 - **wire —— UI 与回放用的事件流。** 本 spec 新增,按会话落盘。装会话真实发生过的
   过程:每一步的开始与结束、思考、流式片段的边界、工具调用的每个阶段、运行中输入的
   纳入、压缩、取消、错误、每段耗时与 token 用量。它的读者是"这次到底发生了什么"
   这个问题——事后重放、事后归因。判断标准:**如果重放这次会话需要它,它属于这里。**
-- **diagnostics —— 程序自身的诊断。** 已存在,`~/.chat/chat.log`,但要收窄。装程序
+- **diagnostics —— 程序自身的诊断。** 已存在,`~/.che/chat.log`,但要收窄。装程序
   自己的健康状况:加载、配置解析、外部命令、异常栈。它的读者是修 bug 的人。判断
   标准:**如果它讲的是程序而不是对话,它属于这里。**
 
@@ -42,20 +42,20 @@ Status: implemented
 
 已经存在,并且是对的:
 
-- **分会话的 context 存储。** `~/.chat/sessions/<id>.jsonl`,记录分
+- **分会话的 context 存储。** `~/.che/sessions/<id>.jsonl`,记录分
   `header` / `state` / `message` 三种,`message` 上带 `metadata`,里面已经有
   `:turn` / `:step` / `:category` / `:reasoning`。今晚写入的时间戳是正确的
   (`2026-08-27T01:58:25`);更早的文件里有 1970 的,是旧版本留下的历史数据
-- **对 transcript 的查询层。** `lisp/core/chat-session-log.el` 已经能按 turn、
+- **对 transcript 的查询层。** `lisp/core/che-session-log.el` 已经能按 turn、
   category、work、时间把一个 run 自己的 transcript 过滤回来
-- **单一的事件出口。** `chat-agent--emit`(`lisp/agent/chat-agent-loop.el:35`)
+- **单一的事件出口。** `che-agent--emit`(`lisp/agent/che-agent-loop.el:35`)
   给每个事件挂上 `:type` / `:step` / `:run`,十五种类型全从这里过:
   `agent-start` `context-transformed` `turn-start` `stream-chunk`
   `stream-reasoning` `stream-result` `tool-batch-start` `tool-event`
   `tool-batch-end` `message-appended` `truncated` `response` `followup`
   `incorporation-admitted` `incorporation-applied` `run-stage-changed`
   `run-stage-invalid` `agent-end`
-- **分段计时。** `chat-log-timing-*`(`lisp/core/chat-log.el`)已经能按阶段打点
+- **分段计时。** `che-log-timing-*`(`lisp/core/che-log.el`)已经能按阶段打点
   并归因 GC,产出的 `[TIMING]` 行是这套东西里信息密度最高的一行
 
 确认的缺口:
@@ -65,11 +65,11 @@ Status: implemented
   `tool-batch-start` `tool-batch-end` `incorporation-admitted`)既不显示也不记录,只在兜底分支
   里被打印一次就消失。会话结束后,"第 2 个 Step 是由纳入输入触发的""厂商首字节等了
   38 秒"这类事实无法复原
-- **诊断日志没有容量纪律。** `chat-log.el` 里没有任何 rotate / max-size /
+- **诊断日志没有容量纪律。** `che-log.el` 里没有任何 rotate / max-size /
   truncate。119MB 是攒了几个月的结果,不是峰值
 - **诊断日志不分会话。** 所有会话写同一个文件,没有 session_id 字段,所以无法回答
   "这个会话发生过什么"——只能按时间戳靠人眼在几十万行里对齐
-- **token 用量没有落点。** 现在只有 `chat-context-budget` 的内部估算,请求真实
+- **token 用量没有落点。** 现在只有 `che-context-budget` 的内部估算,请求真实
   消耗多少、缓存命中多少,没有任何地方记录
 - **`[TIMING]` 与它描述的会话没有关联。** 那一行不带 session_id 也不带 turn,
   所以它只能被当场读,不能被聚合
@@ -92,11 +92,11 @@ Status: implemented
 2. **统一信封 + 类型化载荷。** structured 的
    `{timestamp, ordinal, type, payload}` 是最干净的形状,它让"加一种事件"不需要改
    读取方
-3. **两级键:工作区身份 × 会话身份。** chat.el 已有会话 id,沿用
+3. **两级键:工作区身份 × 会话身份。** che 已有会话 id,沿用
 4. **软索引另存。** 列会话不该靠遍历大文件
 5. **诊断与 transcript 分开**,四家都这么做
 6. **压缩是一条被记录的事件,不是对文件的静默改写。** structured 的 `compacted`、
-   Kimi 的 `Compaction*` 都是这么做的。chat.el 现在的压缩会重写整个会话文件,
+   Kimi 的 `Compaction*` 都是这么做的。che 现在的压缩会重写整个会话文件,
    这一点要改
 
 两个明确不采纳的:
@@ -106,24 +106,24 @@ Status: implemented
 - **Cursor 把工具结果从 transcript 里省掉。** 我们的 context 需要它——它就是要送回
   模型的东西
 
-一个必须对齐的:chat.el 活在 app-bridge 的仓库里,所以字段名跟 app-bridge 的 notebook
+一个必须对齐的:che 活在 app-bridge 的仓库里,所以字段名跟 app-bridge 的 notebook
 对齐(`kind` / `turn_id` / `timestamp_ms` / `seq`),而不是再造第三套账本。
 
 ## Requirements
 
 ### 1. wire 流
 
-**1.1** 每个会话有且仅有一份 wire 文件:`~/.chat/sessions/wire/<id>.jsonl`。
+**1.1** 每个会话有且仅有一份 wire 文件:`~/.che/sessions/wire/<id>.jsonl`。
 
 放在**独立子目录**而不是与 context 文件同目录并列命名。原本设计的
-`<id>.wire.jsonl` 在施工时被 `chat-session-list` 否掉了:它按 `*.jsonl` 通配、取
+`<id>.wire.jsonl` 在施工时被 `che-session-list` 否掉了:它按 `*.jsonl` 通配、取
 `file-name-base` 当 session id,所以同目录下的任何 `.jsonl` 都会在每次列会话时被当作
-会话交给 `chat-session-load`。子目录让这件事在结构上不可能发生,而不是靠一条要维护的
-过滤规则。索引文件同理放在会话目录**之外**(`~/.chat/index.jsonl`),否则重建索引的那
+会话交给 `che-session-load`。子目录让这件事在结构上不可能发生,而不是靠一条要维护的
+过滤规则。索引文件同理放在会话目录**之外**(`~/.che/index.jsonl`),否则重建索引的那
 一次遍历会把索引本身当成会话读进来。
 
 **1.1a** 追加用 `write-region ... t`,不用 context 流的「整份复制再改名」。
-`chat-session--atomic-append-jsonl` 每追加一条就把整个文件复制一遍,是 O(记录数²);
+`che-session--atomic-append-jsonl` 每追加一条就把整个文件复制一遍,是 O(记录数²);
 context 流每轮追加几条还能忍,事件流一轮就有几十条,不能走同一条路。
 
 **1.2** 每条记录是一行 JSON,信封固定为
@@ -131,10 +131,10 @@ context 流每轮追加几条还能忍,事件流一轮就有几十条,不能走�
 `seq` 在会话内单调递增,`kind` 是事件类型的名字。读取方遇到不认识的 `kind` 必须
 跳过而不是报错——这是"加一种事件不改读取方"的前提。
 
-**1.3** wire 由 `chat-agent--emit` 的一个订阅者写入,不是由 UI 写入。理由:UI 只认
+**1.3** wire 由 `che-agent--emit` 的一个订阅者写入,不是由 UI 写入。理由:UI 只认
 八种类型,而缺的正是它不认的那七种;把落盘挂在 UI 上,等于把记录能力绑在显示能力上。
 
-**1.4** `chat-agent--emit` 实际发出的全部事件类型必须落盘,一种不漏。事件总数由测试
+**1.4** `che-agent--emit` 实际发出的全部事件类型必须落盘,一种不漏。事件总数由测试
 从代码读取并与投影分支比较,不得在 spec 或测试里维护一份会过期的手写计数。新增事件
 类型时必须同时给出它的 payload 形状,由测试断言覆盖率——**没有兜底分支**,因为兜底
 分支就是这次事故的成因。
@@ -165,7 +165,7 @@ Run Stage 与 Incorporation Point。`incorporation-applied` 记录实际进入�
 差**就是**首字节延迟,不需要再单独埋一个字段。这条因此按「由信封时间戳可导出」满足,
 不新增计时管线。
 
-**2.3** `chat-log-timing-*` 产出的分段计时以一条 wire 记录落盘,带
+**2.3** `che-log-timing-*` 产出的分段计时以一条 wire 记录落盘,带
 `session_id` 与 `turn_id`,而不只是打一行文本。GC 归因一并保留。
 
 **2.4** token 用量落盘:每次请求的输入、输出、缓存命中(厂商返回什么就记什么),
@@ -199,23 +199,23 @@ started event，不得由 campaign 描述、UI 选择或 readiness 请求代替�
 
 ### 4. 诊断日志收窄
 
-**4.1** `chat-log` 的调用点分流:讲对话过程的改走 wire,讲程序健康的留在诊断。
+**4.1** `che-log` 的调用点分流:讲对话过程的改走 wire,讲程序健康的留在诊断。
 
 **4.2** 诊断日志里的量必须是上线的量。`[BUILD-REQUEST]` 现在报"51k chars",那是
 **只统计了消息正文**;同一次请求实际上线 325KB,差六倍。差额是工具结果和工具
 schema,而它们恰恰是首字节延迟的主要来源,所以这个口径必须改成上线字节数,并把
 差额的构成分开报。
 
-**4.3** 日志参数的求值必须和日志开关一起被短路。`chat-log` 本身有
-`chat-log-enabled` 前置判断,但**参数在进入它之前就已经求值完了**——
-`chat-llm--message-shape` 要遍历全部消息,`chat-ui--event-payload-keys` 要走一遍
+**4.3** 日志参数的求值必须和日志开关一起被短路。`che-log` 本身有
+`che-log-enabled` 前置判断,但**参数在进入它之前就已经求值完了**——
+`che-llm--message-shape` 要遍历全部消息,`che-ui--event-payload-keys` 要走一遍
 plist,关掉日志也照付。凡是参数本身有计算量的调用点,要么改成宏形式延迟求值,
 要么把计算挪进被判断的一侧。
 
-施工选择:把 `chat-log` 本身改成宏,展开成
-`(when chat-log-enabled (chat-log--write …))`,一次性覆盖全部调用点,而不是逐个改。
-前提是仓库不带 `.elc`、且没有任何地方把 `chat-log` 当函数值传递(施工前核实过,只有两处
-`funcall 'chat-log`,都是本次新写的,已改回直接调用)。
+施工选择:把 `che-log` 本身改成宏,展开成
+`(when che-log-enabled (che-log--write …))`,一次性覆盖全部调用点,而不是逐个改。
+前提是仓库不带 `.elc`、且没有任何地方把 `che-log` 当函数值传递(施工前核实过,只有两处
+`funcall 'che-log`,都是本次新写的,已改回直接调用)。
 
 ### 5. 索引
 

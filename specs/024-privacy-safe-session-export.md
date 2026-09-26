@@ -14,9 +14,9 @@ therefore creates a versioned public projection instead of copying JSONL.
 
 ## User Workflows
 
-- `M-x chat-export-session` exports the active chat session.
-- `M-x chat-session-tree-open`, then `e`, exports the session at point.
-- `chat-session-export-directory` selects the initial export directory.  A nil
+- `M-x che-export-session` exports the active chat session.
+- `M-x che-session-tree-open`, then `e`, exports the session at point.
+- `che-session-export-directory` selects the initial export directory.  A nil
   value follows the current buffer's `default-directory`.
 - The suggested file name keeps useful Unicode title text, removes path-unsafe
   punctuation, collapses separators, and appends the stable session id.
@@ -55,7 +55,7 @@ included in its visible answer.
 
 ## Write Contract
 
-`chat-session-export-write` renders the complete public projection before the
+`che-session-export-write` renders the complete public projection before the
 destination changes.  It writes UTF-8 with Unix newlines to a same-directory
 temporary file and then renames that file atomically.
 
@@ -66,7 +66,7 @@ temporary file and then renames that file atomically.
 
 ## Module Boundary
 
-`lisp/core/chat-session-export.el` owns projection, naming, prompting, and
+`lisp/core/che-session-export.el` owns projection, naming, prompting, and
 atomic persistence.  It depends only on the stable session and typed-content
 APIs.  The chat buffer and session tree are adapters that supply a session;
 they do not inspect private message fields or build Markdown themselves.

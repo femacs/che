@@ -1,0 +1,246 @@
+;;; test-che-task.el --- Durable task contract tests -*- lexical-binding: t -*-
+
+(require 'ert)
+(require 'test-helper)
+(require 'che-task)
+
+(defmacro che-task-test--isolated (&rest body)
+  "Run BODY with an isolated durable task registry."
+  `(che-test-with-temp-dir
+    (let ((che-task-directory temp-dir)
+          (che-task--registry (make-hash-table :test 'equal))
+          (che-task--loaded-p t)
+          (che-task--scheduling-p nil)
+          (che-task-auto-save t)
+          (che-task-max-parallel 4)
+          (che-event-observer-functions nil)
+          (che-event-blocker-functions nil))
+      ,@body)))
+
+(defun che-task-test--task (id &rest fields)
+  "Return queued test task ID with FIELDS."
+  (apply #'che-task-create :id id :kind 'test :title id fields))
+
+(ert-deftest che-task-terminal-state-is-idempotent-and-exclusive ()
+  "One task emits one terminal state and cannot change its ending."
+  (che-task-test--isolated
+   (let ((task (che-task-register (che-task-test--task "one"))))
+     (che-task-transition task 'running)
+     (che-task-transition task 'completed :result "done")
+     (should (eq (che-task-status task) 'completed))
+     (should (eq (che-task-status
+                  (che-task-transition task 'completed :result "done"))
+                 'completed))
+     (should-error (che-task-transition task 'failed :error "late")
+                   :type 'che-task-terminal-conflict))))
+
+(ert-deftest che-task-same-state-checkpoint-is-an-observable-update ()
+  "Updating live task data advances its timestamp and emits an update."
+  (che-task-test--isolated
+   (let ((task (che-task-register (che-task-test--task "updating")))
+         events)
+     (che-task-transition task 'running)
+     (setf (che-task-updated-at task) "before")
+     (che-event-add-observer (lambda (event) (push event events)))
+     (che-task-transition task 'running
+                           :checkpoint '((stepIndex . 2)))
+     (should-not (equal (che-task-updated-at task) "before"))
+     (should (equal (che-task-checkpoint task) '((stepIndex . 2))))
+     (should (equal (mapcar #'che-event-type events) '(task-updated))))))
+
+(ert-deftest che-task-cancellation-token-runs-callbacks-once ()
+  "Cancellation callbacks observe one stable reason exactly once."
+  (let ((token (che-cancellation-token-create :id "token"))
+        calls)
+    (che-cancellation-token-add-callback
+     token (lambda (reason) (push reason calls)))
+    (che-cancellation-token-cancel token "stop")
+    (che-cancellation-token-cancel token "again")
+    (should (equal calls '("stop")))
+    (should (equal (che-cancellation-token-reason token) "stop"))))
+
+(ert-deftest che-task-scheduler-parallelizes-reads-and-serializes-writes ()
+  "Resource conflicts hold writers while independent readers can run."
+  (che-task-test--isolated
+   (let ((callbacks (make-hash-table :test 'equal))
+         started)
+     (dolist (entry '(("read-a" read) ("read-b" read) ("write" write)))
+       (che-task-submit
+        (che-task-test--task
+         (car entry)
+         :resources (list (list :key "repo" :mode (cadr entry))))
+        (lambda (task complete _fail _attention)
+          (push (che-task-id task) started)
+          (puthash (che-task-id task) complete callbacks)
+          :async)))
+     (should (equal (sort (copy-sequence started) #'string<)
+                    '("read-a" "read-b")))
+     (should (eq (che-task-status (che-task-get "write")) 'queued))
+     (funcall (gethash "read-a" callbacks) "a")
+     (should (eq (che-task-status (che-task-get "write")) 'queued))
+     (funcall (gethash "read-b" callbacks) "b")
+     (should (eq (che-task-status (che-task-get "write")) 'running)))))
+
+(ert-deftest che-task-waiting-releases-a-slot-and-resumes-same-attempt ()
+  "A suspended continuation is not running work or a fresh attempt."
+  (che-task-test--isolated
+   (let ((che-task-max-parallel 1)
+         callbacks)
+     (dolist (id '("first" "second"))
+       (che-task-submit
+        (che-task-test--task id)
+        (lambda (task complete _fail _attention)
+          (push (cons (che-task-id task) complete) callbacks)
+          :async)))
+     (let ((first (che-task-get "first"))
+           (second (che-task-get "second")))
+       (should (eq (che-task-status first) 'running))
+       (should (eq (che-task-status second) 'queued))
+       (che-task-transition first 'waiting :checkpoint '((timerId . "t")))
+       (should (eq (che-task-status second) 'running))
+       (should (= (che-task-attempt first) 1))
+       (che-task-transition first 'running :checkpoint nil)
+       (should (= (che-task-attempt first) 1))))))
+
+(ert-deftest che-task-waiting-round-trips-without-false-interruption ()
+  "A durable waiter remains waiting because no live process was lost."
+  (che-task-test--isolated
+   (let ((task (che-task-register (che-task-test--task "waiting"))))
+     (che-task-transition task 'running)
+     (che-task-transition task 'waiting :checkpoint '((timerId . "t")))
+     (setq che-task--registry (make-hash-table :test 'equal)
+           che-task--loaded-p nil)
+     (che-task-load)
+     (let ((loaded (che-task-get "waiting")))
+       (should (eq (che-task-status loaded) 'waiting))
+       (should (equal (che-task-checkpoint loaded) '((timerId . "t"))))))))
+
+(ert-deftest che-task-parent-cancellation-cascades-by-policy ()
+  "Cancel policy reaches active children and stays idempotent."
+  (che-task-test--isolated
+   (let ((parent (che-task-register
+                  (che-task-test--task "parent" :child-policy 'cancel))))
+     (che-task-register
+      (che-task-test--task "child" :parent-id "parent"))
+     (che-task-cancel "parent" "stop tree")
+     (should (eq (che-task-status parent) 'cancelled))
+     (should (eq (che-task-status (che-task-get "child")) 'cancelled))
+     (should (eq (che-task-status (che-task-cancel "parent")) 'cancelled)))))
+
+(ert-deftest che-task-round-trip-marks-stale-running-work-partial ()
+  "Durable loading keeps intent but never resurrects a live runner."
+  (che-task-test--isolated
+   (let ((task (che-task-register (che-task-test--task "durable"))))
+     (che-task-transition task 'running)
+     (setq che-task--registry (make-hash-table :test 'equal)
+           che-task--loaded-p nil)
+     (che-task-load)
+     (let ((loaded (che-task-get "durable")))
+       (should (eq (che-task-status loaded) 'partial))
+       (should (string-match-p "Runtime owner was lost"
+                               (che-task-error loaded)))
+       (should-not (che-task-runner loaded))
+       (let ((file (expand-file-name "tasks.json" temp-dir)))
+         (should (file-exists-p file))
+         (with-temp-buffer
+           (insert-file-contents file)
+           (should (string-match-p "\"status\":\"partial\""
+                                   (buffer-string)))))))))
+
+(ert-deftest che-task-round-trip-parks-attachable-running-work ()
+  "Durable loading parks attachable work until its runtime is rebuilt."
+  (che-task-test--isolated
+   (let ((task
+          (che-task-register
+           (che-task-test--task
+            "attachable"
+            :metadata '((restartPolicy . "attach"))))))
+     (che-task-transition task 'running)
+     (setq che-task--registry (make-hash-table :test 'equal)
+           che-task--loaded-p nil)
+     (che-task-load)
+     (let ((loaded (che-task-get "attachable")))
+       (should (eq (che-task-status loaded) 'needs-attention))
+       (should (string-match-p "attachment is required"
+                               (che-task-error loaded)))
+       (should-not (che-task-ended-at loaded))
+       (should-not (che-task-runner loaded))
+       (with-temp-buffer
+         (insert-file-contents (expand-file-name "tasks.json" temp-dir))
+         (should (string-match-p "\"status\":\"needs-attention\""
+                                 (buffer-string))))))))
+
+(ert-deftest che-task-rejects-duplicate-restart-policy-owners ()
+  "Symbol and string spellings cannot create two restart-policy owners."
+  (che-task-test--isolated
+   (should-error
+    (che-task-register
+     (che-task-test--task
+      "duplicate-restart-policy"
+      :metadata '((restartPolicy . "attach")
+                  ("restartPolicy" . "attach")))))))
+
+(ert-deftest che-task-round-trip-marks-interrupted-closeout-partial ()
+  "A persisted closing task exposes owner loss without claiming completion."
+  (che-task-test--isolated
+   (let ((task (che-task-register (che-task-test--task "closing"))))
+     (che-task-transition task 'running)
+     (che-task-transition task 'closing)
+     (setq che-task--registry (make-hash-table :test 'equal)
+           che-task--loaded-p nil)
+     (che-task-load)
+     (let ((loaded (che-task-get "closing")))
+       (should (eq (che-task-status loaded) 'partial))
+       (should (string-match-p "composed closeout"
+                               (che-task-error loaded)))))))
+
+(ert-deftest che-task-queued-task-can-fail-during-initialization ()
+  "Initialization failure reaches a truthful terminal state."
+  (che-task-test--isolated
+   (let ((task (che-task-register (che-task-test--task "init-failure"))))
+     (che-task-transition task 'failed :error "closeout declaration failed")
+     (should (eq (che-task-status task) 'failed))
+     (should (equal (che-task-error task) "closeout declaration failed")))))
+
+(ert-deftest che-task-discards-invalid-rebuildable-registry ()
+  "Invalid task registries are discarded without parsing their contents."
+  (che-task-test--isolated
+   (let ((file (expand-file-name "tasks.json" temp-dir)))
+     (with-temp-file file
+       (insert "{\"obsoleteField\":true,\"tasks\":[]}"))
+     (setq che-task--loaded-p nil)
+     (should (= 0 (che-task-load)))
+     (should-not (file-exists-p file)))))
+
+(ert-deftest che-task-persisted-record-requires-exact-values ()
+  "The unversioned task record never fills missing or obsolete values."
+  (let ((record (che-task--to-json (che-task-test--task "exact"))))
+    (dolist (mutation '((kind . nil)
+                        (status . "ready")
+                        (attempt . nil)
+                        (priority . nil)
+                        (childPolicy . nil)))
+      (let ((invalid (copy-tree record)))
+        (setf (alist-get (car mutation) invalid) (cdr mutation))
+        (should-error (che-task--from-json invalid))))
+    (let ((invalid (copy-tree record)))
+      (setf (alist-get 'resources invalid)
+            '(((key . "repo") (mode . nil))))
+      (should-error (che-task--from-json invalid)))))
+
+(ert-deftest che-task-invalid-record-discards-whole-registry ()
+  "One malformed task cannot leave a partially loaded registry behind."
+  (che-task-test--isolated
+   (let* ((file (expand-file-name "tasks.json" temp-dir))
+          (valid (che-task--to-json (che-task-test--task "valid")))
+          (invalid (che-task--to-json (che-task-test--task "invalid"))))
+     (setf (alist-get 'childPolicy invalid) nil)
+     (with-temp-file file
+       (insert (json-encode `((tasks . ,(vector valid invalid))))))
+     (setq che-task--loaded-p nil)
+     (should (= 0 (che-task-load)))
+     (should (= 0 (hash-table-count che-task--registry)))
+     (should-not (file-exists-p file)))))
+
+(provide 'test-che-task)
+;;; test-che-task.el ends here

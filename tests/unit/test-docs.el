@@ -4,15 +4,15 @@
 
 ;; A command that gets renamed or removed leaves its old name sitting in
 ;; the docs, and the docs keep reading as if it still works.  The code
-;; cheatsheet named eight `chat-code-quote-*' and `chat-code-ask-*'
-;; commands that had moved to `chat-quote-*' and `chat-ask-*' long
+;; cheatsheet named eight `che-code-quote-*' and `che-code-ask-*'
+;; commands that had moved to `che-quote-*' and `che-ask-*' long
 ;; before, and nothing noticed.  These tests read the docs the way a
 ;; user would -- take every `M-x' invocation at face value -- and fail
 ;; when one of them is not a command.
 ;;
 ;; Docstrings are documentation too, and were left out of that the first
 ;; time.  When the two surfaces merged, the Markdown was cleaned of `code
-;; mode' and the docstrings were not, so `M-x chat-code-start' went on
+;; mode' and the docstrings were not, so `M-x che-code-start' went on
 ;; offering to "start a code mode session" for months -- and `M-x' is the
 ;; one place a docstring is read.  Checking one and not the other is the
 ;; same blind spot as a one-way consistency test.
@@ -21,7 +21,7 @@
 
 (require 'ert)
 (require 'test-helper)
-(require 'chat)
+(require 'che)
 
 (defconst test-docs-files
   '("docs/code-mode-cheatsheet.md"
@@ -50,7 +50,7 @@ exist.")
 (defun test-docs-root ()
   "Return the project root."
   (locate-dominating-file
-   (or load-file-name buffer-file-name default-directory) "chat.el"))
+   (or load-file-name buffer-file-name default-directory) "che.el"))
 
 (defun test-docs-commands-named-in (file)
   "Return the commands FILE tells the reader to run with \\[execute-extended-command]."
@@ -62,7 +62,7 @@ exist.")
         (goto-char (point-min))
         (while (re-search-forward "M-x[ \t]+\\([a-zA-Z0-9-]+\\)" nil t)
           ;; A `*' after the name means the doc wrote a family rather
-          ;; than a command, as in "the matching M-x chat-ask-* commands".
+          ;; than a command, as in "the matching M-x che-ask-* commands".
           (unless (eq (char-after) ?*)
             (push (cons (match-string 1) (line-number-at-pos)) names)))))
     names))
@@ -144,14 +144,14 @@ chat buffer."
           (with-temp-buffer
             (insert-file-contents path)
             (goto-char (point-min))
-            (while (re-search-forward "\\*chat:code:\\|chat-code-mode" nil t)
+            (while (re-search-forward "\\*chat:code:\\|che-code-mode" nil t)
               (push (format "%s:%d: %s" file (line-number-at-pos)
                             (match-string 0))
                     stale))))))
     (should-not stale)))
 
 (defconst test-docs-dead-terms
-  "code mode\\|\\*chat:code:\\|chat-code-mode"
+  "code mode\\|\\*chat:code:\\|che-code-mode"
   "Names for things the merge removed.
 
 `code mode' was a major mode, a buffer and a second copy of the request
@@ -159,12 +159,12 @@ pipeline.  None of it exists: a coding session is an ordinary chat buffer
 whose session carries project context.  The term has to go with it, or
 it stays in circulation and gets written into the next thing.")
 
-(defun test-docs-chat-symbols (predicate)
-  "Return every `chat-' symbol satisfying PREDICATE."
+(defun test-docs-che-symbols (predicate)
+  "Return every `che-' symbol satisfying PREDICATE."
   (let (found)
     (mapatoms
      (lambda (symbol)
-       (when (and (string-prefix-p "chat-" (symbol-name symbol))
+       (when (and (string-prefix-p "che-" (symbol-name symbol))
                   (funcall predicate symbol))
          (push symbol found))))
     found))
@@ -173,11 +173,11 @@ it stays in circulation and gets written into the next thing.")
   "A docstring is what `M-x' shows, and it has to describe this program.
 
 This is the direction the doc tests were missing.  The Markdown was
-checked and the docstrings were not, so every `chat-code-*' entry point
+checked and the docstrings were not, so every `che-code-*' entry point
 went on describing itself as starting a mode that had been deleted --
 visible in the completion list, which is exactly where someone looking
 for the command reads it."
-  (let ((commands (test-docs-chat-symbols #'commandp))
+  (let ((commands (test-docs-che-symbols #'commandp))
         stale)
     ;; A predicate that stopped matching would pass this vacuously.
     (should (> (length commands) 40))
@@ -190,7 +190,7 @@ for the command reads it."
 (ert-deftest test-docs-no-setting-offers-a-mode-that-was-removed ()
   "Customize shows these, and a stale one describes a program that is not
 this one."
-  (let ((settings (test-docs-chat-symbols #'custom-variable-p))
+  (let ((settings (test-docs-che-symbols #'custom-variable-p))
         stale)
     (should (> (length settings) 40))
     (dolist (setting settings)

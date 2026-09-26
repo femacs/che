@@ -149,7 +149,7 @@ change or used as evidence that caching itself works.
 ## Risks
 
 - A semantically harmless serialization change can invalidate a remote cache.
-- Provider behavior and usage fields can change independently of chat.el.
+- Provider behavior and usage fields can change independently of che.
 - Overly broad stable segments can freeze data that should be request-scoped.
 - Overly narrow segments reduce reuse and add complexity without benefit.
 - Cache optimization can obscure a correctness regression if payload diffs are

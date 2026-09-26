@@ -64,7 +64,7 @@ called `status` is allowed to collapse these distinct state machines.
 ### Admission Record
 
 Every user input that adds, changes or cancels work may create a
-`chat-requirement-intake` record with one unversioned closed shape containing:
+`che-requirement-intake` record with one unversioned closed shape containing:
 
 - stable intake ID and optimistic revision;
 - source user-input ID, session ID, topic ID and turn ID when one exists;
@@ -218,7 +218,7 @@ the Agent that bounded query operations exist and when recall is appropriate.
 The canonical layout is:
 
 ```text
-~/.chat/sessions/user-input/<session-id>/
+~/.che/sessions/user-input/<session-id>/
   manifest.json
   entries-000001.jsonl
   index.json
@@ -235,7 +235,7 @@ not an independently editable source of conversation truth.
 
 ### Entry Schema
 
-`chat-user-input-entry` has one unversioned closed shape containing:
+`che-user-input-entry` has one unversioned closed shape containing:
 
 - stable input ID, session sequence and content SHA-256;
 - session, topic, turn, task, Goal, plan and intake IDs when applicable;

@@ -20,7 +20,7 @@
         "sample.c"
       ],
       "generatedPaths": [
-        ".chat-eval-build/c"
+        ".che-eval-build/c"
       ],
       "judges": [
         {

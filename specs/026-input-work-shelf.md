@@ -156,7 +156,7 @@ Tests must prove:
 - closing and reopening the outer shelf preserves inner disclosure state for that
   buffer while reopening the session in a new buffer starts closed;
 - point, input text, `window-start` and manual scroll survive every toggle/update;
-- `RET`, `TAB`, arrows and typing keep their chat-input meanings;
+- `RET`, `TAB`, arrows and typing keep their che-input meanings;
 - TODO, Goal and Plan use their existing typed projections without duplicated state;
 - Waits are current-session only, show armed/fired/failed durable timers and
   disappear on delivery or cancellation;
@@ -211,7 +211,7 @@ category allocations. The provider computes no transcript scan while rendering;
 it consumes the latest typed budget snapshot and refreshes only on budget/model/
 compaction events.
 
-`chat-context-budget` is the sole snapshot owner. Immediately before dispatch,
+`che-context-budget` is the sole snapshot owner. Immediately before dispatch,
 after model switching and context transformation/compaction, the Agent records a
 strict versioned snapshot of the final request messages. A completed model event
 may revise that snapshot with normalized provider input/output usage. It retains

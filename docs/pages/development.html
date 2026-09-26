@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Development guide for chat.el contributors.">
-  <title>Development | chat.el</title>
+  <meta name="description" content="Development guide for che contributors.">
+  <title>Development | che</title>
   <link rel="icon" type="image/svg+xml" href="assets/images/favicon.svg">
   <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>
   <header class="site-header">
     <div class="header-inner">
-      <a class="brand" href="../index.html"><img src="assets/images/logo.svg" alt=""><span>chat.el</span></a>
+      <a class="brand" href="../index.html"><img src="assets/images/logo.svg" alt=""><span>che</span></a>
       <nav class="site-nav" aria-label="Primary navigation">
         <a href="../index.html">Overview</a>
         <a href="docs.html">Guide</a>
         <a href="architecture.html">Architecture</a>
         <a href="development.html" aria-current="page">Development</a>
-        <a href="https://github.com/liuchong/chat.el">GitHub</a>
+        <a href="https://github.com/liuchong/che">GitHub</a>
       </nav>
     </div>
   </header>
@@ -37,7 +37,7 @@
       <header>
         <p class="eyebrow">Development</p>
         <h1>Change one boundary at a time</h1>
-        <p class="lede">chat.el is pre-1.0, so internal designs can change
+        <p class="lede">che is pre-1.0, so internal designs can change
           cleanly. Accepted behavior, persistent data, and effect boundaries
           still require explicit contracts and verification.</p>
       </header>
@@ -54,7 +54,7 @@
 
       <section id="layout">
         <h2>Repository layout</h2>
-        <pre><code>chat.el                 package entry
+        <pre><code>che                 package entry
 lisp/agent/             Agent loop and policy
 lisp/core/              sessions and persistence
 lisp/llm/               provider adapters
@@ -62,7 +62,7 @@ lisp/tools/             typed effects and workflows
 lisp/ui/                transcript and interaction
 lisp/code/              coding support
 lisp/plugin/            plugin system
-lisp/core/chat-notes.el   topical notes and their derived index
+lisp/core/che-notes.el   topical notes and their derived index
 specs/                  normative product contracts
 docs/                   human-facing guides and Pages
 .agents/                plans, decisions, evidence, records
@@ -117,12 +117,12 @@ tests/                  executable verification</code></pre>
           <li>Create a signed commit and push the intended branch.</li>
         </ol>
         <p>See the repository <a href="../README.md">documentation index</a> and
-          <a href="https://github.com/liuchong/chat.el/tree/master/specs">specification directory</a>
+          <a href="https://github.com/liuchong/che/tree/master/specs">specification directory</a>
           for the current product surface.</p>
       </section>
     </article>
   </main>
 
-  <footer class="site-footer"><div class="footer-inner"><p>chat.el development guide</p><p><a href="../README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p></div></footer>
+  <footer class="site-footer"><div class="footer-inner"><p>che development guide</p><p><a href="../README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p></div></footer>
 </body>
 </html>

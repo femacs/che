@@ -14,10 +14,10 @@ that can be inspected and audited later.
 
 ## Trust Boundary
 
-User manifests live under `~/.chat/skills/` and `~/.chat/agents/`. Project
+User manifests live under `~/.che/skills/` and `~/.che/agents/`. Project
 manifests live under `.chat/skills/` and `.chat/agents/`, but remain inert until
 their canonical project root appears in
-`chat-extension-trusted-project-roots`.
+`che-extension-trusted-project-roots`.
 
 Manifest files are JSON data. Discovery records filenames and precedence only;
 the body is parsed when an identifier is resolved. Readers reject oversized,
@@ -25,7 +25,7 @@ malformed or structurally inexact manifests and never evaluate text from them.
 
 ## Runtime Hooks
 
-`chat-runtime-hook` is one unversioned named declaration over `chat-event`, not a
+`che-runtime-hook` is one unversioned named declaration over `che-event`, not a
 second event bus. A declaration states:
 
 - stable id, owner and source;
@@ -41,7 +41,7 @@ plugin rollback stack and are removed or restored when their owner stops.
 
 ## Skills
 
-`chat-skill` has one unversioned shape containing an id, revision, description, instructions,
+`che-skill` has one unversioned shape containing an id, revision, description, instructions,
 requested tools and model capability requirements. The id must match the
 manifest filename. Explicit registrations outrank files; trusted project files
 outrank user files.
@@ -52,7 +52,7 @@ a tool outside the authority already granted by the session and profile.
 
 ## Agent Profiles
 
-`chat-agent-profile` has one unversioned shape and can declare ordered parents, instructions,
+`che-agent-profile` has one unversioned shape and can declare ordered parents, instructions,
 provider and model preferences, required capabilities, skills, enabled and
 disabled tools, approval mode, maximum steps, context budget, subagent limit
 and background intent.
@@ -88,10 +88,10 @@ fields; it does not claim task scheduling or a new context compaction policy.
 
 Built-in code, office and daily capability commands register current-schema
 profiles. Session tool overlays and runtime extensions use the same profile and
-named `chat-runtime-hook` contracts without an alternate hook path.
+named `che-runtime-hook` contracts without an alternate hook path.
 
 Forged tools use one unversioned, closed persistence header containing exactly
-`chat-tool`, `name`, `description`, `language`, `parameters` and `permissions`.
+`che-tool`, `name`, `description`, `language`, `parameters` and `permissions`.
 Readers reject old version headers, missing or extra fields and malformed JSON;
 there is no migration, fallback reader or inferred default shape.
 

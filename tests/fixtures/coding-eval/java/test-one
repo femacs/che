@@ -6,7 +6,7 @@ case "${1-}" in
   *) echo "unknown test" >&2; exit 2 ;;
 esac
 
-build=.chat-eval-build/java
+build=.che-eval-build/java
 rm -rf "$build"
 mkdir -p "$build"
 javac -d "$build" src/Sample.java test/SampleTest.java

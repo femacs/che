@@ -43,7 +43,7 @@ reliability program:
 > 续接点。暂停不取消已启动的原子操作，停止才终止运行；重启后不得盲目重放非幂等副作用。
 > 会话根目录、命令工作目录、真实 work target 与仅用于聊天归类的 session group 必须严格
 > 分离，一个会话可操作多个明确注册的目标。必须提供不会绕过正常发送、审批和审计路径的
-> `chat-send`、`chat-cmd`、目录/目标切换与运行控制接口，并向 Agent 投影有界、无秘密的
+> `che-send`、`che-cmd`、目录/目标切换与运行控制接口，并向 Agent 投影有界、无秘密的
 > session 自感知信息。聊天 UI 必须让人类、Assistant 与运行过程清楚分组，提示符永不静默
 > 消失，手动阅读位置和屏幕阅读器稳定模式不被流式输出破坏；文件和图片在输入、工具结果与
 > Assistant 产物之间使用同一类型化、可持久化、可预览的 artifact 合同。连接、代理、精确
@@ -116,7 +116,7 @@ without consuming formal trial identities.
 
 ### 1. Capability Snapshot
 
-Introduce a versioned `chat-run-capability-snapshot` created before the first
+Introduce a versioned `che-run-capability-snapshot` created before the first
 model request. It contains identifiers or digests, never secret values:
 
 ```text
@@ -229,7 +229,7 @@ combines declared and redirection-derived resources into one sorted effect plan,
 and computes a stable plan digest before approval.
 
 The grammar, normalizer, provider-facing JSON schemas and deterministic tests
-are implemented in `chat-process-plan`. `process_run` and `process_pipeline`
+are implemented in `che-process-plan`. `process_run` and `process_pipeline`
 are Agent-visible, normalize before approval, execute each stage through the
 durable execution backend and feed the same effect plan into checkpoint
 ownership. The model-facing `shell_execute` path is deleted. Human-authored `!`
@@ -336,7 +336,7 @@ authorization id, rule id, operation and bounded resource summary.
 
 ### 6. Workspace Lifecycle
 
-`chat-workspace` becomes the sole owner of workspace operations exposed to the
+`che-workspace` becomes the sole owner of workspace operations exposed to the
 Agent. One inspection samples the runtime registry, filesystem and
 `git worktree list --porcelain` and returns an observation revision with one of:
 
@@ -434,7 +434,7 @@ must show both facts instead of flattening them into success or failure.
 The deterministic replay fixtures, strict aggregate-event parser, metrics
 extractor and intentionally failing pre-runtime baseline are implemented under
 `tests/fixtures/real-session-replay/` and
-`lisp/agent/chat-real-session-replay.el`. The baseline is bound to source
+`lisp/agent/che-real-session-replay.el`. The baseline is bound to source
 revision `63480968c9cbcbdda274e27c0ceef02f031d481a`. It contains only allowlisted
 event shapes, counters and generalized fingerprints; source identities and
 transcript text are not retained.
@@ -450,7 +450,7 @@ transcript text are not retained.
    process sentinels and UI input continue to run.
 5. Delete synchronous waiting and the old field.
 
-The runtime now implements this contract in `chat-timer.el`, the unified task
+The runtime now implements this contract in `che-timer.el`, the unified task
 state machine and the work/programming capability projections. `task_output`
 is immediate; `task_await` accepts a relative `timeout_ms`, persists the derived
 absolute deadline and suspends only the owning Agent task. Await and callback
@@ -618,7 +618,7 @@ item stays explicitly pending.
    evidence shows a provider cause and the common layer cannot remove it.
 
 The executable current-runtime replay gate is implemented in
-`tests/e2e/test-chat-real-session-replay-e2e.el`. RS-001 performs seven real
+`tests/e2e/test-che-real-session-replay-e2e.el`. RS-001 performs seven real
 tool calls through workspace inspection, worktree creation, file read,
 revision-checked replacement, re-read, dirty inspection and explicit release;
 the source checkout remains unchanged and the owned worktree is absent at
@@ -718,13 +718,13 @@ directories and workspaces must be empty after every gate.
 
 | Area | Primary modules | Required tests |
 |---|---|---|
-| Run snapshot | `lisp/agent/chat-agent-types.el`, `lisp/agent/chat-agent-loop.el` | snapshot identity, drift, continuation |
-| Timer/await | `lisp/core/chat-task.el`, `lisp/tools/chat-work.el`, Agent scheduler | await suspension, callback dispatch, timer/process completion, deadline, cancel/fire race, restart, dedupe, failure visibility, UI responsiveness |
-| Commands | `lisp/tools/chat-command-gate.el`, `lisp/tools/chat-tool-process.el`, `lisp/tools/chat-tool-vcs.el` | argv, pipeline, typed local VCS queries, remote metadata redaction, redirects, effects, human shell separation |
-| Authorization | `lisp/core/chat-authorization.el`, `lisp/core/chat-approval.el`, `lisp/core/chat-approval-guard.el` | exact identity matrix, expiry, use count, never-allow floor, audit |
-| Workspace | `lisp/core/chat-workspace.el`, capability packs, checkpoint integration | create/inspect/reconcile/release state matrix |
-| Admission and outcomes | `lisp/core/chat-user-input.el`, `lisp/core/chat-requirement.el`, `lisp/core/chat-work-plan.el`, `lisp/core/chat-task.el`, `lisp/ui/chat-ui.el`, `lisp/ui/chat-work-shelf.el` | follow-up classes, restart, partial closure, truthful labels |
-| Context and wire | `lisp/core/chat-context.el`, `lisp/core/chat-runtime-identity.el`, `lisp/core/chat-session-log.el`, `lisp/agent/chat-agent-wire.el` | digest dedupe, redaction, coalescing, reconstruction, size bound, restart identity replay |
+| Run snapshot | `lisp/agent/che-agent-types.el`, `lisp/agent/che-agent-loop.el` | snapshot identity, drift, continuation |
+| Timer/await | `lisp/core/che-task.el`, `lisp/tools/che-work.el`, Agent scheduler | await suspension, callback dispatch, timer/process completion, deadline, cancel/fire race, restart, dedupe, failure visibility, UI responsiveness |
+| Commands | `lisp/tools/che-command-gate.el`, `lisp/tools/che-tool-process.el`, `lisp/tools/che-tool-vcs.el` | argv, pipeline, typed local VCS queries, remote metadata redaction, redirects, effects, human shell separation |
+| Authorization | `lisp/core/che-authorization.el`, `lisp/core/che-approval.el`, `lisp/core/che-approval-guard.el` | exact identity matrix, expiry, use count, never-allow floor, audit |
+| Workspace | `lisp/core/che-workspace.el`, capability packs, checkpoint integration | create/inspect/reconcile/release state matrix |
+| Admission and outcomes | `lisp/core/che-user-input.el`, `lisp/core/che-requirement.el`, `lisp/core/che-work-plan.el`, `lisp/core/che-task.el`, `lisp/ui/che-ui.el`, `lisp/ui/che-work-shelf.el` | follow-up classes, restart, partial closure, truthful labels |
+| Context and wire | `lisp/core/che-context.el`, `lisp/core/che-runtime-identity.el`, `lisp/core/che-session-log.el`, `lisp/agent/che-agent-wire.el` | digest dedupe, redaction, coalescing, reconstruction, size bound, restart identity replay |
 | Run intervention | Agent loop, model runtime, tool batch scheduler, execution attempts, work shelf | every safe boundary, hold race, restart ambiguity, non-idempotent refusal |
 | Work targets and control | session core, project detection, context scopes, workspace return, public API | multi-target routing, root/cwd independence, prompt recovery, concurrent buffers |
 | Connectivity | provider registry, model capabilities, transport, managed local runtime | direct/proxy/TLS, exact settings, ownership, readiness, cleanup |

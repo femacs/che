@@ -8,7 +8,7 @@
 (defun test-agent-stage-review--root ()
   "Return the repository root."
   (locate-dominating-file
-   (or load-file-name buffer-file-name default-directory) "chat.el"))
+   (or load-file-name buffer-file-name default-directory) "che.el"))
 
 (defun test-agent-stage-review--contents (relative)
   "Return text from RELATIVE under the repository root."

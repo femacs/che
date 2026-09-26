@@ -15,9 +15,9 @@ keeping each simultaneously open chat buffer independent and reconstructable.
 The core exposes asynchronous public operations equivalent to interactive input:
 
 ```text
-chat-send(text, session?, mode?, content-parts?)
-chat-cmd(command, session?)
-chat-open-session(session)
+che-send(text, session?, mode?, content-parts?)
+che-cmd(command, session?)
+che-open-session(session)
 ```
 
 The concrete Emacs Lisp signatures may use keyword arguments, but they preserve
@@ -27,23 +27,23 @@ these semantics:
 - a session object or exact id is authoritative;
 - a name is accepted only when it resolves uniquely, otherwise the call reports
   ambiguity and performs no action;
-- `chat-send` enters the same admission, checkpoint, send-mode, attachment and
+- `che-send` enters the same admission, checkpoint, send-mode, attachment and
   intervention path as typed input;
-- `chat-cmd` enters the same command registry and authorization path as slash input;
+- `che-cmd` enters the same command registry and authorization path as slash input;
 - neither API bypasses Guard, Goal, Plan, workspace, queue or event recording;
 - return values are typed operation handles/results, never echo-area-only text.
 
 The Emacs Lisp surface uses these concrete signatures:
 
 ```elisp
-(chat-send text &optional session mode content-parts)
-(chat-cmd command &optional session)
-(chat-open-session &optional session)
+(che-send text &optional session mode content-parts)
+(che-cmd command &optional session)
+(che-open-session &optional session)
 ```
 
 Programmatic input is recorded with `emacs-api` as its source surface. It preserves
 the target buffer's visible draft and staged attachments, and returns the durable
-`chat-user-input-entry` produced by the same admission boundary. `chat-cmd` accepts
+`che-user-input-entry` produced by the same admission boundary. `che-cmd` accepts
 an optional leading slash but rejects names absent from the command registry; an
 unknown command cannot silently become model prose.
 
@@ -66,7 +66,7 @@ changes the outcome of the user's task and may be retried only within a bounded
 attempt count.
 
 Automatic naming is compare-and-set: it applies only while the durable name is
-still empty. `/rename <name>` and `M-x chat-rename-session` mark the name as manual
+still empty. `/rename <name>` and `M-x che-rename-session` mark the name as manual
 and permanently win over a late automatic callback. Renaming updates persistence,
 indexes, the active buffer name and the next transcript projection without
 changing the session id, root, working directory or model.

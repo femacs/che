@@ -26,7 +26,7 @@ spec。
 
 - **Markdown 这个格式**承担完整文档的输入输出。模型写出来的是它，会话记录里存的
   是它，从缓冲区复制出去的是它，下一轮送回模型的还是它。它是唯一的事实来源
-- **`chat-markdown.el`** 只承担这份文档在 Emacs 里的渲染美化。它是显示层，
+- **`che-markdown.el`** 只承担这份文档在 Emacs 里的渲染美化。它是显示层，
   不是 Markdown 的实现，也不是格式的定义者
 
 由此得出一条贯穿全文的硬约束：**渲染结果永远不回流成数据**。缓冲区里的样式是
@@ -36,22 +36,22 @@ spec。
 
 ## Status: Implemented
 
-引擎已落地为 `lisp/core/chat-markdown.el`，列宽对齐拆到
-`lisp/core/chat-align.el`（5.1.1 的那一份，spec 006 require 的是同一个）。
+引擎已落地为 `lisp/core/che-markdown.el`，列宽对齐拆到
+`lisp/core/che-align.el`（5.1.1 的那一份，spec 006 require 的是同一个）。
 下面这节记录的是施工前的状况，保留下来是因为验收项里有好几条是"当前会丢"
 "当前写超了"这种对照式写法，删掉对照就读不出验收在验什么。
 
 施工中改的和原计划不同的地方，两处：
 
 - **6.1 的稳定前缀替换了原来的围栏计数，语义变了。** 原来
-  `chat-ui--fence-safe-prefix-length` 数 ` ``` ` 出现次数，且不要求围栏在行首；
+  `che-ui--fence-safe-prefix-length` 数 ` ``` ` 出现次数，且不要求围栏在行首；
   现在按块判定，且围栏必须在行首（最多 3 个前导空格）。行首这条是对的——模型写
   `text ```el` 并不是在开代码块——但它让流式快路径从"只追加增量"变成"重画尾部
   未完成块"。这不是退步而是必要代价：只追加增量意味着块在剩余部分到达之前就已经
   按段落画完了，表格永远拿不到列宽、列表项永远拿不到悬挂缩进。代价由 6.2 的
-  `chat-markdown-streaming-tail-max-chars` 兜住
+  `che-markdown-streaming-tail-max-chars` 兜住
 - **系统提示词那部分（Requirement 3）在本 spec 落成之前就已经实现了**
-  （`chat-tool-caller--output-format-note`），本次只是补齐渲染侧
+  （`che-tool-caller--output-format-note`），本次只是补齐渲染侧
 
 ## Superseded Status（施工前）
 
@@ -59,13 +59,13 @@ spec。
 
 已经存在：
 
-- 闭合围栏上色。`chat-ui--insert-formatted-response`
-  （`lisp/ui/chat-ui.el:2023`）找出闭合的 ` ``` ` 块，整块（含围栏本身）涂一个
+- 闭合围栏上色。`che-ui--insert-formatted-response`
+  （`lisp/ui/che-ui.el:2023`）找出闭合的 ` ``` ` 块，整块（含围栏本身）涂一个
   常量 face。走的是每次插入和每次重绘
-- finalize 时的 lite 上色。`chat-ui--fontify-markdown-lite`
-  （`lisp/ui/chat-ui.el:2347`）给围栏行、ATX 标题行、`**bold**` 的内文加 face
-- 流式安全切点。`chat-ui--fence-safe-prefix-length`
-  （`lisp/ui/chat-ui.el:2004`）数 ` ``` ` 出现次数，保证增量追加不会切在未闭合的
+- finalize 时的 lite 上色。`che-ui--fontify-markdown-lite`
+  （`lisp/ui/che-ui.el:2347`）给围栏行、ATX 标题行、`**bold**` 的内文加 face
+- 流式安全切点。`che-ui--fence-safe-prefix-length`
+  （`lisp/ui/che-ui.el:2004`）数 ` ``` ` 出现次数，保证增量追加不会切在未闭合的
   围栏中间
 
 确认存在的缺口：
@@ -76,25 +76,25 @@ spec。
 - **标记全部裸露。** 没有任何一处用 `invisible`。`**` 只给内文上色，两侧星号照旧
   可见；`#` 整行加粗，井号照旧可见。屏幕上看到的是源码，不是文档
 - **代码块内没有语法高亮。** ` ``` ` 后面的语言标签被解析出来了
-  （`lisp/ui/chat-ui.el:2031`），但只用来二选一挑 face，没有任何地方拿它去找
+  （`lisp/ui/che-ui.el:2031`），但只用来二选一挑 face，没有任何地方拿它去找
   major mode。所有语言的代码都是同一个颜色
 - **重绘会丢样式。** lite 上色只在 finalize 调一次
-  （`lisp/ui/chat-ui.el:2449`）。之后任何一次 `chat-ui--redraw-conversation`
+  （`lisp/ui/che-ui.el:2449`）。之后任何一次 `che-ui--redraw-conversation`
   （折叠、重开、`message-appended`）都不会重跑它，标题和粗体的样式就此消失。
   流式路径和重绘路径产出的样式本来就不一致
 - **代码块只有一个 face。** 所有插入、流式和 finalize 路径统一使用
-  `chat-code-block-face`
-- **不换词换行。** `chat-mode` 设了 `truncate-lines` 为 `nil`
-  （`chat.el:646`），但没设 `word-wrap`，所以长段落在窗口边缘断在词中间，中英混排
+  `che-code-block-face`
+- **不换词换行。** `che-mode` 设了 `truncate-lines` 为 `nil`
+  （`che:646`），但没设 `word-wrap`，所以长段落在窗口边缘断在词中间，中英混排
   尤其难看
 - **有几条路径完全不过格式化。** 即席问答的答案是裸 `insert`
-  （`lisp/ui/chat-ui.el:2863`），错误信息也是（`:2464`）
-- **系统提示词一个字都没提格式。** `chat-tool-caller-build-system-prompt`
-  （`lisp/tools/chat-tool-caller.el:237`）约束了工具、预算、回答语言、存储，
+  （`lisp/ui/che-ui.el:2863`），错误信息也是（`:2464`）
+- **系统提示词一个字都没提格式。** `che-tool-caller-build-system-prompt`
+  （`lisp/tools/che-tool-caller.el:237`）约束了工具、预算、回答语言、存储，
   没有任何一条关于输出格式。模型用 Markdown 纯属它自己的习惯
 - **文档写超了。** 当时的 Pages 宣传 Markdown 标题和强调会随差分流式生效，
   实际上标题和强调只在 finalize 跑一次；当时的架构文档还列了一个并不存在的
-  `chat-markdown.el`
+  `che-markdown.el`
 
 ## Goals
 
@@ -116,28 +116,28 @@ spec。
    不是通用 Markdown 编辑器
 4. 不追求 CommonMark 完全合规。目标是把模型实际会写的东西显示好，
    不是通过一致性测试集
-5. 不改 `chat-mode` 的 major mode 归属，不引入 `visual-line-mode`
-   （它会重绑 `C-a`，与 `chat-ui-beginning-of-input` 冲突）
+5. 不改 `che-mode` 的 major mode 归属，不引入 `visual-line-mode`
+   （它会重绑 `C-a`，与 `che-ui-beginning-of-input` 冲突）
 
 ## Requirement 1: One Renderer
 
 ### 1.1 纯函数
 
-新模块 `lisp/core/chat-markdown.el`。
+新模块 `lisp/core/che-markdown.el`。
 
-放在 core 而不是 ui，依据是仓库自己的先例：`lisp/core/chat-transcript.el` 也定义
+放在 core 而不是 ui，依据是仓库自己的先例：`lisp/core/che-transcript.el` 也定义
 face、也决定排版，它在 core，因为它是纯的——算样式，不碰缓冲区和窗口。
-`chat-markdown.el` 是同一类东西。而 `lisp/ui/` 里的模块碰缓冲区、窗口和键盘。
+`che-markdown.el` 是同一类东西。而 `lisp/ui/` 里的模块碰缓冲区、窗口和键盘。
 
 这个位置还有一个必须满足的约束：本仓库的依赖方向是严格的 ui → core，
-core 从不 require ui（可核实：`lisp/core/` 里没有一处 require `chat-ui`）。
-`lisp/core/chat-mdp.el`（spec 006）需要用到这里的列宽对齐，如果渲染器在 ui，
+core 从不 require ui（可核实：`lisp/core/` 里没有一处 require `che-ui`）。
+`lisp/core/che-mdp.el`（spec 006）需要用到这里的列宽对齐，如果渲染器在 ui，
 那就得由 core 去依赖 ui，把方向倒过来。放 core 就没有这个问题。
 
 核心是一个纯函数：
 
 ```
-chat-markdown-render (source &optional base-face) → propertized string
+che-markdown-render (source &optional base-face) → propertized string
 ```
 
 - 同样的 `source` MUST 产出同样的结果，不依赖缓冲区状态、窗口宽度或时间
@@ -148,18 +148,18 @@ chat-markdown-render (source &optional base-face) → propertized string
 
 ### 1.2 与频道排版共存
 
-spec 004 的 `chat-transcript-*` face 决定**频道**（推理、工具、中间说明、最终
-答案），本 spec 的 `chat-markdown-*` face 决定**频道内部的结构**。两者 MUST 叠加
+spec 004 的 `che-transcript-*` face 决定**频道**（推理、工具、中间说明、最终
+答案），本 spec 的 `che-markdown-*` face 决定**频道内部的结构**。两者 MUST 叠加
 而不是互相覆盖：
 
 - `face` 文本属性存成 face 列表，Markdown 的 face 追加在频道 face 之后
-- 中间说明是斜体（`chat-transcript-interim`），它里面的行内代码 MUST 同时是斜体
+- 中间说明是斜体（`che-transcript-interim`），它里面的行内代码 MUST 同时是斜体
   和代码 face
 - `base-face` 参数就是频道 face，由调用方传入
 
 ### 1.3 一份 face 家族
 
-代码块只有 `chat-code-block-face` 一个正式 face。实现、测试和用户配置不得再引入
+代码块只有 `che-code-block-face` 一个正式 face。实现、测试和用户配置不得再引入
 第二个同义名称。
 
 ## Requirement 2: Display Rules
@@ -212,7 +212,7 @@ Emacs 手段，不是浏览器手段。下表的"手段"一列是硬要求。
 - `word-wrap` 设为 `t`，在词边界换行而不是窗口边缘断词
 - `truncate-lines` 保持 `nil`
 - MUST NOT 启用 `visual-line-mode`：它把 `C-a` 重绑到
-  `beginning-of-visual-line`，会盖掉 `chat-ui-beginning-of-input`
+  `beginning-of-visual-line`，会盖掉 `che-ui-beginning-of-input`
 - 列表项、引用块的续行用 `wrap-prefix` 文本属性做悬挂缩进，效果等同
   `adaptive-wrap` 但不引入依赖
 - MUST NOT 硬折行。段落在缓冲区里保持单行，换行交给显示层，这样窗口改宽窄
@@ -222,7 +222,7 @@ Emacs 手段，不是浏览器手段。下表的"手段"一列是硬要求。
 
 ### 3.1 明确要求 Markdown
 
-`chat-tool-caller-build-system-prompt`（`lisp/tools/chat-tool-caller.el:237`）
+`che-tool-caller-build-system-prompt`（`lisp/tools/che-tool-caller.el:237`）
 MUST 加一段输出格式约定，与已有的回答语言约定（`:218`）并列。要求 Markdown，
 不是建议。
 
@@ -284,8 +284,8 @@ MUST 加一段输出格式约定，与已有的回答语言约定（`:218`）并
 ### 5.1 按显示宽度对齐
 
 - 列宽 MUST 用 `string-width` 计算，MUST NOT 用 `length`。中日韩字符是双宽的，
-  用字符个数算列宽会让任何含中文的表格错位。`chat-ui--expand-tabs`
-  （`lisp/ui/chat-ui.el:2610`）已经踩过并记下了这一条
+  用字符个数算列宽会让任何含中文的表格错位。`che-ui--expand-tabs`
+  （`lisp/ui/che-ui.el:2610`）已经踩过并记下了这一条
 - 计宽对象 MUST 是经过行内渲染后的最终可见文本，不是 Markdown 源码。隐藏的反引号、
   方括号和链接地址不占屏幕宽度；把它们算进去会让含行内代码或链接的那一行错位
 - 表头、正文、行内代码与边框 MUST 共同继承等宽 face。这里的列宽是字符格宽，若让
@@ -306,7 +306,7 @@ MUST 加一段输出格式约定，与已有的回答语言约定（`:218`）并
 理由是这份 spec 存在的同一个理由：同样的东西有两份实现，就一定会分叉。一个中文
 表格在文档视图里对齐、在机器视图里错位，比两边都不对齐更难查。
 
-`chat-ui--expand-tabs` 是它未来的第三个调用方，但把那处改过来不在本 spec 范围内，
+`che-ui--expand-tabs` 是它未来的第三个调用方，但把那处改过来不在本 spec 范围内，
 不为了整齐去动一段正在正常工作的代码。
 
 转义管道 `\|` 与反引号代码区间内的 `|` MUST 是单元格内容，不得被当成列边界。
@@ -329,20 +329,20 @@ MUST 加一段输出格式约定，与已有的回答语言约定（`:218`）并
 给出可见的截断标记，或整表退化为不对齐的原样文本；二者择一，但必须是确定的、
 写进验收的行为。
 
-**已定行为**：选第一种，按 `chat-markdown-table-max-width`（默认 100 列）等比
+**已定行为**：选第一种，按 `che-markdown-table-max-width`（默认 100 列）等比
 压缩各列，超宽单元格截断并以 `…` 结尾。不丢列——只剩三列的表格看起来像本来就
 只有三列，比看起来窄一点更难发现。宽度是配置值而不是窗口宽度，因为
-`chat-markdown-render` 是纯函数：读窗口宽度会让同一段文本在两个窗口里渲染出
+`che-markdown-render` 是纯函数：读窗口宽度会让同一段文本在两个窗口里渲染出
 不同结果，破坏"流式与重绘产出完全一致"这条。
 
 ## Requirement 6: Streaming
 
 ### 6.1 稳定前缀
 
-把 `chat-ui--fence-safe-prefix-length` 的思路从"围栏"推广到"块"：
+把 `che-ui--fence-safe-prefix-length` 的思路从"围栏"推广到"块"：
 
 ```
-chat-markdown-stable-prefix-length (source) → integer
+che-markdown-stable-prefix-length (source) → integer
 ```
 
 返回 `source` 里只由**已完成的块**组成的那段前缀的长度。已完成的判定：
@@ -376,13 +376,13 @@ MUST NOT 在每个已命中构造之后，把全部规则重新搜索一遍整�
 ### 职责边界
 
 - [ ] 渲染结果不回流成数据：重绘、复制、送回模型、落盘取的都是原始 Markdown
-- [ ] `chat-markdown.el` 在 `lisp/core/`，且不 require `lisp/ui/` 下任何模块
+- [ ] `che-markdown.el` 在 `lisp/core/`，且不 require `lisp/ui/` 下任何模块
       （静态断言，保证 spec 006 的 core 模块能 require 它而不倒置方向）
 
 ### 渲染一致性
 
 - [ ] 同一段 Markdown，流式接收后与关闭重开后，缓冲区的文本属性完全相同
-- [x] finalize 之后触发一次折叠再展开，标题与粗体的样式仍在  — 已修复，按调用路径核对：缺陷原因是只在 finalize 跑的一次样式补刀（`chat-ui--finalize-response` 的注释仍记着为什么删掉它），现在流式与重绘都经 `chat-ui--insert-formatted-response` 走同一个渲染器。注意：本条没有单独的测试——batch 里的折叠详情路径不带可比属性，写不出不空洞的断言；要更强的保证需要在图形帧里比对
+- [x] finalize 之后触发一次折叠再展开，标题与粗体的样式仍在  — 已修复，按调用路径核对：缺陷原因是只在 finalize 跑的一次样式补刀（`che-ui--finalize-response` 的注释仍记着为什么删掉它），现在流式与重绘都经 `che-ui--insert-formatted-response` 走同一个渲染器。注意：本条没有单独的测试——batch 里的折叠详情路径不带可比属性，写不出不空洞的断言；要更强的保证需要在图形帧里比对
 - [ ] 即席问答的答案与错误信息也过渲染器，不再是裸 `insert`
 - [ ] 渲染函数对同一输入两次调用返回 `equal-including-properties` 的结果
 
@@ -420,7 +420,7 @@ MUST NOT 在每个已命中构造之后，把全部规则重新搜索一遍整�
 
 - [ ] 长段落在词边界换行，不在词中间断开
 - [ ] 列表项续行与首行文字左边缘对齐
-- [ ] `C-a` 仍然是 `chat-ui-beginning-of-input`，没有被换行相关的 minor mode
+- [ ] `C-a` 仍然是 `che-ui-beginning-of-input`，没有被换行相关的 minor mode
       抢走
 
 ### 提示词
@@ -439,17 +439,17 @@ MUST NOT 在每个已命中构造之后，把全部规则重新搜索一遍整�
 ### 文档
 
 - [ ] Pages 对 Markdown 支持范围的说明与实际一致
-- [ ] 当前架构文档准确记录 `chat-markdown.el` 的归属和状态
+- [ ] 当前架构文档准确记录 `che-markdown.el` 的归属和状态
 
 ## Behavior Boundaries
 
 - **格式与显示分属两层。** Markdown 这个格式承担完整文档的输入输出，是事实来源；
   这个引擎只承担它在 Emacs 里的显示。渲染结果永远不回流成数据
 - **只管显示，不管编辑。** 这个引擎把 Markdown 显示成文档。它不提供 Markdown
-  的编辑命令、补全、大纲跳转、表格编辑。`chat-mode` 仍然是 `chat-mode`，
+  的编辑命令、补全、大纲跳转、表格编辑。`che-mode` 仍然是 `che-mode`，
   不会变成通用 Markdown 编辑模式
 - **图片不在核心渲染器内联。** Markdown 与 HTML 图片都形成可点开的资源节点，并携带
-  `chat-markdown-resource` 描述；UI 可以异步物化，纯渲染路径不读文件、不联网、不解码
+  `che-markdown-resource` 描述；UI 可以异步物化，纯渲染路径不读文件、不联网、不解码
 - **数学不渲染。** 原样显示。渲染 LaTeX 需要外部进程或图片，两者都在 non-goals
 - **HTML 只解释安全语义白名单。** 链接、图片和常用行内语义映射为文本属性；未知标签
   原样淡化，样式、脚本和任意 DOM 从不执行
@@ -460,10 +460,10 @@ MUST NOT 在每个已命中构造之后，把全部规则重新搜索一遍整�
 
 ## Notes
 
-`markdown.el` 这个名字在本仓库落成 `lisp/core/chat-markdown.el`：仓库里所有模块都是
-`chat-` 前缀。
+`markdown.el` 这个名字在本仓库落成 `lisp/core/che-markdown.el`：仓库里所有模块都是
+`che-` 前缀。
 放 core 而不是 ui 的两条依据见 Requirement 1.1——它是纯函数（先例是同样定义 face
-的 `lisp/core/chat-transcript.el`），而且 spec 006 的 core 模块要能 require 它。
+的 `lisp/core/che-transcript.el`），而且 spec 006 的 core 模块要能 require 它。
 
 相关 spec：
 

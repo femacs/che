@@ -1,6 +1,6 @@
 # Sessions, Tasks, Runs, And Steps
 
-chat.el separates the place where interaction is carried from the work being
+che separates the place where interaction is carried from the work being
 performed. This distinction matters because a chat window can outlive one job,
 one job can require many execution cycles, and a model retry is not a new job.
 

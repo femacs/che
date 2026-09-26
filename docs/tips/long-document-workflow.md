@@ -1,6 +1,6 @@
-# 用 chat.el 写长文档的工作流
+# 用 che 写长文档的工作流
 
-`chat.el` 已经可以拿来写文档。
+`che` 已经可以拿来写文档。
 更准确地说，它适合按 section 逐段起草和修改文档，而不是一次生成整本超长文本。
 
 ## 什么时候适合
@@ -36,7 +36,7 @@
 推荐方式：
 
 1. 在 `docs/` 里先确定放置位置。
-2. 用 `chat-code-start` 开一个会话。
+2. 用 `che-code-start` 开一个会话。
 3. 直接要求 AI 先写目录和第一节。
 4. 对新文件使用 `files_write`。
 5. 后续按节追加或重写，而不是一口气重做全文。
@@ -48,9 +48,9 @@
 
 优先顺序建议是：
 
-1. `chat-code-quote-region`
-2. `chat-code-quote-near-point`
-3. `chat-code-quote-current-file`
+1. `che-code-quote-region`
+2. `che-code-quote-near-point`
+3. `che-code-quote-current-file`
 
 如果只是修一节内容，优先选中那一节再提问。
 如果当前文件不大，再考虑直接引用整个文件。
@@ -82,7 +82,7 @@
 
 ### 直接引用超大文件
 
-如果 `chat-code-quote-current-file` 拒绝，很可能是文件太大。
+如果 `che-code-quote-current-file` 拒绝，很可能是文件太大。
 这时就改用 region 或当前标题块。
 
 ### 用整文件重写做小修改

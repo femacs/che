@@ -89,7 +89,7 @@ The immutable run capability snapshot freezes the complete registry digest, acti
 target and instruction-graph digest. The protected runtime projection exposes total
 count, at most 16 bounded identity summaries, a truncation flag and detailed active
 target identity. A registered path that vanished after persistence fails snapshot
-creation with `chat-work-target-path-missing`; it is never silently replaced by root
+creation with `che-work-target-path-missing`; it is never silently replaced by root
 or cwd. Root, cwd and active-target instruction graphs remain separately scoped and
 are deduplicated only by fragment identity.
 
@@ -133,9 +133,9 @@ required below.
 - `/target remove <id>` removes registration only when no open Task, open Plan or owned
   workspace depends on it.
 
-Matching interactive commands include `chat-switch-session-root`,
-`chat-switch-session-workdir`, `chat-add-session-target` and
-`chat-switch-session-target`. Runtime changes are audited and never sticky plain
+Matching interactive commands include `che-switch-session-root`,
+`che-switch-session-workdir`, `che-add-session-target` and
+`che-switch-session-target`. Runtime changes are audited and never sticky plain
 input commands.
 
 ## Work Target As Entry, Not As Boundary, Under `dangerous`

@@ -21,28 +21,28 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
 
 已经存在并可用：
 
-- 会话记录。`chat-session` 带 `id` `name` `created-at` `updated-at` `model-id`
-  `metadata`，持久化为 `~/.chat/sessions/<id>.jsonl`
-  （`lisp/core/chat-session.el:45`，`chat-session--file-name` 在 226 行）
-- 分类记录模型。`chat-transcript-stamp` 可以给消息打
+- 会话记录。`che-session` 带 `id` `name` `created-at` `updated-at` `model-id`
+  `metadata`，持久化为 `~/.che/sessions/<id>.jsonl`
+  （`lisp/core/che-session.el:45`，`che-session--file-name` 在 226 行）
+- 分类记录模型。`che-transcript-stamp` 可以给消息打
   `:turn` `:step` `:category` `:work` `:reasoning`
-  （`lisp/core/chat-transcript.el:204`）
-- 折叠策略。`chat-transcript-fold-styles` 已把 `thinking` `tool-work`
+  （`lisp/core/che-transcript.el:204`）
+- 折叠策略。`che-transcript-fold-styles` 已把 `thinking` `tool-work`
   `system-detail` 定为默认折叠、`interim` 定为默认展开
-  （`lisp/core/chat-transcript.el:76`）
-- 字形区分。`chat-transcript-interim` 是斜体，`chat-transcript-thinking`
-  `chat-transcript-tool-call` `chat-transcript-tool-result` 继承 `shadow`
+  （`lisp/core/che-transcript.el:76`）
+- 字形区分。`che-transcript-interim` 是斜体，`che-transcript-thinking`
+  `che-transcript-tool-call` `che-transcript-tool-result` 继承 `shadow`
 - 多语言前缀。`channel-thinking`→推理、`channel-tool-work`→工具调用、
-  `part-tool-call`→调用工具 等键已在 `lisp/core/chat-i18n-zh-cn.el:196`
+  `part-tool-call`→调用工具 等键已在 `lisp/core/che-i18n-zh-cn.el:196`
 - 流式传输。curl `-N` + process filter，SSE 逐块解析，推理字段
   `reasoning_content` / `reasoning` / `thinking` 已能提取
-  （`lisp/core/chat-stream.el:165`、`273`）
+  （`lisp/core/che-stream.el:165`、`273`）
 - 异步骨架。agent 循环是事件回调驱动，不是阻塞轮询
 
 确认存在的缺口：
 
 - **事件黑洞。** agent 至少发出 16 种事件，UI 的处理器是一个只有 6 个分支、
-  没有兜底 `t` 子句的 `cond`（`lisp/ui/chat-ui.el:2004`）。落地的只有
+  没有兜底 `t` 子句的 `cond`（`lisp/ui/che-ui.el:2004`）。落地的只有
   `stream-chunk` `tool-event` `message-appended` `response` `followup`
   `agent-end`；被静默丢弃的包括 `stream-reasoning` `turn-start`
   `tool-batch-start` `tool-batch-end` `stream-result` `error`
@@ -51,15 +51,15 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
 - **推理内容全丢。** 推理模型在长思考期间发出的全部内容进入
   `stream-reasoning`，UI 没有该分支，所以整段思考期屏幕不动，只在结束时
   一次性画出最终答案
-- **过程记录没被写下。** `chat-transcript-stamp` 只在测试里被调用；生产的
-  agent 循环建消息时不打标记（`lisp/agent/chat-agent-loop.el:299`），
+- **过程记录没被写下。** `che-transcript-stamp` 只在测试里被调用；生产的
+  agent 循环建消息时不打标记（`lisp/agent/che-agent-loop.el:299`），
   所以磁盘上是一串扁平消息，轮次和步骤只能靠 role 猜
-- **默认不流式。** `chat-ui-use-streaming` 默认 `nil`，而且被声明了两次：
-  `lisp/ui/chat-ui.el:69` 是 `defvar`，2778 行又是 `defcustom`
+- **默认不流式。** `che-ui-use-streaming` 默认 `nil`，而且被声明了两次：
+  `lisp/ui/che-ui.el:69` 是 `defvar`，2778 行又是 `defcustom`
 - **历史文件路径不是会话字段。** 由 id 推导，前端拿不到一个可直接展示的路径
-- **无输入历史。** `chat-mode-map` 没有 M-p / M-n；
-  `chat-ui-previous-message` 是个打印"not yet implemented"的空壳
-  （`lisp/ui/chat-ui.el:2712`）
+- **无输入历史。** `che-mode-map` 没有 M-p / M-n；
+  `che-ui-previous-message` 是个打印"not yet implemented"的空壳
+  （`lisp/ui/che-ui.el:2712`）
 - **反馈只有回显区一行。** `Getting response from AI...` 由
   `(message ...)` 打出，会被后续任何消息覆盖，且不区分阶段；
   `[Live]` 行要等 15 秒停顿阈值才出现
@@ -132,7 +132,7 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
 
 ### 2.1 前缀
 
-每一步带一个本地化前缀，走 `(chat-i18n KEY DEFAULT)`：
+每一步带一个本地化前缀，走 `(che-i18n KEY DEFAULT)`：
 
 | 内容 | 英文 | 中文 |
 |------|------|------|
@@ -188,7 +188,7 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
 | 完成 / 取消 / 失败 | 终态 |
 
 "等待首字"必须是独立状态且**立即**可见。实测一次 308KB 请求体的首字延迟
-为 20 秒（`~/.chat/chat.log`，18:30:44 起进程，18:31:04 收到第一个字节），
+为 20 秒（`~/.che/chat.log`，18:30:44 起进程，18:31:04 收到第一个字节），
 这段时间内当前实现只有一行会被覆盖的回显消息，用户无法区分"在等"和"卡死"。
 
 ### 3.2 反馈不能依赖回显区
@@ -338,7 +338,7 @@ Additional acceptance:
 
 ## 取消必须把"这次请求"一起带走
 
-取消（`chat-ui-cancel-response`）结束的是**这次请求**，所以它留下的东西都属于一个已经结束的请求：live 尾巴、刷新它的计时器、以及计时器读的那个请求 id。曾经只有"取消流进程"这一支调用了 `chat-ui--cleanup-request-state`，而"取消 Agent run"那一支只调了 `chat-agent-cancel` 就结束——于是 live 尾巴留在屏幕上、每秒刷新一次的计时器继续把时长画大。实测：一个会话这样空转了 66 分钟，读者无法判断它到底停没停。
+取消（`che-ui-cancel-response`）结束的是**这次请求**，所以它留下的东西都属于一个已经结束的请求：live 尾巴、刷新它的计时器、以及计时器读的那个请求 id。曾经只有"取消流进程"这一支调用了 `che-ui--cleanup-request-state`，而"取消 Agent run"那一支只调了 `che-agent-cancel` 就结束——于是 live 尾巴留在屏幕上、每秒刷新一次的计时器继续把时长画大。实测：一个会话这样空转了 66 分钟，读者无法判断它到底停没停。
 
 现在两支都走同一个清理：清 live 内容与 trailers、清三个计时器（刷新/渲染/提示）、清请求 id 并重绘。另有兜底（见下）。
 

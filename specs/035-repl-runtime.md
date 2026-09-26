@@ -5,7 +5,7 @@ Status: implemented
 ## Status
 
 Normative. This specification replaces the earlier shell/chat integration
-draft. There is one REPL contract for chat.el; language support is supplied by
+draft. There is one REPL contract for che; language support is supplied by
 adapters rather than by parallel user interfaces.
 
 ## Purpose
@@ -30,7 +30,7 @@ the lifecycle, persistence, task, event, or UI contracts.
    evidence and is never selected.
 3. Runtime process handles, callbacks, parser fragments, and secrets are live
    memory only. They are never serialized.
-4. REPL state and bounded transaction records live under `~/.chat/repl/`.
+4. REPL state and bounded transaction records live under `~/.che/repl/`.
    Records from one chat session are not projected into another session.
 
 ## Lifecycle
@@ -56,7 +56,7 @@ retry, or automatic replay.
 
 ## Execution And Isolation
 
-1. Every REPL process is started through `chat-execution` with policy `build`,
+1. Every REPL process is started through `che-execution` with policy `build`,
    network disabled, the working directory as its only project read/write
    root, an explicit environment, and mandatory process-tree cleanup.
 2. Backend selection is capability based. If no installed backend can enforce
@@ -73,7 +73,7 @@ retry, or automatic replay.
 
 ## Transactions And Output
 
-1. Each input receives a stable transaction ID and a `chat-task` of kind
+1. Each input receives a stable transaction ID and a `che-task` of kind
    `repl-eval`. The task owns a write resource keyed by the REPL ID, which
    serializes input without a second queue implementation.
 2. Adapter framing uses an unguessable per-process token and transaction ID.

@@ -45,7 +45,7 @@ copies their full content.
 
 ## Group Contract
 
-`chat-session-group` has one unversioned closed shape containing:
+`che-session-group` has one unversioned closed shape containing:
 
 - stable group ID, revision, display name and bounded purpose;
 - owner principal and explicit project/workspace scope;
@@ -64,7 +64,7 @@ if product testing proves a different lifecycle is clearer.
 
 ## Membership Contract
 
-`chat-session-group-member` contains:
+`che-session-group-member` contains:
 
 - stable membership ID and revision;
 - group ID, session ID and authenticated owning principal;
@@ -95,7 +95,7 @@ retention and content limits. Channel kinds are:
 - `decision` for versioned proposals, votes or approvals;
 - `broadcast` for owner-authored group notices.
 
-A `chat-group-message` stores message ID, channel sequence, sender membership,
+A `che-group-message` stores message ID, channel sequence, sender membership,
 audience, kind, timestamp, content reference, causal references, idempotency key
 and delivery status. Complete content remains in the authorized channel store.
 Wire events retain bounded metadata.

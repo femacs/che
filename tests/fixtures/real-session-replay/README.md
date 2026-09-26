@@ -5,7 +5,7 @@ acceptance thresholds and generalized postconditions for the cases maintained in
 the real-session reliability ledger. They contain no transcript text, source
 session id, repository identity, source path, account, credential or remote URL.
 
-`chat-real-session-replay` validates a strict per-event field allowlist before it
+`che-real-session-replay` validates a strict per-event field allowlist before it
 extracts message, tool, failure, transition, context, persistence and cleanup
 metrics. A missing historical measurement remains `null`; it is never inferred
 from a different unit. In particular, the current source records measured context

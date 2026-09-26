@@ -1,4 +1,4 @@
-# chat.el Architecture
+# che Architecture
 
 This document explains the current runtime structure and the boundaries that
 keep long-running chat and coding sessions recoverable. Normative product
@@ -40,15 +40,15 @@ and tests should converge in the same development stage.
 
 | Layer | Main location | Owns |
 | --- | --- | --- |
-| Package entry | `chat.el`, `app-bridge.el` | Public loading and top-level wiring |
+| Package entry | `che`, `app-bridge.el` | Public loading and top-level wiring |
 | User interface | `lisp/ui/` | Chat buffer, transcript projection, input, shelves, diagnostics |
 | Agent kernel | `lisp/agent/` | Multi-step loop, profiles, progress, failure policy, evaluation |
 | Session core | `lisp/core/` | Sessions, events, context, tasks, approvals, persistence |
 | Provider adapters | `lisp/llm/` | Request construction, transport contracts, response normalization |
 | Tool runtime | `lisp/tools/` | Registry, schemas, approval, execution, MCP, workflows, sub-agents |
 | Coding support | `lisp/code/` | Project context, source navigation, diagnostics, code workflows |
-| Notes | `lisp/core/chat-notes.el` | Topical notes with a derived index |
-| Knowledge | `lisp/knowledge/chat-knowledge.el` | Read-only mounted external sources |
+| Notes | `lisp/core/che-notes.el` | Topical notes with a derived index |
+| Knowledge | `lisp/knowledge/che-knowledge.el` | Read-only mounted external sources |
 
 Dependencies flow inward through explicit interfaces. Provider-specific wire
 formats stay in `lisp/llm/`; UI code consumes normalized events; tool code does

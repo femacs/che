@@ -12,8 +12,8 @@ current state without destabilizing the chat input surface.
 
 ## Boundaries
 
-A `chat-task` answers "what schedulable unit of work exists and is it running?"
-A `chat-work-plan` answers "which ordered steps remain inside that task and
+A `che-task` answers "what schedulable unit of work exists and is it running?"
+A `che-work-plan` answers "which ordered steps remain inside that task and
 what evidence completes each step?" A work note stores task knowledge. None of
 these contracts duplicates the others.
 
@@ -21,7 +21,7 @@ The UI owns fold state and rendering only. Runtime state remains authoritative.
 
 ## Plan Contract
 
-The sole unversioned `chat-work-plan` record contains:
+The sole unversioned `che-work-plan` record contains:
 
 - stable ID and optimistic revision;
 - session and foreground task ID;
@@ -31,7 +31,7 @@ The sole unversioned `chat-work-plan` record contains:
 - creation, update and completion timestamps;
 - bounded metadata.
 
-The sole unversioned `chat-work-plan-item` record contains:
+The sole unversioned `che-work-plan-item` record contains:
 
 - stable item ID, title and order;
 - status: `pending`, `in-progress`, `completed`, `blocked` or `skipped`;

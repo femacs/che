@@ -19,7 +19,7 @@ notes may hold current decisions, blockers and next steps, expire with the work
 scope and are never promoted to long-term memory or instruction authority
 without an explicit operation.
 
-The sole unversioned `chat-memory-item` record contains:
+The sole unversioned `che-memory-item` record contains:
 
 - item ID and bounded text content;
 - source kind and source ID;
@@ -60,8 +60,8 @@ Public operations:
 
 ## Complete Wire Reading
 
-`chat-session-wire-read` keeps its established behavior and reads only the current
-stream. `chat-session-wire-read-all` reads numbered archives followed by the current
+`che-session-wire-read` keeps its established behavior and reads only the current
+stream. `che-session-wire-read-all` reads numbered archives followed by the current
 stream, skips malformed lines, filters optional kinds once and returns records sorted
 by sequence. Duplicate sequence numbers keep their first observed record and produce a
 diagnostic count in Trace. Missing sequence numbers are reported, not invented.
@@ -72,7 +72,7 @@ records from appearing.
 
 ## Trace Contract
 
-The unversioned derived `chat-trace` projection contains:
+The unversioned derived `che-trace` projection contains:
 
 - session and optional Turn identity;
 - first and last sequence and timestamps;
@@ -101,12 +101,12 @@ results.
 
 ## Evaluation Contract
 
-`chat-eval-scenario` schema version 1 contains an ID, revision, category, description,
+`che-eval-scenario` schema version 1 contains an ID, revision, category, description,
 fixture ID, tags and executable. The executable returns named checks with pass/fail,
 expected and bounded actual facts. An exception becomes a failed check rather than
 aborting the remaining suite.
 
-`chat-eval-result` schema version 1 contains a unique result ID, scenario identity and
+`che-eval-result` schema version 1 contains a unique result ID, scenario identity and
 revision, fixture identity and digest, start and finish timestamps, duration, aggregate
 status, named checks and bounded metadata. Results are immutable atomic JSON files.
 

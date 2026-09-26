@@ -6,7 +6,7 @@ case "${1-}" in
   *) echo "unknown test" >&2; exit 2 ;;
 esac
 
-build=.chat-eval-build/c
+build=.che-eval-build/c
 rm -rf "$build"
 mkdir -p "$build"
 clang -std=c17 -Wall -Wextra -Werror -I. sample.c test_sample.c -o "$build/test_sample"

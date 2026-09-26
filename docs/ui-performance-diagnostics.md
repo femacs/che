@@ -8,7 +8,7 @@ or event-loop pressure.  At the same time, logging every stream chunk would add
 synchronous file writes to the hottest path and could create the lag being
 measured.
 
-`chat-ui-performance-diagnostics` therefore collects bounded numeric counters
+`che-ui-performance-diagnostics` therefore collects bounded numeric counters
 in memory.  It writes a periodic live checkpoint while a request is active and
 one summary when the request ends.  It is enabled by default and records no
 message body, reasoning text, tool result, or local path.
@@ -20,7 +20,7 @@ The global diagnostic log contains periodic lines beginning with
 request also appends one structured `ui-performance` record to:
 
 ```text
-~/.chat/sessions/wire/<session-id>.jsonl
+~/.che/sessions/wire/<session-id>.jsonl
 ```
 
 Both records carry the request id and terminal outcome.  The Session wire is the
@@ -100,7 +100,7 @@ observer.
 Disable the summary only for measuring the observer itself:
 
 ```elisp
-(setq chat-ui-performance-diagnostics nil)
+(setq che-ui-performance-diagnostics nil)
 ```
 
 Changing the live render interval before reading these records discards the

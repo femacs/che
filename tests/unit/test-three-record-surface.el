@@ -1,6 +1,6 @@
 ;;; test-three-record-surface.el --- The three stores through their surfaces -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026 chat.el contributors
+;; Copyright (C) 2026 che contributors
 
 ;;; Commentary:
 
@@ -13,34 +13,34 @@
 
 (require 'ert)
 (require 'test-helper)
-(require 'chat-memory)
-(require 'chat-notes)
-(require 'chat-knowledge)
-(require 'chat-ui)
-(require 'chat-tool-caller)
+(require 'che-memory)
+(require 'che-notes)
+(require 'che-knowledge)
+(require 'che-ui)
+(require 'che-tool-caller)
 
 (defconst test-three-record--fixtures
   (expand-file-name "tests/fixtures/knowledge"
                     (locate-dominating-file
-                     (or load-file-name buffer-file-name) "chat.el"))
+                     (or load-file-name buffer-file-name) "che.el"))
   "Root of the knowledge fixtures.")
 
 (defmacro test-three-record--with-every-store (&rest body)
   "Run BODY with memory, notes and knowledge in isolated directories."
-  `(chat-test-with-temp-dir
-    (let ((chat-memory-file (expand-file-name "memory.md" temp-dir))
-          (chat-memory-directory (expand-file-name "memory/" temp-dir))
-          (chat-notes-directory (expand-file-name "notes/" temp-dir))
-          (chat-knowledge-directory (expand-file-name "knowledge/" temp-dir))
-          (chat-scratch-directory (expand-file-name "scratch/" temp-dir))
-          (chat-memory-automatic-enabled nil))
-      (setq chat-knowledge--mounted-cache nil)
+  `(che-test-with-temp-dir
+    (let ((che-memory-file (expand-file-name "memory.md" temp-dir))
+          (che-memory-directory (expand-file-name "memory/" temp-dir))
+          (che-notes-directory (expand-file-name "notes/" temp-dir))
+          (che-knowledge-directory (expand-file-name "knowledge/" temp-dir))
+          (che-scratch-directory (expand-file-name "scratch/" temp-dir))
+          (che-memory-automatic-enabled nil))
+      (setq che-knowledge--mounted-cache nil)
       ,@body)))
 
 (defun test-three-record--declare-valid-source ()
   "Write a declaration for the valid fixture and mount it."
-  (make-directory chat-knowledge-directory t)
-  (with-temp-file (chat-knowledge-sources-path)
+  (make-directory che-knowledge-directory t)
+  (with-temp-file (che-knowledge-sources-path)
     (insert
      (json-encode
       (list (cons 'sources
@@ -52,92 +52,92 @@
                               (cons 'revision "r1")
                               (cons 'topics (list "rust"))
                               (cons 'license "CC-BY-4.0"))))))))
-  (chat-knowledge-reload))
+  (che-knowledge-reload))
 
 (ert-deftest test-three-record-commands-report-through-the-real-dispatch ()
   "The three commands answer a person typing them, end to end."
   (test-three-record--with-every-store
    (let (reported)
-     (cl-letf (((symbol-function 'chat-memory--report)
+     (cl-letf (((symbol-function 'che-memory--report)
                 (lambda (format-string &rest args)
                   (setq reported (apply #'format format-string args))))
-               ((symbol-function 'chat-notes--report)
+               ((symbol-function 'che-notes--report)
                 (lambda (format-string &rest args)
                   (setq reported (apply #'format format-string args))))
-               ((symbol-function 'chat-knowledge--report)
+               ((symbol-function 'che-knowledge--report)
                 (lambda (format-string &rest args)
                   (setq reported (apply #'format format-string args)))))
-       (chat-memory-add "The build needs --release." :id "release")
-       (chat-notes-create "build" "Release flags" "Use --release.\n")
+       (che-memory-add "The build needs --release." :id "release")
+       (che-notes-create "build" "Release flags" "Use --release.\n")
        (test-three-record--declare-valid-source)
-       (chat-ui--dispatch-command (chat-command-parse "/memory status"))
+       (che-ui--dispatch-command (che-command-parse "/memory status"))
        (should (string-match-p "Memory: 1 items" reported))
-       (chat-ui--dispatch-command (chat-command-parse "/notes list"))
+       (che-ui--dispatch-command (che-command-parse "/notes list"))
        (should (string-match-p "build/release-flags" reported))
-       (chat-ui--dispatch-command (chat-command-parse "/knowledge status"))
+       (che-ui--dispatch-command (che-command-parse "/knowledge status"))
        (should (string-match-p "Knowledge: 1 mounted" reported))
-       (chat-ui--dispatch-command (chat-command-parse "/knowledge search ownership"))
+       (che-ui--dispatch-command (che-command-parse "/knowledge search ownership"))
        (should (string-match-p "ch01.md" reported))
-       (chat-ui--dispatch-command (chat-command-parse "/notes index rebuild"))
+       (che-ui--dispatch-command (che-command-parse "/notes index rebuild"))
        (should (string-match-p "1 entries indexed" reported))))))
 
 (ert-deftest test-three-record-tools-reach-the-same-stores ()
   "The tools a run calls reach exactly what the commands do."
   (test-three-record--with-every-store
-   (let ((chat-tool-caller-current-session nil))
-     (chat-memory-register-tools)
-     (chat-notes-register-tools)
-     (chat-knowledge-register-tools)
+   (let ((che-tool-caller-current-session nil))
+     (che-memory-register-tools)
+     (che-notes-register-tools)
+     (che-knowledge-register-tools)
      (test-three-record--declare-valid-source)
      (should (string-match-p
               "Wrote memory"
-              (funcall (chat-forged-tool-compiled-function
-                        (chat-tool-forge-get 'memory_write))
+              (funcall (che-forged-tool-compiled-function
+                        (che-tool-forge-get 'memory_write))
                        "The build needs --release." nil nil nil)))
      (should (string-match-p
               "Created note"
-              (funcall (chat-forged-tool-compiled-function
-                        (chat-tool-forge-get 'note_write))
+              (funcall (che-forged-tool-compiled-function
+                        (che-tool-forge-get 'note_write))
                        "build" "One category" "Body.\n")))
      (should (string-match-p
               "build/one-category"
-              (funcall (chat-forged-tool-compiled-function
-                        (chat-tool-forge-get 'note_list)))))
+              (funcall (che-forged-tool-compiled-function
+                        (che-tool-forge-get 'note_list)))))
      (should (string-match-p
               "knowledge:valid@r1"
-              (funcall (chat-forged-tool-compiled-function
-                        (chat-tool-forge-get 'knowledge_read))
+              (funcall (che-forged-tool-compiled-function
+                        (che-tool-forge-get 'knowledge_read))
                        "valid" "ch01.md")))
      (should (string-match-p
               "The build needs"
-              (funcall (chat-forged-tool-compiled-function
-                        (chat-tool-forge-get 'memory_recall))
+              (funcall (che-forged-tool-compiled-function
+                        (che-tool-forge-get 'memory_recall))
                        "release" nil))))))
 
 (ert-deftest test-three-record-one-prompt-carries-all-three ()
   "One assembly carries the three stores and nothing but their indexes."
   (test-three-record--with-every-store
-   (let ((chat-tool-caller-current-session nil)
+   (let ((che-tool-caller-current-session nil)
          (published nil))
-     (with-temp-file chat-memory-file
+     (with-temp-file che-memory-file
        (insert "Keep edits reversible.\n"))
-     (chat-notes-create "build" "Release flags" "Use --release.\n")
+     (che-notes-create "build" "Release flags" "Use --release.\n")
      (test-three-record--declare-valid-source)
      (let ((prompt
-            (cl-letf (((symbol-function 'chat-event-publish)
+            (cl-letf (((symbol-function 'che-event-publish)
                        (lambda (event)
                          (push event published)
                          (list :decision 'observe)))
-                      ((symbol-function 'chat-memory--session-id)
+                      ((symbol-function 'che-memory--session-id)
                        (lambda (&rest _args) "surface")))
-              (chat-tool-caller-build-system-prompt "Base."))))
+              (che-tool-caller-build-system-prompt "Base."))))
        (should (string-match-p "Keep edits reversible" prompt))
        (should (string-match-p "build/release-flags" prompt))
        (should (string-match-p "knowledge:valid@r1" prompt))
        (should-not (string-match-p "Use --release." prompt))
        (should-not (string-match-p "Ownership moves values" prompt)))
      (dolist (type '(notes-index knowledge-index))
-       (should (seq-find (lambda (event) (eq type (chat-event-type event)))
+       (should (seq-find (lambda (event) (eq type (che-event-type event)))
                          published))))))
 
 (ert-deftest test-three-record-opening-a-session-remounts-knowledge ()
@@ -161,7 +161,7 @@ would name a revision nobody has any more."
                "\"topics\":[\"ownership\"],\"summary\":\"Ownership.\"}\n"))
      (cl-labels ((declare
                   (revision)
-                  (make-directory chat-knowledge-directory t)
+                  (make-directory che-knowledge-directory t)
                   (with-temp-file (expand-file-name "knowledge.json" root)
                     (insert (json-encode
                              (list (cons 'id "valid") (cons 'title "Moved")
@@ -171,7 +171,7 @@ would name a revision nobody has any more."
                                    (cons 'license "CC-BY-4.0")
                                    (cons 'entry "README.md")
                                    (cons 'index "index.jsonl")))))
-                  (with-temp-file (chat-knowledge-sources-path)
+                  (with-temp-file (che-knowledge-sources-path)
                     (insert (json-encode
                              (list (cons 'sources
                                          (list (list (cons 'id "valid")
@@ -183,13 +183,13 @@ would name a revision nobody has any more."
                                                      (cons 'license
                                                            "CC-BY-4.0"))))))))))
        (declare "r1")
-       (chat-prepare-session-buffer (chat-session-create "first"))
-       (should (equal "r1" (alist-get 'revision (chat-knowledge-source "valid"))))
+       (che-prepare-session-buffer (che-session-create "first"))
+       (should (equal "r1" (alist-get 'revision (che-knowledge-source "valid"))))
        (declare "r2")
-       (chat-prepare-session-buffer (chat-session-create "second"))
-       (should (equal "r2" (alist-get 'revision (chat-knowledge-source "valid"))))
+       (che-prepare-session-buffer (che-session-create "second"))
+       (should (equal "r2" (alist-get 'revision (che-knowledge-source "valid"))))
        (should (string-match-p "knowledge:valid@r2"
-                               (chat-knowledge-prompt-index)))))))
+                               (che-knowledge-prompt-index)))))))
 
 (ert-deftest test-three-record-nothing-runs-by-itself ()
   "There is no background state, so nothing does work on its own.
@@ -200,18 +200,18 @@ is happening, by the run or by the person.  So no capture pass may be wired
 anywhere, and the store modules themselves schedule nothing: a timer inside one
 of them would be the background state this design does not have."
   (let ((root (locate-dominating-file
-               (or load-file-name buffer-file-name) "chat.el")))
-    (dolist (file '("lisp/agent/chat-agent-loop.el"
-                    "lisp/core/chat-memory.el"
-                    "lisp/core/chat-notes.el"
-                    "lisp/knowledge/chat-knowledge.el"))
+               (or load-file-name buffer-file-name) "che.el")))
+    (dolist (file '("lisp/agent/che-agent-loop.el"
+                    "lisp/core/che-memory.el"
+                    "lisp/core/che-notes.el"
+                    "lisp/knowledge/che-knowledge.el"))
       (with-temp-buffer
         (insert-file-contents (expand-file-name file root))
         (goto-char (point-min))
-        (should-not (re-search-forward "chat-memory-capture" nil t))))
-    (dolist (file '("lisp/core/chat-memory.el"
-                    "lisp/core/chat-notes.el"
-                    "lisp/knowledge/chat-knowledge.el"))
+        (should-not (re-search-forward "che-memory-capture" nil t))))
+    (dolist (file '("lisp/core/che-memory.el"
+                    "lisp/core/che-notes.el"
+                    "lisp/knowledge/che-knowledge.el"))
       (with-temp-buffer
         (insert-file-contents (expand-file-name file root))
         (goto-char (point-min))

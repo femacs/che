@@ -9,7 +9,7 @@
 (defun test-product-priority--root ()
   "Return the repository root."
   (locate-dominating-file
-   (or load-file-name buffer-file-name default-directory) "chat.el"))
+   (or load-file-name buffer-file-name default-directory) "che.el"))
 
 (defun test-product-priority--contents (relative)
   "Return text from RELATIVE under the repository root."
@@ -122,7 +122,7 @@
                         "Domain Authority And Storage"
                         "append-only transition journal"
                         "needs-attention"
-                        "chat-roadmap-ref"
+                        "che-roadmap-ref"
                         "Observability Contract"
                         "projection watermark"
                         "starts zero work"
@@ -240,7 +240,7 @@
                         "immutable structured snapshot"))
       (should (string-match-p (regexp-quote required) context)))
     (dolist (required '("Long Paste As A Text Artifact"
-                        "chat-paste-as-file" "text/plain" "undo restores"))
+                        "che-paste-as-file" "text/plain" "undo restores"))
       (should (string-match-p (regexp-quote required) content)))))
 
 (ert-deftest test-product-priority-new-docs-keep-project-boundaries ()

@@ -52,7 +52,7 @@ copied into restart state or exposed to provider-visible prompts.
 ## Header Ownership
 
 The core request layer owns `Content-Type` and `User-Agent`. `User-Agent` is
-`chat.el/<chat-version>` and uses the existing package version constant. This spec
+`che/<che-version>` and uses the existing package version constant. This spec
 does not authorize a version-number change.
 
 The protocol authentication layer owns `Authorization`, `x-api-key` and
@@ -94,18 +94,18 @@ do not match.
 
 Every exact Zen or Go match receives:
 
-- `User-Agent: chat.el/<chat-version>`;
-- `x-custom-client: chat.el`;
+- `User-Agent: che/<che-version>`;
+- `x-custom-client: che`;
 - `x-custom-gateway-session`;
 - `x-custom-gateway-request`;
 - optional `x-custom-gateway-project`.
 
-`x-custom-gateway-session` uses the owning `chat-session` id when the logical request
+`x-custom-gateway-session` uses the owning `che-session` id when the logical request
 has one. Standalone helper requests without a session receive a temporary session
 id derived from the logical request id and scoped only to that request.
 
 `x-custom-gateway-request` is the logical model request id emitted by
-`chat-model-request-events`. Retries and reconnects of the same logical request
+`che-model-request-events`. Retries and reconnects of the same logical request
 reuse it. A new model request receives a new id.
 
 `x-custom-gateway-project` is sent only when a session root exists. It contains a
@@ -118,17 +118,17 @@ path disagree, dispatch fails locally instead of trying the generic policy.
 ## custom-gateway Go Model Routing
 
 The package contains no custom-gateway model catalog. Local configuration owns an
-ordered `chat-llm-custom-gateway-models` alist whose keys are model ids and whose
+ordered `che-llm-custom-gateway-models` alist whose keys are model ids and whose
 values are the explicit wire protocols `openai` or `anthropic`. Local
-configuration also owns `chat-llm-custom-gateway-default-model`, which must name one
+configuration also owns `che-llm-custom-gateway-default-model`, which must name one
 entry in that alist.
 
-When the configured list is non-empty, chat.el registers one public
+When the configured list is non-empty, che registers one public
 `custom-gateway` selector with the configured order. Entries marked `openai` route
 to the custom-gateway Go Chat Completions concrete provider. Entries marked
 `anthropic` route to a hidden custom-gateway Go Messages concrete provider before
 prepared, pending or active state is stored. With no configured model list,
-chat.el registers no selectable custom-gateway Go provider even when credentials exist.
+che registers no selectable custom-gateway Go provider even when credentials exist.
 
 Model ids must be non-empty strings, must be unique, and must have one of the two
 supported protocol values. An invalid entry, duplicate id, missing default, or
@@ -157,7 +157,7 @@ route, authentication and headers match this spec but whose upstream model retur
   without rebuilding URL, headers or body.
 - AC-2: non-custom-gateway providers keep existing protocol behavior, cancellation,
   timeout, proxy, endpoint cooling and bounded errors; the only global header
-  change is the real `chat.el/<chat-version>` user agent.
+  change is the real `che/<che-version>` user agent.
 - AC-3: exact Zen/Go URLs receive custom-gateway headers; spoofed hosts, subdomains,
   wrong ports and similar paths do not.
 - AC-4: Chat Completions and Messages use their own single authentication method.
@@ -208,16 +208,16 @@ route, authentication and headers match this spec but whose upstream model retur
 - Given custom-gateway returns 503, when the request completes, then the user sees the
   bounded provider error and no fallback request is created.
 - Given a session-owned helper request, when it asks the model, then it passes
-  through `chat-model-request-events` with the owning session.
+  through `che-model-request-events` with the owning session.
 - Given a business module calls low-level async request APIs directly, when source
   contract tests run, then the test fails except for the low-level adapter and
   runtime bridge.
 - Given an custom-gateway Responses URL, when the router classifies it, then the address
   is recognized but no selectable model or adapter exists in this revision.
-- Given a default installation with no custom-gateway key, when chat.el loads, then it
+- Given a default installation with no custom-gateway key, when che loads, then it
   does not contact custom-gateway, enable the provider or change the global default
   model.
-- Given no configured custom-gateway model list, when chat.el loads, then it registers
+- Given no configured custom-gateway model list, when che loads, then it registers
   no selectable custom-gateway Go provider and contributes no model id.
 
 ## Implementation Evidence
@@ -228,7 +228,7 @@ Implemented on 2026-09-17/18:
 - final-URL service routing and isolated custom-gateway Zen/Go policy;
 - configuration-owned `custom-gateway` model list with explicit per-model protocol
   routes and a hidden Messages concrete provider when needed;
-- session-owned helper requests through `chat-model-request-events`;
+- session-owned helper requests through `che-model-request-events`;
 - source-contract test rejecting business-module calls to low-level request APIs.
 
 Validation:
@@ -240,9 +240,9 @@ Validation:
 - official Chinese Go endpoint table checked for configured model ids and
   protocols;
 - full suite with Emacs 30.2 first in `PATH`: 2726/2728 passed. The remaining
-  failures are `chat-execution-isolation-build-runs-official-clojure-cli-offline`
+  failures are `che-execution-isolation-build-runs-official-clojure-cli-offline`
   blocked by Maven Central DNS/cache, and
-  `chat-ollama-managed-process-is-identified-and-reaped` blocked by the local fake
+  `che-ollama-managed-process-is-identified-and-reaped` blocked by the local fake
   Ollama readiness log staying empty. Neither failure is in this request-routing
   contract.
 

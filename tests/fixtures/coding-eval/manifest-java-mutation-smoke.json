@@ -21,7 +21,7 @@
         "src/Sample.java"
       ],
       "generatedPaths": [
-        ".chat-eval-build/java"
+        ".che-eval-build/java"
       ],
       "judges": [
         {

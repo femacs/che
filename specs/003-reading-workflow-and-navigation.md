@@ -4,7 +4,7 @@ Status: implemented (the reading workflow commands quote and ask in a chat sessi
 
 ## Overview
 
-为 `chat.el` 增加一条更完整的 in-Emacs 阅读与提问工作流，让用户在读代码时可以自然地把正在看的内容带进 AI 对话，并让 AI 在需要时直接帮助打开相关文件。
+为 `che` 增加一条更完整的 in-Emacs 阅读与提问工作流，让用户在读代码时可以自然地把正在看的内容带进 AI 对话，并让 AI 在需要时直接帮助打开相关文件。
 
 本 spec 同时覆盖三个紧密相关的目标：
 
@@ -16,8 +16,8 @@ Status: implemented (the reading workflow commands quote and ask in a chat sessi
 
 当前仓库已经有以下可用基础：
 
-- `chat-code-for-selection` 可以从选区启动 code mode session
-- `chat-edit-explain` / `chat-edit-fix` / `chat-edit-refactor` 等命令可以基于当前选区或 defun 发起一次内联请求
+- `che-code-for-selection` 可以从选区启动 code mode session
+- `che-edit-explain` / `che-edit-fix` / `che-edit-refactor` 等命令可以基于当前选区或 defun 发起一次内联请求
 - code mode 已有 `focus-file`、request panel、tool calling、project-root 限制和 file tools
 - chat mode 和 code mode 已有 regenerate / edit-last-user 的底层能力
 
@@ -124,9 +124,9 @@ reading buffer
 建议内部 helper：
 
 ```elisp
-(chat-reading-capture-region)      ;; current region
-(chat-reading-capture-defun)       ;; defun around point
-(chat-reading-capture-near-point)  ;; bounded lines around point
+(che-reading-capture-region)      ;; current region
+(che-reading-capture-defun)       ;; defun around point
+(che-reading-capture-near-point)  ;; bounded lines around point
 ```
 
 这些 helper 只负责采集和格式化，不直接发请求。
@@ -162,10 +162,10 @@ Question:
 新增一组阅读导向命令，优先走现有 code mode session：
 
 ```elisp
-(chat-code-ask-region QUESTION)
-(chat-code-ask-defun QUESTION)
-(chat-code-ask-near-point QUESTION)
-(chat-code-ask-current-file QUESTION)
+(che-code-ask-region QUESTION)
+(che-code-ask-defun QUESTION)
+(che-code-ask-near-point QUESTION)
+(che-code-ask-current-file QUESTION)
 ```
 
 行为：
@@ -192,10 +192,10 @@ Question:
 建议命令集：
 
 ```elisp
-(chat-ui-regenerate-last-response)
-(chat-ui-edit-last-user-message)
-(chat-code-regenerate-last-response)
-(chat-code-edit-last-user-message)
+(che-ui-regenerate-last-response)
+(che-ui-edit-last-user-message)
+(che-code-regenerate-last-response)
+(che-code-edit-last-user-message)
 ```
 
 第一阶段不要求 chat mode 复杂 keymap 重构，但至少要：
@@ -242,7 +242,7 @@ open_file(path, line?, column?)
 
 #### File Navigation
 
-- `open_file` 必须复用 `chat-files` 的安全路径规则
+- `open_file` 必须复用 `che-files` 的安全路径规则
 - 不允许通过导航工具绕过 allowed directories
 - 不允许通过 `../`、symlink escape、绝对路径越界打开文件
 - 非法路径必须显示成工具错误
@@ -315,8 +315,8 @@ open_file(path, line?, column?)
 
 先做最小但高价值的组合：
 
-1. `chat-code-ask-region`
-2. `chat-code-quote-region`
+1. `che-code-ask-region`
+2. `che-code-quote-region`
 3. `open_file`
 4. code mode 中 regenerate / edit-resend 快捷键与帮助文案
 

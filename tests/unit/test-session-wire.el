@@ -14,33 +14,33 @@
 ;;; Code:
 
 (require 'ert)
-(require 'chat-session-wire)
-(require 'chat-agent-wire)
+(require 'che-session-wire)
+(require 'che-agent-wire)
 
-(defmacro chat-test-with-wire (&rest body)
+(defmacro che-test-with-wire (&rest body)
   "Run BODY with a session directory and stream counters of its own."
-  `(chat-test-with-temp-dir
-    (let ((chat-session-wire--sequences (make-hash-table :test 'equal))
-          (chat-session-wire--sizes (make-hash-table :test 'equal))
-          (chat-session-wire-enabled t))
+  `(che-test-with-temp-dir
+    (let ((che-session-wire--sequences (make-hash-table :test 'equal))
+          (che-session-wire--sizes (make-hash-table :test 'equal))
+          (che-session-wire-enabled t))
       ,@body)))
 
 ;; ------------------------------------------------------------------
 ;; The envelope
 ;; ------------------------------------------------------------------
 
-(ert-deftest chat-wire-a-record-carries-its-session-and-kind ()
+(ert-deftest che-wire-a-record-carries-its-session-and-kind ()
   "Every record says which session and which kind it belongs to.
 The file it replaces said neither, which is why no question could be
 asked of it."
-  (chat-test-with-wire
-   (chat-session-wire-record "s1" 'turn-start '((step . 2)))
-   (let ((record (car (chat-session-wire-read "s1"))))
+  (che-test-with-wire
+   (che-session-wire-record "s1" 'turn-start '((step . 2)))
+   (let ((record (car (che-session-wire-read "s1"))))
      (should (equal "s1" (alist-get 'session_id record)))
      (should (equal "turn-start" (alist-get 'kind record)))
-     (should (= chat-session-wire-policy-profile
+     (should (= che-session-wire-policy-profile
                 (alist-get 'policy record)))
-     (let ((policy (chat-session-wire-policy
+     (let ((policy (che-session-wire-policy
                     (alist-get 'policy record))))
        (should (equal "session-private-metadata"
                       (alist-get 'data_classification policy)))
@@ -51,115 +51,115 @@ asked of it."
      (should-not (assq 'schema_version record))
      (should (integerp (alist-get 'timestamp_ms record))))))
 
-(ert-deftest chat-wire-sequence-numbers-do-not-repeat-or-skip ()
+(ert-deftest che-wire-sequence-numbers-do-not-repeat-or-skip ()
   "Records are numbered in order, one apiece."
-  (chat-test-with-wire
-   (dotimes (i 5) (chat-session-wire-record "s1" 'turn-start nil))
+  (che-test-with-wire
+   (dotimes (i 5) (che-session-wire-record "s1" 'turn-start nil))
    (should (equal '(1 2 3 4 5)
                   (mapcar (lambda (r) (alist-get 'seq r))
-                          (chat-session-wire-read "s1"))))))
+                          (che-session-wire-read "s1"))))))
 
-(ert-deftest chat-wire-a-reopened-stream-keeps-counting ()
+(ert-deftest che-wire-a-reopened-stream-keeps-counting ()
   "Numbering continues from the file, not from one.
 Restarting Emacs mid-session must not produce two records that claim the
 same position."
-  (chat-test-with-wire
-   (dotimes (i 3) (chat-session-wire-record "s1" 'turn-start nil))
-   (chat-session-wire-forget "s1")
-   (chat-session-wire-record "s1" 'turn-start nil)
+  (che-test-with-wire
+   (dotimes (i 3) (che-session-wire-record "s1" 'turn-start nil))
+   (che-session-wire-forget "s1")
+   (che-session-wire-record "s1" 'turn-start nil)
    (should (equal '(1 2 3 4)
                   (mapcar (lambda (r) (alist-get 'seq r))
-                          (chat-session-wire-read "s1"))))))
+                          (che-session-wire-read "s1"))))))
 
-(ert-deftest chat-wire-grouping-lives-in-the-envelope ()
+(ert-deftest che-wire-grouping-lives-in-the-envelope ()
   "A turn and a step are readable without knowing the kind's shape."
-  (chat-test-with-wire
-   (chat-session-wire-record "s1" 'stream-chunk '((chars . 10))
+  (che-test-with-wire
+   (che-session-wire-record "s1" 'stream-chunk '((chars . 10))
                              '((turn_id . 4) (step . 2)))
-   (let ((record (car (chat-session-wire-read "s1"))))
+   (let ((record (car (che-session-wire-read "s1"))))
      (should (equal 4 (alist-get 'turn_id record)))
      (should (equal 2 (alist-get 'step record))))))
 
-(ert-deftest chat-wire-a-torn-last-line-does-not-lose-the-rest ()
+(ert-deftest che-wire-a-torn-last-line-does-not-lose-the-rest ()
   "A crash mid-append costs the last line, not the history.
 An append-only file can end anywhere, and refusing to read one that does
 would mean losing a session to a power cut."
-  (chat-test-with-wire
-   (chat-session-wire-record "s1" 'turn-start nil)
-   (chat-session-wire-record "s1" 'agent-end '((status . "completed")))
-   (let ((file (chat-session-wire-file "s1")))
+  (che-test-with-wire
+   (che-session-wire-record "s1" 'turn-start nil)
+   (che-session-wire-record "s1" 'agent-end '((status . "completed")))
+   (let ((file (che-session-wire-file "s1")))
      (write-region "{\"seq\":3,\"kind\":\"tru" nil file t 'silent))
-   (should (equal 2 (length (chat-session-wire-read "s1"))))))
+   (should (equal 2 (length (che-session-wire-read "s1"))))))
 
 ;; ------------------------------------------------------------------
 ;; The caps
 ;; ------------------------------------------------------------------
 
-(ert-deftest chat-wire-an-oversized-payload-becomes-a-note ()
+(ert-deftest che-wire-an-oversized-payload-becomes-a-note ()
   "A record too large to keep is replaced, not dropped.
 Dropping it would leave a gap in the sequence, which reads as a lost
 event rather than an oversized one."
-  (chat-test-with-wire
-   (let ((chat-session-wire-max-record-bytes 512))
-     (chat-session-wire-record "s1" 'response
+  (che-test-with-wire
+   (let ((che-session-wire-max-record-bytes 512))
+     (che-session-wire-record "s1" 'response
                                (list (cons 'oops (make-string 4096 ?x)))))
-   (let* ((record (car (chat-session-wire-read "s1")))
+   (let* ((record (car (che-session-wire-read "s1")))
           (payload (alist-get 'payload record)))
      (should (equal 1 (alist-get 'seq record)))
      (should (eq t (alist-get 'truncated payload)))
      (should (> (alist-get 'original_bytes payload) 4096))
      (should (< (length (json-encode record)) 1024)))))
 
-(ert-deftest chat-wire-a-full-stream-is-archived-not-grown ()
+(ert-deftest che-wire-a-full-stream-is-archived-not-grown ()
   "The stream starts over once it reaches its cap, keeping the old part."
-  (chat-test-with-wire
-   (let ((chat-session-wire-max-bytes 400))
+  (che-test-with-wire
+   (let ((che-session-wire-max-bytes 400))
      (dotimes (i 20)
-       (chat-session-wire-record "s1" 'turn-start (list (cons 'i i)))))
-   (should (file-exists-p (chat-session-wire--archive-file "s1" 1)))
+       (che-session-wire-record "s1" 'turn-start (list (cons 'i i)))))
+   (should (file-exists-p (che-session-wire--archive-file "s1" 1)))
    (let ((kinds (mapcar (lambda (r) (alist-get 'kind r))
-                        (chat-session-wire-read "s1"))))
+                        (che-session-wire-read "s1"))))
      (should (member "wire-archived" kinds)))))
 
-(ert-deftest chat-wire-read-all-crosses-every-archive-in-sequence ()
+(ert-deftest che-wire-read-all-crosses-every-archive-in-sequence ()
   "Complete reading reconstructs one history across numbered files."
-  (chat-test-with-wire
-   (let ((chat-session-wire-max-bytes 400))
+  (che-test-with-wire
+   (let ((che-session-wire-max-bytes 400))
      (dotimes (i 30)
-       (chat-session-wire-record "s1" 'turn-start `((i . ,i)))))
-   (let ((records (chat-session-wire-read-all "s1")))
-     (should (> (length (chat-session-wire--archive-files "s1")) 1))
+       (che-session-wire-record "s1" 'turn-start `((i . ,i)))))
+   (let ((records (che-session-wire-read-all "s1")))
+     (should (> (length (che-session-wire--archive-files "s1")) 1))
      (should (equal (number-sequence 1 (length records))
                     (mapcar (lambda (record) (alist-get 'seq record))
                             records))))))
 
-(ert-deftest chat-wire-read-all-sorts-archive-indices-numerically ()
+(ert-deftest che-wire-read-all-sorts-archive-indices-numerically ()
   "Archive ten follows archive nine instead of archive one."
-  (chat-test-with-wire
-   (make-directory (chat-session-wire--directory) t)
+  (che-test-with-wire
+   (make-directory (che-session-wire--directory) t)
    (dolist (pair '((10 . 10) (2 . 2) (1 . 1)))
-     (with-temp-file (chat-session-wire--archive-file "s.1" (car pair))
+     (with-temp-file (che-session-wire--archive-file "s.1" (car pair))
        (insert (json-encode
                 `((seq . ,(cdr pair))
                   (timestamp_ms . 1)
                   (session_id . "s.1")
                   (kind . "turn-start")
-                  (policy . ,chat-session-wire-policy-profile)
+                  (policy . ,che-session-wire-policy-profile)
                   (payload . nil)))
                "\n")))
    (should (equal '(1 2 10)
                   (mapcar (lambda (record) (alist-get 'seq record))
-                          (chat-session-wire-read-all "s.1"))))))
+                          (che-session-wire-read-all "s.1"))))))
 
-(ert-deftest chat-wire-read-all-filters-after-cross-file-ordering ()
+(ert-deftest che-wire-read-all-filters-after-cross-file-ordering ()
   "Kind filtering keeps the same sequence order across archives."
-  (chat-test-with-wire
-   (let ((chat-session-wire-max-bytes 360))
+  (che-test-with-wire
+   (let ((che-session-wire-max-bytes 360))
      (dotimes (i 20)
-       (chat-session-wire-record
+       (che-session-wire-record
         "s1" (if (zerop (% i 2)) 'turn-start 'model-usage)
         `((i . ,i)))))
-   (let ((records (chat-session-wire-read-all "s1" '(model-usage))))
+   (let ((records (che-session-wire-read-all "s1" '(model-usage))))
      (should records)
      (should (equal records
                     (sort (copy-sequence records)
@@ -171,44 +171,44 @@ event rather than an oversized one."
                 (equal "model-usage" (alist-get 'kind record)))
               records)))))
 
-(ert-deftest chat-wire-recording-off-writes-nothing ()
+(ert-deftest che-wire-recording-off-writes-nothing ()
   "Turning it off leaves no file, not an empty one."
-  (chat-test-with-wire
-   (let ((chat-session-wire-enabled nil))
-     (chat-session-wire-record "s1" 'turn-start nil))
-   (should-not (file-exists-p (chat-session-wire-file "s1")))))
+  (che-test-with-wire
+   (let ((che-session-wire-enabled nil))
+     (che-session-wire-record "s1" 'turn-start nil))
+   (should-not (file-exists-p (che-session-wire-file "s1")))))
 
-(ert-deftest chat-wire-lives-clear-of-the-session-files ()
-  "The stream is not where `chat-session-list' looks for sessions.
+(ert-deftest che-wire-lives-clear-of-the-session-files ()
+  "The stream is not where `che-session-list' looks for sessions.
 Globbing `*.jsonl' in the session directory and taking the base name
-would offer every stream to `chat-session-load' as a session."
-  (chat-test-with-wire
-   (chat-session-wire-record "s1" 'turn-start nil)
-   (should-not (equal (file-name-directory (chat-session-wire-file "s1"))
+would offer every stream to `che-session-load' as a session."
+  (che-test-with-wire
+   (che-session-wire-record "s1" 'turn-start nil)
+   (should-not (equal (file-name-directory (che-session-wire-file "s1"))
                       (file-name-as-directory
-                       (expand-file-name chat-session-directory))))))
+                       (expand-file-name che-session-directory))))))
 
 ;; ------------------------------------------------------------------
 ;; The projection
 ;; ------------------------------------------------------------------
 
-(defun chat-test-wire--emitted-types ()
-  "Return every event type `chat-agent--emit' is called with."
+(defun che-test-wire--emitted-types ()
+  "Return every event type `che-agent--emit' is called with."
   (let ((types nil))
-    (dolist (file (list "lisp/agent/chat-agent-loop.el"
-                        "lisp/agent/chat-agent.el"))
-      (let ((path (expand-file-name file chat-test-root-dir)))
+    (dolist (file (list "lisp/agent/che-agent-loop.el"
+                        "lisp/agent/che-agent.el"))
+      (let ((path (expand-file-name file che-test-root-dir)))
         (when (file-exists-p path)
           (with-temp-buffer
             (insert-file-contents path)
             (goto-char (point-min))
             (while (re-search-forward
-                    "chat-agent--emit[ \t\n]+[a-z-]+[ \t\n]+'\\([a-z-]+\\)"
+                    "che-agent--emit[ \t\n]+[a-z-]+[ \t\n]+'\\([a-z-]+\\)"
                     nil t)
               (cl-pushnew (intern (match-string 1)) types))))))
     types))
 
-(ert-deftest chat-wire-every-emitted-event-has-a-projection ()
+(ert-deftest che-wire-every-emitted-event-has-a-projection ()
   "No event type reaches the stream without one.
 There is no fallback clause on purpose: a new event type should fail here
 rather than be recorded as whatever shape it happened to have, which is
@@ -219,24 +219,24 @@ observer that raises on a shape it did not expect is caught here rather
 than in the middle of somebody's run."
   (let ((missing nil)
         (raised nil))
-    (dolist (type (chat-test-wire--emitted-types))
+    (dolist (type (che-test-wire--emitted-types))
       (condition-case err
           (when (eq 'unprojected
-                    (chat-agent-wire-payload (list :type type :run nil)))
+                    (che-agent-wire-payload (list :type type :run nil)))
             (push type missing))
         (error (push (cons type (error-message-string err)) raised))))
     (should-not missing)
     (should-not raised)))
 
-(ert-deftest chat-wire-a-projection-never-carries-the-run ()
+(ert-deftest che-wire-a-projection-never-carries-the-run ()
   "The run is not in the payload, at any depth.
 It holds the session, so one event printed whole was 1.4MB, and 77 of
 them were 90% of a 119MB file."
-  (let* ((message (make-chat-message :id "m1" :role :assistant
+  (let* ((message (make-che-message :id "m1" :role :assistant
                                      :content (make-string 5000 ?x)))
          (event (list :type 'message-appended :message message
                       :run 'pretend-run))
-         (payload (chat-agent-wire-payload event)))
+         (payload (che-agent-wire-payload event)))
     (should (equal "m1" (alist-get 'message_id payload)))
     (should (equal 5000 (alist-get 'chars payload)))
     (should-not (cl-find-if (lambda (pair)
@@ -244,15 +244,15 @@ them were 90% of a 119MB file."
                                    (> (length (cdr pair)) 500)))
                             payload))))
 
-(ert-deftest chat-wire-incorporation-records-which-inputs-went-in ()
+(ert-deftest che-wire-incorporation-records-which-inputs-went-in ()
   "Incorporation says how many inputs it took and which ones.
 The question an incorporated Run raises is where four Inputs went when one
 answer came back."
-  (let* ((messages (list (make-chat-message :id "m1" :role :user
+  (let* ((messages (list (make-che-message :id "m1" :role :user
                                             :content "first")
-                         (make-chat-message :id "m2" :role :user
+                         (make-che-message :id "m2" :role :user
                                             :content "second")))
-         (payload (chat-agent-wire-payload
+         (payload (che-agent-wire-payload
                    (list :type 'incorporation-applied
                          :messages messages
                          :point '(:kind next-step)
@@ -263,10 +263,10 @@ answer came back."
     (should (equal 2 (alist-get 'count payload)))
     (should (equal '("m1" "m2") (alist-get 'message_ids payload)))))
 
-(ert-deftest chat-wire-run-stage-change-records-idempotent-replay ()
+(ert-deftest che-wire-run-stage-change-records-idempotent-replay ()
   "Run Stage evidence distinguishes a transition from an idempotent replay."
   (let ((payload
-         (chat-agent-wire-payload
+         (che-agent-wire-payload
           '(:type run-stage-changed
             :previous summary :current summary :source-step 4 :replayed t
             :run nil))))
@@ -275,10 +275,10 @@ answer came back."
     (should (= 4 (alist-get 'source_step payload)))
     (should (eq t (alist-get 'replayed payload)))))
 
-(ert-deftest chat-wire-records-the-model-used-by-each-real-request ()
+(ert-deftest che-wire-records-the-model-used-by-each-real-request ()
   "Request evidence carries provider, concrete model, and request id."
   (let ((payload
-         (chat-agent-wire-payload
+         (che-agent-wire-payload
           '(:type model-request-started
             :provider kimi-code
             :model "k3-256k"
@@ -288,10 +288,10 @@ answer came back."
     (should (equal "k3-256k" (alist-get 'model payload)))
     (should (equal "request-42" (alist-get 'request_id payload)))))
 
-(ert-deftest chat-wire-records-an-applied-model-switch ()
+(ert-deftest che-wire-records-an-applied-model-switch ()
   "Applied switches retain their identity without carrying the run."
   (let ((payload
-         (chat-agent-wire-payload
+         (che-agent-wire-payload
           '(:type model-switched
             :provider deepseek
             :model "deepseek-flash"
@@ -303,10 +303,10 @@ answer came back."
     (should (equal "model-switch-42" (alist-get 'operation_id payload)))
     (should (equal "command" (alist-get 'source payload)))))
 
-(ert-deftest chat-wire-records-a-bounded-capability-snapshot ()
+(ert-deftest che-wire-records-a-bounded-capability-snapshot ()
   "Snapshot events keep identities and digests without raw directories."
   (let* ((payload
-          (chat-agent-wire-payload
+          (che-agent-wire-payload
            '(:type capability-snapshot
              :snapshot-id "snapshot-1"
              :revision 1
@@ -325,7 +325,7 @@ answer came back."
     (should (equal 3 (alist-get 'plan_revision payload)))
     (should-not (string-match-p "/Users/" printed))))
 
-(ert-deftest chat-wire-records-bounded-settings-context-selection ()
+(ert-deftest che-wire-records-bounded-settings-context-selection ()
   "Settings selection keeps attributable identities without prompt content."
   (let* ((selected-facts
           (cl-loop for index below 70
@@ -334,7 +334,7 @@ answer came back."
                                  :digest (format "digest-%d" index)
                                  :content "prompt content")))
          (payload
-          (chat-agent-wire-payload
+          (che-agent-wire-payload
            (list :type 'settings-context-selected
                  :selected selected-facts
                  :omitted '((:id "setting:profile-2"
@@ -353,37 +353,37 @@ answer came back."
     (should (equal "scope-mismatch" (alist-get 'reason omitted)))
     (should-not (string-match-p "prompt content" printed))))
 
-(ert-deftest chat-wire-a-tool-result-is-measured-not-copied ()
+(ert-deftest che-wire-a-tool-result-is-measured-not-copied ()
   "A tool event records the size of its result, not the result."
   (let* ((summary (make-string 40000 ?y))
-         (payload (chat-agent-wire-payload
+         (payload (che-agent-wire-payload
                    (list :type 'tool-event
                          :event (list :type 'tool-end :tool "read_file"
                                       :result-summary summary)
                          :run nil))))
     (should (equal 40000 (alist-get 'summary_chars payload)))
-    (should (equal chat-agent-wire-text-limit
+    (should (equal che-agent-wire-text-limit
                    (length (alist-get 'summary payload))))))
 
-(ert-deftest chat-wire-coalesces-tool-deltas-into-two-complete-records ()
+(ert-deftest che-wire-coalesces-tool-deltas-into-two-complete-records ()
   "Normal wire keeps one assembled call and one result, never token deltas."
-  (chat-test-with-wire
-   (let* ((session (chat-session-create "coalesced tool wire"))
-          (run (chat-agent--run-create :session session :step 1 :turn 1)))
+  (che-test-with-wire
+   (let* ((session (che-session-create "coalesced tool wire"))
+          (run (che-agent--run-create :session session :step 1 :turn 1)))
      (dotimes (index 40)
-       (chat-agent-wire-observe
+       (che-agent-wire-observe
         (list :type 'model-tool-call-delta :run run
               :delta (list :index 0 :arguments-delta
                            (format "%d" index)))))
-     (chat-agent-wire-observe
+     (che-agent-wire-observe
       (list :type 'tool-event :run run
             :event '(:type tool-call :call-id "call-1" :tool "files_read"
                      :arguments (("path" . "/private/project/file.el")))))
-     (chat-agent-wire-observe
+     (che-agent-wire-observe
       (list :type 'tool-event :run run
             :event '(:type tool-result :call-id "call-1" :tool "files_read"
                      :result-summary "read 120 chars")))
-     (let* ((records (chat-session-wire-read (chat-session-id session)))
+     (let* ((records (che-session-wire-read (che-session-id session)))
             (tool-records
              (seq-filter (lambda (record)
                            (equal "tool-event" (alist-get 'kind record)))
@@ -417,30 +417,30 @@ answer came back."
 ;; A whole run
 ;; ------------------------------------------------------------------
 
-(ert-deftest chat-wire-a-run-leaves-a-readable-account-of-itself ()
+(ert-deftest che-wire-a-run-leaves-a-readable-account-of-itself ()
   "A run that used a tool can be told from one that did not, afterwards.
 Which is the whole point: the question asked of a finished session is
 \"why did that take three rounds\", and until now nothing on disk could
 answer it."
-  (chat-test-with-wire
-   (let* ((session (chat-session-create "wire run"))
-          (chat-agent-event-functions (list #'chat-agent-wire-observe))
-          (chat-tool-forge--registry (make-hash-table :test 'eq))
+  (che-test-with-wire
+   (let* ((session (che-session-create "wire run"))
+          (che-agent-event-functions (list #'che-agent-wire-observe))
+          (che-tool-forge--registry (make-hash-table :test 'eq))
           (exec-counter (list 0))
           (calls (list nil)))
-     (chat-agent-test--register-demo-tool exec-counter)
-     (cl-letf (((symbol-function 'chat-llm-request-async)
-                (chat-agent-test--stub-transport
-                 (list (list :content chat-agent-test--tool-call-mdp)
+     (che-agent-test--register-demo-tool exec-counter)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
+                 (list (list :content che-agent-test--tool-call-mdp)
                        '(:content "done"))
                  calls)))
-       (chat-agent-start
+       (che-agent-start
         (list :provider 'kimi-code
               :session session
-              :messages (list (chat-agent-test--user-message)))))
+              :messages (list (che-agent-test--user-message)))))
      (let ((kinds (mapcar (lambda (r) (alist-get 'kind r))
-                          (chat-session-wire-read
-                           (chat-session-id session)))))
+                          (che-session-wire-read
+                           (che-session-id session)))))
        (should (member "agent-start" kinds))
        (should (member "model-request-started" kinds))
        (should (member "turn-start" kinds))
@@ -455,7 +455,7 @@ answer it."
        (should (= 2 (cl-count "turn-ended" kinds :test #'equal)))
        (should (= 2 (cl-count "model-request-started" kinds :test #'equal)))
        (should-not (member "turn-failed" kinds)))
-     (dolist (record (chat-session-wire-read (chat-session-id session)))
+     (dolist (record (che-session-wire-read (che-session-id session)))
        (when (member (alist-get 'kind record) '("turn-start" "turn-ended"))
          (should-not (assq 'event_schema_version record))
          (should (equal "agent" (alist-get 'source record)))))
@@ -463,52 +463,52 @@ answer it."
      ;; compact.  No individual event can hide an unbounded transcript or tool
      ;; result, and adding a legitimate bounded lifecycle record cannot make a
      ;; fixed aggregate ceiling obsolete.
-     (let* ((records (chat-session-wire-read (chat-session-id session)))
+     (let* ((records (che-session-wire-read (che-session-id session)))
             (record-sizes
              (mapcar (lambda (record)
                        (string-bytes (concat (json-encode record) "\n")))
                      records))
             (size (file-attribute-size
-                   (file-attributes (chat-session-wire-file
-                                     (chat-session-id session))))))
+                   (file-attributes (che-session-wire-file
+                                     (che-session-id session))))))
        (should (cl-every (lambda (record-size) (< record-size 2048))
                          record-sizes))
        (should (< size (* 512 (length records))))))))
 
-(ert-deftest chat-wire-records-say-which-turn-they-belong-to ()
+(ert-deftest che-wire-records-say-which-turn-they-belong-to ()
   "Events carry the turn, so a run's rounds can be told apart."
-  (chat-test-with-wire
-   (let* ((session (chat-session-create "turns"))
-          (chat-agent-event-functions (list #'chat-agent-wire-observe))
+  (che-test-with-wire
+   (let* ((session (che-session-create "turns"))
+          (che-agent-event-functions (list #'che-agent-wire-observe))
           (calls (list nil)))
-     (cl-letf (((symbol-function 'chat-llm-request-async)
-                (chat-agent-test--stub-transport
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
                  '((:content "answer")) calls)))
-       (chat-agent-start
+       (che-agent-start
         (list :provider 'kimi-code
               :session session
-              :messages (list (chat-agent-test--user-message)))))
+              :messages (list (che-agent-test--user-message)))))
      (let ((turns (delq nil
                         (mapcar (lambda (r) (alist-get 'turn_id r))
-                                (chat-session-wire-read
-                                 (chat-session-id session))))))
+                                (che-session-wire-read
+                                 (che-session-id session))))))
        (should turns)
        (should (cl-every #'integerp turns))))))
 
-(ert-deftest chat-wire-a-failed-turn-closes-once-with-its-reason ()
+(ert-deftest che-wire-a-failed-turn-closes-once-with-its-reason ()
   "A transport failure leaves one terminal turn record before agent end."
-  (chat-test-with-wire
-   (let* ((session (chat-session-create "failed turn"))
-          (chat-agent-event-functions (list #'chat-agent-wire-observe)))
-     (cl-letf (((symbol-function 'chat-llm-request-async)
+  (che-test-with-wire
+   (let* ((session (che-session-create "failed turn"))
+          (che-agent-event-functions (list #'che-agent-wire-observe)))
+     (cl-letf (((symbol-function 'che-llm-request-async)
                 (lambda (_model _messages _success error _options)
                   (funcall error "transport unavailable")
                   'stub-handle)))
-       (chat-agent-start
+       (che-agent-start
         (list :provider 'kimi-code
               :session session
-              :messages (list (chat-agent-test--user-message)))))
-     (let* ((records (chat-session-wire-read (chat-session-id session)))
+              :messages (list (che-agent-test--user-message)))))
+     (let* ((records (che-session-wire-read (che-session-id session)))
             (failed (seq-filter
                      (lambda (record)
                        (equal (alist-get 'kind record) "turn-failed"))
@@ -519,21 +519,21 @@ answer it."
        (should (< (alist-get 'seq (car failed))
                   (alist-get 'seq (car (last records)))))))))
 
-(ert-deftest chat-wire-a-cancelled-turn-closes-once ()
+(ert-deftest che-wire-a-cancelled-turn-closes-once ()
   "Cancelling an active request writes one terminal turn before agent end."
-  (chat-test-with-wire
-   (let* ((session (chat-session-create "cancelled turn"))
-          (chat-agent-event-functions (list #'chat-agent-wire-observe))
+  (che-test-with-wire
+   (let* ((session (che-session-create "cancelled turn"))
+          (che-agent-event-functions (list #'che-agent-wire-observe))
           run)
-     (cl-letf (((symbol-function 'chat-llm-request-async)
+     (cl-letf (((symbol-function 'che-llm-request-async)
                 (lambda (&rest _args) 'stub-handle)))
        (setq run
-             (chat-agent-start
+             (che-agent-start
               (list :provider 'kimi-code
                     :session session
-                    :messages (list (chat-agent-test--user-message))))))
-     (should (chat-agent-cancel run))
-     (let* ((records (chat-session-wire-read (chat-session-id session)))
+                    :messages (list (che-agent-test--user-message))))))
+     (should (che-agent-cancel run))
+     (let* ((records (che-session-wire-read (che-session-id session)))
             (ended (seq-filter
                     (lambda (record)
                       (equal (alist-get 'kind record) "turn-ended"))

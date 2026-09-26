@@ -10,10 +10,10 @@ Status: superseded by 030 (delayed model switching); the model as a session choi
 后果有证据。真实配置里为了把 Kimi 的模型从默认值换成 `k3`，必须伸手进 registry：
 
 ```elisp
-(setq chat-llm-kimi-code-default-model "k3")
+(setq che-llm-kimi-code-default-model "k3")
 (dolist (p '(kimi-code kimi-code-anthropic))
-  (when-let ((cfg (chat-llm-get-provider-config p)))
-    (plist-put cfg :model chat-llm-kimi-code-default-model)))
+  (when-let ((cfg (che-llm-get-provider-config p)))
+    (plist-put cfg :model che-llm-kimi-code-default-model)))
 ```
 
 配置里自己的注释解释了为什么要这一段："两个 provider 在注册时就把模型名快照进了
@@ -41,7 +41,7 @@ Anthropic 那条会一直用旧值。"
 
 ### 1.1 provider 符号继续表示"怎么到达"
 
-一条注册 = 一个 base URL + 一套协议 + 一套请求构造。这个含义不变，`chat-session`
+一条注册 = 一个 base URL + 一套协议 + 一套请求构造。这个含义不变，`che-session`
 的 `model-id` 继续存它。这个名字已经不准了，但改名要动持久化和一大片调用点，
 收益只是名字更好——不做。
 
@@ -73,7 +73,7 @@ provider 缺省 `openai`。
 
 ### 2.1 会话记住自己的模型名
 
-`chat-session` 新增 `model-name`：字符串，或 nil 表示"用 provider 的默认"。
+`che-session` 新增 `model-name`：字符串，或 nil 表示"用 provider 的默认"。
 
 nil 必须是合法值而不是"未初始化"：绝大多数会话不需要指定模型，它们要的是"这家的
 默认那个"，而默认值可能在配置里变。把 nil 写成具体值等于把一次快照钉死在会话
@@ -81,8 +81,8 @@ nil 必须是合法值而不是"未初始化"：绝大多数会话不需要指�
 
 ### 2.2 Agent Run 冻结具体模型名
 
-四条 payload 构造路径已经都认 `options` 里的 `:model`（`chat-llm.el:324`、
-`chat-llm.el:899`、`chat-llm-kimi-code.el:61`、`chat-llm-claude.el:97`），
+四条 payload 构造路径已经都认 `options` 里的 `:model`（`che-llm.el:324`、
+`che-llm.el:899`、`che-llm-kimi-code.el:61`、`che-llm-claude.el:97`），
 `:request-options` 也已经从 agent 配置贯通到 transport。Agent 启动时必须把 provider
 与具体模型解析成两个独立字段：会话钉住模型时使用会话值，否则读取该 provider
 当时的默认值。解析结果写入 Run，并由 Run 强制写入每一轮、重试和 follow-up 请求。
@@ -93,7 +93,7 @@ Run 可以随配置变化漂移。Run 启动后，Profile、后续请求选项�
 
 ### 2.3 切换必须一次说清两件事
 
-`chat-set-model` 接受可选的模型名。provider 和模型名必须一起换：先换 provider
+`che-set-model` 接受可选的模型名。provider 和模型名必须一起换：先换 provider
 再换模型名，中间那一刻会话指向的是"新厂商 + 旧模型名"，而那个组合可能不存在。
 
 ### 2.4 换 provider 时清掉不属于它的模型名
@@ -158,8 +158,8 @@ non-blocking 约束。
 8. 会话有 `model-name` 时，Agent Run 冻结该具体模型，且每一轮请求都带上它
 9. 会话没有 `model-name` 时，Agent Run 启动时冻结 provider 当时的默认模型；配置在
    Run 中途变化不影响后续轮次
-10. `chat-set-model` 带模型名时，两者一起生效
-11. `chat-set-model` 不带模型名切到另一家时，旧模型名被清掉
+10. `che-set-model` 带模型名时，两者一起生效
+11. `che-set-model` 不带模型名切到另一家时，旧模型名被清掉
 12. 切到 provider 不认识的模型名要报错，且会话不变
 
 ### 菜单与提示符

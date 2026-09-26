@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Documentation for chat.el, an asynchronous AI chat and coding client for Emacs.">
-  <title>chat.el Documentation</title>
+  <meta name="description" content="Documentation for che, an asynchronous AI chat and coding client for Emacs.">
+  <title>che Documentation</title>
   <link rel="icon" type="image/svg+xml" href="pages/assets/images/favicon.svg">
   <link rel="stylesheet" href="pages/assets/css/style.css">
 </head>
@@ -13,14 +13,14 @@
     <div class="header-inner">
       <a class="brand" href="index.html">
         <img src="pages/assets/images/logo.svg" alt="">
-        <span>chat.el</span>
+        <span>che</span>
       </a>
       <nav class="site-nav" aria-label="Primary navigation">
         <a href="index.html" aria-current="page">Overview</a>
         <a href="pages/docs.html">Guide</a>
         <a href="pages/architecture.html">Architecture</a>
         <a href="pages/development.html">Development</a>
-        <a href="https://github.com/liuchong/chat.el">GitHub</a>
+        <a href="https://github.com/liuchong/che">GitHub</a>
       </nav>
     </div>
   </header>
@@ -30,20 +30,20 @@
       <div>
         <p class="eyebrow">AI chat and coding in Emacs</p>
         <h1>Work with an Agent without leaving the editor.</h1>
-        <p class="lede">chat.el keeps conversation, tool activity, approvals,
+        <p class="lede">che keeps conversation, tool activity, approvals,
           plans, context accounting, and recovery state in one durable Emacs
           session. It supports ordinary chat and project-aware coding through the
           same event-driven runtime. The host is the current stable Emacs and
           newer: Emacs 31 and above.</p>
         <div class="actions">
           <a class="button primary" href="pages/docs.html">Open the guide</a>
-          <a class="button" href="https://github.com/liuchong/chat.el">View source</a>
+          <a class="button" href="https://github.com/liuchong/che">View source</a>
         </div>
       </div>
       <aside class="status-panel" aria-label="Project status">
         <p class="status-label">Pre-1.0</p>
         <h2>Active development</h2>
-        <p>Use chat.el on work you can review and recover. Long-session
+        <p>Use che on work you can review and recover. Long-session
           reliability, restart recovery, and responsive streaming are active
           validation areas.</p>
         <p><a href="PROJECT_STATUS.md">Read the capability status</a></p>
@@ -60,18 +60,12 @@
           working directory and can be named after its first successful request.</p>
       </div>
       <div class="two-column">
-        <pre><code>cd ~/.config/dotfiles
-git submodule add git@github.com:liuchong/chat.el chat.el</code></pre>
-        <pre><code>(add-to-list 'load-path
-             (expand-file-name "chat.el" "~/.config/dotfiles"))
-(require 'chat)
-
-M-x chat-new-session</code></pre>
-        <p>Installed as a pinned submodule rather than a working tree: an edited
-          tree is in use by the next request, before review or tests or commit.</p>
+        <pre><code>(add-to-list 'load-path "/path/to/che")
+(require 'che)</code></pre>
+        <pre><code>M-x che-new-session</code></pre>
         <ol class="step-list">
           <li>Configure at least one model provider through a local config file or <code>auth-source</code>.</li>
-          <li>Run <code>M-x chat-new-session</code>.</li>
+          <li>Run <code>M-x che-new-session</code>.</li>
           <li>Choose or paste the working directory.</li>
           <li>Send a message, or use <code>/help</code> for the command index.</li>
         </ol>
@@ -89,7 +83,7 @@ M-x chat-new-session</code></pre>
       </div>
       <div class="resource-grid">
         <article class="resource-card">
-          <h3><a class="title-link" href="pages/docs.html">Use chat.el</a></h3>
+          <h3><a class="title-link" href="pages/docs.html">Use che</a></h3>
           <p>Installation, sessions, commands, approval modes, controls, storage,
             and troubleshooting.</p>
         </article>
@@ -159,7 +153,7 @@ M-x chat-new-session</code></pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <p>chat.el documentation</p>
+      <p>che documentation</p>
       <p><a href="README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p>
     </div>
   </footer>

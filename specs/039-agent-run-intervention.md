@@ -27,7 +27,7 @@ and resuming a Goal does not implicitly resume a paused run.
 ## Delivery State
 
 M23.1 establishes the provider-neutral durable control record in
-`chat-run-intervention`. Session metadata owns one authoritative record per run;
+`che-run-intervention`. Session metadata owns one authoritative record per run;
 strict schema validation refuses unknown representations, compare-and-swap
 revisions serialize control changes, operation and boundary ids make retries
 idempotent, and bounded lifecycle events distinguish requested operations from
@@ -74,7 +74,7 @@ reference, Goal and work-plan revisions, pending model switch, capability
 snapshot, file read set, progress breaker and failure breaker. Raw transport
 bodies, callbacks, credentials and process handles are excluded.
 
-`chat-agent-attach` accepts only a paused or held record whose session, run, task,
+`che-agent-attach` accepts only a paused or held record whose session, run, task,
 provider, concrete model and resolved profile still match. It reconstructs one of
 the explicit actions `dispatch-model`, `parse-response`, `execute-effects`,
 `continue-tool-batch` or `prepare-next-request` and reattaches the original task
@@ -175,7 +175,7 @@ While held, the queue does not drain automatically. The three exits are:
 
 ## Persistence And Retention
 
-`chat-run-intervention` stores run/session/turn/task/Goal/plan ids, state and
+`che-run-intervention` stores run/session/turn/task/Goal/plan ids, state and
 revision, request time, requested operation, reached phase and boundary, response
 or effect-plan references, the complete bounded tool batch, next action, the
 underlying continuation action, terminal outcome and restart classification.

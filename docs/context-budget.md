@@ -13,7 +13,7 @@ exceeded, and what that works out to on real models.
 | Set by | this client | the provider |
 | Exceeding it | an orderly stop | a rejected request |
 | Remedy | wrap up and continue in a new round | summarize history |
-| Configured by | `chat-agent-max-steps` | the model's window |
+| Configured by | `che-agent-max-steps` | the model's window |
 
 See the README for the step budget. This document covers the second.
 
@@ -25,7 +25,7 @@ summarized, and the run should record conclusions rather than quote at
 length.
 
 The *numbers* appear only once usage passes
-`chat-context-compact-at-ratio` (75%). A figure written into the system
+`che-context-compact-at-ratio` (75%). A figure written into the system
 prompt is wrong by the time it is read, and a count repeated while there is
 ample room teaches the run to ignore it.
 
@@ -67,7 +67,7 @@ has already been rejected.
 ## Allocation
 
 Shares are fractions of *usable* context, which is the window minus
-`chat-context-reply-reserve-ratio` (15%) held back for the reply, since the
+`che-context-reply-reserve-ratio` (15%) held back for the reply, since the
 window covers request and response together.
 
 | Category | Region | Overflow | Share |
@@ -84,7 +84,7 @@ window covers request and response together.
 | Conversation | compactable | compact | 40% |
 
 The fixed shares total 35%, which is exactly
-`chat-context-protected-max-ratio`; compactable totals 65%. A test asserts
+`che-context-protected-max-ratio`; compactable totals 65%. A test asserts
 both, so an edit to the table cannot quietly promise the same tokens twice.
 
 ## What that is in tokens
@@ -111,7 +111,7 @@ Shares scale with the window. The cost of a tool set does not: a schema
 costs what it costs on every model. So a rich tool set does not fit a small
 window's share of it, and no ratio can fix that.
 
-`chat-context-allocation-minimum-window` answers the question this actually
+`che-context-allocation-minimum-window` answers the question this actually
 raises -- not whether a tool set is too big, but which models it fits on:
 
 | Content | Category share | Smallest window that holds it |
@@ -139,7 +139,7 @@ Shelf refresh is event-driven through `context-budget-updated`. Rendering reads 
 the versioned session metadata snapshot and performs no project, filesystem, Git or
 transcript scan.
 
-`M-x chat-context-budget-panel` shows the table for the current session's
+`M-x che-context-budget-panel` shows the table for the current session's
 model with measured values beside the allowances, and prints the overflow
 warnings underneath:
 
@@ -165,23 +165,23 @@ may survive. A source that cannot be counted honestly is shown as `-` rather
 than estimated, because a number nobody can trace is worse than an admitted
 gap.
 
-`M-x chat-context-budget-report` gives the one-line version in the echo
+`M-x che-context-budget-report` gives the one-line version in the echo
 area.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `chat-context-allocation` | see above | Per-category share, region and overflow policy |
-| `chat-model-default-context-window` | 262144 | Selected request window before an exact model limit is applied |
-| `chat-ui-max-output-tokens` | 65536 | Output tokens requested per turn, still capped by the provider's declared maximum |
-| `chat-model-default-reasoning-effort` | `high` | Implicit effort for models with an exact effort vocabulary; cannot be `max` |
-| `chat-context-reply-reserve-ratio` | 0.15 | Share held back for the reply |
-| `chat-context-protected-max-ratio` | 0.35 | Ceiling on the whole fixed region |
-| `chat-context-compact-at-ratio` | 0.75 | Usage that triggers compaction and the reminder |
-| `chat-context-resident-headings` | see docs | Heading names that imply residency |
+| `che-context-allocation` | see above | Per-category share, region and overflow policy |
+| `che-model-default-context-window` | 262144 | Selected request window before an exact model limit is applied |
+| `che-ui-max-output-tokens` | 65536 | Output tokens requested per turn, still capped by the provider's declared maximum |
+| `che-model-default-reasoning-effort` | `high` | Implicit effort for models with an exact effort vocabulary; cannot be `max` |
+| `che-context-reply-reserve-ratio` | 0.15 | Share held back for the reply |
+| `che-context-protected-max-ratio` | 0.35 | Ceiling on the whole fixed region |
+| `che-context-compact-at-ratio` | 0.75 | Usage that triggers compaction and the reminder |
+| `che-context-resident-headings` | see docs | Heading names that imply residency |
 
-`chat-model-default-context-window` is a selected budget, not an assumed model
+`che-model-default-context-window` is a selected budget, not an assumed model
 capability. The exact provider/model must independently declare its maximum.
 Setting the selected budget to 1048576 enables 1M only for models that declare at
 least that much; smaller and unknown models fail locally before dispatch. Any
@@ -196,8 +196,8 @@ For example, the application defaults can be stated explicitly in Emacs
 configuration:
 
 ```elisp
-(setq chat-model-default-context-window 262144
-      chat-model-default-reasoning-effort 'high)
+(setq che-model-default-context-window 262144
+      che-model-default-reasoning-effort 'high)
 ```
 
 Changing the first value to 1048576 requests 1M from every model that does not

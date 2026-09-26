@@ -57,7 +57,7 @@ The repository keeps all reusable inputs and selected conclusions:
 | Acceptance playbook and examples | `tests/fixtures/coding-eval/ACCEPTANCE.md` | Stable run sequence, wording and cleanup checklist |
 | First-request footprint baseline | `tests/fixtures/coding-eval/request-footprint-baseline.json` | Frozen historical measurement and explicit regression ceiling |
 | First-request footprint runner | `tests/performance/run-request-footprint.el` | No-network capture at the real transport boundary |
-| Runner and judges | `lisp/agent/chat-coding-eval.el` | Product code with unit and integration tests |
+| Runner and judges | `lisp/agent/che-coding-eval.el` | Product code with unit and integration tests |
 | Acceptance thresholds | This spec and the active reliability plan | Stable until an explicit design revision |
 | User operation guide | `docs/code-mode-usage.md` | Updated with public commands and recovery steps |
 | Significant campaign analysis | `.agents/30-records/logs/` | Curated evidence, failures and decisions only |
@@ -193,10 +193,10 @@ The extended language profiles use these deterministic local toolchains:
 |---|---|---|---|
 | Zig | package-free source and tests | `zig test` with a test filter | `.zig-cache`, `zig-out` |
 | Clojure | dependency-free Clojure CLI project | official CLI with its bundled runtime and a named `clojure.test` var | `.cpcache` |
-| Java | source plus explicit test harness | `javac -d` then `java -cp` | `.chat-eval-build/java` |
+| Java | source plus explicit test harness | `javac -d` then `java -cp` | `.che-eval-build/java` |
 | TypeScript | local compiler plus dependency-free Node test | `tsc --noEmit` then `node --test` on a named test | none |
-| C | C17 source plus test harness | `clang` then a named harness case | `.chat-eval-build/c` |
-| C++ | C++20 source plus test harness | `clang++` then a named harness case | `.chat-eval-build/cpp` |
+| C | C17 source plus test harness | `clang` then a named harness case | `.che-eval-build/c` |
+| C++ | C++20 source plus test harness | `clang++` then a named harness case | `.che-eval-build/cpp` |
 | SQL | SQLite schema, query and assertion script | `sqlite3 :memory:` | none |
 
 The manifest stores argv arrays, never shell fragments. A campaign records the
@@ -219,7 +219,7 @@ process status. It obtains the install directory from the official CLI's
 developer's Maven cache or the network for its runtime. Product verification
 does not infer test authority from an arbitrary `deps.edn`; a Clojure project
 declares its CLI command through the existing structured
-`.chat-verification.json` contract.
+`.che-verification.json` contract.
 The manifest-level `requiredExecutables` list names every external executable
 used behind a fixture wrapper. Preflight resolves the union of that list and
 the first argv item of every command judge. A wrapper such as `sh test-one`
@@ -259,8 +259,8 @@ The ordinary coding runtime and the Eval corpus share language names but not
 command authority. Eval judges are fixture-owned. Product verification resolves
 commands in this order:
 
-1. `chat-code-verify-profile-function` supplied by the embedding application;
-2. the project's `.chat-verification.json` declaration;
+1. `che-code-verify-profile-function` supplied by the embedding application;
+2. the project's `.che-verification.json` declaration;
 3. deterministic adapters whose required project marker is present;
 4. no step, reported as `not-run`, when no authority is sufficient.
 
@@ -276,7 +276,7 @@ The deterministic adapters use the following minimum evidence:
 | Ecosystem | Required authority | Generated step |
 |---|---|---|
 | Zig | `build.zig` declares a literal `test` build step | `zig build test` |
-| Clojure | explicit `.chat-verification.json` step | declared `clojure` CLI argv |
+| Clojure | explicit `.che-verification.json` step | declared `clojure` CLI argv |
 | Java | `pom.xml`, or a checked-in executable Gradle wrapper plus wrapper metadata | offline Maven test, or offline Gradle test |
 | TypeScript | `tsconfig.json`, unless `package.json` already declares `typecheck` | project-local `tsc` when executable, otherwise `tsc --noEmit --project tsconfig.json` |
 | C, C++, SQL | an exact top-level `test:` target in the Make authority selected by Make | `make test` |
@@ -319,7 +319,7 @@ Representative manifest fragment:
   "fixture": "java",
   "prompt": "Refactor normalizeName by extracting whitespace cleanup into a private helper named cleanName. Preserve behavior.",
   "allowedPaths": ["src/Sample.java"],
-  "generatedPaths": [".chat-eval-build/java"],
+  "generatedPaths": [".che-eval-build/java"],
   "judges": [
     {
       "type": "command",

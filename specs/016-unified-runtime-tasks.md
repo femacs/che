@@ -16,7 +16,7 @@ objects so restart recovery never pretends a stale process is still running.
 
 The task contract owns schedulable lifecycle and parent/child work identity. It
 does not own the ordered TODO steps inside a task; those belong to the
-revision-controlled `chat-work-plan` projection defined by Spec 022. A task can
+revision-controlled `che-work-plan` projection defined by Spec 022. A task can
 exist without a plan, while governed coding actions may require one.
 
 ### Work Identity Is Not Session Identity
@@ -39,7 +39,7 @@ several Model Calls when transport retry is required, and a Tool Batch may
 contain several Tool Calls. The canonical human-facing definitions and examples
 are in [`docs/concepts.md`](../docs/concepts.md).
 
-The unversioned `chat-task` record owns:
+The unversioned `che-task` record owns:
 
 - stable task and parent ids;
 - canonical state and terminal timestamps;
@@ -74,7 +74,7 @@ status alias is accepted.
 
 ## Persistence And Recovery
 
-The unified registry is atomically replaced at `~/.chat/tasks/tasks.json`.
+The unified registry is atomically replaced at `~/.che/tasks/tasks.json`.
 Live runners, callbacks, process handles, buffers and cancellation tokens are
 excluded from JSON. `restartPolicy` is a reserved runtime-owned metadata key
 whose only explicit value is `attach`; absence means ordinary owner-loss
@@ -129,7 +129,7 @@ already satisfied. Historical task outcome remains unchanged.
 
 ## Scheduling
 
-Scheduler-owned queued tasks run up to `chat-task-max-parallel`. A resource is
+Scheduler-owned queued tasks run up to `che-task-max-parallel`. A resource is
 `(:key TEXT :mode read|write)`. Two tasks conflict when keys match and either
 mode is write. Selection is deterministic by descending priority and stable id.
 
@@ -150,7 +150,7 @@ wait. A terminal transition schedules the next eligible queued task.
 
 ## Native Views
 
-`M-x chat-task-view-open` opens a compact tree with state, kind, child count and
+`M-x che-task-view-open` opens a compact tree with state, kind, child count and
 updated time. `RET` opens a read-only detail projection. `k` cancels through the
 owning adapter, `r` resumes recoverable work and `g` refreshes. Workflow actions
 load the owning session so restart-time actions update both durable projections.

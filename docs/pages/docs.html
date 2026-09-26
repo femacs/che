@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install, configure, and use chat.el in Emacs.">
-  <title>User Guide | chat.el</title>
+  <meta name="description" content="Install, configure, and use che in Emacs.">
+  <title>User Guide | che</title>
   <link rel="icon" type="image/svg+xml" href="assets/images/favicon.svg">
   <link rel="stylesheet" href="assets/css/style.css">
 </head>
@@ -13,14 +13,14 @@
     <div class="header-inner">
       <a class="brand" href="../index.html">
         <img src="assets/images/logo.svg" alt="">
-        <span>chat.el</span>
+        <span>che</span>
       </a>
       <nav class="site-nav" aria-label="Primary navigation">
         <a href="../index.html">Overview</a>
         <a href="docs.html" aria-current="page">Guide</a>
         <a href="architecture.html">Architecture</a>
         <a href="development.html">Development</a>
-        <a href="https://github.com/liuchong/chat.el">GitHub</a>
+        <a href="https://github.com/liuchong/che">GitHub</a>
       </nav>
     </div>
   </header>
@@ -45,7 +45,7 @@
         <p class="eyebrow">User guide</p>
         <h1>Run chat and coding sessions in Emacs</h1>
         <p class="lede">This page covers the shortest reliable path from loading
-          chat.el to controlling a multi-step Agent run. The
+          che to controlling a multi-step Agent run. The
           <a href="../books/user-guide.md">complete manual</a> contains the full
           command and configuration reference.</p>
       </header>
@@ -63,20 +63,9 @@
 
       <section id="install">
         <h2>Install</h2>
-        <p>The recommended install is a git submodule of your configuration
-          repository, pinned at a commit:</p>
-        <pre><code>cd ~/.config/dotfiles
-git submodule add git@github.com:liuchong/chat.el chat.el</code></pre>
-        <pre><code>(add-to-list 'load-path
-             (expand-file-name "chat.el" "~/.config/dotfiles"))
-(require 'chat)</code></pre>
-        <p>Updating is then a deliberate act: fetch, check out the commit you
-          want, commit the new pin in the configuration repository, restart
-          Emacs. A plain clone works the same way. What does not work well is
-          pointing <code>load-path</code> at a working tree you edit -- every
-          half-written change is in use by the next request, before review,
-          tests or commit.</p>
-        <p>Run <code>M-x chat-new-session</code> to create a conversation.</p>
+        <pre><code>(add-to-list 'load-path "/path/to/che")
+(require 'che)</code></pre>
+        <p>Run <code>M-x che-new-session</code> to create a conversation.</p>
       </section>
 
       <section id="configure">
@@ -86,14 +75,14 @@ git submodule add git@github.com:liuchong/chat.el chat.el</code></pre>
         <pre><code>machine deepseek-api user api-key password YOUR_KEY
 machine kimi-api user api-key password YOUR_KEY
 machine openai-api user api-key password YOUR_KEY</code></pre>
-        <p>Local provider settings may live in <code>~/.chat.el</code>,
-          <code>~/.chat/config.el</code>, or a git-ignored
-          <code>chat-config.local.el</code> in the checkout. Start from the
-          repository's <a href="../../chat-config.local.el.example">example configuration</a>.</p>
-        <pre><code>(setq chat-default-model 'deepseek)
-(setq chat-llm-enabled-providers '(deepseek kimi openai))
-(setq chat-ui-use-streaming t)
-(setq chat-session-auto-save t)</code></pre>
+        <p>Local provider settings may live in <code>~/.che.el</code>,
+          <code>~/.che/config.el</code>, or a git-ignored
+          <code>che-config.local.el</code> in the checkout. Start from the
+          repository's <a href="../../che-config.local.el.example">example configuration</a>.</p>
+        <pre><code>(setq che-default-model 'deepseek)
+(setq che-llm-enabled-providers '(deepseek kimi openai))
+(setq che-ui-use-streaming t)
+(setq che-session-auto-save t)</code></pre>
       </section>
 
       <section id="sessions">
@@ -101,11 +90,11 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
         <table class="command-table">
           <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
           <tbody>
-            <tr><td><code>M-x chat-new-session</code></td><td>Choose or paste a working directory and create an anonymous session.</td></tr>
-            <tr><td><code>M-x chat</code></td><td>Open or resume the current chat buffer.</td></tr>
-            <tr><td><code>M-x chat-list-sessions</code></td><td>Open another saved session.</td></tr>
-            <tr><td><code>M-x chat-rename-session</code></td><td>Assign or change the visible session title.</td></tr>
-            <tr><td><code>M-x chat-export-session</code></td><td>Create a privacy-safe Markdown export.</td></tr>
+            <tr><td><code>M-x che-new-session</code></td><td>Choose or paste a working directory and create an anonymous session.</td></tr>
+            <tr><td><code>M-x che</code></td><td>Open or resume the current chat buffer.</td></tr>
+            <tr><td><code>M-x che-list-sessions</code></td><td>Open another saved session.</td></tr>
+            <tr><td><code>M-x che-rename-session</code></td><td>Assign or change the visible session title.</td></tr>
+            <tr><td><code>M-x che-export-session</code></td><td>Create a privacy-safe Markdown export.</td></tr>
           </tbody>
         </table>
         <p>A working directory and a project root are related but distinct. A
@@ -200,8 +189,8 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
       <section id="help">
         <h2>Get help</h2>
         <ul class="plain-list">
-          <li>Run <code>M-x chat-show-help</code> for the in-Emacs guide.</li>
-          <li>Run <code>M-x chat-show-current-request-status</code> for request diagnostics.</li>
+          <li>Run <code>M-x che-show-help</code> for the in-Emacs guide.</li>
+          <li>Run <code>M-x che-show-current-request-status</code> for request diagnostics.</li>
           <li>Read the <a href="../troubleshooting-pitfalls.md">troubleshooting handbook</a> for recurring failures.</li>
           <li>Read the <a href="../code-mode-usage.md">code workflow guide</a> for project-aware operation.</li>
         </ul>
@@ -211,7 +200,7 @@ machine openai-api user api-key password YOUR_KEY</code></pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <p>chat.el user guide</p>
+      <p>che user guide</p>
       <p><a href="../README.md">Documentation index</a> | <a href="https://license.pub/1pl/">License</a></p>
     </div>
   </footer>

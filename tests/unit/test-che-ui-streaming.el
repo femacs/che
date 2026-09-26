@@ -1,0 +1,642 @@
+;;; test-che-ui-streaming.el --- Test streaming response timer fix -*- lexical-binding: t -*-
+
+;;; Commentary:
+;; This test verifies that the streaming response timer fix works correctly.
+;; The fix uses closure variable capture instead of timer argument passing
+;; to avoid wrong-number-of-arguments errors in lexical binding mode.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'test-paths)
+(require 'che-ui)
+
+;; ------------------------------------------------------------------
+;; The event contract
+;; ------------------------------------------------------------------
+
+(defconst test-che-ui--agent-event-sources
+  '("lisp/agent/che-agent-loop.el" "lisp/agent/che-agent.el")
+  "Files that emit agent events.")
+
+(defconst test-che-ui--events-without-a-branch
+  '(agent-start profile-resolved capability-snapshot
+                capability-snapshot-replaced capability-snapshot-stale
+                turn-start context-transformed context-bundle incorporation
+                prepared-next-turn stream-result tool-batch-start
+                tool-batch-end turn-ended turn-failed truncated error)
+  "Emitted events the UI handler deliberately leaves to the catch-all.
+
+Listed one by one on purpose.  Adding an event to the agent and forgetting
+the UI is how a minute of streamed reasoning went missing, so a new event
+has to be named here or given a branch; it cannot simply vanish.")
+
+(defun test-che-ui--emitted-events ()
+  "Return every event type the agent emits, read from the source."
+  (let ((types nil))
+    (dolist (file test-che-ui--agent-event-sources)
+      (with-temp-buffer
+        (insert-file-contents (expand-file-name file che-test-root-dir))
+        (goto-char (point-min))
+        (while (re-search-forward
+                "che-agent--emit[[:space:]\n]+run[[:space:]\n]+'\\([a-z-]+\\)"
+                nil t)
+          (push (intern (match-string 1)) types))))
+    (delete-dups types)))
+
+(defun test-che-ui--handled-events ()
+  "Return every event type the UI handler names in a branch."
+  (let ((types nil))
+    (with-temp-buffer
+      (insert-file-contents
+       (expand-file-name "lisp/ui/che-ui.el" che-test-root-dir))
+      (goto-char (point-min))
+      (when (re-search-forward
+             "defun che-ui--make-agent-event-handler" nil t)
+        (let ((end (save-excursion
+                     (beginning-of-line)
+                     (forward-sexp)
+                     (point))))
+          (while (re-search-forward "(eq type '\\([a-z-]+\\))" end t)
+            (push (intern (match-string 1)) types)))))
+    (delete-dups types)))
+
+(ert-deftest che-ui-every-agent-event-is-accounted-for ()
+  "No event the agent emits may go unnoticed.
+
+`stream-reasoning' was emitted and nothing listened, so a reasoning model
+could think for a minute with the screen perfectly still and no error
+anywhere.  This is the test that makes the omission loud."
+  (let* ((emitted (test-che-ui--emitted-events))
+         (handled (test-che-ui--handled-events))
+         (unaccounted (seq-remove
+                       (lambda (type)
+                         (or (memq type handled)
+                             (memq type
+                                   test-che-ui--events-without-a-branch)))
+                       emitted)))
+    (should emitted)
+    (should (memq 'stream-reasoning handled))
+    (should (null unaccounted))))
+
+(ert-deftest che-ui-the-event-handler-has-a-catch-all ()
+  "A `cond' with no final clause drops what it does not name."
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name "lisp/ui/che-ui.el" che-test-root-dir))
+    (goto-char (point-min))
+    (should (re-search-forward "defun che-ui--make-agent-event-handler" nil t))
+    (let ((end (save-excursion (beginning-of-line) (forward-sexp) (point))))
+      (should (re-search-forward "Unhandled agent event" end t)))))
+
+;; ------------------------------------------------------------------
+;; Live reasoning
+;; ------------------------------------------------------------------
+
+(ert-deftest che-ui-live-reasoning-reads-the-accumulated-field ()
+  "The event carries the running total as `:reasoning', the delta as `:text'.
+
+The chunk event names its two the other way round, `:content' and
+`:text', so reading `:content' here silently yields nothing."
+  (let ((event (list :type 'stream-reasoning
+                     :text "ing about it"
+                     :reasoning "Think" )))
+    (should (equal (plist-get event :reasoning) "Think"))
+    (should-not (plist-get event :content))))
+
+(ert-deftest che-ui-reasoning-shows-its-tail-while-it-is-the-newest-thing ()
+  "Expanded while nothing else is happening, per folding rule 2."
+  (with-temp-buffer
+    (setq-local che-ui--live-reasoning-content
+                "line one\nline two\nline three")
+    (setq-local che-ui--live-response-content "")
+    (let ((che-ui-live-reasoning-lines 2))
+      (che-ui--insert-live-reasoning))
+    (let ((text (buffer-string)))
+      (should (string-match-p "line two" text))
+      (should (string-match-p "line three" text))
+      (should-not (string-match-p "line one" text)))))
+
+(ert-deftest che-ui-reasoning-collapses-once-the-answer-starts ()
+  "Folding rule 2: a reasoning segment folds as soon as anything follows it."
+  (with-temp-buffer
+    (setq-local che-ui--live-reasoning-content "some thinking here")
+    (setq-local che-ui--live-response-content "The answer begins")
+    (che-ui--insert-live-reasoning)
+    (let ((text (buffer-string)))
+      (should-not (string-match-p "some thinking here" text))
+      (should (string-match-p "18" text)))))
+
+(ert-deftest che-ui-no-reasoning-draws-nothing ()
+  "A model that does not think leaves no trace of thinking."
+  (with-temp-buffer
+    (setq-local che-ui--live-reasoning-content "")
+    (setq-local che-ui--live-response-content "answer")
+    (che-ui--insert-live-reasoning)
+    (should (string-empty-p (buffer-string)))))
+
+(ert-deftest che-ui-an-unhandled-event-is-named-and-not-printed ()
+  "The clause that reports a dropped event printed the whole session.
+
+`che-agent--emit' puts `:run' on every event and the run holds the
+session, so one `%S' wrote the entire conversation -- and seven event
+types reach this clause, several times per turn."
+  (should (equal (che-ui--event-payload-keys
+                  (list :type 'turn-start :step 2 :run 'the-whole-session
+                        :messages '(a b) :model 'kimi))
+                 "messages model"))
+  (should (equal (che-ui--event-payload-keys
+                  (list :type 'agent-start :step 0 :run 'the-whole-session))
+                 "nothing")))
+
+(ert-deftest che-ui-incorporation-contract-events-are-handled-explicitly ()
+  "Admission refreshes its projection and invalid stage control is diagnosed."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (che-session-create "Incorporation events" 'deepseek))
+          (request-id
+           (che-request-diagnostics-create 'chat 'deepseek "model"))
+          (refresh-count 0))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (che-ui-setup-buffer session)
+       (setq-local che-ui--noted-unhandled-event-types nil)
+       (cl-letf (((symbol-function 'che-ui--refresh-live-surfaces)
+                  (lambda () (cl-incf refresh-count))))
+         (let ((handler (che-ui--make-agent-event-handler
+                         session (current-buffer)
+                         che-ui--live-start request-id 'deepseek "model")))
+           (funcall handler '(:type incorporation-admitted))
+           (funcall handler '(:type run-stage-invalid
+                              :message "summary must be declared alone"))))
+       (should (= refresh-count 1))
+       (should-not (memq 'incorporation-admitted
+                         che-ui--noted-unhandled-event-types))
+       (should-not (memq 'run-stage-invalid
+                         che-ui--noted-unhandled-event-types))
+       (should (eq (plist-get
+                    (che-request-trace-last-event
+                     (che-request-diagnostics-get request-id))
+                    :type)
+                   'run-stage-invalid))))))
+
+(ert-deftest che-ui-streaming-is-on-by-default ()
+  "Off meant the whole reply landed in one callback at the end."
+  (should (eq (default-value 'che-ui-use-streaming) t))
+  (should (custom-variable-p 'che-ui-use-streaming)))
+
+(ert-deftest che-ui-no-chunk-error-becomes-a-durable-terminal-outcome ()
+  "A failed stream must remain explicit after the transient tail is gone."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (che-session-create "No chunk" 'deepseek))
+          (request-id
+           (che-request-diagnostics-create 'chat 'deepseek "model")))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (che-ui-setup-buffer session)
+       (setq che-ui--current-request-id request-id
+             che-ui--request-start-time (current-time))
+       (che-request-diagnostics-record request-id 'stream-started)
+       (funcall
+        (che-ui--make-agent-event-handler
+         session (current-buffer)
+         che-ui--live-start request-id 'deepseek "model")
+        '(:type agent-end :status error :reason "no chunks received"))
+       (let* ((marker (car (last (che-session-messages session))))
+              (metadata (che-message-metadata marker)))
+         (should (eq (che-transcript-category marker) 'turn-outcome))
+         (should (eq (plist-get metadata :terminal-state) 'failed))
+         (should (string-match-p "Failed: no chunks received"
+                                 (che-message-content marker))))
+       (should (eq (che-request-trace-phase
+                    (che-request-diagnostics-get request-id))
+                   'failed))
+       (che-session-save session)
+       (let* ((reloaded (che-session-load (che-session-id session)))
+              (marker (car (last (che-session-messages reloaded)))))
+         (should (eq (che-transcript-category marker) 'turn-outcome))
+         ;; JSON metadata values are strings after reload; the transcript
+         ;; category is normalized by its owning projection layer.
+         (should (equal (plist-get (che-message-metadata marker)
+                                   :terminal-state)
+                        "failed")))))))
+
+;; ------------------------------------------------------------------
+;; Nothing on the request path may block
+;; ------------------------------------------------------------------
+
+(defconst test-che-ui--blocking-calls
+  '(url-retrieve-synchronously accept-process-output sleep-for sit-for
+                               call-process call-process-shell-command)
+  "Calls that stop the Emacs main loop.
+
+Banned on the request path only.  `che-llm--post-sync' exists on purpose
+for callers that want to wait, and the file tools shell out; the rule is
+that sending a message and drawing the reply must never wait.")
+
+(defconst test-che-ui--request-path
+  '(("lisp/ui/che-ui.el"
+     che-ui-send-message che-ui--send-user-message che-ui--get-response
+     che-ui--start-agent-run che-ui--render-live-region
+     che-ui--insert-live-reasoning che-ui--follow-live-output
+     che-ui--make-agent-event-handler)
+    ("lisp/agent/che-agent-loop.el"
+     che-agent--dispatch che-agent--dispatch-stream
+     che-agent--dispatch-sync che-agent--handle-result
+     che-agent--complete-result)
+    ("lisp/core/che-stream.el"
+     che-stream-request che-stream--handle-output)
+    ("lisp/llm/che-llm.el"
+     che-llm-request-async che-llm--post-async))
+  "Functions a message passes through, by file.")
+
+(defun test-che-ui--function-source (file name)
+  "Return the source sexp of NAME as written in FILE."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name file che-test-root-dir))
+    (goto-char (point-min))
+    (when (re-search-forward
+           (format "^(\\(?:cl-\\)?defun %s[ \n]" (regexp-quote (symbol-name name)))
+           nil t)
+      (goto-char (match-beginning 0))
+      (read (current-buffer)))))
+
+(defun test-che-ui--calls-in (form)
+  "Return every symbol in FORM, flattened."
+  (cond
+   ((symbolp form) (list form))
+   ((consp form) (append (test-che-ui--calls-in (car form))
+                         (test-che-ui--calls-in (cdr form))))
+   (t nil)))
+
+(ert-deftest che-ui-the-request-path-never-blocks ()
+  "Sending a message and drawing the reply must not stop the main loop.
+
+Acceptance item 21 of specs/004.  A blocking call anywhere along here
+freezes the frame the user is trying to read and scroll while the answer
+arrives."
+  (let ((offenders nil))
+    (dolist (entry test-che-ui--request-path)
+      (let ((file (car entry)))
+        (dolist (name (cdr entry))
+          (let ((source (test-che-ui--function-source file name)))
+            ;; A name that has been renamed away would pass vacuously.
+            (should source)
+            (dolist (call (test-che-ui--calls-in source))
+              (when (memq call test-che-ui--blocking-calls)
+                (push (list file name call) offenders)))))))
+    (should-not offenders)))
+
+(ert-deftest che-ui-a-send-records-where-its-time-went ()
+  "A hitch nobody measured is a hitch nobody can find.
+
+The costs that decide whether RET feels instant live in the display and
+in whatever hooks the reader's configuration installs, and neither exists
+in batch mode or in an `emacs -Q'.  So the path has to measure itself
+where the complaint happens, and the mark before the paint is the one
+that matters: everything ahead of it stands between the keystroke and the
+reader seeing their own question."
+  (let ((log-file (make-temp-file "che-timing")))
+    (unwind-protect
+        (che-test-with-temp-dir
+         (let* ((che-log-file log-file)
+                (che-log-enabled t)
+                (che-log-timings t)
+                (che-session-directory temp-dir)
+                (che-input-history-file
+                 (expand-file-name "history.eld" temp-dir))
+                (session (che-session-create "Timing" 'kimi)))
+           (with-temp-buffer
+             (setq-local che--current-session session)
+             (che-ui-setup-buffer session)
+             (cl-letf (((symbol-function 'che-agent-start)
+                        (lambda (&rest _) nil)))
+               (goto-char (point-max))
+               (insert "a question")
+               (che-ui-send-message)))
+           (let ((logged (with-temp-buffer
+                           (insert-file-contents log-file)
+                           (buffer-string))))
+             (should (string-match-p "\\[TIMING\\]" logged))
+             ;; The phases, in the order the path runs them.  Split finely
+             ;; enough to name a culprit: the first real measurement put
+             ;; 98% of a send inside one unbroken phase, which located
+             ;; nothing.
+             ;; The run itself marks the phases past this point, so with
+             ;; the transport stubbed out the line ends at the handover.
+             (should (equal (che-test-timing-phases logged)
+                            '("prompt" "history" "record" "redraw" "live"
+                              "PAINT" "tools" "start")))
+             ;; And the facts about the buffer that explain an outlier.
+             (should (string-match-p "total [0-9]+ms" logged))
+             (should (string-match-p "post-command hooks" logged)))))
+      (delete-file log-file))))
+
+(defun che-test-timing-phases (logged)
+  "Return the phase labels, in order, from the timing line in LOGGED."
+  (let ((line (car (last (split-string (string-trim logged) "\n")))))
+    (mapcar (lambda (phase) (car (split-string (string-trim phase) " ")))
+            (split-string
+             (car (split-string
+                   (cadr (split-string line "\\[TIMING\\] [^:]+: "))
+                   " | "))
+             " -> "))))
+
+(ert-deftest che-ui-a-phase-is-charged-for-the-collection-it-triggered ()
+  "A wall-clock number alone blames whoever was running when the GC landed.
+
+The same phase measured 924ms once and 29ms every time after, which reads
+as expensive work but is the shape of a collection falling on whoever
+happened to allocate past the threshold.  Attributing the collections to
+the phase they happened in is what tells those two apart."
+  (let ((log-file (make-temp-file "che-timing")))
+    (unwind-protect
+        (let ((che-log-file log-file)
+              (che-log-enabled t)
+              (che-log-timings t))
+          (che-log-timing-start)
+          (che-log-timing-mark "quiet")
+          (garbage-collect)
+          (che-log-timing-mark "collected")
+          (che-log-timing-report "probe")
+          (let ((logged (with-temp-buffer
+                          (insert-file-contents log-file)
+                          (buffer-string))))
+            ;; The phase that provoked the collection carries it, and the
+            ;; one before it stays clean.
+            (should (string-match-p "collected [0-9]+ \\[gc [0-9]+, [0-9]+ms\\]"
+                                    logged))
+            (should-not (string-match-p "quiet [0-9]+ \\[gc" logged))
+            (should (string-match-p "total [0-9]+ms, gc [0-9]+ [0-9]+ms"
+                                    logged))))
+      (delete-file log-file))))
+
+(ert-deftest che-ui-timings-can-be-turned-off ()
+  "Measuring is cheap, but nothing that logs every send is unconditional."
+  (let ((che-log-timings nil))
+    (che-log-timing-start)
+    (che-log-timing-mark "prompt")
+    (should-not che-log--clock)
+    (should-not che-log--marks)))
+
+(ert-deftest che-ui-performance-events-write-one-bounded-terminal-summary ()
+  "Busy UI events are aggregated, not synchronously logged one by one."
+  (let ((che-ui-performance-diagnostics t)
+        (che-log-enabled t)
+        log-lines
+        wire-records)
+    (with-temp-buffer
+      (che-ui--performance-start "request-1" "session-1")
+      (dotimes (_ 40)
+        (che-ui--performance-record-event 'stream-chunk))
+      (che-ui--performance-record-event 'tool-event)
+      (che-ui--performance-add :render-request-count 41)
+      (che-ui--performance-add :render-scheduled-count 2)
+      (che-ui--performance-add :render-coalesced-count 39)
+      (che-ui--performance-record-timer 25.4)
+      (che-ui--performance-record-paint
+       12.2 1.0 2.0 8.0 1.2 "not recorded" '(one two))
+      (cl-letf (((symbol-function 'che-log--write)
+                 (lambda (format-string args)
+                   (push (apply #'format format-string args) log-lines)))
+                ((symbol-function 'che-session-wire-record)
+                 (lambda (session-id kind payload &optional _context)
+                   (push (list session-id kind payload) wire-records))))
+        (che-ui--performance-report 'completed)
+        ;; Terminal cleanup and a late callback may both try to finish.  The
+        ;; diagnostic belongs to the request, so it is written exactly once.
+        (che-ui--performance-report 'completed))
+      (should (= (length log-lines) 1))
+      (should (= (length wire-records) 1))
+      (should (string-match-p "events=41{stream-chunk=40,tool-event=1}"
+                              (car log-lines)))
+      (let ((record (car wire-records)))
+        (should (equal (car record) "session-1"))
+        (should (eq (cadr record) 'ui-performance))
+        (should (= (alist-get 'render_coalesced (caddr record)) 39))
+        (should (= (alist-get 'timer_late_max_ms (caddr record)) 25))
+        (should-not (string-match-p
+                     "not recorded" (format "%S" (caddr record))))))))
+
+(ert-deftest che-ui-performance-write-failure-cannot-break-request-completion ()
+  "Optional diagnostics fail open when their durable sink is unavailable."
+  (let ((che-ui-performance-diagnostics t)
+        (che-log-enabled nil))
+    (with-temp-buffer
+      (che-ui--performance-start "request-1" "session-1")
+      (cl-letf (((symbol-function 'che-session-wire-record)
+                 (lambda (&rest _args) (error "wire unavailable")))
+                ((symbol-function 'message) #'ignore))
+        (should
+         (condition-case nil
+             (progn (che-ui--performance-report 'completed) t)
+           (error nil))))
+      (should (plist-get che-ui--performance :reported)))))
+
+(ert-deftest che-ui-the-paint-before-the-request-cannot-be-skipped ()
+  "`redisplay' with no argument does nothing while input is pending.
+
+It returns nil to say so, and a send is exactly when something is likely
+to be queued -- a held key, an autorepeat, a second RET.  So the one
+paint standing between the keystroke and the request was the one most
+liable to be skipped, which puts the reader back to seeing nothing until
+the command returns.  Asserted in the source because batch mode never
+paints and reports no window worth painting into."
+  (let* ((source (test-che-ui--function-source
+                  "lisp/ui/che-ui.el" 'che-ui--start-agent-run))
+         (calls (test-che-ui--calls-in source)))
+    (should source)
+    ;; Present at all: without it there is no paint before the transport.
+    (should (memq 'redisplay calls))
+    ;; And forced.  Read as text, since the argument is what distinguishes
+    ;; the two and a flattened symbol list cannot show it.
+    (with-temp-buffer
+      (insert (format "%S" source))
+      (goto-char (point-min))
+      (should (search-forward "(redisplay t)" nil t))
+      (goto-char (point-min))
+      (should-not (search-forward "(redisplay)" nil t)))))
+
+;; The rule is tested rather than the scrolling, because a batch window
+;; reports its end as the end of the buffer whatever the buffer holds, so
+;; every window looks like it is at the bottom and no arrangement of one
+;; can tell the two cases apart.
+
+(ert-deftest che-ui-live-output-never-recenters-the-input-point ()
+  "A growing reply scrolls by the minimum needed instead of jumping halfway."
+  (with-temp-buffer
+    (che-mode)
+    ;; Emacs assigns the special never-recenter behaviour to values above
+    ;; 100.  Testing the buffer policy is deterministic in batch, unlike
+    ;; redisplay itself, which has no graphical window here.
+    (should (> scroll-conservatively 100))))
+
+(ert-deftest che-ui-a-scrolled-reader-is-left-alone ()
+  "Being pulled back to the bottom mid-read is worse than no following."
+  (should-not (che-ui-window-follows-p 100 400 nil 1 5000)))
+
+(ert-deftest che-ui-a-reader-at-the-edge-keeps-up ()
+  "Someone already at the end does want the new output."
+  (should (che-ui-window-follows-p 4900 5000 nil 1 5000)))
+
+(ert-deftest che-ui-a-window-just-short-of-the-end-does-not-follow ()
+  "Even one line above the end is an explicit manual reading position."
+  (should-not (che-ui-window-follows-p 4900 4950 nil 1 5000))
+  (should-not (che-ui-window-follows-p 4900 4800 nil 1 5000)))
+
+(ert-deftest che-ui-a-cursor-in-the-input-area-is-never-moved ()
+  "Following while someone types would take the cursor out from under them."
+  (should-not (che-ui-window-follows-p 4990 5000 4980 1 5000)))
+
+(ert-deftest che-ui-manual-scroll-with-input-point-never-recenters ()
+  "An off-screen input cursor cannot reclaim a manually positioned window."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (dotimes (index 200)
+        (insert (format "history-%03d\n" index)))
+      (setq che-ui--conversation-start (copy-marker (point-min)))
+      (setq che-ui--messages-end (copy-marker (point-max)))
+      (insert "prompt> draft")
+      (setq che-ui--input-overlay (copy-marker (- (point-max) 5) t))
+      (goto-char (point-max))
+      (set-window-point (selected-window) (point))
+      (goto-char (point-min))
+      (forward-line 19)
+      (set-window-start (selected-window) (point))
+      (let ((state (che-ui--capture-live-window-state (current-buffer))))
+        (goto-char (marker-position che-ui--messages-end))
+        (insert "new-output-1\nnew-output-2\n")
+        (set-marker che-ui--messages-end (point))
+        (che-ui--follow-live-output (current-buffer) state))
+      (should (equal "history-019"
+                     (save-excursion
+                       (goto-char (window-start (selected-window)))
+                       (buffer-substring-no-properties
+                        (line-beginning-position) (line-end-position))))))))
+
+(ert-deftest che-ui-a-short-buffer-always-follows ()
+  "A buffer smaller than the slack has no scrolled-up state to protect."
+  (should (che-ui-window-follows-p 1 20 nil 1 20)))
+
+(ert-deftest che-ui-streaming-timer-lexical-binding ()
+  "Test that run-with-idle-timer callback works with lexical binding."
+  (let ((result nil)
+        (callback nil)
+        (var1 "test1")
+        (var2 "test2"))
+    (cl-letf (((symbol-function 'run-with-idle-timer)
+               (lambda (&rest args)
+                 (setq callback (nth 2 args)))))
+      ;; Use closure capture like the fix does.
+      (let ((v1 var1)
+            (v2 var2))
+        (run-with-idle-timer
+         0.01 nil
+         (lambda ()
+           (setq result (cons v1 v2))))))
+    (should callback)
+    (funcall callback)
+    (should (equal result '("test1" . "test2")))))
+
+(ert-deftest che-ui-streaming-timer-error-handling ()
+  "Test that timer callback error handling works."
+  (let ((callback nil)
+        (caught-error nil))
+    (cl-letf (((symbol-function 'run-with-idle-timer)
+               (lambda (&rest args)
+                 (setq callback (nth 2 args)))))
+      (let ((test-var "value"))
+        (run-with-idle-timer
+         0.01 nil
+         (lambda ()
+           (condition-case err
+               (progn
+                 (should (string= test-var "value"))
+                 (error "intentional"))
+             (error
+              (setq caught-error (car err))))))))
+    (should callback)
+    (funcall callback)
+    (should (eq caught-error 'error))))
+
+(provide 'test-che-ui-streaming)
+;;; test-che-ui-streaming.el ends here
+
+(ert-deftest che-ui-stagnation-stop-is-visible ()
+  "A run that stops for stagnation says so instead of ending silently.
+
+On 2026-09-16 a real session stopped with a reason the wire record carried and
+the screen never drew: the event type had no branch here."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (che-session-create "Stagnation" 'deepseek))
+          (request-id
+           (che-request-diagnostics-create 'chat 'deepseek "model")))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (che-ui-setup-buffer session)
+       (setq che-ui--current-request-id request-id
+             che-ui--request-start-time (current-time))
+       (che-request-diagnostics-record request-id 'stream-started)
+       (let ((handler (che-ui--make-agent-event-handler
+                       session (current-buffer)
+                       che-ui--live-start request-id 'deepseek "model")))
+         (funcall handler '(:type stagnation-detected
+                            :tool "process_run"
+                            :refusal-class boundary
+                            :reason "Checkpoint belongs to another workspace"))
+         (should (string-match-p "process_run" che-ui--last-outcome))
+         (should (string-match-p "boundary" che-ui--last-outcome))
+         (funcall handler '(:type stagnation-recovered))
+         (should-not che-ui--last-outcome)
+         (funcall handler '(:type stagnation-stopped
+                            :tool "process_run"
+                            :refusal-class boundary
+                            :reason "Checkpoint belongs to another workspace"))
+         (should (string-match-p "Stagnation" che-ui--last-outcome))
+         (should (string-match-p "another workspace" che-ui--last-outcome))
+         (should (eq (plist-get (che-request-trace-last-event
+                                 (che-request-diagnostics-get request-id))
+                                :type)
+                     'stagnation-stopped)))))))
+
+(ert-deftest che-ui-error-ends-the-turn-in-the-runs-session ()
+  "The ending belongs to the run's session, not to whatever is current.
+
+Reading the ambient session let a finishing run record its terminal row
+somewhere else, or fail with no session at all -- which is how a deliberate stop
+left a tool result as the last thing in the conversation."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-request-diagnostics--traces (make-hash-table :test 'equal))
+          (session (che-session-create "Ending" 'deepseek))
+          (other (che-session-create "Other" 'deepseek))
+          (request-id
+           (che-request-diagnostics-create 'chat 'deepseek "model")))
+     (with-temp-buffer
+       ;; Deliberately another session (and not the run's) as the ambient one.
+       (setq-local che--current-session other)
+       (che-ui-setup-buffer session)
+       (setq che-ui--current-request-id request-id
+             che-ui--request-start-time (current-time))
+       (che-request-diagnostics-record request-id 'stream-started)
+       (funcall
+        (che-ui--make-agent-event-handler
+         session (current-buffer)
+         che-ui--live-start request-id 'deepseek "model")
+        '(:type agent-end :status error
+          :reason "Agent kept having the same refusal 4 times without changing approach (process_run: boundary)"))
+       (let ((marker (car (last (che-session-messages session)))))
+         (should (eq (che-transcript-category marker) 'turn-outcome))
+         (should (eq (plist-get (che-message-metadata marker) :terminal-state)
+                     'failed))
+         (should (string-match-p
+                  "same refusal"
+                  (che-message-content marker))))
+       (should-not (che-session-messages other))))))

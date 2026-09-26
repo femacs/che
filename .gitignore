@@ -20,7 +20,7 @@
 /.chat/
 
 # API keys and local configuration
-/chat-config.local.el
+/che-config.local.el
 /*.local.el
 .env
 .env.*

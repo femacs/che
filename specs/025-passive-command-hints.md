@@ -1,6 +1,6 @@
 # Spec 025: Passive Input Hints
 
-- Status: superseded (no successor spec: the shipped design is the input-hint registry, `chat-input-hint-*`)
+- Status: superseded (no successor spec: the shipped design is the input-hint registry, `che-input-hint-*`)
 - Scope: reusable chat input hint engine and slash-command provider
 - Replaces: automatic completion-popup option and TAB-triggered selection sessions
 - Depends on: Decision 0012, the canonical slash command table and chat i18n
@@ -35,7 +35,7 @@ The hint has all of these invariants:
   storage, transcript, model context or input history;
 - it is derived from the canonical command table and the current UI language,
   so the hint cannot advertise an unavailable command;
-- at most `chat-ui-command-hint-limit` rows are visible, with a default of 8 and
+- at most `che-ui-command-hint-limit` rows are visible, with a default of 8 and
   an allowed range of 1 through 10;
 - the list appears below the input line when all visible rows fit there without
   scrolling the window; otherwise it appears above. When neither side fits the
@@ -44,7 +44,7 @@ The hint has all of these invariants:
 
 ## Ordering
 
-`chat-ui-command-hint-sort-order` defaults to `alphabetical`. Names are compared
+`che-ui-command-hint-sort-order` defaults to `alphabetical`. Names are compared
 deterministically after case folding, with the original display name as the tie
 breaker.
 
@@ -85,7 +85,7 @@ pure hint model containing source identity, prefix and bounded candidates with
 display text, completion text and optional annotation. Providers run in declared
 priority order; the first applicable provider owns the current hint.
 
-`chat-mode` supplies the slash-command provider and the geometry adapter. One
+`che-mode` supplies the slash-command provider and the geometry adapter. One
 post-command observer asks the engine for a model, adds deterministic ordering,
 direction and visible row count, then projects it to `before-string` or
 `after-string`; cleanup deletes the overlay.

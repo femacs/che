@@ -14,10 +14,10 @@ Does not own: 记忆层的文件、字段、检索、读写、组织结构、遗
 
 一个长跑运行需要三种记录，而现在的运行时把其中两种混在一起，第三种根本没有通道：
 
-- `chat-memory.el` 有可归属的结构化条目，但条目一旦过期就被排除在检索之外，等于被删掉；
+- `che-memory.el` 有可归属的结构化条目，但条目一旦过期就被排除在检索之外，等于被删掉；
   没有强度、优先级和遗忘语义，只有"在/不在"两种状态。
-- `chat-knowledge.el` 是运行自己写的扁平笔记，索引常驻提示词，但没有分类、主题和结构化检索。
-- `chat-wiki.el` 是分类型、带链接、不常驻的页面库，但用 YAML frontmatter 承载机器可读字段，
+- `che-knowledge.el` 是运行自己写的扁平笔记，索引常驻提示词，但没有分类、主题和结构化检索。
+- `che-wiki.el` 是分类型、带链接、不常驻的页面库，但用 YAML frontmatter 承载机器可读字段，
   与仓库"结构化内容必须是 JSON"的规则冲突，而且它和上一条是同一件事的两套实现。
 - 用户手里整理好的书、文章、教程、文档和参考代码没有受验证的通道进入运行时，只能靠人贴进对话。
 
@@ -52,7 +52,7 @@ Does not own: 记忆层的文件、字段、检索、读写、组织结构、遗
 这一条是本 Spec 的安全边界，不是提示词修辞。
 
 记忆、笔记、知识都不授予工具、不扩大权限、不改变审批策略。能声明工具与能力要求的只有
-`chat-skill.el` 的 skill 和 `chat-agent-profile.el` 的 profile；知识源不是 skill，它不能声明
+`che-skill.el` 的 skill 和 `che-agent-profile.el` 的 profile；知识源不是 skill，它不能声明
 任何能力，只能被读。
 
 ## 4. 三层之间只有三条受控通道
@@ -74,7 +74,7 @@ Does not own: 记忆层的文件、字段、检索、读写、组织结构、遗
 
 ### 5.2 预算表
 
-三层都需要常驻内容，而固定区当前恰好用满 `chat-context-protected-max-ratio`（0.35），
+三层都需要常驻内容，而固定区当前恰好用满 `che-context-protected-max-ratio`（0.35），
 没有余额。本 Spec 的选择是：把受保护上限提到 0.40，新增的两个索引类目从可压缩的
 `conversation` 份额里出，记忆份额提高：
 
@@ -106,31 +106,31 @@ Does not own: 记忆层的文件、字段、检索、读写、组织结构、遗
 
 | 今天 | 本设计之后 |
 |---|---|
-| `chat-memory.el` 条目字段（`retention`，无衰减状态） | 新字段集，见 Spec 054；旧文档被拒绝，错误里写出要求的字段集 |
+| `che-memory.el` 条目字段（`retention`，无衰减状态） | 新字段集，见 Spec 054；旧文档被拒绝，错误里写出要求的字段集 |
 | Spec 019 的"过期即不入检索"、只按作用域/置信度排序 | 遗忘=降级为 `dormant`，仍可彻底查找；排序与档位见 Spec 054 |
-| `lisp/core/chat-knowledge.el`：`~/.chat/knowledge/`、首行即标题、`knowledge_read/write/search`、索引常驻 | `lisp/core/chat-notes.el` 与 `lisp/notes/` 语义，见 Spec 055；工具改名为 `note_*` |
-| `lisp/wiki/chat-wiki.el`：`~/.chat/wiki/`、YAML frontmatter、`index.md`/`log.md`、`/wiki` | 笔记的 kind 与 `/notes`，见 Spec 055；JSON 注释头取代 YAML；`lisp/wiki/` 目录删除 |
+| `lisp/core/che-knowledge.el`：`~/.che/knowledge/`、首行即标题、`knowledge_read/write/search`、索引常驻 | `lisp/core/che-notes.el` 与 `lisp/notes/` 语义，见 Spec 055；工具改名为 `note_*` |
+| `lisp/wiki/che-wiki.el`：`~/.che/wiki/`、YAML frontmatter、`index.md`/`log.md`、`/wiki` | 笔记的 kind 与 `/notes`，见 Spec 055；JSON 注释头取代 YAML；`lisp/wiki/` 目录删除 |
 | `knowledge_*` 工具名指内部笔记 | `knowledge_*` 只指外置知识源，见 Spec 056 |
 
-模块归属（只写归属，不写内部结构）：记忆层由 `lisp/core/chat-memory.el` 继续拥有；笔记层由新的
-`lisp/core/chat-notes.el` 拥有并删除 `lisp/core/chat-knowledge.el`；知识层由新的
-`lisp/knowledge/chat-knowledge.el` 拥有并删除整个 `lisp/wiki/` 目录。
-| 无 | `~/.chat/knowledge/catalog.json` 与源侧 `knowledge.json`/`index.jsonl`，见 Spec 056 |
+模块归属（只写归属，不写内部结构）：记忆层由 `lisp/core/che-memory.el` 继续拥有；笔记层由新的
+`lisp/core/che-notes.el` 拥有并删除 `lisp/core/che-knowledge.el`；知识层由新的
+`lisp/knowledge/che-knowledge.el` 拥有并删除整个 `lisp/wiki/` 目录。
+| 无 | `~/.che/knowledge/catalog.json` 与源侧 `knowledge.json`/`index.jsonl`，见 Spec 056 |
 
-数据后果，明确写出而不掩盖：`~/.chat/knowledge/` 与 `~/.chat/wiki/` 不被读取、不被转换、
-不写迁移器。想把旧内容带过来的人只能自己把文件移到 `~/.chat/notes/<category>/` 下，程序不参与，
+数据后果，明确写出而不掩盖：`~/.che/knowledge/` 与 `~/.che/wiki/` 不被读取、不被转换、
+不写迁移器。想把旧内容带过来的人只能自己把文件移到 `~/.che/notes/<category>/` 下，程序不参与，
 也不为它留任何代码路径。
 
 Spec 019 中**不变**的部分：来源字段、密钥拒绝、合并/归档/删除、作用域隔离、提示词上限、原生视图
 只走公共 API、Trace 与 Eval 边界。Spec 021 的"工作笔记不是长期记忆、不得自动提升"继续有效，
-`chat-work-context.el` 不在本次变更范围内。Spec 015 的 skill 仍是可携带指令与能力声明的包，
+`che-work-context.el` 不在本次变更范围内。Spec 015 的 skill 仍是可携带指令与能力声明的包，
 知识源不是 skill。
 
 ## 7. 实施阶段与门禁
 
 - **Phase 1 记忆**：Spec 054 的合同。门禁：衰减、强化、彻底查找、字段拒绝的单元测试全绿，
   canonical 套件全绿且零 provider 请求。
-- **Phase 2 笔记**：Spec 055 的合同；同批删除 `chat-knowledge.el` 与 `chat-wiki.el`。
+- **Phase 2 笔记**：Spec 055 的合同；同批删除 `che-knowledge.el` 与 `che-wiki.el`。
   门禁：头部合法/非法/缺失三类推导、反向链接、检索上限、密钥拒绝、索引重建幂等。
 - **Phase 3 知识**：Spec 056 的合同。门禁：夹具源挂载、未知 kind/缺 manifest/索引不一致的拒绝、
   无网络断言、正文不入系统提示词的断言。
@@ -151,13 +151,13 @@ Spec 019 中**不变**的部分：来源字段、密钥拒绝、合并/归档/�
 - 跨层通道只有三条，且每条都可审计（来源可回溯到记忆 id、笔记路径或 `knowledge:<id>@<revision>:<path>`）；
 - 预算表：固定区合计不超过新的受保护上限，全表不超过 1.0，`memory`、`notes-index`、
   `knowledge-index` 三个类目可被测量；
-- 旧记忆文档、`~/.chat/knowledge/` 与 `~/.chat/wiki/` 都不被读取，且不存在迁移代码路径。
+- 旧记忆文档、`~/.che/knowledge/` 与 `~/.che/wiki/` 都不被读取，且不存在迁移代码路径。
 
 ## 9. 验证方式
 
 - 三层各自的单元测试见各自 Spec 的验证方式一节；
-- `tests/unit/test-chat-context-budget.el` 覆盖预算表与新上限；
-- `tests/unit/test-chat-observability-view.el` 覆盖三层视图；
+- `tests/unit/test-che-context-budget.el` 覆盖预算表与新上限；
+- `tests/unit/test-che-observability-view.el` 覆盖三层视图；
 - 每个改动模块必须源码加载与整仓库 load-path 字节编译通过；
 - canonical 套件全绿，零 provider 请求；
 - 实现时需同步的人类文档：`docs/self-knowledge-and-storage.md`（三处变成四层）、

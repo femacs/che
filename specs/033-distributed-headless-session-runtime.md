@@ -50,7 +50,7 @@ copy these authorities into a universal remote-session record.
 
 ## Runtime Identity
 
-`chat-runtime-instance` has one unversioned closed shape containing:
+`che-runtime-instance` has one unversioned closed shape containing:
 
 - stable runtime instance ID and authenticated principal ID;
 - host identity, installation identity and process generation;
@@ -61,7 +61,7 @@ copy these authorities into a universal remote-session record.
 - last heartbeat, connected and stopped timestamps;
 - bounded redacted failure summary.
 
-A `chat-session-lease` binds session ID, runtime instance ID, lease generation,
+A `che-session-lease` binds session ID, runtime instance ID, lease generation,
 fencing token, acquired/renewed/expiry timestamps and capability snapshot digest.
 Only the current fencing token may append authoritative session state. A stale
 owner can finish local cleanup but all later mutations are rejected.
@@ -93,7 +93,7 @@ record events and reach terminal states with no display attached. It must expose
 the same bounded status, cancellation and evidence operations as an interactive
 runtime.
 
-`chat-runtime-attachment` is an ephemeral authenticated view lease containing
+`che-runtime-attachment` is an ephemeral authenticated view lease containing
 attachment ID, principal, session, runtime generation, requested view capabilities
 and last acknowledged event sequence. Attachments may be read-only or interactive.
 An interactive attachment still uses normal admission and approval operations;

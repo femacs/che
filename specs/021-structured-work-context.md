@@ -17,17 +17,17 @@ projections over that state.
 This contract does not replace:
 
 - the transcript, which remains the complete conversation record;
-- `chat-memory-item`, which remains attributable long-term memory;
+- `che-memory-item`, which remains attributable long-term memory;
 - session scratch files, which remain temporary arbitrary artifacts;
-- `chat-task`, which remains schedulable work lifecycle;
-- `chat-work-plan`, which owns ordered TODO state.
+- `che-task`, which remains schedulable work lifecycle;
+- `che-work-plan`, which owns ordered TODO state.
 
 A working note records what the current task must remember. It is evidence or
 working state, never an instruction merely because an Agent wrote it.
 
 ## Context Fragment Contract
 
-`chat-context-fragment` has one unversioned closed shape containing:
+`che-context-fragment` has one unversioned closed shape containing:
 
 - stable ID and content digest;
 - kind: `system`, `instruction`, `objective`, `working-note`, `history`,
@@ -39,13 +39,13 @@ working state, never an instruction merely because an Agent wrote it.
 - typed payload plus bounded metadata;
 - creation/update time and active, superseded or archived status.
 
-`chat-context-bundle` contains the target session, turn, task, project, path,
+`che-context-bundle` contains the target session, turn, task, project, path,
 active profile and active work-target identities, the ordered selected
 fragments, omitted-fragment diagnostics, token measurements and a deterministic
 bundle digest.
 
 The runtime keeps standing-context fragments separate. Transcript history and
-the current objective remain typed `chat-message` records; native tool schemas
+the current objective remain typed `che-message` records; native tool schemas
 remain structured request options. A transport adapter may serialize fragments
 to provider messages only after scope filtering, authority ordering, budget
 selection and diagnostics have completed. A serializer must preserve source
@@ -91,14 +91,14 @@ sources has a different fragment digest and is never collapsed.
 
 ## Project Instruction Graph
 
-`chat-project` discovers the optional global AGENTS source followed by project
+`che-project` discovers the optional global AGENTS source followed by project
 AGENTS files from filesystem root to the target path. Each file becomes a
 separate instruction fragment whose directory defines a subtree scope.
 
 An AGENTS file may declare dependencies with a hidden JSON directive:
 
 ```markdown
-<!-- chat-agents: {"include":[".agents/00-entry/current.md"]} -->
+<!-- che-agents: {"include":[".agents/00-entry/current.md"]} -->
 ```
 
 Includes are relative to the declaring file unless project-root relative paths
@@ -123,7 +123,7 @@ is visible and cannot make a successfully read parent disappear.
 
 ## Working Note Contract
 
-`chat-work-note` has one unversioned closed shape containing:
+`che-work-note` has one unversioned closed shape containing:
 
 - stable ID, key and revision;
 - kind: `fact`, `decision`, `constraint`, `hypothesis`, `artifact`, `blocker`,
@@ -151,11 +151,11 @@ injected every turn.
 "Budget" names two independent limits and they must never share a status field:
 
 - the **step budget** limits model/tool turns in one Agent run. Spec 038 and
-  `chat-agent-budget` own it. The final permitted step withdraws tools and asks
+  `che-agent-budget` own it. The final permitted step withdraws tools and asks
   for a bounded handoff containing completed work, remaining work and the next
   action; exhaustion is not reported as Goal completion or task failure;
 - the **context budget** is the exact model window available to one request.
-  `chat-context-budget` owns provider/model capacity, usable capacity, measured
+  `che-context-budget` owns provider/model capacity, usable capacity, measured
   usage, remaining tokens, protected usage/cap, compactable usage and the
   compaction threshold.
 
@@ -183,7 +183,7 @@ language that merely asks to remain resident has no mechanical effect unless it
 matches such a configured heading; this keeps selection deterministic.
 
 Resident declarations are bounded. They are selected in document order up to
-`chat-context-protected-max-ratio`; after the first block that does not fit, that
+`che-context-protected-max-ratio`; after the first block that does not fit, that
 block and all later resident declarations are demoted to compactable and a
 visible diagnostic names the overflow and remedy. No declaration can consume the
 working region or silently displace higher-authority system content. The same

@@ -35,7 +35,7 @@ only when both endpoint scopes are authorized.
 
 ## Composite View
 
-`chat-composite-view` is a UI document containing ordered placements. Each
+`che-composite-view` is a UI document containing ordered placements. Each
 placement references one authoritative session, display title, position, collapsed
 state and optional focused topic. The sessions remain ordinary sessions with their
 own provider/model, mode, Goal, plan, queue, prompt and permissions.

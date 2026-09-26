@@ -1,0 +1,908 @@
+;;; che-agent.el --- Stateful agent wrapper around the kernel loop -*- lexical-binding: t -*-
+
+;; Copyright (C) 2026 che contributors
+;; License: 1PL (One Public License) - https://license.pub/1pl/
+
+;; Author: che contributors
+;; Keywords: chat, agent, tools
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; Public API for the agent kernel.  The loop lives in
+;; `che-agent-loop'.  This file owns construction, cancellation,
+;; incorporation and follow-up queues.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'che-agent-types)
+(require 'che-agent-progress)
+(require 'che-agent-loop)
+(require 'che-agent-profile)
+(require 'che-llm)
+(require 'che-task)
+(require 'che-goal)
+(require 'che-requirement)
+(require 'che-closeout)
+(require 'che-work-plan)
+(require 'che-workspace)
+(require 'che-run-intervention)
+
+(defun che-agent-active-p (run)
+  "Return non-nil while RUN is still in flight."
+  (and (che-agent-run-state-p run)
+       (not (che-agent-run-state-done run))))
+
+(defun che-agent-safe-checkpoint (run)
+  "Return RUN's bounded safe-checkpoint estimate, or nil.
+The result is runtime-authored evidence suitable for requirement admission."
+  (let ((at-ms (and (che-agent-run-state-p run)
+                    (che-agent-run-state-safe-checkpoint-at-ms run))))
+    (when (and (che-agent-active-p run)
+               (integerp at-ms)
+               (>= at-ms (round (* 1000 (float-time))))
+               (symbolp (che-agent-run-state-safe-checkpoint-basis run))
+               (stringp (che-agent-run-state-task-id run)))
+      (list :at-ms at-ms
+            :basis (che-agent-run-state-safe-checkpoint-basis run)
+            :phase (che-agent-run-state-phase run)
+            :task-id (che-agent-run-state-task-id run)))))
+
+(defun che-agent--parent-task-id (session explicit-id)
+  "Return a running parent task from EXPLICIT-ID or SESSION metadata."
+  (let* ((metadata (and session (che-session-metadata session)))
+         (id (or explicit-id
+                 (cdr (assoc 'activeTaskId metadata))
+                 (cdr (assoc 'parentTaskId metadata))))
+         (task (and id (che-task-get id))))
+    (and task (eq (che-task-status task) 'running) id)))
+
+(defun che-agent--set-active-task-id (session id)
+  "Set SESSION's transient active task marker to ID."
+  (when session
+    (let ((metadata (assq-delete-all
+                     'activeTaskId
+                     (copy-tree (che-session-metadata session)))))
+      (setf (che-session-metadata session)
+            (if id (cons (cons 'activeTaskId id) metadata) metadata)))))
+
+(defun che-agent--task-result (value)
+  "Return VALUE bounded for durable task storage."
+  (when value
+    (truncate-string-to-width
+     (if (stringp value) value (format "%S" value))
+     8000 nil nil t)))
+
+(defun che-agent--task-outcome (event)
+  "Return the durable task outcome justified by agent-end EVENT."
+  (let ((status (plist-get event :status))
+        (reason (plist-get event :reason))
+        (content (che-agent--task-result (plist-get event :content))))
+    (pcase status
+      ('completed (if (string-blank-p (or content "")) 'partial 'completed))
+      ('stopped
+       (if (memq reason '(work-plan-blocked capability-snapshot-stale
+                                            requirement-blocked))
+           'blocked
+         'partial))
+      ('cancelled 'cancelled)
+      (_ 'failed))))
+
+(defun che-agent--task-metadata-id (task key)
+  "Return text identity KEY from TASK metadata."
+  (let ((value (alist-get key (che-task-metadata task))))
+    (and (stringp value) (not (string-empty-p value)) value)))
+
+(defun che-agent--set-task-metadata (task key value)
+  "Set durable TASK metadata KEY to VALUE."
+  (setf (che-task-metadata task)
+        (cons (cons key value)
+              (assq-delete-all key (copy-tree (che-task-metadata task)))))
+  task)
+
+(defconst che-agent--runtime-task-metadata-keys
+  '("adapter" "restartPolicy" "runId" "planId" "workTargetId"
+    "workspaceId" "closeoutId")
+  "Task metadata keys owned exclusively by the Agent runtime.")
+
+(defun che-agent--external-task-metadata (metadata)
+  "Return caller METADATA without Agent runtime-owned keys."
+  (cl-remove-if
+   (lambda (entry)
+     (let ((key (and (consp entry) (car entry))))
+       (member (cond
+                ((symbolp key) (symbol-name key))
+                ((stringp key) key))
+               che-agent--runtime-task-metadata-keys)))
+   (copy-tree metadata)))
+
+(defun che-agent--linked-requirement (task)
+  "Return TASK's declared requirement intake, or signal when unresolved."
+  (when-let* ((intake-id
+               (che-agent--task-metadata-id task 'requirementIntakeId)))
+    (let ((session-id (che-task-session-id task)))
+      (unless session-id
+        (error "Linked requirement %s has no owning session" intake-id))
+      (or (che-requirement-get session-id intake-id)
+          (error "Linked requirement %s does not exist in session %s"
+                 intake-id session-id)))))
+
+(defun che-agent--settle-task-requirement (task outcome reason)
+  "Settle every requirement owned by TASK for OUTCOME, or signal.
+Only completion and cancellation close intake.  Partial, blocked and failed
+tasks deliberately leave their requirement pending for later reconciliation."
+  (let ((target (pcase outcome
+                  ('completed 'completed)
+                  ('cancelled 'cancelled))))
+    (when target
+      ;; Preserve the declared-admission fail-closed contract even if the
+      ;; intake store is damaged after dispatch began.
+      (che-agent--linked-requirement task)
+      (che-requirement-settle-task
+       (che-task-session-id task) (che-task-id task) target
+       (or (che-agent--task-result reason)
+           (format "linked task %s" outcome))))))
+
+(defun che-agent--closeout-id (task)
+  "Return TASK's durable closeout id, if declared."
+  (che-agent--task-metadata-id task 'closeoutId))
+
+(defun che-agent--closeout (task)
+  "Return TASK's durable closeout, or signal when declared but absent."
+  (when-let ((closeout-id (che-agent--closeout-id task)))
+    (or (che-closeout-get (che-task-session-id task) closeout-id)
+        (error "Declared closeout %s is missing" closeout-id))))
+
+(cl-defun che-agent--closeout-record
+    (task name status &key evidence-id summary error)
+  "Record TASK closeout condition NAME with STATUS."
+  (when-let ((closeout (che-agent--closeout task)))
+    (che-closeout-record-condition
+     (che-task-session-id task) (che-closeout-id closeout)
+     (che-closeout-revision closeout) name status
+     :evidence-id evidence-id :summary summary :error error)))
+
+(defun che-agent--closeout-plan (task session)
+  "Return the work plan governed by TASK in SESSION, if any."
+  (when session
+    (let ((plan-id (che-agent--task-metadata-id task 'planId)))
+      (or (and plan-id (che-work-plan-find session plan-id))
+          (when-let ((plan (che-work-plan-current session)))
+            (and (or (null (che-work-plan-task-id plan))
+                     (equal (che-task-id task)
+                            (che-work-plan-task-id plan)))
+                 plan))))))
+
+(defun che-agent--closeout-pending-names (closeout)
+  "Return unsatisfied required condition names from CLOSEOUT."
+  (mapcar
+   #'che-closeout-condition-name
+   (seq-filter
+    (lambda (condition)
+      (and (che-closeout-condition-required condition)
+           (not (eq (che-closeout-condition-status condition) 'satisfied))))
+    (che-closeout-conditions closeout))))
+
+(defun che-agent--record-plan-closeout (task session outcome)
+  "Record TASK's plan postcondition for OUTCOME in SESSION."
+  (when (che-agent--closeout task)
+    (let ((plan (che-agent--closeout-plan task session)))
+      (cond
+       ((null plan)
+        (che-agent--closeout-record
+         task "plan-terminal" 'satisfied
+         :evidence-id (format "%s:no-plan" (che-agent--closeout-id task))
+         :summary "No work plan is bound to this task."))
+       ((or (eq (che-work-plan-status plan) 'completed)
+            (and (eq outcome 'cancelled)
+                 (eq (che-work-plan-status plan) 'cancelled)))
+        (che-agent--closeout-record
+         task "plan-terminal" 'satisfied
+         :evidence-id
+         (format "%s:%d" (che-work-plan-id plan)
+                 (che-work-plan-revision plan))
+         :summary (format "Work plan ended %s."
+                          (che-work-plan-status plan))))
+       (t
+        (che-agent--closeout-record
+         task "plan-terminal" 'failed
+         :error (format "Work plan remains %s."
+                        (che-work-plan-status plan))))))))
+
+(defun che-agent--record-requirement-closeout (task outcome reason)
+  "Settle and record TASK requirements when closeout prerequisites permit."
+  (when-let ((closeout (che-agent--closeout task)))
+    (cond
+     ((eq outcome 'cancelled)
+      (condition-case err
+          (progn
+            (che-agent--settle-task-requirement task outcome reason)
+            (che-agent--closeout-record
+             task "requirements-settled" 'satisfied
+             :evidence-id (format "%s:cancelled" (che-task-id task))
+             :summary "Task-owned requirements were cancelled."))
+        (error
+         (che-agent--closeout-record
+          task "requirements-settled" 'failed
+          :error (error-message-string err))
+         (signal (car err) (cdr err)))))
+     ((not (eq outcome 'completed))
+      (che-agent--closeout-record
+       task "requirements-settled" 'failed
+       :error (format "Task ended %s; requirements remain pending." outcome)))
+     ((che-closeout-required-ready-p closeout "requirements-settled")
+      (condition-case err
+          (progn
+            (che-agent--settle-task-requirement task outcome reason)
+            (che-agent--closeout-record
+             task "requirements-settled" 'satisfied
+             :evidence-id (format "%s:requirements" (che-task-id task))
+             :summary "Every task-owned requirement reached completed."))
+        (error
+         (che-agent--closeout-record
+          task "requirements-settled" 'failed
+          :error (error-message-string err))
+         (signal (car err) (cdr err))))))))
+
+(defun che-agent--finish-task (task event &optional session)
+  "Finish tracked TASK from an agent-end EVENT and return its outcome."
+  (if (che-task-terminal-p task)
+      (che-task-status task)
+    (let* ((outcome (che-agent--task-outcome event))
+           (content (che-agent--task-result (plist-get event :content)))
+           (reason (che-agent--task-result (plist-get event :reason))))
+      (che-agent--set-task-metadata task 'closeoutOutcome
+                                     (symbol-name outcome))
+      (che-task-transition task 'closing :result content :error reason)
+      (condition-case err
+          (progn
+            (when (che-agent--closeout task)
+              (che-agent--closeout-record
+               task "agent-termination" 'satisfied
+               :evidence-id
+               (or (che-agent--task-metadata-id task 'runId)
+                   (format "%s:agent-end" (che-task-id task)))
+               :summary (format "Agent runtime ended %s."
+                                (plist-get event :status)))
+              (che-agent--record-plan-closeout task session outcome)
+              (che-agent--record-requirement-closeout task outcome reason))
+            (unless (che-agent--closeout task)
+              (che-agent--settle-task-requirement task outcome reason))
+            (when (and (eq outcome 'completed)
+                       (when-let ((closeout (che-agent--closeout task)))
+                         (not (eq (che-closeout-status closeout) 'completed))))
+              (let* ((closeout (che-agent--closeout task))
+                     (pending (che-agent--closeout-pending-names closeout)))
+                (setq outcome 'partial
+                      reason (format "Closeout incomplete: %s"
+                                     (string-join pending ", "))))))
+        (error
+         (setq outcome 'partial
+               reason (format "Task closeout failed: %s"
+                              (error-message-string err)))))
+      (che-task-transition
+       task outcome :result content
+       :error (unless (eq outcome 'completed)
+                (or reason
+                    (and (string-blank-p (or content ""))
+                         "Agent ended without a final answer.")
+                    (format "Agent ended %s" outcome))))
+      outcome)))
+
+(defun che-agent-reconcile-task-closeout (task-or-id)
+  "Complete safe local closeout for a partial TASK-OR-ID.
+
+External postconditions must already have been observed and recorded through
+`che-closeout-record-condition' or `che-closeout-retry-condition'.  This
+function never executes remote, integration, workspace or local cleanup."
+  (let* ((task (if (che-task-p task-or-id)
+                   task-or-id
+                 (or (che-task-get task-or-id)
+                     (error "Task not found: %s" task-or-id))))
+         (outcome (che-agent--task-metadata-id task 'closeoutOutcome))
+         (closeout (che-agent--closeout task)))
+    (unless closeout
+      (error "Task %s has no composed closeout" (che-task-id task)))
+    (unless (and (che-task-terminal-p task)
+                 (equal outcome "completed"))
+      (error "Task %s is not a recoverable completed execution"
+             (che-task-id task)))
+    (unless (che-closeout-required-ready-p closeout "requirements-settled")
+      (error "Closeout %s still has unsatisfied postconditions: %s"
+             (che-closeout-id closeout)
+             (string-join (che-agent--closeout-pending-names closeout) ", ")))
+    (condition-case err
+        (progn
+          (che-agent--settle-task-requirement
+           task 'completed "reconciled composed closeout")
+          (che-agent--closeout-record
+           task "requirements-settled" 'satisfied
+           :evidence-id (format "%s:requirements" (che-task-id task))
+           :summary "Every task-owned requirement reached completed."))
+      (error
+       (che-agent--closeout-record
+        task "requirements-settled" 'failed
+        :error (error-message-string err))
+       (signal (car err) (cdr err))))
+    (che-agent--closeout task)))
+
+(defun che-agent--default-closeout-postconditions (config)
+  "Return built-in and explicit postconditions declared by CONFIG."
+  (append
+   '(((name . "agent-termination") (scope . "remote")
+      (required . t) (retryPolicy . "never"))
+     ((name . "plan-terminal") (scope . "local")
+      (required . t) (retryPolicy . "observe"))
+     ((name . "requirements-settled") (scope . "local")
+      (required . t) (retryPolicy . "idempotent")))
+   (copy-tree (plist-get config :closeout-postconditions))))
+
+(defun che-agent--create-task (config)
+  "Create the foreground runtime task requested by CONFIG."
+  (let* ((session (plist-get config :session))
+         (provider (plist-get config :provider))
+         (model (plist-get config :model))
+         (task-id (or (plist-get config :task-id)
+                      (che-session-new-message-id "agent-task")))
+         (run-id (plist-get config :run-id))
+         (plan (and session (che-work-plan-current session)))
+         (plan-id (and plan (che-work-plan-id plan)))
+         (workspace
+          (and session (fboundp 'che-workspace-get)
+               (che-workspace-get session)))
+         (work-target-id
+          (and session
+               (che-session-metadata-get session 'activeWorkTargetId)))
+         (closeout-id (and session (che-session-new-message-id "closeout")))
+         (metadata
+          (append
+           '((adapter . "agent")
+             (restartPolicy . "attach"))
+           `((runId . ,run-id))
+           (when plan-id `((planId . ,plan-id)))
+           (when work-target-id `((workTargetId . ,work-target-id)))
+           (when workspace `((workspaceId . ,(che-workspace-id workspace))))
+           (when closeout-id `((closeoutId . ,closeout-id)))
+           (che-agent--external-task-metadata
+            (plist-get config :task-metadata))))
+         (task
+          (che-task-adopt
+           :id task-id
+           :parent-id
+           (che-agent--parent-task-id
+            session (plist-get config :parent-task-id))
+           :kind (or (plist-get config :task-kind) 'agent)
+           :title (or (plist-get config :task-title)
+                      (and session (che-session-name session))
+                      "Agent run")
+           :status 'queued
+           :session-id (and session (che-session-id session))
+           :source 'agent
+           :payload
+           `((provider . ,(and provider (symbol-name provider)))
+             (model . ,model)
+             (runId . ,run-id)
+             (transport . ,(symbol-name
+                            (or (plist-get config :transport) 'sync))))
+           :metadata metadata
+           :child-policy 'cancel)))
+    (when closeout-id
+      (condition-case err
+          (che-closeout-open
+           session task-id run-id (che-agent--default-closeout-postconditions config)
+           :id closeout-id :plan-id plan-id
+           :workspace-id (and workspace (che-workspace-id workspace)))
+        (error
+         (che-task-transition task 'failed :error (error-message-string err))
+         (signal (car err) (cdr err)))))
+    (che-task-transition task 'running)
+    (when-let* ((intake-id
+                 (che-agent--task-metadata-id task 'requirementIntakeId)))
+      (condition-case err
+          (let ((intake (che-agent--linked-requirement task)))
+            (che-requirement-link-task
+             (che-task-session-id task) intake-id
+             (che-requirement-intake-revision intake) (che-task-id task)))
+        (error
+         (che-task-transition task 'failed
+                               :error (error-message-string err))
+         (signal (car err) (cdr err)))))
+    (when session
+      (che-goal-link-task session (che-task-id task)))
+    task))
+
+(defun che-agent-start (config)
+  "Start an agent run from CONFIG and return the run state.
+
+CONFIG is a plist with these keys:
+
+  :provider        provider symbol (required)
+  :model           concrete remote model name (optional only when the provider
+                   registration supplies one)
+  :messages        initial list of che-message structs (required)
+  :session         session passed to tool execution
+  :profile         optional agent profile id
+  :project-root    root used for trusted project extension discovery
+  :context-target-path
+                   target path used for scoped context selection
+  :context-fragments
+                   typed standing context retained until request projection
+  :track-task      non-nil records this run as a durable runtime task
+  :task-id         optional stable id for the tracked task
+  :parent-task-id  optional parent id for the tracked task
+  :task-title      optional display title for the tracked task
+  :task-kind       optional task kind, default `agent'
+  :task-metadata   durable alist linking admitted input and requirement ids
+  :transport       `sync' (default) or `stream'
+  :send-mode       input behavior active when this run was dispatched
+  :on-event        event callback (lambda (event))
+  :should-stop-fn  optional stop predicate (lambda (run processed))
+  :incorporation-fn     optional (lambda (run)) returning extra messages
+  :followup-fn     optional (lambda (processed)) returning follow-up text
+  :transform-context-fn
+                   optional (lambda (run messages)) returning messages
+                   for each step after pre-step hooks
+  :prepare-next-turn-fn
+                   optional (lambda (run processed)) returning messages
+                   to append before any continued turn
+  :queue-mode      `fifo' (default) or `lifo' for incorporation/follow-up queues
+  :max-steps       step limit, default `che-agent-max-steps'
+  :native-tools    override `che-agent-native-tools' for this run
+  :request-options extra plist passed to the transport
+  :followup-request-options
+                   options merged over :request-options from the
+                   second turn on, so follow-up requests can use a
+                   different timeout or budget
+
+Events are delivered synchronously through :on-event.  The final
+`agent-end' event carries :status one of `completed', `stopped',
+`error', or `cancelled', plus accumulated :content, :tool-calls,
+:tool-results, :tool-events, :raw-request, :raw-response, and :steps."
+  (setq config (che-agent-profile-prepare-config config))
+  (let* ((session (plist-get config :session))
+         (provider (plist-get config :provider))
+         (attach-record (plist-get config :attach-record))
+         (attach-plan (plist-get config :attach-plan)))
+    (unless (symbolp provider)
+      (error "Agent run requires a provider symbol"))
+    (let* ((model (or (plist-get config :model)
+                      (and session
+                           (eq provider (che-session-model-id session))
+                           (che-session-model-name session))
+                      (plist-get (che-llm-get-provider-config provider)
+                                 :model)))
+           (request-options
+            (plist-put (copy-tree (plist-get config :request-options))
+                       :model model))
+           (_validated-model
+            (unless (and (stringp model) (not (string-blank-p model)))
+              (error "Agent run requires a concrete model for %s" provider)))
+           (_validated-attachment
+            (when attach-record
+              (let* ((context
+                      (che-run-intervention-execution-context attach-record))
+                     (stored-profile
+                      (che-run-intervention-execution-context-get
+                       context 'profileId))
+                     (resolved-profile (plist-get config :profile-resolved)))
+                (unless (and
+                         (equal (symbol-name provider)
+                                (che-run-intervention-execution-context-get
+                                 context 'provider))
+                         (equal model
+                                (che-run-intervention-execution-context-get
+                                 context 'model))
+                         (equal stored-profile
+                                (and resolved-profile
+                                     (symbol-name
+                                      (che-agent-profile-id
+                                       resolved-profile)))))
+                  (error "Agent restart provider, model, or profile changed")))))
+           (run-id (or (plist-get config :run-id)
+                       (che-session-new-message-id "agent-run")))
+           (config (plist-put
+                    (plist-put
+                     (plist-put config :model model)
+                     :request-options request-options)
+                    :run-id run-id))
+         (previous-active-id
+          (and (null attach-record) session
+               (cdr (assoc 'activeTaskId
+                           (che-session-metadata session)))))
+         (task (if attach-record
+                   (che-task-get (che-run-intervention-task-id attach-record))
+                 (and (plist-get config :track-task)
+                      (che-agent--create-task config))))
+         (on-event (plist-get config :on-event))
+         (run (che-agent--run-create
+              :provider provider
+              :model model
+              :messages (plist-get config :messages)
+              :session session
+              :execution-session (plist-get config :execution-session)
+              :profile (plist-get config :profile-resolved)
+              :task-id (and task (che-task-id task))
+              :run-id run-id
+              :project-root (plist-get config :project-root)
+              :context-target-path (plist-get config :context-target-path)
+              :context-fragments (plist-get config :context-fragments)
+              :progress-state (che-agent-progress-state-create)
+              :failure-state (che-agent-failure-state-create)
+              :transport (or (plist-get config :transport) 'sync)
+              :send-mode (plist-get config :send-mode)
+              :on-event
+              (lambda (event)
+                (when (and task (eq (plist-get event :type) 'agent-end))
+                  (condition-case err
+                      (setq event
+                            (plist-put
+                             (plist-put event :task-id (che-task-id task))
+                             :task-outcome
+                             (che-agent--finish-task task event session)))
+                    (error
+                     (unless (che-task-terminal-p task)
+                       (che-task-transition
+                        task 'partial
+                        :result (che-agent--task-result
+                                 (plist-get event :content))
+                        :error (format "Task closeout failed: %s"
+                                       (error-message-string err))))
+                     (setq event
+                           (plist-put
+                            (plist-put
+                             (plist-put event :task-id (che-task-id task))
+                             :task-outcome 'partial)
+                            :task-outcome-error
+                            (error-message-string err)))))
+                  (when-let ((closeout (ignore-errors
+                                        (che-agent--closeout task))))
+                    (setq event
+                          (plist-put
+                           (plist-put event :closeout-id
+                                      (che-closeout-id closeout))
+                           :closeout
+                           (che-closeout-summary closeout))))
+                  (che-agent--set-active-task-id
+                   session previous-active-id))
+                (when on-event
+                  (funcall on-event event)))
+              :should-stop-fn (plist-get config :should-stop-fn)
+              :incorporation-fn (plist-get config :incorporation-fn)
+              :followup-fn (plist-get config :followup-fn)
+              :transform-context-fn (plist-get config :transform-context-fn)
+              :prepare-next-turn-fn (plist-get config :prepare-next-turn-fn)
+              :max-steps (or (plist-get config :max-steps)
+                             che-agent-max-steps)
+              :step-budget (or (plist-get config :max-steps)
+                               che-agent-max-steps)
+              :request-options request-options
+              :followup-request-options
+              (plist-get config :followup-request-options)
+              :queue-mode (or (plist-get config :queue-mode) 'fifo)
+              :read-set (make-hash-table :test 'equal)
+              :native-tools (if (plist-member config :native-tools)
+                                (plist-get config :native-tools)
+                              che-agent-native-tools))))
+    (when attach-record
+      (unless (and task
+                   (memq (che-task-status task) '(running needs-attention)))
+        (error "Agent restart task is missing or not attachable: %s"
+               (che-run-intervention-task-id attach-record))))
+    (when task
+      (che-agent--set-active-task-id session (che-task-id task))
+      (when-let ((execution (che-agent-run-state-execution-session run)))
+        (che-session-metadata-set execution 'activeTaskId
+                                   (che-task-id task)))
+      (setf (che-task-cancel-function task)
+            (lambda (_task _reason)
+              (when (che-agent-active-p run)
+                (che-agent-cancel run)))))
+    (condition-case err
+        (progn
+          (when attach-record
+            (che-agent--restore-execution-context
+             run (che-run-intervention-execution-context attach-record)))
+          (if attach-record
+              (progn
+                (when (eq (che-task-status task) 'needs-attention)
+                  (che-task-transition task 'running :error nil))
+                (che-run-intervention-attach-runtime
+                 session run-id (che-run-intervention-revision attach-record)
+                 run)
+                (che-agent--install-restart-continuation run attach-plan))
+            (when (and session
+                     (che-session-id session)
+                     (che-session-created-at session)
+                     (che-session-updated-at session))
+            (che-run-intervention-open
+             session run-id :task-id (che-agent-run-state-task-id run)
+             :phase 'preparing :next-action 'dispatch-model
+             :execution-context (che-agent--execution-context run))
+              (che-run-intervention-register-runtime session run-id run))
+            (che-agent--emit run 'agent-start)
+            (when (che-agent-run-state-profile run)
+              (che-agent--emit run 'profile-resolved
+                                :profile (che-agent-run-state-profile run)))
+            (che-agent--turn run))
+          run)
+      (error
+       (when session
+         (che-run-intervention-unregister-runtime session run-id run))
+       (when (and task (not (che-task-terminal-p task)))
+         (if attach-record
+             (che-task-transition task 'needs-attention
+                                   :error (error-message-string err))
+           (che-task-transition task 'failed
+                                 :error (error-message-string err))))
+       (che-agent--set-active-task-id session previous-active-id)
+       (signal (car err) (cdr err)))))))
+
+(defun che-agent-attach (config)
+  "Attach CONFIG callbacks and runtime services to one durable paused run."
+  (let* ((session (plist-get config :session))
+         (run-id (or (plist-get config :run-id)
+                     (when-let* ((active (and session
+                                              (che-run-intervention-active
+                                               session))))
+                       (che-run-intervention-run-id active))))
+         (record (and session run-id
+                      (che-run-intervention-current session run-id))))
+    (unless record
+      (user-error "No durable Agent run is available to attach"))
+    (let ((existing (che-run-intervention-runtime-run session run-id)))
+      (if existing
+          existing
+        (unless (memq (che-run-intervention-state record) '(paused held))
+          (user-error "Agent run is not paused or held: %s"
+                      (che-run-intervention-state record)))
+        (let* ((context (che-run-intervention-execution-context record))
+               (get (lambda (key)
+                      (che-run-intervention-execution-context-get context key)))
+               (profile-id (funcall get 'profileId))
+               (provider (intern (funcall get 'provider)))
+               (model (funcall get 'model))
+               (transport (intern (funcall get 'transport)))
+               (plan (che-run-intervention-reconstruct-continuation
+                      session run-id)))
+          (unless (plist-get plan :ready)
+            (user-error
+             "Agent run has unresolved tool effects; reconcile them first"))
+          (che-agent-start
+           (append
+            (list :session session :provider provider :model model
+                  :profile (and profile-id (intern profile-id))
+                  :transport transport :run-id run-id :track-task t
+                  :attach-record record :attach-plan plan)
+            config)))))))
+
+(defun che-agent--cancel-owned-work (run)
+  "Cancel transport and tool work owned by RUN and return unresolved IDs."
+  (let (unresolved)
+    (dolist (fn (che-agent-run-state-cancel-functions run))
+      (condition-case _err
+          (let ((outcome (funcall fn run)))
+            (setq unresolved
+                  (append (plist-get outcome :uncancelled-call-ids)
+                          unresolved)))
+        (error (push "tool-scheduler" unresolved))))
+    (let ((handle (che-agent-run-state-handle run)))
+      (condition-case _err
+          (cond
+           ((functionp handle)
+            (let ((outcome (funcall handle)))
+              (when (and (listp outcome)
+                         (plist-member outcome :status)
+                         (not (memq (plist-get outcome :status)
+                                    '(cancelled already-terminal))))
+                (push "model-request" unresolved))))
+           ((and handle (buffer-live-p handle))
+            (che-llm-cancel-request handle))
+           ((processp handle)
+            (when (process-live-p handle)
+              (delete-process handle)))
+           ((timerp handle)
+            (cancel-timer handle))
+           (handle (push "model-request" unresolved)))
+        (error (push "model-request" unresolved))))
+    (setf (che-agent-run-state-handle run) nil)
+    (delete-dups (nreverse unresolved))))
+
+(defun che-agent-cancel (run)
+  "Cancel RUN and return non-nil when a live run was cancelled."
+  (when (che-agent-active-p run)
+    (setf (che-agent-run-state-cancelled run) t)
+    (che-agent--cancel-owned-work run)
+    (che-agent--finish run 'cancelled nil)
+    t))
+
+(defun che-agent--intervention-operation-id (run operation)
+  "Return a fresh durable identity for RUN's control OPERATION."
+  (che-session-new-message-id
+   (format "%s-%s" (che-agent-run-state-run-id run) operation)))
+
+(defun che-agent--request-intervention (run operation &optional operation-id)
+  "Request OPERATION for live RUN through its durable state machine."
+  (when (che-agent-active-p run)
+    (let* ((session (che-agent-run-state-session run))
+           (run-id (che-agent-run-state-run-id run))
+           (record (and session
+                        (che-run-intervention-current session run-id)))
+           (state (and record (che-run-intervention-state record))))
+      (unless record
+        (user-error "This run has no durable intervention record"))
+      (cond
+       ((or (and (eq operation 'pause) (memq state '(pause-pending paused)))
+            (and (eq operation 'hold) (memq state '(hold-pending held)))
+            (and (eq operation 'resume) (eq state 'running))
+            (and (eq operation 'stop) (memq state '(stopping stopped))))
+        record)
+       (t
+        (che-run-intervention-request
+         session run-id (che-run-intervention-revision record) operation
+         (or operation-id
+             (che-agent--intervention-operation-id run operation))))))))
+
+(defun che-agent-pause (run &optional operation-id)
+  "Pause RUN at its next safe boundary without cancelling current work."
+  (che-agent--request-intervention run 'pause operation-id))
+
+(defun che-agent-hold (run &optional operation-id)
+  "Hold RUN immediately before its next model request boundary."
+  (che-agent--request-intervention run 'hold operation-id))
+
+(defun che-agent-resume (run &optional operation-id)
+  "Resume paused or held RUN exactly once."
+  (when-let* ((record
+               (che-agent--request-intervention run 'resume operation-id)))
+    (or (che-agent-continue-intervention run) record)))
+
+(defun che-agent-add-cancel-function (run function)
+  "Register FUNCTION to run when RUN is cancelled."
+  (when (and (che-agent-run-state-p run) (functionp function))
+    (setf (che-agent-run-state-cancel-functions run)
+          (cons function (che-agent-run-state-cancel-functions run)))
+    function))
+
+(defun che-agent-clear-incorporation (run)
+  "Clear queued incorporation messages for RUN."
+  (when (che-agent-run-state-p run)
+    (setf (che-agent-run-state-incorporation-queue run) nil)
+    t))
+
+(defun che-agent-clear-follow-ups (run)
+  "Clear queued follow-up messages for RUN."
+  (when (che-agent-run-state-p run)
+    (setf (che-agent-run-state-followup-queue run) nil)
+    t))
+
+(defun che-agent-schedule-model-switch
+    (run provider model operation-id source request-options)
+  "Apply PROVIDER and MODEL to RUN at its next request boundary.
+OPERATION-ID and SOURCE identify the user-visible transition.  Scheduling
+never cancels or mutates the request already in flight; a newer schedule
+replaces an older one that has not yet reached a boundary.  REQUEST-OPTIONS
+is the complete provider-specific base for subsequent requests."
+  (unless (che-agent-run-state-p run)
+    (user-error "No agent run can accept a model switch"))
+  (unless (and (symbolp provider)
+               (stringp model)
+               (not (string-empty-p model)))
+    (user-error "A model switch needs a provider and concrete model"))
+  (setf (che-agent-run-state-pending-model-switch run)
+        (list :provider provider
+              :model model
+              :operation-id operation-id
+              :source source
+              :request-options (copy-tree request-options)))
+  (che-agent-run-state-pending-model-switch run))
+
+(defun che-agent-cancel-model-switch (run &optional operation-id)
+  "Cancel RUN's pending model switch and return non-nil when one was cleared.
+When OPERATION-ID is non-nil, leave a newer or otherwise different operation
+alone.  This keeps UI supersession from cancelling intent it did not create."
+  (when (che-agent-run-state-p run)
+    (let ((pending (che-agent-run-state-pending-model-switch run)))
+      (when (and pending
+                 (or (null operation-id)
+                     (equal operation-id (plist-get pending :operation-id))))
+        (setf (che-agent-run-state-pending-model-switch run) nil)
+        t))))
+
+(defun che-agent-stop (run &optional reason operation-id)
+  "Force-stop RUN and all work it owns without starting later effects."
+  (when (che-agent-active-p run)
+    (let* ((session (che-agent-run-state-session run))
+           (run-id (che-agent-run-state-run-id run)))
+      (when (and session
+                 (che-run-intervention-current session run-id))
+        (che-agent--request-intervention run 'stop operation-id))
+      ;; Set first so transport and tool callbacks racing cancellation are
+      ;; observational only and cannot schedule another request or effect.
+      (setf (che-agent-run-state-cancelled run) t)
+      (let ((unresolved (che-agent--cancel-owned-work run)))
+        (when (and session
+                   (che-run-intervention-current session run-id))
+          (che-run-intervention-cancel-open-tool-calls
+           session run-id (format "%s" (or reason 'force-stopped))
+           unresolved))
+        (che-agent--finish
+         run 'stopped
+         (if unresolved
+             (list :kind (or reason 'force-stopped)
+                   :uncancelled-operation-ids unresolved)
+           (or reason 'force-stopped))))
+      t)))
+
+(defun che-agent--queue-message (run queue message)
+  "Queue MESSAGE on RUN QUEUE respecting queue mode."
+  (let* ((getter (pcase queue
+                   ('incorporation #'che-agent-run-state-incorporation-queue)
+                   ('successor-incorporation
+                    #'che-agent-run-state-successor-incorporation-queue)
+                   ('followup #'che-agent-run-state-followup-queue)))
+         (current (funcall getter run))
+         (next (cons message current)))
+    (pcase queue
+      ('incorporation
+       (setf (che-agent-run-state-incorporation-queue run) next))
+      ('successor-incorporation
+       (setf (che-agent-run-state-successor-incorporation-queue run) next))
+      ('followup
+       (setf (che-agent-run-state-followup-queue run) next)))))
+
+(defun che-agent-incorporate (run message &optional point)
+  "Admit MESSAGE at RUN's exact structured Incorporation POINT.
+POINT defaults to the boundary selected by the current Run Stage.
+
+Also gives the run its budget back, counted from where it has got to, so
+that the newest input has as many steps as the first one did.  Without
+this, input arriving mid-run spends the budget instead of bringing any.
+
+Only `next-step' refreshes the current Run's Step budget and resumes a held
+request.  `successor-run' is retained for the scheduler after RUN settles."
+  (when (and (che-agent-run-state-p run) message)
+    (let* ((point (or point (che-agent-incorporation-point run)))
+           (kind (plist-get point :kind)))
+      (unless (and (che-agent--incorporation-point-valid-p point)
+                   (equal point (che-agent-incorporation-point run)))
+        (error "Invalid Incorporation Point %S for Run Stage %S"
+               point (che-agent-run-state-run-stage run)))
+      (che-agent--queue-message
+       run (pcase kind
+             ('next-step 'incorporation)
+             ('successor-run 'successor-incorporation))
+       message)
+      (che-agent--emit run 'incorporation-admitted
+                        :message message :point point
+                        :run-stage (che-agent-run-state-run-stage run))
+      (when (eq kind 'next-step)
+        (when-let ((budget (che-agent-run-state-step-budget run)))
+          (setf (che-agent-run-state-max-steps run)
+                (+ (che-agent-run-state-step run) budget))))
+      (when-let* ((session (che-agent-run-state-session run))
+                  (run-id (che-agent-run-state-run-id run))
+                  (record (che-run-intervention-current session run-id)))
+        (if (and (eq kind 'next-step)
+                 (eq 'held (che-run-intervention-state record)))
+            (progn
+              (che-run-intervention-request
+               session run-id (che-run-intervention-revision record)
+               'resume
+               (che-agent--intervention-operation-id run 'incorporate-resume)
+               :execution-context (che-agent--execution-context run))
+              (che-agent-continue-intervention run))
+          (che-agent--persist-execution-context run)))
+      message)))
+
+(defun che-agent-follow-up (run message)
+  "Queue MESSAGE to run only after RUN would otherwise stop."
+  (when (and (che-agent-run-state-p run) message)
+    (che-agent--queue-message
+     run 'followup message)
+    message))
+
+(provide 'che-agent)
+;;; che-agent.el ends here

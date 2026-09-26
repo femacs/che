@@ -43,10 +43,10 @@ structured data, and is never recovered by matching prose in the result text.
 - repeated refusals of the *same operation by class* (tool plus refusal class,
   never the arguments) are counted; a refusal for one path is a refusal for
   every path;
-- at `chat-agent-progress-failure-warning-threshold` (2) the request the model is
+- at `che-agent-progress-failure-warning-threshold` (2) the request the model is
   about to receive carries a reminder that names the boundary and forbids trying
   another path or argument, and asks it to change approach or state the blocker;
-- at `chat-agent-progress-failure-stop-threshold` (4) the run stops with the
+- at `che-agent-progress-failure-stop-threshold` (4) the run stops with the
   tool, the refusal class and the boundary text in its stop reason;
 - only a real mutation or verification clears the count. An inspection does not:
   inspecting and then retrying the refused call is the loop this exists to end.

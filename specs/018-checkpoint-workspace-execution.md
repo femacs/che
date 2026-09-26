@@ -13,7 +13,7 @@ without confusing durable records with live operating-system state.
 
 ## Checkpoint Contract
 
-The unversioned `chat-checkpoint` record contains:
+The unversioned `che-checkpoint` record contains:
 
 - checkpoint, session and Turn IDs;
 - reason, status and timestamps;
@@ -30,7 +30,7 @@ successful call.
 
 Snapshots live outside session JSONL. Session events carry IDs, counts and
 decisions, not copied file bodies. Checkpoint records and snapshots are
-revision-controlled and reloadable from `chat-checkpoint-directory`.
+revision-controlled and reloadable from `che-checkpoint-directory`.
 
 ## Ownership Boundary And Declared Writes
 
@@ -78,7 +78,7 @@ path included.
 
 ## Workspace Contract
 
-The unversioned `chat-workspace` record makes `chat-workspace` the sole owner of
+The unversioned `che-workspace` record makes `che-workspace` the sole owner of
 Agent-visible worktree operations. There is no migration, fallback or dual
 write. One inspection samples the durable registry, filesystem and one
 `git worktree list --porcelain` result and returns a stable observation revision
@@ -123,7 +123,7 @@ deterministic identity derived from their canonical root.
 
 ## Execution Contract
 
-The unversioned `chat-execution-request` contains an ID, backend, argv,
+The unversioned `che-execution-request` contains an ID, backend, argv,
 directory, environment, correlation IDs, idempotency, timeout, policy,
 canonical roots, network rules and metadata.
 Allowed idempotency classes are:

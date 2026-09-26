@@ -19,7 +19,7 @@ escape a mode because it asks for a tool that was not projected.
 
 ## Mode Contract
 
-`chat-session-mode` contains an ID, schema/revision, capability policy,
+`che-session-mode` contains an ID, schema/revision, capability policy,
 instruction-fragment IDs, allowed content types, export policy and display
 metadata. A session freezes its current mode revision. Only the current mode's
 guidance enters context.

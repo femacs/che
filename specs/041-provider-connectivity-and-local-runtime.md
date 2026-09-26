@@ -8,7 +8,7 @@ Depends on: Specs 005, 008, 029, 030, 037 and 038
 ## Goal
 
 Make endpoint, proxy, concrete-model limits and reasoning controls explicit frozen
-run capabilities, and let chat.el connect to or own a bounded local Ollama runtime
+run capabilities, and let che connect to or own a bounded local Ollama runtime
 without hiding process lifecycle or silently changing model behavior.
 
 ## Connection Profiles
@@ -144,7 +144,7 @@ precedence is:
 
 ```text
 request :context-window > provider :context-window >
-chat-model-default-context-window
+che-model-default-context-window
 ```
 
 The selected value and the exact model maximum are separate facts. The default
@@ -182,20 +182,20 @@ similar marketing words are not treated as an API contract.
 
 Ollama is available in two explicit modes:
 
-- `external`: chat.el connects to a configured endpoint and owns no process;
-- `managed`: chat.el starts, observes and stops one process that it owns.
+- `external`: che connects to a configured endpoint and owns no process;
+- `managed`: che starts, observes and stops one process that it owns.
 
-`chat-ollama-launch` and `/ollama launch` start a managed runtime asynchronously,
+`che-ollama-launch` and `/ollama launch` start a managed runtime asynchronously,
 record the executable, argv, environment allowlist, process identity, endpoint,
 bounded log reference and readiness result, then register a connection profile.
 The implementation uses the installed CLI's server operation; integration-launch
 commands for other applications are not the server lifecycle API.
 
-`chat-ollama-status` and `/ollama status` report ownership, process state and API
-readiness. `chat-ollama-stop` and `/ollama stop` stop only a process whose ownership
+`che-ollama-status` and `/ollama status` report ownership, process state and API
+readiness. `che-ollama-stop` and `/ollama stop` stop only a process whose ownership
 record matches this runtime. Startup reconciliation never kills a foreign listener.
 
-chat.el does not install the CLI, download a model or pull model weights implicitly.
+che does not install the CLI, download a model or pull model weights implicitly.
 Those are separate explicit human operations. Runtime logs and readiness bodies are
 bounded and redacted. Process startup, health checks and shutdown never block the UI
 thread.
@@ -223,7 +223,7 @@ thread.
   selection path, while unknown or oversized selections fail before dispatch;
 - exact model identity and effective context/reasoning settings are visible in run
   evidence and survive restart;
-- an external Ollama endpoint is never stopped by chat.el;
+- an external Ollama endpoint is never stopped by che;
 - a managed runtime reaches readiness, serves a bounded multimodal-capable request
   when the selected model supports it, and shuts down without an orphan process;
 - a foreign process on the configured endpoint produces a precise ownership conflict;

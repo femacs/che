@@ -11,7 +11,7 @@ Allow one project-owned custom system prompt to be loaded into a conversation
 without creating another prompt builder, weakening instruction provenance or
 making a running conversation change when a file happens to be edited.
 
-The canonical source is the single file `.chat-system-prompt.md` in the
+The canonical source is the single file `.che-system-prompt.md` in the
 conversation's stable session root. There is no `AGENTS.md` marker form, legacy
 filename, fallback search or source-precedence ladder. This clean contract keeps
 the custom prompt visibly separate from project Agent rules and avoids rewriting
@@ -40,13 +40,13 @@ editing the source behind the service.
 
 ## Conversation Snapshot
 
-The first time a conversation is opened after its stable root is known, chat.el
+The first time a conversation is opened after its stable root is known, che
 reads the source exactly once and persists an exact snapshot in session metadata.
 The snapshot records whether content was present, the content, its digest, source
 root and load time. Absence is a real snapshot state, so creating the file later
 does not make an existing conversation reread it accidentally.
 
-Reopening chat.el or the same saved conversation uses the persisted snapshot and
+Reopening che or the same saved conversation uses the persisted snapshot and
 does not touch the source. A conversation branch inherits its parent's snapshot.
 Changing a working directory or stable root also leaves the frozen snapshot
 unchanged. These rules preserve the instruction context that earlier turns used.
@@ -97,13 +97,13 @@ cannot race a request boundary.
 
 ## Public Operations
 
-- `chat-system-prompt-read` reads and validates the canonical source;
-- `chat-system-prompt-write` atomically writes or removes it;
-- `chat-system-prompt-initialize-session` creates the first persisted snapshot;
-- `chat-system-prompt-reload` explicitly replaces that snapshot;
-- `chat-system-prompt-current` returns the validated frozen content;
-- `chat-system-prompt-context-fragment` projects the snapshot into request context;
-- `chat-system-prompt-edit` opens the native editor over the same read/write API.
+- `che-system-prompt-read` reads and validates the canonical source;
+- `che-system-prompt-write` atomically writes or removes it;
+- `che-system-prompt-initialize-session` creates the first persisted snapshot;
+- `che-system-prompt-reload` explicitly replaces that snapshot;
+- `che-system-prompt-current` returns the validated frozen content;
+- `che-system-prompt-context-fragment` projects the snapshot into request context;
+- `che-system-prompt-edit` opens the native editor over the same read/write API.
 
 ## Acceptance
 

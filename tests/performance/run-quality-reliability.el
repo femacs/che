@@ -18,46 +18,46 @@
 (require 'seq)
 (require 'subr-x)
 
-(defconst chat-quality-reliability--root
+(defconst che-quality-reliability--root
   (file-name-as-directory
    (file-truename
     (expand-file-name "../.." (file-name-directory load-file-name)))))
-(defconst chat-quality-reliability--state
-  (make-temp-file "chat-quality-reliability-" t))
+(defconst che-quality-reliability--state
+  (make-temp-file "che-quality-reliability-" t))
 
-(setq default-directory chat-quality-reliability--root
-      chat-session-directory
-      (expand-file-name "sessions/" chat-quality-reliability--state)
-      chat-tool-forge-directory
-      (expand-file-name "tools/" chat-quality-reliability--state)
-      chat-edit-backup-directory
-      (expand-file-name "backups/" chat-quality-reliability--state)
-      chat-code-intel-index-directory
-      (expand-file-name "index/" chat-quality-reliability--state)
-      chat-work-context-directory
-      (expand-file-name "work-context/" chat-quality-reliability--state)
-      chat-log-file (expand-file-name "chat.log" chat-quality-reliability--state)
-(setenv "HOME" chat-quality-reliability--state)
-(dolist (directory (list chat-session-directory chat-tool-forge-directory
-                         chat-edit-backup-directory
-                         chat-code-intel-index-directory
-                         chat-work-context-directory))
+(setq default-directory che-quality-reliability--root
+      che-session-directory
+      (expand-file-name "sessions/" che-quality-reliability--state)
+      che-tool-forge-directory
+      (expand-file-name "tools/" che-quality-reliability--state)
+      che-edit-backup-directory
+      (expand-file-name "backups/" che-quality-reliability--state)
+      che-code-intel-index-directory
+      (expand-file-name "index/" che-quality-reliability--state)
+      che-work-context-directory
+      (expand-file-name "work-context/" che-quality-reliability--state)
+      che-log-file (expand-file-name "chat.log" che-quality-reliability--state)
+(setenv "HOME" che-quality-reliability--state)
+(dolist (directory (list che-session-directory che-tool-forge-directory
+                         che-edit-backup-directory
+                         che-code-intel-index-directory
+                         che-work-context-directory))
   (make-directory directory t))
 (add-to-list 'load-path (expand-file-name "tests/unit" default-directory))
 (load (expand-file-name "tests/test-paths.el" default-directory) nil t)
 (load (expand-file-name "tests/unit/test-helper.el" default-directory) nil t)
-(load (expand-file-name "chat.el" default-directory) nil t)
-(dolist (file '("test-chat-files.el" "test-chat-checkpoint.el"
-                "test-chat-code-verify.el" "test-chat-execution-isolation.el"
-                "test-chat-project.el" "test-chat-work-context.el"
-                "test-chat-work-plan.el" "test-chat-work-plan-ui.el"
-                "test-chat-agent.el" "test-chat-code-review.el"
-                "test-chat-code-collaboration.el"
-                "test-chat-code-intelligence.el" "test-chat-repo-map.el"))
+(load (expand-file-name "che.el" default-directory) nil t)
+(dolist (file '("test-che-files.el" "test-che-checkpoint.el"
+                "test-che-code-verify.el" "test-che-execution-isolation.el"
+                "test-che-project.el" "test-che-work-context.el"
+                "test-che-work-plan.el" "test-che-work-plan-ui.el"
+                "test-che-agent.el" "test-che-code-review.el"
+                "test-che-code-collaboration.el"
+                "test-che-code-intelligence.el" "test-che-repo-map.el"))
   (load (expand-file-name file (expand-file-name "tests/unit" default-directory))
         nil t))
 
-(defconst chat-quality-reliability--semantic-fixtures
+(defconst che-quality-reliability--semantic-fixtures
   '(("python" "alpha" "a.py" 1
      "def alpha():\n    return 1\ndef caller():\n    return alpha()\n")
     ("javascript" "aleph" "a.js" 1
@@ -84,7 +84,7 @@
      "CREATE VIEW lambda_view AS SELECT 1 AS value;\nSELECT * FROM lambda_view;\n"))
   "Deterministic 12-language semantic fixture definitions.")
 
-(defun chat-quality-reliability--run-test (name)
+(defun che-quality-reliability--run-test (name)
   "Run ERT test NAME and return a bounded result alist."
   (ert-run-tests-batch name)
   (let* ((test (ert-get-test name))
@@ -93,57 +93,57 @@
     `((test . ,(symbol-name name))
       (passed . ,(if passed t :json-false)))))
 
-(defun chat-quality-reliability--validate-scenarios ()
+(defun che-quality-reliability--validate-scenarios ()
   "Fail before measurement when a directed scenario is not loaded."
-  (dolist (group chat-coding-acceptance-quality-scenarios)
+  (dolist (group che-coding-acceptance-quality-scenarios)
     (dolist (test-name (cddr group))
       (unless (ert-test-boundp test-name)
         (error "Quality scenario is unavailable: %s/%s"
                (car group) test-name)))))
 
-(defun chat-quality-reliability--await-map (root)
+(defun che-quality-reliability--await-map (root)
   "Refresh ROOT and return its terminal repository-map result."
   (let ((deadline (+ (float-time) 10.0)) result)
-    (chat-repo-map-refresh-async root (lambda (value) (setq result value)))
+    (che-repo-map-refresh-async root (lambda (value) (setq result value)))
     (while (and (null result) (< (float-time) deadline))
       (accept-process-output nil 0.005))
     (or result (error "Semantic repository map timed out"))))
 
-(defun chat-quality-reliability--semantic-corpus ()
+(defun che-quality-reliability--semantic-corpus ()
   "Measure definition, reference, and Top-5 counts by language."
-  (let* ((root (expand-file-name "semantic/" chat-quality-reliability--state))
-         (chat-code-intel--active-indexes (make-hash-table :test 'equal))
-         (chat-repo-map--cache (make-hash-table :test 'equal))
+  (let* ((root (expand-file-name "semantic/" che-quality-reliability--state))
+         (che-code-intel--active-indexes (make-hash-table :test 'equal))
+         (che-repo-map--cache (make-hash-table :test 'equal))
          rows index)
     (make-directory root t)
-    (dolist (fixture chat-quality-reliability--semantic-fixtures)
+    (dolist (fixture che-quality-reliability--semantic-fixtures)
       (with-temp-file (expand-file-name (nth 2 fixture) root)
         (insert (nth 4 fixture))))
-    (setq index (chat-code-intel-index-project root))
-    (chat-quality-reliability--await-map root)
-    (dolist (fixture chat-quality-reliability--semantic-fixtures)
+    (setq index (che-code-intel-index-project root))
+    (che-quality-reliability--await-map root)
+    (dolist (fixture che-quality-reliability--semantic-fixtures)
       (let* ((language (nth 0 fixture))
              (symbol (nth 1 fixture))
              (path (file-truename (expand-file-name (nth 2 fixture) root)))
              (definition-line (nth 3 fixture))
-             (definitions (chat-code-intel-find-definition index symbol))
-             (references (chat-code-intel-find-references index symbol))
+             (definitions (che-code-intel-find-definition index symbol))
+             (references (che-code-intel-find-references index symbol))
              (definition-hit
               (and (= (length definitions) 1)
                    (equal path (file-truename
-                                (chat-code-symbol-file (car definitions))))
+                                (che-code-symbol-file (car definitions))))
                    (= definition-line
-                      (chat-code-symbol-line (car definitions)))))
+                      (che-code-symbol-line (car definitions)))))
              (reference-true
               (cl-count-if
                (lambda (reference)
                  (and (equal path
                              (file-truename
-                              (chat-code-reference-file reference)))
-                      (> (chat-code-reference-line reference) 1)))
+                              (che-code-reference-file reference)))
+                      (> (che-code-reference-line reference) 1)))
                references))
              (query
-              (chat-repo-map-query
+              (che-repo-map-query
                root (list :query symbol :focus-file path
                           :token-budget 2000 :limit 5)))
              (top-five-hit
@@ -159,65 +159,65 @@
                 (topFiveQueries . 1)
                 (topFiveHits . ,(if top-five-hit 1 0)))
               rows)))
-    (chat-repo-map-discard root)
+    (che-repo-map-discard root)
     (vconcat (nreverse rows))))
 
-(defun chat-quality-reliability--review-corpus ()
+(defun che-quality-reliability--review-corpus ()
   "Return deterministic raw Review finding sets."
   '((expectedCriticalHigh . ["c1" "h1" "h2" "c2" "h3" "h4" "c3"])
     (reportedFormal . ["c1" "h1" "h2" "c2" "h3" "h4" "c3"
                        "low-noise"])))
 
-(defun chat-quality-reliability--prompt-samples ()
+(defun che-quality-reliability--prompt-samples ()
   "Measure plan plus active work-note share across 20 growing turns."
-  (let* ((chat-work-context--stores (make-hash-table :test 'equal))
-         (chat-work-context--indexes (make-hash-table :test 'equal))
-         (session (chat-session-create "Quality prompt" 'fixture))
-         (session-id (chat-session-id session))
+  (let* ((che-work-context--stores (make-hash-table :test 'equal))
+         (che-work-context--indexes (make-hash-table :test 'equal))
+         (session (che-session-create "Quality prompt" 'fixture))
+         (session-id (che-session-id session))
          (task-id "quality-task")
          samples)
-    (chat-session-metadata-set session 'code-enabled t)
-    (chat-session-metadata-set session 'activeTaskId task-id)
-    (chat-work-plan-create
+    (che-session-metadata-set session 'code-enabled t)
+    (che-session-metadata-set session 'activeTaskId task-id)
+    (che-work-plan-create
      session "Measure bounded context"
      '(((id . "inspect") (title . "Inspect context")
         (acceptance . "Context is measured"))
        ((id . "verify") (title . "Verify budget")
         (dependencies . ["inspect"]) (acceptance . "Budget passes"))))
-    (chat-work-note-upsert
+    (che-work-note-upsert
      session-id "next-step" '((action . "measure prompt"))
      :task-id task-id :kind 'next-step :scope 'task :scope-id task-id
      :source-id "quality:prompt")
-    (let* ((plan (chat-work-plan-context-fragment session task-id))
+    (let* ((plan (che-work-plan-context-fragment session task-id))
            (notes
-            (chat-work-note-fragments
+            (che-work-note-fragments
              session-id (list :session-id session-id :task-id task-id)))
            (plan-tokens
-            (chat-context-count-tokens
-             (chat-context-fragment-payload plan)))
+            (che-context-count-tokens
+             (che-context-fragment-payload plan)))
            (note-tokens
-            (chat-context-count-tokens
-             (mapconcat #'chat-context-fragment-payload notes "\n")))
+            (che-context-count-tokens
+             (mapconcat #'che-context-fragment-payload notes "\n")))
            (system-tokens
-            (chat-context-count-tokens
-             (chat-tool-caller-build-system-prompt
-              (chat-code--compose-system-prompt))))
+            (che-context-count-tokens
+             (che-tool-caller-build-system-prompt
+              (che-code--compose-system-prompt))))
            (schema-tokens
-            (chat-context-count-tokens
-             (json-encode (chat-tool-caller-provider-tools)))))
+            (che-context-count-tokens
+             (json-encode (che-tool-caller-provider-tools)))))
       (dotimes (index 20)
-        (chat-session-add-message
+        (che-session-add-message
          session
-         (make-chat-message
+         (make-che-message
           :id (format "quality-user-%d" index) :role :user
           :content (format "turn %d %s" index (make-string 240 ?u))))
-        (chat-session-add-message
+        (che-session-add-message
          session
-         (make-chat-message
+         (make-che-message
           :id (format "quality-assistant-%d" index) :role :assistant
           :content (format "result %d %s" index (make-string 240 ?a))))
         (let* ((message-tokens
-                (chat-context-total-tokens (chat-session-messages session)))
+                (che-context-total-tokens (che-session-messages session)))
                (input-tokens
                 (+ system-tokens schema-tokens plan-tokens note-tokens
                    message-tokens))
@@ -231,7 +231,7 @@
                 samples))))
     (vconcat (nreverse samples))))
 
-(defun chat-quality-reliability--revision ()
+(defun che-quality-reliability--revision ()
   "Return the exact measured Git revision."
   (string-trim
    (with-temp-buffer
@@ -239,7 +239,7 @@
        (error "Cannot resolve implementation revision"))
      (buffer-string))))
 
-(defun chat-quality-reliability--tree-clean-p ()
+(defun che-quality-reliability--tree-clean-p ()
   "Return non-nil when the measured Git worktree has no local changes."
   (string-empty-p
    (with-temp-buffer
@@ -247,24 +247,24 @@
        (error "Cannot inspect implementation worktree"))
      (string-trim (buffer-string)))))
 
-(defun chat-quality-reliability--gate-record (gate)
+(defun che-quality-reliability--gate-record (gate)
   "Return the bounded JSON representation of acceptance GATE."
-  `((name . ,(chat-coding-acceptance-gate-name gate))
-    (status . ,(symbol-name (chat-coding-acceptance-gate-status gate)))
-    (expected . ,(chat-coding-acceptance-gate-expected gate))
-    (actual . ,(chat-coding-acceptance-gate-actual gate))))
+  `((name . ,(che-coding-acceptance-gate-name gate))
+    (status . ,(symbol-name (che-coding-acceptance-gate-status gate)))
+    (expected . ,(che-coding-acceptance-gate-expected gate))
+    (actual . ,(che-coding-acceptance-gate-actual gate))))
 
 (unwind-protect
     (progn
-      (chat-quality-reliability--validate-scenarios)
-      (let* ((semantic-corpus (chat-quality-reliability--semantic-corpus))
-           (review-corpus (chat-quality-reliability--review-corpus))
-           (prompt-samples (chat-quality-reliability--prompt-samples))
+      (che-quality-reliability--validate-scenarios)
+      (let* ((semantic-corpus (che-quality-reliability--semantic-corpus))
+           (review-corpus (che-quality-reliability--review-corpus))
+           (prompt-samples (che-quality-reliability--prompt-samples))
            (semantic
-            (chat-coding-acceptance--semantic-summary semantic-corpus))
-           (review (chat-coding-acceptance--review-summary review-corpus))
+            (che-coding-acceptance--semantic-summary semantic-corpus))
+           (review (che-coding-acceptance--review-summary review-corpus))
            (prompt-median
-            (chat-coding-acceptance--plan-note-samples-median prompt-samples))
+            (che-coding-acceptance--plan-note-samples-median prompt-samples))
            (facts
             `((semantic . ,semantic)
               (review . ,review)
@@ -276,9 +276,9 @@
                . ((samples . ,prompt-samples)))))
            all-passed)
       (setq all-passed (and semantic review prompt-median t))
-      (dolist (group chat-coding-acceptance-quality-scenarios)
+      (dolist (group che-coding-acceptance-quality-scenarios)
         (let ((results
-               (mapcar #'chat-quality-reliability--run-test (cddr group))))
+               (mapcar #'che-quality-reliability--run-test (cddr group))))
           (unless (cl-every
                    (lambda (result) (eq t (alist-get 'passed result)))
                    results)
@@ -287,25 +287,25 @@
                 (append evidence (list (cons (car group) (vconcat results)))))))
       (let* ((metadata
               `((qualityReliability . ,facts) (evidence . ,evidence)))
-             (tree-clean (chat-quality-reliability--tree-clean-p))
-             (gates (chat-coding-acceptance-quality-gates metadata))
+             (tree-clean (che-quality-reliability--tree-clean-p))
+             (gates (che-coding-acceptance-quality-gates metadata))
              (gates-pass
               (cl-every
                (lambda (gate)
-                 (eq 'passed (chat-coding-acceptance-gate-status gate)))
+                 (eq 'passed (che-coding-acceptance-gate-status gate)))
                gates))
              (allow-dirty
               (equal "1" (getenv "CHAT_QUALITY_ALLOW_DIRTY")))
              (record
               `((schemaVersion . 1)
                 (implementationRevision .
-                                        ,(chat-quality-reliability--revision))
+                                        ,(che-quality-reliability--revision))
                 (implementationTreeClean . ,(if tree-clean t :json-false))
                 (measuredAt . ,(format-time-string "%FT%T%z"))
                 (qualityReliability . ,facts)
                 (acceptanceGates
                  . ,(vconcat
-                     (mapcar #'chat-quality-reliability--gate-record gates)))
+                     (mapcar #'che-quality-reliability--gate-record gates)))
                 (evidence . ,evidence)))
              (json-encoding-pretty-print t)
              (encoded (json-encode record))
@@ -320,7 +320,7 @@
         (princ encoded)
         (princ "\n")
         (unless all-passed (kill-emacs 1)))))
-  (when (file-directory-p chat-quality-reliability--state)
-    (delete-directory chat-quality-reliability--state t)))
+  (when (file-directory-p che-quality-reliability--state)
+    (delete-directory che-quality-reliability--state t)))
 
 ;;; run-quality-reliability.el ends here

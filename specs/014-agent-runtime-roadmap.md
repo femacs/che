@@ -6,7 +6,7 @@ Decision: 0019
 
 ## Final Goal
 
-Turn `chat.el` into an Emacs-native, provider-neutral and auditable Agent
+Turn `che` into an Emacs-native, provider-neutral and auditable Agent
 Runtime. A run should be able to plan, use tools, request permission, compact
 context, delegate work, survive interruption and explain afterwards what
 happened and why. Emacs remains the primary interaction surface; the runtime
@@ -88,7 +88,7 @@ contract.
 
 Deliverables:
 
-- one unversioned `chat-event` with identity, correlation and provenance;
+- one unversioned `che-event` with identity, correlation and provenance;
 - ordered blocker and observer registration;
 - per-event timeout and fail-open/fail-closed policy;
 - session wire persistence with runtime-owned metadata;
@@ -114,7 +114,7 @@ stream, instead of branching on model names or transport implementations.
 
 Deliverables:
 
-- one unversioned `chat-model-capabilities` contract for tools, tool-choice modes, thinking,
+- one unversioned `che-model-capabilities` contract for tools, tool-choice modes, thinking,
   structured output, streaming, modalities, context limits and options;
 - static declarations, optional provider discovery, a provenance-aware cache
   and deterministic fallback when discovery is unavailable;
@@ -144,7 +144,7 @@ Deliverables:
 - closed hook declarations built on the M1 blocker/observer contract;
 - discoverable, lazily loaded skills with explicit instructions, tools and
   capability requirements;
-- one unversioned `chat-agent-profile` for resolved instructions, model preference,
+- one unversioned `che-agent-profile` for resolved instructions, model preference,
   tool overlay, approval, context policy and budgets;
 - custom-agent composition and session-level selection;
 - validation, provenance and conflict diagnostics for every resolved overlay.
@@ -166,7 +166,7 @@ work with one durable, parallel and cancellable task contract.
 
 Deliverables:
 
-- one unversioned `chat-task` with the state path `queued -> running ->
+- one unversioned `che-task` with the state path `queued -> running ->
   waiting-approval/needs-attention -> completed/failed/canceled/interrupted`;
 - stable parent/child identity, cancellation tokens and terminal idempotence;
 - bounded parallel scheduling with resource-conflict checks;
@@ -191,7 +191,7 @@ pipeline without collapsing content into strings.
 
 Deliverables:
 
-- one unversioned `chat-content-part`;
+- one unversioned `che-content-part`;
 - adapters for current text messages, reasoning and tool records;
 - provider serializers and stream assemblers for supported modalities;
 - native transcript rendering, validation, size limits and artifact references;
@@ -274,7 +274,7 @@ Deliverables:
 
 Acceptance:
 
-- local `chat.el` use does not require app-bridge;
+- local `che` use does not require app-bridge;
 - bridge retries are idempotent and preserve correlation identifiers;
 - disconnect and reconnect cannot duplicate a completed action;
 - remote state is a projection or backend result, never hidden UI truth;
@@ -343,7 +343,7 @@ truth.
 M0 through M8 are complete. The runtime provides versioned lifecycle,
 capability, extension, task, content, recovery, memory, Trace and evaluation
 contracts. The optional app-bridge bridge adds negotiated remote projections and
-native controls without making `chat.el` depend on a app-bridge executable or
+native controls without making `che` depend on a app-bridge executable or
 creating a second remote task store. The canonical offline baseline is
 1615/1615 after coding reliability M12; live provider and App Server checks
 remain opt-in.

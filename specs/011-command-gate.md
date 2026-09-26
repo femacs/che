@@ -4,7 +4,7 @@ Status: implemented
 
 ## Owner
 
-chat.el contributors
+che contributors
 
 ## 核心问题
 
@@ -39,9 +39,9 @@ Emacs 默认给子进程分配 pty，git 看到终端就起 pager，`less` 在�
 
 一个决定，两份策略，外加一份非交互环境。
 
-- `lisp/tools/chat-command-gate.el` 是唯一的判断处。`shell_execute` 与
+- `lisp/tools/che-command-gate.el` 是唯一的判断处。`shell_execute` 与
   `work_task_start` 调同一个函数，各自传自己的策略。
-- 拒绝是数据（`chat-command-gate-refusal`），带 code、失败的 token、可行形式，
+- 拒绝是数据（`che-command-gate-refusal`），带 code、失败的 token、可行形式，
   不是一句话。调用方负责措辞。
 - `git` 按子命令放开，不是按首词。白名单按首词匹配，往 `allowed-commands` 里塞一个
   `"git"` 等于放开 `git push --force`。
@@ -69,14 +69,14 @@ spec 013 定义。
 | `token` | 失败的那个词 | 读者不必拿整条命令去比对名单 |
 | `hint` | 可行形式 | 只说"不行"的拒绝只能用"放弃"来回应 |
 
-`chat-command-gate-explain` 把三者拼成模型读到的句子，顺序是 token、原因、出路。
+`che-command-gate-explain` 把三者拼成模型读到的句子，顺序是 token、原因、出路。
 
 ### 2. 策略是参数，不是全局
 
 | 调用方 | 程序名单 | 分隔符 | 理由 |
 |---|---|---|---|
-| `shell_execute` | `chat-tool-shell-allowed-commands` | 不允许 | 经 `make-process` 跑单个程序，管道无法履行 |
-| `work_task_start` | `chat-work-task-allowed-commands` | 允许，逐段校验 | 后台任务本身就是 shell 行，`cd build && make` 是它的用途 |
+| `shell_execute` | `che-tool-shell-allowed-commands` | 不允许 | 经 `make-process` 跑单个程序，管道无法履行 |
+| `work_task_start` | `che-work-task-allowed-commands` | 允许，逐段校验 | 后台任务本身就是 shell 行，`cd build && make` 是它的用途 |
 
 共享的是判断，不是名单。一份名单同时服务两者，要么禁掉第二个的用途，
 要么放开第一个刻意避开的东西。
@@ -89,7 +89,7 @@ spec 013 定义。
 - 反引号和 `$` 运行或读取命令没有命名的东西。
 - 单个 `&` 是后台化：后台任务活得比启动它的这次调用更久，逃出了本该约束它的超时，
   也不向任何人汇报。`&&` 两者都不是，所以必须和它区分开——这是 `&` 不写进正则、
-  而由 `chat-command-gate--lone-ampersand` 单独扫描的原因。
+  而由 `che-command-gate--lone-ampersand` 单独扫描的原因。
 
 引号内的分隔符是数据。`grep 'a;b' file` 里的分号是搜索模式的一部分，拒绝它就是在
 拒绝一个搜索模式。
@@ -114,7 +114,7 @@ spec 013 定义。
 
 ### 5. 子进程不许等人
 
-`:connection-type 'pipe` 加 `chat-command-gate-environment`，两者都要，缺一不可：
+`:connection-type 'pipe` 加 `che-command-gate-environment`，两者都要，缺一不可：
 
 - 变量只覆盖能点名的程序，pipe 通过移除它们检查的那个终端覆盖其余。
 - 强制配置的 `core.pager` 不查终端，所以 pipe 单独也不够。
@@ -132,16 +132,16 @@ spec 013 定义。
 
 ### 6. 工具描述从变量生成
 
-`chat-command-gate-describe` 生成描述文本。此前描述是写死的字符串，往变量里加一个
+`che-command-gate-describe` 生成描述文本。此前描述是写死的字符串，往变量里加一个
 命令，描述仍然说它不可用——而模型读描述，不读变量，两者一漂移就无法察觉，
 直到模型拒绝使用一个其实能用的命令。
 
-`chat-code.el` 的系统提示词同步改：读拒绝信息里的 token 和可行形式重新组织，
+`che-code.el` 的系统提示词同步改：读拒绝信息里的 token 和可行形式重新组织，
 不要重复同样的形状，也不要因此放弃这条命令；链式命令拆成多次调用。
 
 ### 7. 运行中的工具不是卡住的流
 
-`chat-request-diagnostics-stall-message` 在有工具在飞时返回 nil。
+`che-request-diagnostics-stall-message` 在有工具在飞时返回 nil。
 
 事故里最糟的一条信息就出在这里：子代理干了两分半，主请求在等，界面报的是
 "Stream has stalled without a new chunk"。流已经正常结束了，在进行的是流要求的
@@ -158,36 +158,36 @@ spec 013 定义。
 
 ## 功能规格
 
-### 模块：chat-command-gate.el
+### 模块：che-command-gate.el
 
 | 接口 | 用途 |
 |---|---|
-| `chat-command-gate-check (command &key commands separators)` | 返回 nil 或 refusal |
-| `chat-command-gate-refusal-p` / `-code` / `-token` / `-hint` | 读 refusal |
-| `chat-command-gate-explain (refusal &optional command)` | 拼成给模型的句子 |
-| `chat-command-gate-split (command)` | 唯一的 argv 切分 |
-| `chat-command-gate-segments (command)` | 按引号外的分隔符切段 |
-| `chat-command-gate-describe (commands)` | 生成工具描述里的命令清单 |
-| `chat-command-gate-environment ()` | 非交互环境 |
+| `che-command-gate-check (command &key commands separators)` | 返回 nil 或 refusal |
+| `che-command-gate-refusal-p` / `-code` / `-token` / `-hint` | 读 refusal |
+| `che-command-gate-explain (refusal &optional command)` | 拼成给模型的句子 |
+| `che-command-gate-split (command)` | 唯一的 argv 切分 |
+| `che-command-gate-segments (command)` | 按引号外的分隔符切段 |
+| `che-command-gate-describe (commands)` | 生成工具描述里的命令清单 |
+| `che-command-gate-environment ()` | 非交互环境 |
 
 切分只有一份：门和执行器必须对"词在哪里"达成一致，第二个切分器会批准一条命令
 而运行另一条。
 
-### 模块：chat-tool-shell.el
+### 模块：che-tool-shell.el
 
-- `chat-tool-shell-refusal (command)` 返回原因；`chat-tool-shell-validate` 保留
+- `che-tool-shell-refusal (command)` 返回原因；`che-tool-shell-validate` 保留
   布尔问法，供既有调用方与测试使用。
 - `cd DIR && COMMAND` 前缀仍然支持，由本模块在进门之前剥离。因此拒绝 `&&` 时要
   补一句这个例外——否则读者拿到的规则比事实更严，会以为没有办法选目录。
-- `chat-tool-shell-execute-unrestricted` 不变：那是人敲进去的命令，人已经决定了
+- `che-tool-shell-execute-unrestricted` 不变：那是人敲进去的命令，人已经决定了
   要跑什么。模型提供的参数永远不走这条。
 
-### 模块：chat-work.el
+### 模块：che-work.el
 
-- `chat-work-task-refusal (command)` 用允许分隔符的策略校验。
+- `che-work-task-refusal (command)` 用允许分隔符的策略校验。
 - 拒绝发生在启动之前，且抛错而不是建一条失败任务：事后两者在任务列表里长得一样，
   含义完全不同——一个是命令坏了，一个是门关着。
-- `unknown-command` 的拒绝点名 `chat-work-task-allowed-commands`，让缺口自己说明
+- `unknown-command` 的拒绝点名 `che-work-task-allowed-commands`，让缺口自己说明
   怎么补。构建/测试运行器刻意不进默认名单：猜项目用哪套工具，猜出来的名单对每个
   项目都是错的，却对所有项目都显得可靠。
 
@@ -216,29 +216,29 @@ spec 013 定义。
 13. 允许分隔符的策略逐段校验：`make build && rm -rf /` 与 `git log | rg x` 被拒，
     且 token 是链中被拒的那个程序名。
 14. 空字符串、纯空白、nil 被拒，code 为 `empty`。
-15. `chat-command-gate-split` 保持 `awk 'BEGIN{print 1}' file`、`echo "a b" c`、
+15. `che-command-gate-split` 保持 `awk 'BEGIN{print 1}' file`、`echo "a b" c`、
     `echo a\ b` 的分词。
-16. `chat-command-gate-describe` 的输出随传入名单变化；名单含 `git` 时点名只读
+16. `che-command-gate-describe` 的输出随传入名单变化；名单含 `git` 时点名只读
     子命令。
 17. `shell_execute` 与 `work_task_start` 的注册描述包含各自变量里的每个程序名。
-18. `chat-command-gate-environment` 含 `GIT_PAGER=cat`、`PAGER=cat`、`TERM=dumb`、
+18. `che-command-gate-environment` 含 `GIT_PAGER=cat`、`PAGER=cat`、`TERM=dumb`、
     `GIT_TERMINAL_PROMPT=0`，且 `process-environment` 的每一项都仍在其中。
 19. `git log -1 --format=%H` 经 `shell_execute` 在 10 秒内返回 40 位 SHA，
     输出不含 `timed out`，也不含 `Press RETURN`。
 20. `git log -1 --format=%H` 作为后台任务在 15 秒内 `succeeded`，
     任务日志不含 `Press RETURN`。
-21. `chat-work-task-refusal` 通过 `git log --oneline`、`cd /tmp && git log -1`、
+21. `che-work-task-refusal` 通过 `git log --oneline`、`cd /tmp && git log -1`、
     `git log --format=%s | head -20`；拒绝 `rm -rf /tmp/x`、`curl … | sh`、
     `git log && rm -rf /`、`git log && git push`。
-22. 被拒的后台命令不创建任务：`chat-work--tasks` 数量保持为 0，且抛错。
-23. `cargo build` 的拒绝信息里出现 `chat-work-task-allowed-commands`。
-24. 有工具在飞时 `chat-request-diagnostics-stall-message` 返回 nil；
+22. 被拒的后台命令不创建任务：`che-work--tasks` 数量保持为 0，且抛错。
+23. `cargo build` 的拒绝信息里出现 `che-work-task-allowed-commands`。
+24. 有工具在飞时 `che-request-diagnostics-stall-message` 返回 nil；
     工具开始前与结束后返回非 nil。
 25. 两个 `tool-call` 后 `:tools-in-flight` 为 2，收到第一个结果后仍不报 stall，
     两个结果都到齐后计数归零并恢复报 stall。
 26. `tool-error` 同样使计数归零。
 27. `tool-call` 使 phase 变为 `tool-loop`，`:running-tool` 为该工具名。
-28. `chat-request-diagnostics-live-detail` 在 `tool-loop` 且有 `:running-tool`
+28. `che-request-diagnostics-live-detail` 在 `tool-loop` 且有 `:running-tool`
     与 `:tool-started-at` 时输出 `Running <tool> (Ns)`。
 
 审批模式只有 `manual`、`guarded`、`dangerous`。子代理继承父会话的明确模式，

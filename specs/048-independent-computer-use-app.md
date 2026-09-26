@@ -9,7 +9,7 @@ Depends on: Specs 016, 017, 018, 024, 033, 039, 040 and 046
 
 Record the boundary for a future independent Computer Use application that can
 observe and operate a graphical computer under explicit human authority. It is a
-separate application and runtime, not a collection of hidden chat.el tool calls.
+separate application and runtime, not a collection of hidden che tool calls.
 
 No implementation, product availability or supported platform is claimed by this
 record. A construction Spec requires separate feasibility, accessibility,
@@ -17,7 +17,7 @@ security, latency and recovery investigations.
 
 ## Application Boundary
 
-The application owns operating-system observation and input execution. chat.el
+The application owns operating-system observation and input execution. che
 may act as one controller through a versioned protocol, but remains the owner of
 its own session, Goal, plan, message and approval records. Neither side copies the
 other's state store.

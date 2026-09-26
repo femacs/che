@@ -23,7 +23,7 @@ instead of being carried.
 
 ## The session transcript
 
-Every session is a JSONL file under `chat-session-directory`, one entry
+Every session is a JSONL file under `che-session-directory`, one entry
 per line, named for the session id. It holds the complete record —
 including turns that were summarized out of the context and intermediate
 work that was never sent to the model at all.
@@ -63,7 +63,7 @@ The `session_log` tool filters the file. Filters compose:
 | `role` | `user`, `assistant`, `tool`, `system` |
 | `since` / `until` | A time range |
 | `text` | A literal content match |
-| `limit` | How much comes back, defaulting to `chat-session-log-default-limit` |
+| `limit` | How much comes back, defaulting to `che-session-log-default-limit` |
 
 Results are grouped by turn, not ordered by time. A question, the steps
 that answered it and the final answer are one unit of meaning; a
@@ -71,15 +71,15 @@ time-ordered list interleaves them with everything else that happened,
 which is what makes a raw transcript unreadable. A run asking "what did I
 conclude about X" wants the turn.
 
-Entry content is excerpted at `chat-session-log-content-max-chars`. A
+Entry content is excerpted at `che-session-log-content-max-chars`. A
 lookup exists to spend less context than carrying everything, so it needs
 a ceiling of its own — a tool result can be enormous.
 
 ## Scratch space
 
-`chat-scratch-directory` holds one directory per session. It is writable
+`che-scratch-directory` holds one directory per session. It is writable
 by the file tools, which is why the scratch root is in
-`chat-files-allowed-directories`: describing a writable path in the
+`che-files-allowed-directories`: describing a writable path in the
 prompt while the tools refuse it produces a run that keeps retrying and
 cannot explain why it fails.
 
@@ -87,7 +87,7 @@ Per session rather than shared, for two reasons. Two runs both writing
 the obvious file name do not collide, and a session's leftovers can be
 identified and removed as a unit.
 
-It is scratch space and it is deleted. `chat-scratch-max-age-days`
+It is scratch space and it is deleted. `che-scratch-max-age-days`
 defaults to 7; pruning happens when a session opens, which is when the
 answer is cheap to compute and nothing is mid-write. The session being
 opened is always spared, so a long-running session cannot lose the
@@ -100,10 +100,10 @@ so explicitly.
 
 ## Memory
 
-`chat-memory-file` is the file the user curates. It states what the
+`che-memory-file` is the file the user curates. It states what the
 assistant should do, it is authoritative, and nothing else writes it.
 
-`chat-memory-directory` holds the structured items: one claim each, with a
+`che-memory-directory` holds the structured items: one claim each, with a
 scope, an importance, a confidence, a decay class, a recall count and a
 source. Strength is derived from those fields and the current time, never
 stored, so the same facts always produce the same ordering.
@@ -122,7 +122,7 @@ undo forgetting.
 
 ## Notes
 
-`chat-notes-directory` holds one Markdown file per note under one
+`che-notes-directory` holds one Markdown file per note under one
 category, plus a derived index. This is what makes the tool better the
 more it is used: a constraint discovered the hard way, a technique that
 generalizes, an approach that failed and why.
@@ -136,7 +136,7 @@ notes writes the same bytes, and a rebuild never writes a note.
 A note's first line may carry its machine-readable fields:
 
 ```markdown
-<!-- chat-note: {"title":"...","kind":"lesson","topics":["build"],"created":"...","updated":"...","sources":[]} -->
+<!-- che-note: {"title":"...","kind":"lesson","topics":["build"],"created":"...","updated":"...","sources":[]} -->
 ```
 
 A note without that line is still a note: the title comes from the first
@@ -191,7 +191,7 @@ claim came from, not what it says.
 
 ## Notes
 
-`chat-notes-directory` holds one Markdown file per note under one
+`che-notes-directory` holds one Markdown file per note under one
 category, plus a derived index. This is what makes the tool better the
 more it is used: a constraint discovered the hard way, a technique that
 generalizes, an approach that failed and why.
@@ -205,7 +205,7 @@ notes writes the same bytes, and a rebuild never writes a note.
 A note's first line may carry its machine-readable fields:
 
 ```markdown
-<!-- chat-note: {"title":"...","kind":"lesson","topics":["build"],"created":"...","updated":"...","sources":[]} -->
+<!-- che-note: {"title":"...","kind":"lesson","topics":["build"],"created":"...","updated":"...","sources":[]} -->
 ```
 
 A note without that line is still a note: the title comes from the first
@@ -275,8 +275,8 @@ topics, kind and size — and bodies are read on demand with `note_read`.
 Injecting the whole store would put a monotonically growing block into the
 fixed region of the context and slowly starve the working space — exactly
 the failure [the context budget](context-budget.md) exists to prevent. The
-index is capped at `chat-notes-index-max-lines` lines and
-`chat-notes-index-max-chars` characters, and the number of notes left out
+index is capped at `che-notes-index-max-lines` lines and
+`che-notes-index-max-chars` characters, and the number of notes left out
 is written into the block itself.
 
 ### Tools
@@ -306,7 +306,7 @@ what it is looking at should say so rather than guess.
 
 ### Mounting is a user act
 
-Declarations live in `~/.chat/knowledge/sources.json`, which is yours and only yours. A
+Declarations live in `~/.che/knowledge/sources.json`, which is yours and only yours. A
 project's configuration can never mount a source into a session, which is stronger than
 proving a project was trusted and much easier to check.
 
@@ -330,7 +330,7 @@ changes, the note is reported stale rather than rewritten: which version of the 
 note was written against is the note's business.
 
 `/knowledge` exposes the same surface from the chat buffer, and
-`M-x chat-knowledge-view-open` shows mounted sources, refusals and stale references in one
+`M-x che-knowledge-view-open` shows mounted sources, refusals and stale references in one
 list — which is usually what someone needs when a search comes back empty.
 
 `/notes ingest <source>` creates a note from a mounted source with its citation and page
@@ -361,10 +361,10 @@ the file.
 
 ## Inspecting it
 
-- `M-x chat-context-budget-panel` — where these blocks land in the budget
-- `M-x chat-notes-open` — the notes as a directory
-- `M-x chat-knowledge-view-open` — mounted sources, refusals and stale notes
-- `M-x chat-notes-view-open` — the notes as a filterable list
-- `M-x chat-memory-view-open` — memory with tiers, strength and omissions
-- `M-x chat-context-view-open` — each user and assistant request and response as folded JSON
-- `M-x chat-edit-memory` — the user-curated memory file, which is separate
+- `M-x che-context-budget-panel` — where these blocks land in the budget
+- `M-x che-notes-open` — the notes as a directory
+- `M-x che-knowledge-view-open` — mounted sources, refusals and stale notes
+- `M-x che-notes-view-open` — the notes as a filterable list
+- `M-x che-memory-view-open` — memory with tiers, strength and omissions
+- `M-x che-context-view-open` — each user and assistant request and response as folded JSON
+- `M-x che-edit-memory` — the user-curated memory file, which is separate

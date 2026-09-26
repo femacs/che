@@ -13,20 +13,20 @@ history and provider differences at the transport boundary.
 
 ## Content Contract
 
-`chat-content-part` has one unversioned closed shape containing a type plus the fields required by
+`che-content-part` has one unversioned closed shape containing a type plus the fields required by
 that type. Text owns `text`. Image and file parts own a durable attachment id,
 display name, MIME type, byte size and SHA-256 digest. Reasoning, tool-call and
 tool-result are reserved in the same vocabulary so later runtime projections do
 not invent another content shape.
 
-`chat-message.content-parts` is the canonical ordered content vector. Text access is
+`che-message.content-parts` is the canonical ordered content vector. Text access is
 a derived projection from its text parts, not a second stored source of truth. A
 missing, extra or unsupported field fails explicitly. The pre-1.0 format has no runtime
 compatibility reader or dual write.
 
 ## Attachment Store
 
-`chat-attachment-directory` defaults to `~/.chat/attachments/`. Ingest checks a
+`che-attachment-directory` defaults to `~/.che/attachments/`. Ingest checks a
 regular file and the 25 MB default limit, copies a stable snapshot and addresses
 that snapshot by its digest. Equal bytes deduplicate to one atomic payload at
 `<sha256>/content`.
@@ -54,7 +54,7 @@ versioned content vocabulary.
 ## Native Input And Transcript
 
 `C-c C-o` stages a file, `C-c C-y` stages a clipboard image and `C-c C-x`
-removes a staged attachment. `M-x chat-ui-preview-attachment` previews staged or
+removes a staged attachment. `M-x che-ui-preview-attachment` previews staged or
 recorded content. Compact rows above the input prompt show type, name and size
 without changing the text editing region.
 
@@ -109,7 +109,7 @@ model-visible text plus generated image/file parts. Durable tool batches persist
 those parts beside the result text, verify their exact session/run/tool-call owner,
 clear them on failure or cancellation, and reconstruct them after restart without
 re-running a completed tool. The reconstructed tool message keeps text and artifact
-parts together in `chat-message.content-parts` while its legacy text accessor remains
+parts together in `che-message.content-parts` while its legacy text accessor remains
 a projection.
 
 Provider-native output is normalized at the adapter boundary into one ordered
@@ -140,7 +140,7 @@ are configurable, but the default behavior is deterministic and non-modal:
    preserving the surrounding draft and cursor position;
 4. undo restores the original pasted text and removes only the unreferenced
    staged artifact; sending commits the immutable artifact reference;
-5. an explicit `chat-paste-as-file` command performs the same conversion for any
+5. an explicit `che-paste-as-file` command performs the same conversion for any
    selected text, independent of the automatic threshold.
 
 The generated display name is safe and stable within the session. Clipboard

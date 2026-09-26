@@ -23,7 +23,7 @@ A spec without a status line is stale by definition; this index file is the only
 | `010-send-while-running.md` | 010: 运行中再次发送 Spec | accepted redesign; Incorporate Mode implementation pending |
 | `011-command-gate.md` | 011: 命令闸门（Command Gate） | implemented |
 | `012-approval-modes-and-authorizations.md` | 012: Approval Modes And Exact Authorizations | active; exact authorization runtime complete, live qualification pending; `dangerous` widened to unrestricted filesystem reach on 2026-09-17 |
-| `013-guard-model-approval.md` | 013: 由模型代人审批（Guard Model Approval） | implemented (lisp/core/chat-approval-guard.el); the open questions at the end wait on shadow-mode data, and speculative preheating is explicitly out of scope for this version |
+| `013-guard-model-approval.md` | 013: 由模型代人审批（Guard Model Approval） | implemented (lisp/core/che-approval-guard.el); the open questions at the end wait on shadow-mode data, and speculative preheating is explicitly out of scope for this version |
 | `014-agent-runtime-roadmap.md` | Agent Runtime Roadmap | active |
 | `015-agent-extensions.md` | Agent Extensions | implemented |
 | `016-unified-runtime-tasks.md` | Unified Runtime Tasks | implemented; canonical outcome contract complete |
@@ -35,7 +35,7 @@ A spec without a status line is stale by definition; this index file is the only
 | `022-durable-work-plans.md` | Durable Work Plans And Native Progress UI | implemented |
 | `023-capability-tested-execution-isolation.md` | Capability-Tested Execution Isolation | implemented |
 | `024-privacy-safe-session-export.md` | Privacy-Safe Session Export | implemented |
-| `025-passive-command-hints.md` | Spec 025: Passive Input Hints | superseded (no successor spec: the shipped design is the input-hint registry, `chat-input-hint-*`) |
+| `025-passive-command-hints.md` | Spec 025: Passive Input Hints | superseded (no successor spec: the shipped design is the input-hint registry, `che-input-hint-*`) |
 | `026-input-work-shelf.md` | Spec 026: Input Work Shelf | implemented baseline, M22 reliability providers, M23 Run provider and |
 | `027-session-collaboration-recall-and-admission.md` | Session Collaboration, Recall And Requirement Admission | active; Phase A user ledger, deterministic admission, durable queue, |
 | `028-programming-evaluation-corpus.md` | Programming Evaluation Corpus | accepted design; implementation deferred (campaign acceptance is blocked on provider acceptance) |
@@ -64,9 +64,9 @@ A spec without a status line is stale by definition; this index file is the only
 | `051-two-stage-compaction.md` | 051 — Two-Stage Compaction And The Contracts Around It | implemented（生效 2026-09-16；本文所载决定由维护者授权的设计方作出，代码、测试、文档已同步） |
 | `052-provider-request-preparation-and-service-routing.md` | 052 — Provider Request Preparation And Service Routing | active; request preparation, service routing, custom-gateway Go model selection and request-path convergence are implemented; final canonical suite is blocked only by unrelated local Clojure/Ollama environment failures |
 | `053-memory-notes-and-knowledge.md` | 053 — 记忆、笔记与知识：三层架构与跨层合同 | implemented (2026-09-24; the authority ladder, the three channels, the shared secret fence, the revised budget table, omission reporting, the clean break and the stage order are all in place; each layer is owned by 054, 055 and 056) |
-| `054-memory.md` | 054 — 记忆：带遗忘的运行时记录 | implemented (2026-09-24; the memory layer is what `lisp/core/chat-memory.el` does; the end-of-run capture pass stays in M28.7 and is off by default) |
-| `055-notes.md` | 055 — 笔记：以速度换容量的主题化索引存储 | implemented (2026-09-24; the notes layer is what `lisp/core/chat-notes.el` does; `/notes ingest` waits on Spec 056 and says so) |
-| `056-knowledge.md` | 056 — 知识：协议化只读外置知识源 | implemented (2026-09-24; the knowledge layer is what `lisp/knowledge/chat-knowledge.el` does: read-only mounts, three tools, `/knowledge`, ingest, composed assembly and fault cases) |
+| `054-memory.md` | 054 — 记忆：带遗忘的运行时记录 | implemented (2026-09-24; the memory layer is what `lisp/core/che-memory.el` does; the end-of-run capture pass stays in M28.7 and is off by default) |
+| `055-notes.md` | 055 — 笔记：以速度换容量的主题化索引存储 | implemented (2026-09-24; the notes layer is what `lisp/core/che-notes.el` does; `/notes ingest` waits on Spec 056 and says so) |
+| `056-knowledge.md` | 056 — 知识：协议化只读外置知识源 | implemented (2026-09-24; the knowledge layer is what `lisp/knowledge/che-knowledge.el` does: read-only mounts, three tools, `/knowledge`, ingest, composed assembly and fault cases) |
 | `057-provider-protocols-and-session-fields.md` | 057 — Provider 协议、兼容接口与会话字段 | implemented (2026-09-25; three wire symbols, compatible hosts, envelope boundary, and session-field order) |
 | `058-cli.md` | 058 — 命令行入口 | implemented (2026-09-25; `chat` one-shot print, resume by id or name) |
 
