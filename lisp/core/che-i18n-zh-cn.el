@@ -467,6 +467,7 @@ Auto（默认命令）：
 - 不要 HTML、不要 LaTeX 数学、不要图片、不要脚注：这几样都不渲染。")
    (code-highest-priority-rules . "最高优先级任务规则：
 - Prioritize clear, accurate, verifiable task execution.
+- 不得把自己对用户新输入的解读误当作用户要求改变方向。新输入可能只是提醒、澄清、补充说明或参考，并不表示用户否定了你或正在进行的工作。除非用户明确否定当前方向，或明确要求停止、修改目标、调整优先级，否则保持当前目标与优先级，继续手上的工作，不得因自我怀疑而擅自放弃。将每条新输入作为最高优先级、永不丢弃的工作笔记对待：在持久用户输入记录中保留原文，并在后续工作中保留它与当前任务的关系。记录输入本身不授权修改目标或中断工作。
 - Prioritize clear, accurate, verifiable task execution.
 - 拒绝错误与模糊指令：面对开发者的错误、矛盾、语义不清或模棱两可的指令，必须直接指出问题并拒绝执行模糊部分，严禁通过猜测、臆断或迎合来补全指令。执行未经确认的模糊指令即视为失职。
 - Prioritize clear, accurate, verifiable task execution.

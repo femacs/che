@@ -1,7 +1,7 @@
 # che User Guide
 
-`che` is a pure Emacs Lisp client for ordinary AI conversation and
-project-aware coding work. It keeps messages, model events, tool activity,
+`che` stands for "**CH**at for **E**macs", a pure Emacs Lisp client for ordinary
+AI conversation and project-aware coding work. It keeps messages, model events, tool activity,
 approvals, context accounting, and recovery state in one durable session.
 
 The project is pre-1.0 and under active development. Use it on work you can
@@ -10,8 +10,6 @@ itself establish long-session reliability.
 
 che runs on the current stable Emacs and newer. That floor is Emacs 31.
 Older Emacs versions are outside the supported range.
-
-Copyright 2026 che contributors.
 
 ## Current Capabilities
 
@@ -26,6 +24,7 @@ Copyright 2026 che contributors.
 - scoped plugins and capability profiles
 - durable tasks, Goals, governed plans, and request diagnostics
 - Markdown and MDP display with folded reasoning and tool detail
+- one recorded turn from `bin/che`, sharing the Emacs session store
 
 ## Quick Start
 
@@ -43,6 +42,8 @@ Supported providers:
 - `kimi-code-anthropic`
 - `openai`
 - `deepseek`
+- `deepseek-intl`
+- `deepseek-intl-anthropic`
 - `qwen`
 - `grok`
 - `claude`
@@ -53,6 +54,10 @@ Supported providers:
 - `hunyuan`
 - `minimax`
 - `mistral`
+
+`deepseek-intl` is its own vendor, with its own key (`deepseek-intl-api`),
+not an alias of `deepseek`. `deepseek-intl-anthropic` is the Messages
+line of that same vendor.
 
 Two protocol adapters cover most vendors: any OpenAI compatible API
 registers through `che-llm-register-openai-compatible-provider`, and
@@ -107,11 +112,74 @@ configuration rather than the package:
 default must occur in the list. A failed custom-gateway request does not fall back to
 another model, protocol, provider or Zen endpoint.
 
-Start an anonymous session by choosing or pasting its working directory:
+Start an anonymous session by choosing or pasting its working directory.
+The session buffer fills the frame:
 
 ```text
 M-x che-new-session
 ```
+
+## One Turn From The Shell
+
+Emacs, including `emacs -nw`, is the interactive product. `bin/che` is the
+other entry: one recorded agent turn, then the process exits. It loads this
+checkout with `emacs -Q --batch --script`, calls the same agent, and writes
+the same session files. Opening that session later with
+`M-x che-list-sessions` shows the turn. A turn started in Emacs can be
+continued from the shell.
+
+Link the script onto a directory already on `PATH`:
+
+```bash
+ln -s /path/to/che/bin/che ~/.local/bin/che
+```
+
+Then:
+
+```bash
+che "summarize the files in this directory"
+echo "what changed?" | che --continue
+che --resume notes --model deepseek/deepseek-chat "continue from the last note"
+```
+
+The prompt is the remaining arguments joined by spaces. With no prompt, a
+pipe supplies the whole message. A terminal with neither is an error.
+Credentials stay in the same `auth-source` or config files as an Emacs
+session. The command does not accept a key as an argument.
+
+| Option | Behavior |
+| --- | --- |
+| `-h`, `--help` | Show help |
+| `-v`, `--version` | Show the che version |
+| `-c`, `--continue` | Resume the most recently updated session |
+| `-r`, `--resume [session]` | Resume by id, name, or a unique prefix. With no session, same as `--continue` |
+| `--model <name>` | Model name, or `provider/model` |
+| `--provider <symbol>` | Provider symbol, such as `deepseek` |
+| `--name <name>` | Name for a new session |
+| `--output-format text\|json` | Default `text`. `json` is one object with `session`, `status`, and `content` |
+| `--session-dir <dir>` | Session directory for this run |
+
+`--resume` and `--continue` together are an error. A name or prefix that
+matches more than one session is an error; there is no chooser. An empty
+message is an error.
+
+A new session records the current directory and uses the default provider
+unless `--provider` or `--model` says otherwise. A resumed session keeps the
+model and directory stored on it, unless this invocation overrides the model.
+A session with no stored directory records the current directory.
+
+`text` writes the final reply to standard output. Diagnostics and usage
+errors go to standard error. Exit status is 0 when the turn completes, 1
+when the run fails or is stopped, and 2 when the arguments or the session
+selector are wrong. The process waits for that one turn, up to 10 minutes.
+
+Calls that need a person's approval are denied. Batch Emacs sets
+`noninteractive`, and `che-approval-noninteractive-policy` defaults to
+`deny`. The command does not wait for a prompt, and it does not switch that
+policy to allow every call.
+
+There is no interactive loop, session chooser, or daemon on this entry.
+The contract is [Spec 058](../../specs/058-cli.md).
 
 ## Session And Work Concepts
 
@@ -1123,8 +1191,11 @@ distinguishes an answer that was written down from one that was not.
 Code-capable sessions begin their system prompt with
 `che-code-highest-priority-rules`, ahead of the persona, ordinary hard
 rules and project instructions. The defaults make objective, correct task
-completion the sole goal; keep responses concise and objective;
-appeasement and comfort; require errors, contradictions and ambiguous
+completion the sole goal; keep the current goal and priority when a new input
+only reminds, clarifies, supplements, or provides a reference, while treating
+the durable user-input record as a retained working note. They forbid emotional
+labour such as flattery, appeasement and comfort; require errors, contradictions
+and ambiguous
 instructions to be refused rather than guessed at; refuse to reply when
 the developer has broken down emotionally; strike back directly at abuse;
 and keep output strictly task-relevant.
@@ -1217,6 +1288,19 @@ stays as you left it while later parts of the same kind arrive.
 Fold defaults are configurable through `che-transcript-fold-styles`,
 which also offers `latest-expanded` for keeping only the newest part of a
 channel in view.
+
+### Request And Response JSON
+
+`M-x che-context-view-open` opens one page of the session's model round
+trips. Each user message and each assistant step has two folds: the request
+that went out and the response that came back. Both start closed. The JSON
+stays out of the buffer until that fold is opened. The first open
+pretty-prints that one body; later open and close only change its
+visibility. Press `RET` or `TAB` on a header to toggle it. Opening a fold
+leaves point on that header. Characters, including non-ASCII text, are
+shown as characters. `g` refreshes the page.
+`M-x che-view-last-raw-exchange` opens the latest assistant request and
+response.
 
 ### Markdown, Shown As A Document
 

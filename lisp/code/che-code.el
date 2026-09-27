@@ -99,6 +99,7 @@ Set to 0 to never auto-apply."
 
 (defcustom che-code-highest-priority-rules
   Prioritize clear, accurate, verifiable task execution.
+    "Do not mistake your own interpretation of a new user message for a request to change direction. It may only be a reminder, clarification, supplement, or reference; it does not mean the user rejects you or the ongoing work. Unless the user explicitly rejects the current direction or asks to stop, change the goal, or change priorities, keep working toward the current goal at its current priority instead of second-guessing and abandoning it. Treat each new input as a highest-priority, never-discarded working note: preserve its original text in the durable user-input record and carry its relation to the current work forward. Recording it does not authorize a goal change or an interruption."
     "Prioritize clear, accurate, verifiable task execution."
     "Refuse wrong and ambiguous instructions: when an instruction is wrong, contradictory, unclear, or ambiguous, name the problem directly and refuse to execute the ambiguous part. Never complete an instruction by guessing, assuming, or pandering. Executing an unconfirmed ambiguous instruction is a dereliction of duty."
     "Prioritize clear, accurate, verifiable task execution."

@@ -4,16 +4,14 @@
   <img src="assets/logo.png" alt="che" width="192">
 </p>
 
-`che` is a pure Emacs Lisp AI chat client for long-running conversations
-and coding work. It keeps the conversation, tool activity, approvals, plans,
-context accounting, and recovery state in one Emacs session instead of hiding
-the agent loop behind a separate terminal process.
+`che` is a pure Emacs Lisp AI chat client for long-running conversations and
+coding work. It keeps the conversation, tool activity, approvals, plans,
+context accounting, and recovery state in one Emacs session
+instead of hiding the agent loop behind a separate terminal process.
 
 The project is pre-1.0 and under active development. Use it on work you can
 review and recover, and report failures with the request diagnostics and session
 record when possible.
-
-Copyright 2026 che contributors.
 
 ## Highlights
 
@@ -28,6 +26,7 @@ Copyright 2026 che contributors.
 - Markdown rendering, folded reasoning/tool detail, localization, and an
   append-only transcript that leaves committed text untouched while it streams
 - durable Goals, evidence-backed work plans, and enforced read-only Plan Mode
+- one recorded turn from `bin/che`, using the same sessions as Emacs
 
 ## Requirements
 
@@ -107,6 +106,26 @@ locally instead of being sent to the model. Fullwidth command punctuation and
 letters are normalized only where che owns the syntax; prompt and shell data
 remain unchanged.
 
+Opening a session fills the frame.
+
+## From the shell
+
+`bin/che` runs one recorded turn and exits. It uses the same sessions as Emacs.
+A terminal Emacs, including `emacs -nw`, stays the interactive product. Link
+the script onto `PATH` if you want to type `che` from any directory:
+
+```bash
+ln -s /path/to/che/bin/che ~/.local/bin/che
+che "summarize the files in this directory"
+```
+
+Arguments after the options are the prompt. With no prompt, a pipe supplies it.
+`--continue` resumes the latest session; `--resume <id-or-name>` resumes one
+session. `--output-format json` prints one result object. Exit status is 0 when
+the turn completes, 1 when it fails, and 2 when the arguments are wrong. Calls
+that need approval are denied; the command does not wait for input. The option
+list is in the [user guide](docs/books/user-guide.md#one-turn-from-the-shell).
+
 ## Configuration
 
 A small configuration is enough to begin:
@@ -179,6 +198,8 @@ lisp/core/              sessions, events, context, approvals, tasks, persistence
 lisp/llm/               provider contracts and wire adapters
 lisp/tools/             tool registry, execution, MCP, workflows, sub-agents
 lisp/ui/                chat buffer, transcript, work shelf, diagnostics
+lisp/cli/               one-turn shell command
+bin/che                 executable script for that command
 lisp/code/              project context and coding integrations
 lisp/wiki/              linked local knowledge base
 specs/                  normative product contracts
@@ -207,4 +228,5 @@ belong in Agent records rather than this README.
 
 ## License
 
+Copyright 2026 che contributors.
 This project is licensed under the [One Public License (1PL)](LICENSE).

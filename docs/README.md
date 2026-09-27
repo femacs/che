@@ -9,7 +9,7 @@ investigation belong in `../.agents/`.
 | Document | Use it for |
 | --- | --- |
 | [Repository overview](../README.md) | Install, start, and understand the project at a glance |
-| [User guide](books/user-guide.md) | Complete commands, interaction modes, approvals, storage, and coding workflows |
+| [User guide](books/user-guide.md) | Complete commands, the shell one-turn entry, interaction modes, approvals, storage, and coding workflows |
 | [Code workflows](code-mode-usage.md) | Project-aware editing, context, verification, and editor commands |
 | [Quick reference](code-mode-cheatsheet.md) | A compact command sheet |
 | [Project status](PROJECT_STATUS.md) | Supported, experimental, and deferred capability areas |
@@ -54,6 +54,10 @@ use that behavior and must not silently redefine it.
 | Independent computer use | [Spec 048](../specs/048-independent-computer-use-app.md) |
 | Multi-session delegation | [Spec 049](../specs/049-multi-session-delegation-and-transfer.md) |
 | Session custom system prompt | [Spec 050](../specs/050-session-custom-system-prompt.md) |
+| Two-stage compaction | [Spec 051](../specs/051-two-stage-compaction.md) |
+| Memory, notes, and knowledge | [Spec 053](../specs/053-memory-notes-and-knowledge.md) · [Spec 054](../specs/054-memory.md) · [Spec 055](../specs/055-notes.md) · [Spec 056](../specs/056-knowledge.md) |
+| Provider protocols and session fields | [Spec 057](../specs/057-provider-protocols-and-session-fields.md) |
+| Command-line one turn | [Spec 058](../specs/058-cli.md) |
 
 ## Documentation Boundaries
 

@@ -204,6 +204,12 @@ Run A1 stops after a tool error. The runtime records A1 as stopped and Task A as
 `needs-attention` or another truthful nonterminal outcome. Starting Run A2 may
 continue Task A. Calling A1 finished must never be rewritten as Task A completed.
 
+### One Turn From The Shell
+
+`bin/che` admits one Input, creates or resumes a Session, and runs one Run.
+The process exits when that Run ends. The Session file is the same one Emacs
+opens later. The shell entry does not create a second kind of Task or Session.
+
 ### Queue And Task Identity
 
 Two queued inputs are scheduled as separate future Runs. They may describe two

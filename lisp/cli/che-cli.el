@@ -41,7 +41,8 @@ Options:
 
 --resume and --continue load the saved session and append this turn.
 A new run records the current directory.  A resumed run uses the
-directory stored on the session when it still exists.
+directory stored on the session.  An empty stored directory uses
+the current directory.
 
 Exit status is 0 when the turn completes, 1 when the run fails, and
 2 when the arguments or the session selector are wrong.

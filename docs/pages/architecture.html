@@ -61,6 +61,7 @@
         <table class="architecture-table">
           <thead><tr><th>Layer</th><th>Location</th><th>Responsibility</th></tr></thead>
           <tbody>
+            <tr><td>Command line</td><td><code>lisp/cli/</code>, <code>bin/che</code></td><td>One recorded turn, then exit. Same sessions and agent as Emacs.</td></tr>
             <tr><td>UI</td><td><code>lisp/ui/</code></td><td>Transcript, input, work shelf, diagnostics, accessibility.</td></tr>
             <tr><td>Agent kernel</td><td><code>lisp/agent/</code></td><td>Multi-step loop, profiles, progress, evaluation, failure policy.</td></tr>
             <tr><td>Session core</td><td><code>lisp/core/</code></td><td>Sessions, events, context, approvals, tasks, persistence.</td></tr>

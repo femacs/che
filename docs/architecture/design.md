@@ -41,6 +41,7 @@ and tests should converge in the same development stage.
 | Layer | Main location | Owns |
 | --- | --- | --- |
 | Package entry | `che`, `app-bridge.el` | Public loading and top-level wiring |
+| Command line | `lisp/cli/`, `bin/che` | One recorded turn, then exit; same sessions and agent |
 | User interface | `lisp/ui/` | Chat buffer, transcript projection, input, shelves, diagnostics |
 | Agent kernel | `lisp/agent/` | Multi-step loop, profiles, progress, failure policy, evaluation |
 | Session core | `lisp/core/` | Sessions, events, context, tasks, approvals, persistence |
@@ -53,6 +54,14 @@ and tests should converge in the same development stage.
 Dependencies flow inward through explicit interfaces. Provider-specific wire
 formats stay in `lisp/llm/`; UI code consumes normalized events; tool code does
 not write directly into presentation buffers.
+
+The interactive product stays in Emacs, including a terminal frame. `bin/che`
+parses arguments, resumes or creates one session, runs one agent turn, prints
+the reply, and exits. It waits for that turn because batch Emacs would
+otherwise leave before the reply arrives. It does not own a second agent or a
+second session format. Approval prompts are not available there; the
+noninteractive policy denies calls that need a person. Opening a session from
+Emacs fills the frame.
 
 ## Conceptual Model
 

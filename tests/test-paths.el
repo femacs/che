@@ -11,7 +11,8 @@
                "lisp/code"
                "lisp/agent"
                "lisp/knowledge"
-               "lisp/plugin"))
+               "lisp/plugin"
+               "lisp/cli"))
   (add-to-list 'load-path (expand-file-name dir che-test-root-dir)))
 (provide 'test-paths)
 ;;; test-paths.el ends here

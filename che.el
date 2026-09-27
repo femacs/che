@@ -24,6 +24,7 @@
 ;;   M-x che              Start or resume a chat session
 ;;   M-x che-new-session  Create a new chat session
 ;;   M-x che-list-sessions List all saved sessions
+;;   bin/che              One recorded turn from the shell, then exit
 
 ;;; Code:
 

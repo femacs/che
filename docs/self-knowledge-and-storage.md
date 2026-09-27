@@ -366,5 +366,5 @@ the file.
 - `M-x che-knowledge-view-open` — mounted sources, refusals and stale notes
 - `M-x che-notes-view-open` — the notes as a filterable list
 - `M-x che-memory-view-open` — memory with tiers, strength and omissions
-- `M-x che-context-view-open` — each user and assistant request and response as folded JSON
+- `M-x che-context-view-open` — each user and assistant request and response as folded JSON. Folds start closed; the first open pretty-prints that body and leaves point on its header
 - `M-x che-edit-memory` — the user-curated memory file, which is separate
