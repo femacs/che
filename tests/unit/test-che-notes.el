@@ -414,7 +414,7 @@ land in the same second."
           (published nil))
      (che-notes-create "build" "Release flags" "Use --release.\n")
      (cl-letf (((symbol-function 'che-event-publish)
-                (lambda (event)
+                (lambda (event &optional _session)
                   (push event published)
                   (list :decision 'observe))))
        (che-tool-caller-build-system-prompt "Base."))

@@ -880,7 +880,8 @@ original state, so a repeated no-op write cannot masquerade as new progress."
   (when (memq (che-event-type event)
               '(permission-requested task-ended turn-failed))
     (when-let* ((session-id (che-event-session-id event))
-                (session (che-session-get session-id))
+                (session (or (che-event-live-session event)
+                             (che-session-get session-id)))
                 (checkpoint (che-checkpoint-for-turn
                              session (che-event-turn-id event))))
       (che-checkpoint-add-boundary

@@ -348,7 +348,7 @@
   (che-session-metadata-set session 'activeWorkPlanId active-id)
   (setf (che-session-updated-at session) (current-time))
   (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-    (che-session-save session))
+    (che-session-save-state session))
   plans)
 
 (defun che-work-plan--replace (session plan)

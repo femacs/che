@@ -478,6 +478,7 @@ Without it the answer's header reads as one more detail line."
      (string-match-p
       (concat "Tool result\n"
               "    Evidence ID: [^\n]+\n"
+              "    Progress call ID: [^\n]+\n"
               "    echo:hi")
       (che-ui-transcript-test--visible)))))
 

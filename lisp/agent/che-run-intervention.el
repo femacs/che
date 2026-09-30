@@ -987,23 +987,28 @@ BOUNDARY-ID makes repeated delivery idempotent."
    (t (signal 'che-run-intervention-invalid
               '("response contains a non-JSON value")))))
 
-(defun che-run-intervention--digest (value &optional omitted-key)
-  "Return a stable digest of JSON-safe VALUE without OMITTED-KEY."
-  (let* ((normalized (che-run-intervention--json-value value))
-         (payload
-          (if omitted-key
-              (cl-remove-if
-               (lambda (entry) (equal omitted-key (car entry))) normalized)
-            normalized)))
+(defun che-run-intervention--normalized-digest (normalized &optional omitted-key)
+  "Digest already NORMALIZED JSON-safe data without OMITTED-KEY.
+Callers must normalize their input before calling this internal helper."
+  (let ((payload
+         (if omitted-key
+             (cl-remove-if
+              (lambda (entry) (equal omitted-key (car entry))) normalized)
+           normalized)))
     (secure-hash
      'sha256
      (encode-coding-string (prin1-to-string payload) 'utf-8))))
+
+(defun che-run-intervention--digest (value &optional omitted-key)
+  "Return a stable digest of JSON-safe VALUE without OMITTED-KEY."
+  (che-run-intervention--normalized-digest
+   (che-run-intervention--json-value value) omitted-key))
 
 (defun che-run-intervention-seal-execution-context (context)
   "Normalize and seal durable execution CONTEXT with a content digest."
   (let* ((normalized (che-run-intervention--json-value context))
          (without-digest (assoc-delete-all "digest" normalized))
-         (digest (che-run-intervention--digest without-digest)))
+         (digest (che-run-intervention--normalized-digest without-digest)))
     (append without-digest (list (cons "digest" digest)))))
 
 (defun che-run-intervention-execution-context-get (context key)
@@ -1211,7 +1216,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
                  workPlanFinalizationAttempts streamResumeAttempts)))
              (stringp digest)
              (equal digest
-                    (che-run-intervention--digest normalized "digest"))))
+                    (che-run-intervention--normalized-digest normalized "digest"))))
     (error nil)))
 
 (defun che-run-intervention-set-execution-context

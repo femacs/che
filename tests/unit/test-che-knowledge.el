@@ -342,7 +342,7 @@
           (che-tool-caller-current-session session)
           (published nil))
      (cl-letf (((symbol-function 'che-event-publish)
-                (lambda (event)
+                (lambda (event &optional _session)
                   (push event published)
                   (list :decision 'observe))))
        (che-tool-caller-build-system-prompt "Base."))
@@ -438,7 +438,7 @@
      (with-temp-file che-memory-file
        (insert "Keep edits reversible.\n"))
      (let ((prompt (cl-letf (((symbol-function 'che-event-publish)
-                              (lambda (event)
+                              (lambda (event &optional _session)
                                 (push event published)
                                 (list :decision 'observe)))
                              ((symbol-function 'che-memory--session-id)

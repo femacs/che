@@ -227,3 +227,14 @@ evidence links survive the transition.
 Full command output remains in bounded execution artifacts. Session wire and pause
 records keep summaries and ids, so long-running commands do not duplicate logs or
 make restart state unbounded.
+
+## Live Lifecycle Session Ownership
+
+Lifecycle publication may receive its producer-owned live Session as an
+explicit argument. Its ID must match the event envelope before publication.
+Only synchronous handlers in that publication scope can access the object;
+nested publication without an explicit owner must not inherit it. Tool
+approval supplies its existing Session; checkpoint observation uses that object
+instead of reloading the transcript. No ambient buffer Session or global Session
+cache is consulted. Detached events without a live owner retain the explicit
+Session-ID lookup. Wire projection never includes the live object.

@@ -703,3 +703,34 @@ cost that cannot be measured anywhere but the sender's own Emacs."
 
 (provide 'test-che-stream)
 ;;; test-stream.el ends here
+
+(ert-deftest che-stream-filter-decodes-once-and-preserves-raw-malformed-data ()
+  "Each SSE payload decodes once, preserving callbacks and later valid lines."
+  (let ((buffer (generate-new-buffer " *che-stream-single-decode*"))
+        proc (decodes 0) content reasoning raw
+        (decoder (symbol-function 'che-stream--decode-payload)))
+    (unwind-protect
+        (progn
+          (setq proc (start-process "che-stream-single-decode" buffer "true"))
+          (cl-letf (((symbol-function 'che-stream--decode-payload)
+                     (lambda (json) (cl-incf decodes) (funcall decoder json)))
+                    ((symbol-function 'json-read-from-string)
+                     (lambda (&rest _) (error "Unexpected Lisp payload decoder"))))
+            (che-stream--handle-output
+             proc
+             (concat "data: {broken}\n"
+                     "data: {\"choices\":[{\"delta\":{\"content\":\"你好\",\"reasoning_content\":\"检查\"},\"finish_reason\":null}]}\n"
+                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n")
+             'kimi (lambda (text) (push text content))
+             (lambda (text) (push text reasoning))
+             (lambda (text) (push text raw))
+             (list :stream-fn #'che-stream--extract-openai-content)))
+          (should (= decodes 3))
+          (should (equal '("你好") content))
+          (should (equal '("检查") reasoning))
+          (should (= (length raw) 3))
+          (should (equal "{broken}" (car (last raw))))
+          (should (equal "stop" (process-get proc 'che-stream-finish-reason)))
+          (should (equal "检查" (che-stream--reasoning-text proc))))
+      (when (and proc (process-live-p proc)) (delete-process proc))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))

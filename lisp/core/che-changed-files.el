@@ -386,7 +386,7 @@
     (puthash session-id ledger che-changed-files--registry)
     (che-session-metadata-set
      session 'changed-file-ledger (che-changed-files-ledger-to-json ledger))
-    (che-session-save session)
+    (che-session-save-state session)
     (che-event-emit
      event-type :session-id session-id :source 'changed-files
      :payload

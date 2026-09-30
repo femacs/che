@@ -952,6 +952,35 @@
       (should-not (che-tool-forge-get id))
       (should-not (memq id che-capability-programming-tools)))))
 
+(ert-deftest che-capability-goal-create-advertises-native-criteria ()
+  "The model receives the same criterion fields accepted by the runtime."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq)))
+    (che-capability-register-tools)
+    (let* ((tool (che-tool-forge-get 'programming_goal_create))
+           (schema (che-tool-caller--json-schema tool))
+           (properties (cdr (assoc 'properties schema)))
+           (criteria (cdr (assoc "criteria" properties)))
+           (items (cdr (assoc 'items criteria))))
+      (should (equal "array" (cdr (assoc 'type criteria))))
+      (should (equal ["title"] (cdr (assoc 'required items))))
+      (should (equal "boolean" (cdr (assoc 'type
+                                          (cdr (assoc "required"
+                                                      (cdr (assoc 'properties items))))))))
+      (dolist (name '("criteria_json" "constraints_json" "non_goals_json" "sources_json"))
+        (should-not (assoc name properties)))
+      (should (equal "array" (cdr (assoc 'type (cdr (assoc "constraints" properties)))))))))
+
+(ert-deftest che-capability-goal-criteria-rejects-inexact-input-before-state ()
+  "Encoded JSON, string criteria and unknown fields cannot create a Goal."
+  (dolist (bad '("[{\"title\":\"Pass\"}]" ["Pass"] []
+                 [(("title" . "Pass") ("required" . "yes"))]
+                 [(("title" . "Pass") ("status" . "satisfied"))]
+                 [(("title" . "Pass") (title . "duplicate"))]))
+    (should-error (che-capability--native-goal-criteria bad)))
+  (let ((accepted [(("title" . "Pass") ("required" . :json-false))]))
+    (should (equal (append accepted nil)
+                   (che-capability--native-goal-criteria accepted)))))
+
 (ert-deftest che-capability-goal-tools-use-the-execution-session ()
   "Goal state follows the explicit execution session and structured contract."
   (che-test-with-temp-dir
@@ -964,9 +993,9 @@
        (let ((record
               (che-capability-programming-goal-create
                "Finish Goal mode"
-               "[{\"id\":\"tests\",\"title\":\"Tests pass\"}]"
+               [(("id" . "tests") ("title" . "Tests pass"))]
                "All required tests have known evidence"
-               "[\"Preserve compatibility\"]")))
+               ["Preserve scoped evidence"])))
          (should (equal "active" (cdr (assoc 'status record))))))
      (should (che-goal-current execution))
      (should-not (che-goal-current ambient)))))

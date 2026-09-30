@@ -390,3 +390,29 @@ task for a capability the checkpoint never had, so the path is recorded as an
                                          "owned.txt")))))
 
 (provide 'test-che-checkpoint)
+
+(ert-deftest che-checkpoint-approval-uses-explicit-live-session-without-reload ()
+  "Actual approval publication preserves boundaries without journal reads."
+  (che-test-with-temp-dir
+   (let* ((che-checkpoint-directory
+           (expand-file-name "checkpoints/" che-state-dir))
+          (che-checkpoint--registry (make-hash-table :test 'equal))
+          (che-event-observer-functions (list #'che-checkpoint-observe-event))
+          (session (che-session-create "Live approval" 'test-model))
+          (checkpoint (che-checkpoint-create-record
+                       :id "live-checkpoint" :session-id (che-session-id session)
+                       :turn-id 1 :reason 'user-turn :status 'active
+                       :workspace-kind 'checkout :created-at 1)))
+     (che-checkpoint-save checkpoint)
+     (che-session-metadata-set session 'latest-checkpoint-id
+                                (che-checkpoint-id checkpoint))
+     (cl-letf (((symbol-function 'che-session-get)
+                (lambda (&rest _) (error "Unexpected full journal reload"))))
+       (che-approval--emit-lifecycle-request
+        'process_run nil 'dangerous session '(:id "call-live") nil))
+     (let ((restored (che-checkpoint-get "live-checkpoint")))
+       (should (= 1 (length (che-checkpoint-boundaries restored))))
+       (should (equal "waiting-approval"
+                      (alist-get 'type (car (che-checkpoint-boundaries restored)))))
+       (should (equal "call-live"
+                      (alist-get 'taskId (car (che-checkpoint-boundaries restored)))))))))

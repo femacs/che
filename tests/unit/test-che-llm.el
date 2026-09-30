@@ -551,6 +551,18 @@ catalogue of everything the package was built against."
                                  (or (plist-get event :summary) "")))
                (plist-get snapshot :events))))))
 
+(ert-deftest che-llm-missing-http-status-is-a-descriptive-error ()
+  "A missing status cannot turn a transport failure into a format exception."
+  (dolist (status '(nil "200"))
+    (let ((err (should-error
+                (che-llm--decode-response nil "request" "" status))))
+      (should (string-match-p "status code" (error-message-string err)))
+      (should-not (string-match-p "Format specifier" (error-message-string err)))))
+  (with-temp-buffer
+    (insert "not an HTTP status line\n\n{}")
+    (let ((err (should-error (che-llm--parse-http-response-buffer))))
+      (should (string-match-p "status code" (error-message-string err))))))
+
 (ert-deftest che-llm-request-async-keeps-raw-data-in-opt-in-diagnostics-only ()
   "Async payloads are bounded raw diagnostics, never ordinary logs or events."
   (test-che-llm--with-own-registry

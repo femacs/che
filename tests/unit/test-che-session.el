@@ -1152,5 +1152,20 @@ read, for a file that was never a conversation."
      (should (equal "the session file is missing"
                     (che-session-load-error "no-such-session"))))))
 
+(ert-deftest che-session-native-journal-parser-preserves-json-values ()
+  "A journal reload preserves Unicode and JSON values without the Lisp reader."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "Native parser" 'deepseek)))
+     (che-session-metadata-set
+      session 'parser-probe '((label . "\u8fdb\u5ea6")
+                             (flag . :json-false) (empty . nil) (items . [1 2 3])))
+     (che-session-save session)
+     (cl-letf (((symbol-function 'json-read-from-string)
+                (lambda (&rest _) (error "Lisp JSON reader entered journal load"))))
+       (let ((loaded (che-session--load-jsonl (che-session-history-file session))))
+         (should (equal (che-session-metadata-get loaded 'parser-probe)
+                        (che-session-metadata-get session 'parser-probe))))))))
+
 (provide 'test-che-session)
 ;;; test-che-session.el ends here

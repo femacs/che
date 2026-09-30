@@ -862,6 +862,8 @@ Returns a cons cell of raw response body and status code."
     (when (looking-at "HTTP/[^ ]+ \\([0-9]+\\)")
       (setq status-code (string-to-number (match-string 1)))
       (che-log "[LLM] HTTP status code: %d" status-code))
+    (unless (integerp status-code)
+      (error "Malformed HTTP response: missing status code"))
     (if (re-search-forward "\r?\n\r?\n" nil t)
         (let ((raw-body (buffer-substring (point) (point-max))))
           (setq response-body (decode-coding-string raw-body 'utf-8)))
@@ -1257,6 +1259,8 @@ Anthropic style top level `stop_reason', normalizing
 
 (defun che-llm--decode-response (config raw-request raw-response status-code)
   "Decode one response using CONFIG and request metadata."
+  (unless (integerp status-code)
+    (error "Malformed HTTP response: missing or invalid status code"))
   (let ((parser (che-llm--response-parser config)))
     (if (not (and (integerp status-code)
                   (>= status-code 200)

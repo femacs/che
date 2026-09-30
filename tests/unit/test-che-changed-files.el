@@ -121,6 +121,57 @@
        (should (equal '("draft.txt")
                       (che-changed-file-entry-rename-history entry)))))))
 
+(ert-deftest che-changed-files-appends-durable-state-before-events ()
+  "Successful writes and rollback retain history and publish durable revisions."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-changed-files--registry (make-hash-table :test 'equal))
+          (session (che-changed-files-test--session temp-dir))
+          (message (make-che-message :id "retained-change-history" :role :user
+                                    :content "Keep this message"
+                                    :timestamp (current-time)))
+          (events 0))
+     (che-session-add-message session message)
+     (che-session-save session)
+     (let* ((file (che-session--file-name (che-session-id session)))
+            (before (with-temp-buffer (insert-file-contents file)
+                                      (buffer-string))))
+       (cl-letf (((symbol-function 'che-session-save)
+                  (lambda (&rest _) (error "Changed files rewrote history")))
+                 ((symbol-function 'che-event-emit)
+                  (lambda (_type &rest args)
+                    (let* ((che-changed-files--registry
+                            (make-hash-table :test 'equal))
+                           (loaded (che-session-load (che-session-id session)))
+                           (ledger (che-changed-files-current loaded)))
+                      (should (= (alist-get 'revision (plist-get args :payload))
+                                 (che-changed-file-ledger-revision ledger)))
+                      (cl-incf events)))))
+         (che-changed-files-record-success
+          session "checkpoint-append"
+          (list (che-changed-files-test--fact temp-dir "first.txt" 'added 1))
+          '("first.txt"))
+         (che-changed-files-record-success
+          session "checkpoint-later"
+          (list (che-changed-files-test--fact temp-dir "second.txt" 'added 2))
+          '("second.txt"))
+         (che-changed-files-rollback-evidence session "checkpoint-later"))
+       (let* ((after (with-temp-buffer (insert-file-contents file)
+                                      (buffer-string)))
+              (che-changed-files--registry (make-hash-table :test 'equal))
+              (loaded (che-session-load (che-session-id session)))
+              (ledger (che-changed-files-current loaded)))
+         (should (string-prefix-p before after))
+         (should (> (length after) (length before)))
+         (should (= 3 events))
+         (should (= 3 (che-changed-file-ledger-revision ledger)))
+         (should (equal '("first.txt")
+                        (mapcar #'che-changed-file-entry-path
+                                (che-changed-file-ledger-entries ledger))))
+         (should (= 1 (length (che-session-messages loaded))))
+         (should (equal "retained-change-history"
+                        (che-message-id (car (che-session-messages loaded))))))))))
+
 (ert-deftest che-changed-files-persists-one-exact-shape ()
   "The session round trip preserves the ledger and rejects versioned data."
   (che-test-with-temp-dir

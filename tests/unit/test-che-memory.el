@@ -564,7 +564,7 @@ run.  Its own test pins what it may and may not change."
      (che-memory-add "recorded claim" :id "a")
      (che-memory-add "weak claim" :id "weak" :importance 0.01)
      (cl-letf (((symbol-function 'che-event-publish)
-                (lambda (event)
+                (lambda (event &optional _session)
                   (push event published)
                   (list :decision 'observe))))
        (che-tool-caller-build-system-prompt "Base."))

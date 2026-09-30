@@ -152,6 +152,15 @@ completion.
 
 ## Recovery
 
+Goal and Plan lifecycle mutations persist only their Session state projection.
+For an existing journal they append one complete state snapshot through the
+Session state writer, preserving all previous message bytes. They must not
+re-encode or rewrite message history. The latest complete state remains the
+restart authority; missing journals use the Session writer's initial-save rule.
+Durability still precedes lifecycle publication. This removes history-sized
+synchronous work without changing revisions, evidence checks or recovery rules;
+it does not by itself make state encoding and disk I/O asynchronous.
+
 Plans are atomically persisted and load without starting work. A plan saved
 with an `in-progress` item after process restart loads as `blocked` with reason
 `interrupted`; it requires explicit resume. Completed evidence remains linked.
@@ -249,3 +258,22 @@ maintaining a second plan store.
   focused unit and full live-tool-path regressions;
 - programming profile surface: capability-pack regression coverage;
 - canonical suite: 1,894/1,894 passing after the canonical-state authority fix.
+
+## Native Goal Creation Arguments
+
+The programming Goal creation tool takes native JSON `criteria` objects rather
+than JSON encoded inside a string. Each criterion requires a nonempty `title`;
+optional `id` is nonempty and optional `required` is boolean. No other input
+fields are accepted. The runtime owns pending status and empty evidence. Optional
+`constraints`, `non_goals` and `sources` are native string arrays. The old
+`*_json` argument names are removed without migration or alternate decoding.
+This changes only the provider/tool boundary, not persisted Goal records, scoped
+evidence, deterministic completion or human-owned Goal control.
+
+## Goal Attention Idempotence
+
+Repeating the same attention reason on an active scoped Goal is a no-op.
+It must not advance the optimistic revision, rewrite the session or emit a
+second budget-exhausted event. A distinct reason remains a durable mutation.
+This preserves the revision observed by a tool while an exhausted continuation
+callback is evaluated again; actual concurrent mutations still reject stale writes.

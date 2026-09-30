@@ -119,3 +119,20 @@ family after a failure.
    下一条线路；冷却结束后半开试探，成功即恢复。
 7. 全部测试通过；新传输层有针对 chunked 拆包、半截断流、停滞、错误体的
    单元测试（用 Emacs 进程内 TCP server 起本地 HTTP 服务，不依赖外网）。
+
+## Single Decode Per SSE Payload
+
+The process filter decodes each complete SSE data payload once with the native
+JSON parser. Content, reasoning and runtime metadata consume the same decoded
+alist/list value. Raw payload callbacks still receive original bytes, including
+malformed payloads; malformed JSON produces no decoded content or metadata and
+does not discard subsequent lines. Standalone extraction and accumulation APIs
+retain their own decode boundary. Tool argument JSON retains its string-key
+contract. No transport, callback ordering or provider wire shape changes.
+
+## Non-streaming Response Status
+
+HTTP response parsing and response decoding reject a missing or non-integer
+status code with a descriptive malformed-response error before JSON parsing.
+Integer non-success statuses retain their HTTP status and body diagnostic. A
+malformed transport result must not be masked by a numeric format exception.

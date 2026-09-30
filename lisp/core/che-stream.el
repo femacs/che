@@ -64,17 +64,23 @@ Handles format: data: {...} or data:{...} (with or without space)"
       (unless (string= data "[DONE]")
         data)))))
 
+(defun che-stream--decode-payload (json-string)
+  "Decode one provider JSON-STRING without temporary Lisp reader buffers."
+  (json-parse-string json-string :object-type 'alist :array-type 'list
+                     :null-object nil :false-object :json-false))
+
+(defun che-stream--extract-content-data (data provider config)
+  "Extract content from decoded DATA using PROVIDER's request-local CONFIG."
+  (let* ((config (or config (che-llm-get-provider provider)))
+         (parser (or (plist-get config :stream-fn)
+                     #'che-stream--extract-openai-content)))
+    (funcall parser data)))
+
 (defun che-stream--extract-content (json-string provider &optional config)
   "Extract content from JSON-STRING using request-local CONFIG for PROVIDER."
   (condition-case nil
-      (let* ((json-object-type 'alist)
-             (json-array-type 'list)
-             (json-key-type 'symbol)
-             (data (json-read-from-string json-string))
-               (config (or config (che-llm-get-provider provider)))
-             (parser (or (plist-get config :stream-fn)
-                         #'che-stream--extract-openai-content)))
-        (funcall parser data))
+      (che-stream--extract-content-data
+       (che-stream--decode-payload json-string) provider config)
     (error nil)))
 
 (defun che-stream--extract-openai-content (data)
@@ -208,15 +214,11 @@ Handles format: data: {...} or data:{...} (with or without space)"
       (and (listp payload) (che-stream--alist-get payload 'message))
       (and (listp payload) (che-stream--alist-get payload 'detail))))))
 
-(defun che-stream-accumulate-payload (proc json-string)
-  "Accumulate native stream metadata from JSON-STRING onto PROC."
-  (when (and proc (stringp json-string) (not (string-empty-p json-string)))
+(defun che-stream--accumulate-decoded-payload (proc data)
+  "Accumulate already decoded provider DATA onto PROC."
+  (when proc
     (condition-case nil
-        (let* ((json-object-type 'alist)
-               (json-array-type 'list)
-               (json-key-type 'symbol)
-               (data (json-read-from-string json-string))
-               (choices (che-stream--alist-get data 'choices))
+        (let* ((choices (che-stream--alist-get data 'choices))
                (first (car-safe choices))
                (delta (and (listp first) (che-stream--alist-get first 'delta)))
                (message-delta (che-stream--alist-get data 'delta))
@@ -263,6 +265,14 @@ Handles format: data: {...} or data:{...} (with or without space)"
                            (che-stream--merge-tool-call-delta
                             (process-get proc 'che-stream-tool-calls-acc)
                             call)))))
+      (error nil))))
+
+(defun che-stream-accumulate-payload (proc json-string)
+  "Accumulate native stream metadata from JSON-STRING onto PROC."
+  (when (and proc (stringp json-string) (not (string-empty-p json-string)))
+    (condition-case nil
+        (che-stream--accumulate-decoded-payload
+         proc (che-stream--decode-payload json-string))
       (error nil))))
 
 (defun che-stream--parse-arguments (raw)
@@ -593,7 +603,9 @@ Both paths return structured terminal state on the process."
               (let* ((clean-line (string-trim-right line "\r"))
                      (data (che-stream--parse-sse-line clean-line)))
                 (if data
-                    (progn
+                    (let ((decoded (condition-case nil
+                                       (che-stream--decode-payload data)
+                                     (error :invalid-json))))
                       (process-put proc 'che-stream-raw-response-parts
                                    (cons data
                                          (process-get
@@ -601,7 +613,8 @@ Both paths return structured terminal state on the process."
                       (when request-id
                         (che-request-diagnostics-record-raw
                          request-id 'response data "text/event-stream"))
-                      (che-stream-accumulate-payload proc data)
+                      (unless (eq decoded :invalid-json)
+                        (che-stream--accumulate-decoded-payload proc decoded))
                       (when payload-callback
                         (condition-case callback-error
                             (funcall payload-callback data)
@@ -610,13 +623,8 @@ Both paths return structured terminal state on the process."
                             "[STREAM] Payload callback error: %s"
                             (error-message-string callback-error)))))
                       (when reasoning-callback
-                        (let* ((json-object-type 'alist)
-                               (json-array-type 'list)
-                               (decoded (condition-case nil
-                                            (json-read-from-string data)
-                                          (error nil)))
-                               (reasoning
-                                (and decoded
+                        (let* ((reasoning
+                                (and (not (eq decoded :invalid-json))
                                      (che-stream--extract-reasoning-data
                                       decoded))))
                           (when (and (stringp reasoning)
@@ -638,8 +646,11 @@ Both paths return structured terminal state on the process."
                                 "[STREAM] Reasoning callback error: %s"
                                 (error-message-string callback-error)))))))
                       (let ((content
-                             (che-stream--extract-content
-                              data provider config)))
+                             (unless (eq decoded :invalid-json)
+                               (condition-case nil
+                                   (che-stream--extract-content-data
+                                    decoded provider config)
+                                 (error nil)))))
                         (when (and (stringp content) (not (string-empty-p content)))
                           (when-let* ((trace
                                        (and request-id

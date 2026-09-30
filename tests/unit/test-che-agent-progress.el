@@ -575,5 +575,33 @@ the same tool are different operations."
             (che-agent--progress-inspection-key
              '(:name "lookup" :arguments (("digest" . "two"))))))))
 
+(ert-deftest che-agent-progress-visible-reference-is-accepted ()
+  "The exact reference shown to a model is accepted without guessing IDs."
+  (let* ((call '(:id "call-readable" :name "files_read"))
+         (run (che-agent--run-create :progress-state (che-agent-progress-state-create)))
+         (result (che-agent--result-with-evidence-id "observed cause" "event-other" "call-readable")))
+    (should (string-match "Progress call ID: \\([^\n]+\\)" result))
+    (let ((reference (match-string 1 result)))
+      (cl-letf (((symbol-function 'che-tool-caller-call-resource-accesses)
+                 (lambda (_) '((:resource "file:a" :mode read)))))
+        (che-agent--observe-progress run (list call) (list result) '(nil) '(nil) '(untracked)))
+      (should (che-agent-progress-report
+               (che-agent-run-state-progress-state run)
+               (che-agent-progress-test--report 0 (vector reference) "Found cause"))))
+    (should (equal (che-agent--progress-result-digest result)
+                   (che-agent--progress-result-digest "observed cause")))))
+
+(ert-deftest che-agent-progress-work-note-mutation-is-only-bookkeeping ()
+  "Writing a note does not establish progress even when its content changes."
+  (should (eq 'neutral
+              (che-agent--progress-tool-kind
+               '(:name "programming_work_note_upsert") nil 'changed))))
+
+(ert-deftest che-agent-progress-goal-contract-is-bookkeeping ()
+  "Goal creation cannot replace real progress or evidence-backed reporting."
+  (should (eq 'neutral
+              (che-agent--progress-tool-kind
+               '(:name "programming_goal_create") nil 'changed))))
+
 (provide 'test-che-agent-progress)
 ;;; test-che-agent-progress.el ends here

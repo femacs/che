@@ -291,7 +291,10 @@ Emacs 前端、如何显示、以及在这段过程中用户能得到什么反�
   时间戳的差值。第一段之前没有可比的点，不显示。耗时随折叠行持久可见，
   重开、折叠、重绘后不变。
 - 一轮结束（完成/停止/取消/出错）写入一条 `turn-outcome` 类别的持久
-  消息：终态、总耗时（从请求创建到终态）、步数。该类别永不折叠、永不
+  消息：终态、总耗时（从请求创建到终态）、步数，以及结束事件的显式轮次与步序。
+  结束事件先清理实时请求状态，再持久化和绘制结果；历史记录的结构错误
+  不得让已结束请求继续显示 `[Live]`，也不得通过猜测或迁移历史字段隐藏错误。
+  该类别永不折叠、永不
   回灌给模型（属 display-only）。状态栏在请求结束后显示该结果，下一个
   请求开始时清除。
 - 进行中的实时叙述行附带已耗时秒数；状态栏终态段只在空闲时显示。
@@ -345,3 +348,19 @@ Additional acceptance:
 ## 兜底：没人清的请求 id 也不能无限刷新
 
 计时器每秒问"还有请求在跑吗"，答案就是请求 id。若某个 id 没人清（例如尝试被外部中止），计时器就会永远刷新它。判定规则：**Agent run 已不在 + live 尾部连续 5 次刷新没有变化** ⇒ 视为被放弃，清掉请求 id，计时器随即自清。run 活跃时绝不判放弃；5 个 tick 是容差而非检测（run 在两步之间时尾巴也会短暂不动）。
+
+## Derived Tool Target Persistence
+
+Tracking recent tool targets and code focus changes only Session state. A live
+paint persists those changes with one appended state snapshot, leaving committed
+message history untouched. Identical targets cause no new save. The existing
+journal writer retains its first-save and torn-record durability rules; this
+repair does not claim that remaining disk I/O is asynchronous.
+
+## Error Rows At Protected Transcript Boundaries
+
+Product-owned error rendering may extend the protected transcript using a local
+read-only inhibition limited to that rendering transaction. Existing transcript
+protection remains intact, and the typed draft remains preserved and editable.
+An error outcome must not itself fail because the preceding terminal row is
+read-only.

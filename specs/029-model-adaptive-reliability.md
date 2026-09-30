@@ -169,7 +169,10 @@ as inspection activity but cannot supply successful evidence for a report.
 The model receives stable guidance about this policy and the kernel-owned JSON
 control `progress_report`, sent alone as a Model Response tool call. It requires
 exactly `objective`, `finding`, `evidence` (up to eight successful tool-call IDs),
-`next_action`, `repeat_calls` (0..24) and `stop_condition`. Text fields are nonempty
+`next_action`, `repeat_calls` (0..24) and `stop_condition`. Successful tool results
+show a `Progress call ID` naming the exact tool-call ID accepted here. Lifecycle
+`Evidence ID`, execution IDs and task IDs have separate owners and are not report
+references. Bookkeeping results cannot supply progress evidence. Text fields are nonempty
 and at most 1,000 characters. With zero repeat calls, the runtime requires a new
 finding plus at least one unused successful result digest referenced from the last
 32 successful observations. An accepted evidence report resets inspection review

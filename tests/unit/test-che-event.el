@@ -194,3 +194,30 @@
 
 (provide 'test-che-event)
 ;;; test-che-event.el ends here
+
+(ert-deftest che-event-live-session-is-explicit-scoped-and-not-persisted ()
+  "Live ownership is explicit and nested publication cannot inherit it."
+  (che-event-test-with-wire
+   (let* ((session (che-session-create "Private live owner" 'test-model))
+          (id (che-session-id session))
+          (observed nil) (nested-seen nil))
+     (setq che-event-observer-functions
+           (list (lambda (event)
+                   (if (eq (che-event-type event) 'turn-start)
+                       (progn
+                         (setq observed (che-event-live-session event))
+                         (che-event-emit 'task-updated :session-id id)
+                         (should (eq session (che-event-live-session event))))
+                     (setq nested-seen (che-event-live-session event))))))
+     (che-event-emit 'turn-start :session-id id :session session)
+     (should (eq session observed))
+     (should-not nested-seen)
+     (should-not (che-event-live-session
+                  (che-event-create :type 'turn-start :session-id id)))
+     (should-not (string-match-p
+                  "Private live owner" (json-encode (che-session-wire-read id))))
+     (let ((before (length (che-session-wire-read id))))
+       (should-error (che-event-emit 'turn-start :session-id "different-owner"
+                                     :session session))
+       (should (= before (length (che-session-wire-read id))))
+       (should-not (che-session-wire-read "different-owner"))))))

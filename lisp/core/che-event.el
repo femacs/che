@@ -20,6 +20,7 @@
 (require 'subr-x)
 (require 'che-log)
 (require 'che-session-wire)
+(require 'che-session)
 
 (defconst che-event-lifecycle-types
   '(session-started session-ended
@@ -360,22 +361,38 @@ never receive a malformed event."
                  observer (che-event-type event)
                  (error-message-string err))))))
 
-(defun che-event-publish (event)
+(defvar che-event--publishing-session nil
+  "Explicit live Session for the current synchronous event publication.")
+
+(defun che-event-live-session (event)
+  "Return the producer-owned live Session during EVENT publication."
+  (when (and che-event--publishing-session
+             (equal (che-session-id che-event--publishing-session)
+                    (che-event-session-id event)))
+    che-event--publishing-session))
+
+(defun che-event-publish (event &optional session)
   "Publish EVENT and return its authorization outcome.
 
 Blockers run only for types in `che-event-blocking-types'.  Persistence
-and observers see the final payload and outcome."
+and observers see the final payload and outcome.  Optional SESSION is the
+producer-owned live object, visible only during this publication."
   (che-event--normalize event)
-  (setf (che-event-outcome event)
-        (if (che-event-blocking-p event)
-            (che-event--run-blockers event)
-          (list :decision 'observe)))
-  (che-event--persist event)
-  (che-event--notify-observers event)
-  (che-event-outcome event))
+  (when session
+    (unless (and (che-session-p session)
+                 (equal (che-session-id session) (che-event-session-id event)))
+      (error "Event live Session does not match its Session ID")))
+  (let ((che-event--publishing-session session))
+    (setf (che-event-outcome event)
+          (if (che-event-blocking-p event)
+              (che-event--run-blockers event)
+            (list :decision 'observe)))
+    (che-event--persist event)
+    (che-event--notify-observers event)
+    (che-event-outcome event)))
 
 (cl-defun che-event-emit
-    (type &key session-id turn-id task-id parent-id source payload subject context)
+    (type &key session-id session turn-id task-id parent-id source payload subject context)
   "Create and publish one lifecycle event of TYPE.
 
 The return value is the event's authorization outcome."
@@ -389,7 +406,8 @@ The return value is the event's authorization outcome."
     :source source
     :payload payload
     :subject subject
-    :context context)))
+    :context context)
+   session))
 
 (provide 'che-event)
 ;;; che-event.el ends here

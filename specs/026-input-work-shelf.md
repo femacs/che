@@ -98,6 +98,14 @@ events after success. It never infers attribution from a repository-wide scan. T
 UI reads a bounded indexed projection and performs no filesystem or Git scan while
 rendering.
 
+Successful write and rollback ledger mutations append a complete Session state
+snapshot through the state writer before publishing their lifecycle event. They
+must preserve all existing message bytes rather than re-encode or rewrite the
+transcript. The latest complete state restores the ledger; a missing journal uses
+the Session writer's initial-save rule. Ledger persistence remains required even
+when general Session auto-save is disabled. State serialization and writes are
+still synchronous; this contract removes work proportional to transcript size.
+
 ## Provider Architecture
 
 The shelf is a reusable provider registry. A provider has stable ID, priority,

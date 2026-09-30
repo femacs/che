@@ -868,7 +868,7 @@ rewrite the complete session file."
                  che--current-session all-paths latest-single-target)
             (setq changed t))
           (when (and changed che-session-auto-save)
-            (che-session-save che--current-session)))))))
+            (che-session-save-state che--current-session)))))))
 
 (defvar-local che-ui--last-outcome nil
   "Text of the last finished run's terminal state, shown in the status line.
@@ -977,15 +977,19 @@ this answers."
            (che-ui--refresh-live-surfaces))
          #'che-ui--clear-request-refresh-timer)))
 
-(defun che-ui--terminal-run-marker (session status reason)
+(defun che-ui--terminal-run-marker (session status reason event)
   "Build the display-only message marking a run's terminal state.
 
-The marker is a stamped `system-detail' message: it persists in the
+The marker owns EVENT's explicit turn and step in SESSION.  It persists in the
 session, renders as a transcript row, and is never sent to the model
 \(the display-only categories are excluded from model messages)."
+  (ignore session)
   (let* ((elapsed (che-ui--request-elapsed-seconds))
-         (turns (che-transcript-turns (che-session-messages session)))
-         (steps (length (plist-get (car (last turns)) :steps)))
+         (turn (plist-get event :turn))
+         (steps (plist-get event :step))
+         (_ (unless (and (integerp turn) (> turn 0)
+                         (integerp steps) (>= steps 0))
+              (error "Terminal event lacks explicit turn or step")))
          (total (che-transcript--format-duration elapsed))
          (text
           (pcase status
@@ -1014,7 +1018,7 @@ session, renders as a transcript row, and is never sent to the model
       :metadata (list :terminal-state status
                       :duration-seconds elapsed
                       :step-count steps))
-     :category 'turn-outcome)))
+     :turn turn :step steps :category 'turn-outcome)))
 
 (defun che-ui--record-terminal-marker (marker session)
   "Persist MARKER in SESSION and project it into the status line.
@@ -2538,7 +2542,7 @@ renderer permission to move the reader to the end of the reply."
                           (che-message-id message)))
       (insert (propertize (concat "  " (or (che-message-content message) "")
                                   "\n\n")
-                          'face 'che-ui-role-user-face
+                          'face 'che-ui-role-user
                           'che-ui-pending-incorporation
                           (che-message-id message))))))
 
@@ -7297,6 +7301,11 @@ that may be reused by an isolated automatic-title request."
                  (summary
                   (che-ui--agent-outcome-summary
                    task-outcome (plist-get event :reason) task-error)))
+            (when (buffer-live-p ui-buffer)
+              (with-current-buffer ui-buffer
+                (che-ui--cleanup-request-state
+                 (if (eq (plist-get event :status) 'error) 'error task-outcome)
+                 summary)))
             (pcase (plist-get event :status)
               ((or 'completed 'stopped)
                (let ((reason (plist-get event :reason)))
@@ -7304,9 +7313,8 @@ that may be reused by an isolated automatic-title request."
                    (with-current-buffer ui-buffer
                      (che-ui--record-terminal-marker
                       (che-ui--terminal-run-marker
-                       session task-outcome summary)
-                      session)
-                     (che-ui--cleanup-request-state task-outcome summary)))
+                       session task-outcome summary event)
+                      session)))
                  (message "%s" summary)
                  (che-ui--finalize-response
                   session ui-buffer content-start
@@ -7331,10 +7339,8 @@ that may be reused by an isolated automatic-title request."
                  (with-current-buffer ui-buffer
                    (che-ui--record-terminal-marker
                     (che-ui--terminal-run-marker
-                     session task-outcome summary)
+                     session task-outcome summary event)
                     session)
-                   (che-ui--cleanup-request-state
-                    task-outcome summary)
                    (che-ui--draw-terminal-marker-row
                     (car (last (che-session-messages session))))))
                (message "Response cancelled"))
@@ -7347,12 +7353,7 @@ that may be reused by an isolated automatic-title request."
                (let ((marker (and (buffer-live-p ui-buffer)
                                   (with-current-buffer ui-buffer
                                     (che-ui--terminal-run-marker
-                                     session task-outcome summary)))))
-                 (when (buffer-live-p ui-buffer)
-                   (with-current-buffer ui-buffer
-                     ;; `error' is the trace event type: it is what moves the
-                     ;; request trace to its failed phase.
-                     (che-ui--cleanup-request-state 'error summary)))
+                                     session task-outcome summary event)))))
                  (che-ui--finalize-response
                   session ui-buffer content-start
                   (list :content (plist-get event :content)
@@ -7621,7 +7622,8 @@ edit a coding reply may be proposing."
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
       (let ((diagnostic
-             (che-runtime-status-diagnostic-for-message error-message)))
+             (che-runtime-status-diagnostic-for-message error-message))
+            (inhibit-read-only t))
         (save-excursion
           (goto-char che-ui--messages-end)
           ;; Through the renderer too: an error message often quotes a path

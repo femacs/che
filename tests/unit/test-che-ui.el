@@ -144,10 +144,10 @@ The help text has always advertised this command."
               (che-ui--make-agent-event-handler
                session nil nil "request" 'deepseek
                "deepseek-flash")))
-         (funcall handler '(:type agent-end :status completed :content "partial"))
+         (funcall handler '(:type agent-end :turn 1 :step 0 :status completed :content "partial"))
          (should-not title-requests)
          (setq outcome 'completed)
-         (funcall handler '(:type agent-end :status completed :content "done"))
+         (funcall handler '(:type agent-end :turn 1 :step 0 :status completed :content "done"))
          (should (equal title-requests
                         '((deepseek "deepseek-flash")))))))))
 
@@ -796,7 +796,7 @@ The help text has always advertised this command."
                     (setq scans (1+ scans))
                     (list :paths '("/tmp/one.el")
                           :latest-single-target "/tmp/one.el")))
-                 ((symbol-function 'che-session-save)
+                 ((symbol-function 'che-session-save-state)
                   (lambda (_session) (setq saves (1+ saves)) t)))
          (che-ui--track-tool-targets events)
          (che-ui--track-tool-targets events)
@@ -4143,3 +4143,37 @@ The canonical name has to match too, and the completion table has to offer both.
 
 (provide 'test-che-ui)
 ;;; test-che-ui.el ends here
+
+(ert-deftest che-ui-target-state-appends-without-reencoding-history ()
+  "Target tracking preserves journal history and restores durable target state."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "Target durability" 'test-model))
+          (path (expand-file-name "target.el" temp-dir))
+          (message (make-che-message :id "history-kept" :role :user
+                                     :content "Keep this history"
+                                     :timestamp (current-time))))
+     (with-temp-file path (insert "(message \"hello\")"))
+     (che-session-add-message session message)
+     (che-session-save session)
+     (let* ((journal (che-session--file-name (che-session-id session)))
+            (before (with-temp-buffer (insert-file-contents journal)
+                                      (buffer-string))))
+       (with-temp-buffer
+         (setq-local che--current-session session)
+         (cl-letf (((symbol-function 'che-session-save)
+                    (lambda (&rest _) (error "History rewrite during live paint"))))
+           (che-ui--track-tool-targets
+            `((:type tool-call :tool "files_read"
+               :arguments (("path" . ,path)))))))
+       (let ((after (with-temp-buffer (insert-file-contents journal)
+                                     (buffer-string)))
+             (restored (che-session-load (che-session-id session))))
+         (should (string-prefix-p before after))
+         (should (> (length after) (length before)))
+         (should (= 1 (length (che-session-messages restored))))
+         (should (equal "history-kept"
+                        (che-message-id (car (che-session-messages restored)))))
+         (should (equal (file-truename path)
+                        (che-session-metadata-get restored
+                                                  :che-ui-preferred-target-path))))))))

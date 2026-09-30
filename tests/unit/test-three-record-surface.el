@@ -125,7 +125,7 @@
      (test-three-record--declare-valid-source)
      (let ((prompt
             (cl-letf (((symbol-function 'che-event-publish)
-                       (lambda (event)
+                       (lambda (event &optional _session)
                          (push event published)
                          (list :decision 'observe)))
                       ((symbol-function 'che-memory--session-id)

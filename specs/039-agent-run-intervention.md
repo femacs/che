@@ -73,6 +73,10 @@ identity, safe request options, accumulated response/tool state, pending respons
 reference, Goal and work-plan revisions, pending model switch, capability
 snapshot, file read set, progress breaker and failure breaker. Raw transport
 bodies, callbacks, credentials and process handles are excluded.
+Sealing and verification normalize the complete context once per operation;
+the digest consumes that normalized value directly. The digest bytes, object
+order and tamper rejection remain unchanged. No mutable validity cache or
+skipped integrity check may replace verification.
 
 `che-agent-attach` accepts only a paused or held record whose session, run, task,
 provider, concrete model and resolved profile still match. It reconstructs one of

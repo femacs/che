@@ -726,31 +726,43 @@ could manage plans but neither read code nor run a shell."
   (or (che-capability--current-session)
       (error "A current session is required")))
 
+(defun che-capability--native-goal-criteria (value)
+  "Validate native Goal criterion array VALUE before creating durable state."
+  (let ((items (cond ((vectorp value) (append value nil))
+                     ((proper-list-p value) value)
+                     (t (error "criteria must be an array of criterion objects")))))
+    (unless (and items (<= (length items) che-goal-max-criteria))
+      (error "criteria must contain 1..%d objects" che-goal-max-criteria))
+    (dolist (item items)
+      (unless (and (proper-list-p item) item
+                   (cl-every #'consp item)
+                   (cl-every (lambda (field)
+                               (member (format "%s" (car field))
+                                       '("id" "title" "required"))) item)
+                   (= (length item)
+                      (length (delete-dups (mapcar (lambda (field)
+                                                    (format "%s" (car field))) item))))
+                   (che-goal--bounded-text-p (che-goal--get item 'title) t)
+                   (or (not (or (assq 'id item) (assoc "id" item)))
+                       (che-goal--bounded-text-p (che-goal--get item 'id) t))
+                   (or (not (or (assq 'required item) (assoc "required" item)))
+                       (memq (che-goal--get item 'required) '(t :json-false))))
+        (error "Each criterion requires title, optional id and boolean required")))
+    items))
+
 (defun che-capability-programming-goal-create
-    (objective criteria-json stopping-condition &optional constraints-json
-               non-goals-json sources-json)
-  "Create a durable Goal contract from structured JSON arguments."
-  (let ((criteria (json-parse-string
-                   criteria-json :object-type 'alist :array-type 'list
-                   :null-object nil :false-object :json-false))
-        (constraints (and constraints-json
-                          (not (string-empty-p constraints-json))
-                          (che-capability--json-string-list
-                           constraints-json "constraints_json")))
-        (non-goals (and non-goals-json
-                        (not (string-empty-p non-goals-json))
-                        (che-capability--json-string-list
-                         non-goals-json "non_goals_json")))
-        (sources (and sources-json
-                      (not (string-empty-p sources-json))
-                      (che-capability--json-string-list
-                       sources-json "sources_json"))))
-    (let ((session (che-capability--work-plan-session)))
-      (che-goal-to-alist
-       (che-goal-create
-        session objective criteria stopping-condition
-        :constraints constraints :non-goals non-goals :sources sources
-        :project-root (che-session-working-directory session))))))
+    (objective criteria stopping-condition &optional constraints non-goals sources)
+  "Create a durable Goal contract from native criterion and string arrays."
+  (let ((criteria (che-capability--native-goal-criteria criteria))
+        (constraints (che-capability--native-string-list constraints "constraints"))
+        (non-goals (che-capability--native-string-list non-goals "non_goals"))
+        (sources (che-capability--native-string-list sources "sources"))
+        (session (che-capability--work-plan-session)))
+    (che-goal-to-alist
+     (che-goal-create
+      session objective criteria stopping-condition
+      :constraints constraints :non-goals non-goals :sources sources
+      :project-root (che-session-working-directory session)))))
 
 (defun che-capability-programming-goal-read (&optional goal-id)
   "Read GOAL-ID or the selected Goal."
@@ -1410,12 +1422,19 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
   (che-capability--register-tool
    'programming_goal_create "Programming Goal Create"
    "Create one durable cross-turn Goal contract. A Goal requires explicit success criteria and a verifiable stopping condition; it is not a TODO list."
-   '((:name "objective" :type "string" :required t)
-     (:name "criteria_json" :type "string" :required t)
+   `((:name "objective" :type "string" :required t)
+     (:name "criteria" :type "array" :required t :min-items 1
+      :schema ((type . "array") (minItems . 1) (maxItems . ,che-goal-max-criteria)
+               (items . ((type . "object")
+                         (properties . (("id" . ((type . "string") (minLength . 1)))
+                                        ("title" . ((type . "string") (minLength . 1)))
+                                        ("required" . ((type . "boolean")))))
+                         (required . ["title"])
+                         (additionalProperties . :json-false)))))
      (:name "stopping_condition" :type "string" :required t)
-     (:name "constraints_json" :type "string" :required nil)
-     (:name "non_goals_json" :type "string" :required nil)
-     (:name "sources_json" :type "string" :required nil))
+     (:name "constraints" :type "array" :required nil :items ((type . "string")))
+     (:name "non_goals" :type "array" :required nil :items ((type . "string")))
+     (:name "sources" :type "array" :required nil :items ((type . "string"))))
    #'che-capability-programming-goal-create 'project '(state))
   (che-capability--register-tool
    'programming_goal_read "Programming Goal Read"

@@ -69,6 +69,39 @@
          ((id . "b") (title . "B") (dependencies . ["a"]))))
       :type 'che-work-plan-invalid))))
 
+(ert-deftest che-work-plan-updates-append-state-without-rewriting-history ()
+  "Plan creation and revision persist without serializing message history."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save t)
+          (session (che-work-plan-test--session))
+          (message (make-che-message :id "retained-plan-history" :role :user
+                                    :content "Keep the original history"
+                                    :timestamp (current-time))))
+     (che-session-add-message session message)
+     (let* ((file (che-session--file-name (che-session-id session)))
+            (before (with-temp-buffer (insert-file-contents file)
+                                      (buffer-string)))
+            plan)
+       (cl-letf (((symbol-function 'che-session-save)
+                  (lambda (&rest _) (error "Plan rewrote message history"))))
+         (setq plan (che-work-plan-create session "Persist state"
+                                          (che-work-plan-test--items)))
+         (setq plan (che-work-plan-transition-item
+                     session (che-work-plan-id plan) (che-work-plan-revision plan)
+                     "inspect" 'in-progress)))
+       (let* ((after (with-temp-buffer (insert-file-contents file)
+                                      (buffer-string)))
+              (loaded (che-session-load (che-session-id session)))
+              (restored (che-work-plan-current loaded)))
+         (should (string-prefix-p before after))
+         (should (> (length after) (length before)))
+         (should (= 2 (che-work-plan-revision restored)))
+         (should (equal (che-work-plan-id plan) (che-work-plan-id restored)))
+         (should (= 1 (length (che-session-messages loaded))))
+         (should (equal "retained-plan-history"
+                        (che-message-id (car (che-session-messages loaded))))))))))
+
 (ert-deftest che-work-plan-enforces-dependencies-and-one-active-item ()
   "Only one dependency-ready item may be in progress."
   (che-test-with-temp-dir

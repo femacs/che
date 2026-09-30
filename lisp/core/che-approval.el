@@ -792,6 +792,7 @@ decide leaves them deciding without it."
   (che-event-emit
    'permission-requested
    :session-id (and session (che-session-id session))
+   :session session
    :task-id (plist-get call :id)
    :source 'approval
    :subject call

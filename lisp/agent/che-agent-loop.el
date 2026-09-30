@@ -250,7 +250,8 @@
   (concat
    "che reviews task progress, not just command repetition. Call progress_report"
    " alone before prolonged research reaches 12 inspections, or when reminded."
-   " Explain objective, new finding, evidence (successful tool-call IDs),"
+   " Explain objective, new finding, evidence (copy successful Progress call ID"
+   " from tool results, never lifecycle Evidence ID, task ID or execution ID),"
    " next_action and stop_condition; use repeat_calls=0 for evidence-backed"
    " progress. Novel output is evidence, not proof of relevance: state how it"
    " advances the user's goal. Command changes and bookkeeping alone are not"
@@ -1040,13 +1041,15 @@ direction can overwrite a Plan or Goal that the tool just committed."
    :repeat-count (plist-get refusal :repeat-count)
    :stop-reason (plist-get refusal :stop-reason)))
 
-(defun che-agent--result-with-evidence-id (result evidence-id)
-  "Prefix successful tool RESULT with its scoped EVIDENCE-ID."
+(defun che-agent--result-with-evidence-id (result evidence-id &optional call-id)
+  "Prefix successful tool RESULT with scoped EVIDENCE-ID and report CALL-ID."
   (let* ((source (or result ""))
          (format-name
           (and (stringp source)
                (get-text-property 0 'che-tool-result-format source)))
-         (text (format "Evidence ID: %s\n%s" evidence-id source)))
+         (text (concat (when evidence-id (format "Evidence ID: %s\n" evidence-id))
+                       (when call-id (format "Progress call ID: %s\n" call-id))
+                       source)))
     (if format-name
         (propertize text 'che-tool-result-format format-name)
       text)))
@@ -2032,9 +2035,13 @@ need approval carry exclusive accesses and therefore remain serialized."
                         (che-agent-run-state-session run)
                         (che-agent-run-state-task-id run)
                         (che-event-id (car lifecycle)))))
-             (when evidence-id
+             (unless failed
                (aset results index
-                     (che-agent--result-with-evidence-id result evidence-id)))
+                     (che-agent--result-with-evidence-id
+                      result evidence-id
+                      (unless (eq (che-agent--progress-tool-kind call nil
+                                   (aref progresses index)) 'neutral)
+                        (che-agent-tool-call-id call)))))
              (when durable-batch
                (che-run-intervention-finish-tool-call
                 (che-agent-run-state-session run)
@@ -2325,7 +2332,7 @@ refused tool be retried with a new directory until the run looped."
       'neutral)
      ((or (equal name che-agent--run-stage-control-name)
           (string-match-p
-           "\\`\\(?:programming_plan_\\|goal_\\|work_note_\\|todo_\\)"
+           "\\`\\(?:programming_plan_\\|programming_goal_\\|programming_work_note_\\|goal_\\|work_note_\\|todo_\\)"
            name))
       'neutral)
      ((string-prefix-p "programming_verification_" name)
@@ -2387,7 +2394,9 @@ refused tool be retried with a new directory until the run looped."
 (defun che-agent--progress-result-digest (result &optional call)
   "Hash task observations in RESULT, excluding runtime envelopes for CALL."
   (let* ((text (if (stringp result) result (prin1-to-string result)))
-         (body (replace-regexp-in-string "\\`Evidence ID: [^\n]*\n" "" text))
+         (body (replace-regexp-in-string
+                "\\`Progress call ID: [^\n]*\n" ""
+                (replace-regexp-in-string "\\`Evidence ID: [^\n]*\n" "" text)))
          (process-p (member (plist-get call :name) '("process_run" "process_pipeline")))
          (value (and process-p (che-mdp-parse body)))
          (stages (and (listp value) (cdr (assoc "stages" value))))

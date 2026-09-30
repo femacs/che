@@ -9,6 +9,15 @@
   "Return one isolated test session."
   (che-session-create "Run intervention" 'kimi-code "k3-256k"))
 
+(ert-deftest che-run-intervention-digest-retains-canonical-bytes ()
+  "Unicode, nested objects and JSON sentinel values retain their digest."
+  (should
+   (equal
+    (che-run-intervention--digest
+     '(("k" . [t :json-false nil "中文🙂"])
+       ("obj" . ((:path . "x") ("n" . 1)))))
+    "9ff9fbd0a2a5f4e75b58b1c62fae0ba21a93069367843f7c62428df887fce65b")))
+
 (ert-deftest che-run-intervention-round-trips-one-authoritative-record ()
   "Run control persists in session metadata without another store."
   (che-test-with-temp-dir

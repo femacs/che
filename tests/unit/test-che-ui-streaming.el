@@ -193,6 +193,27 @@ types reach this clause, several times per turn."
   (should (eq (default-value 'che-ui-use-streaming) t))
   (should (custom-variable-p 'che-ui-use-streaming)))
 
+(ert-deftest che-ui-error-row-can-extend-protected-transcript ()
+  "Product error drawing preserves protection and the user's editable draft."
+  (che-test-with-temp-dir
+   (let ((session (che-session-create "Protected failure" 'deepseek)))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (che-ui-setup-buffer session)
+       (goto-char (point-max))
+       (insert "pending draft")
+       (let ((boundary (marker-position che-ui--messages-end)))
+         (let ((inhibit-read-only t))
+           (add-text-properties (1- boundary) boundary
+                                '(read-only t rear-nonsticky nil)))
+         (che-ui--render-error (current-buffer) "request failed")
+         (should (string-match-p "Error: request failed" (buffer-string)))
+         (should (get-text-property (1- boundary) 'read-only))
+         (should (string-suffix-p "pending draft" (buffer-string)))
+         (goto-char (point-max))
+         (insert "!")
+         (should (string-suffix-p "pending draft!" (buffer-string))))))))
+
 (ert-deftest che-ui-no-chunk-error-becomes-a-durable-terminal-outcome ()
   "A failed stream must remain explicit after the transient tail is gone."
   (che-test-with-temp-dir
@@ -211,7 +232,7 @@ types reach this clause, several times per turn."
         (che-ui--make-agent-event-handler
          session (current-buffer)
          che-ui--live-start request-id 'deepseek "model")
-        '(:type agent-end :status error :reason "no chunks received"))
+        '(:type agent-end :turn 1 :step 0 :status error :reason "no chunks received"))
        (let* ((marker (car (last (che-session-messages session))))
               (metadata (che-message-metadata marker)))
          (should (eq (che-transcript-category marker) 'turn-outcome))
@@ -570,6 +591,45 @@ paints and reports no window worth painting into."
     (funcall callback)
     (should (eq caught-error 'error))))
 
+(ert-deftest che-ui-terminal-marker-has-runtime-structure-despite-invalid-history ()
+  "Current endings neither infer nor rewrite incomplete historical records."
+  (let* ((old (make-che-message :id "incomplete-old" :role :system :content "old"))
+         (session (make-che-session :messages (list old)))
+         (marker (che-ui--terminal-run-marker
+                  session 'failed "stop" '(:turn 2 :step 38))))
+    (should (= 2 (che-transcript-turn marker)))
+    (should (= 38 (che-transcript-step marker)))
+    (should (= 38 (plist-get (che-message-metadata marker) :step-count)))
+    (should-not (che-transcript-turn old))
+    (should-error (che-transcript-turns (che-session-messages session)))))
+
+(ert-deftest che-ui-terminal-projection-failure-still-cleans-live-request ()
+  "An invalid terminal event remains an error after timers are cleared."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "Ending" 'deepseek)))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (che-ui-setup-buffer session)
+       (setq che-ui--current-request-id "failed-display")
+       (let ((handler (che-ui--make-agent-event-handler
+                       session (current-buffer) che-ui--live-start nil 'deepseek "model")))
+         (should-error (funcall handler '(:type agent-end :status error :reason "stop")))
+         (should-not che-ui--current-request-id)
+         (should-not che-ui--active-agent-run))))))
+
+(ert-deftest che-ui-pending-input-uses-a-defined-role-face ()
+  "Pending input must render without a redisplay warning on every refresh."
+  (with-temp-buffer
+    (let ((che-ui--pending-incorporations
+           (list (make-che-message :id "pending" :content "Pending input"))))
+      (che-ui--insert-pending-incorporations)
+      (goto-char (point-min))
+      (forward-line 1)
+      (let ((face (get-text-property (point) 'face)))
+        (should (eq face 'che-ui-role-user))
+        (should (facep face))))))
+
 (provide 'test-che-ui-streaming)
 ;;; test-che-ui-streaming.el ends here
 
@@ -636,7 +696,7 @@ left a tool result as the last thing in the conversation."
         (che-ui--make-agent-event-handler
          session (current-buffer)
          che-ui--live-start request-id 'deepseek "model")
-        '(:type agent-end :status error
+        '(:type agent-end :turn 1 :step 0 :status error
           :reason "Agent kept having the same refusal 4 times without changing approach (process_run: boundary)"))
        (let ((marker (car (last (che-session-messages session)))))
          (should (eq (che-transcript-category marker) 'turn-outcome))

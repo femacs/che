@@ -987,7 +987,7 @@ car collects the messages of every request."
                     :track-task t))))
      (let ((result (car (che-agent-run-state-tool-results run))))
        (should (string-match
-                "\\`Evidence ID: \\([^[:space:]]+\\)\necho:hi\\'"
+                "\\`Evidence ID: \\([^[:space:]]+\\)\nProgress call ID: [^\n]+\necho:hi\\'"
                 result))
        (let ((evidence-id (match-string 1 result))
              (task-id (che-agent-run-state-task-id run)))
@@ -1019,7 +1019,9 @@ car collects the messages of every request."
       (let ((end (car (last events))))
         (should (eq (plist-get end :status) 'completed))
         (should (string= (plist-get end :content) "工具结果已收到"))
-        (should (equal (plist-get end :tool-results) '("echo:hi"))))
+        (should (string-match-p
+                 "\\`Progress call ID: [^\n]+\necho:hi\\'"
+                 (car (plist-get end :tool-results)))))
       (should (= (car exec-counter) 1))
       (should (= (length (car calls)) 2))
       (let ((followup (car (last (cadr (car calls))))))
@@ -1884,7 +1886,8 @@ steps spent on the question left the correction two."
       (funcall (cdr (assoc "one" callbacks)) "first")
       (should (che-agent-run-state-done run))
       (should (equal (che-agent-run-state-tool-results run)
-                     '("first" "second"))))))
+                     '("Progress call ID: read-1\nfirst"
+                       "Progress call ID: read-2\nsecond"))))))
 
 (ert-deftest che-agent-preparation-failure-continues-the-ordered-tool-batch ()
   "A malformed call is durable model feedback and does not strand later calls."
@@ -1944,7 +1947,7 @@ steps spent on the question left the correction two."
          (should (string-match-p
                   "preparation failed"
                   (che-message-content (car tool-messages))))
-         (should (string= "observed"
+         (should (string= "Progress call ID: good-2\nobserved"
                           (che-message-content (cadr tool-messages)))))
        (should
         (seq-some
@@ -2546,10 +2549,12 @@ steps spent on the question left the correction two."
        (funcall (cdr (cadr callbacks)) "second")
        (should (che-agent-run-state-done run))
        (should (equal (che-agent-run-state-tool-results run)
-                      '("first" "second")))
+                      '("Progress call ID: pause-write-1\nfirst"
+                        "Progress call ID: pause-write-2\nsecond")))
        (setq batch (che-run-intervention-current-tool-batch session run-id))
        (should (equal "completed" (alist-get 'state batch)))
-       (should (equal '("first" "second")
+       (should (equal '("Progress call ID: pause-write-1\nfirst"
+                        "Progress call ID: pause-write-2\nsecond")
                       (mapcar (lambda (call) (alist-get 'result call))
                               (append (alist-get 'calls batch) nil))))))))
 
@@ -2759,6 +2764,53 @@ steps spent on the question left the correction two."
                  (mapcar #'che-message-id
                          (che-agent--restore-message-sequence
                           restored sequence)))))))))
+
+(ert-deftest che-agent-execution-context-normalizes-once-per-operation ()
+  "Sealing and verification copy once while retaining restart integrity."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Context integrity" 'kimi-code "k3-256k"))
+          (message (che-agent-test--user-message)) run context)
+     (che-session-add-message session message)
+     (cl-letf (((symbol-function 'che-model-request-events)
+                (lambda (&rest _args) "model-handle")))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :messages (list message) :track-task t))))
+     (unwind-protect
+         (let* ((run-id (che-agent-run-state-run-id run))
+                (record (che-run-intervention-current session run-id))
+                (task-id (che-run-intervention-task-id record))
+                (session-id (che-session-id session))
+                (original (symbol-function 'che-run-intervention--json-value))
+                (depth 0) (copies 0))
+           (setq context (che-run-intervention-execution-context record))
+           (cl-letf (((symbol-function 'che-run-intervention--json-value)
+                      (lambda (value)
+                        (when (and (zerop depth)
+                                   (equal run-id
+                                          (che-run-intervention--get value 'runId)))
+                          (cl-incf copies))
+                        (cl-incf depth)
+                        (unwind-protect (funcall original value)
+                          (cl-decf depth)))))
+             (let ((sealed (che-run-intervention-seal-execution-context context)))
+               (should (= copies 1))
+               (should (equal sealed context))
+               (should (che-run-intervention-execution-context-valid-p
+                        sealed session-id run-id task-id))
+               (should (= copies 2))
+               (should (che-run-intervention-execution-context-valid-p
+                        (json-parse-string (json-encode sealed)
+                                           :object-type 'alist :array-type 'array
+                                           :null-object nil :false-object :json-false)
+                        session-id run-id task-id))
+               (setcdr (assoc "step" sealed) (1+ (cdr (assoc "step" sealed))))
+               (should-not (che-run-intervention-execution-context-valid-p
+                            sealed session-id run-id task-id))
+               (should (che-run-intervention-execution-context-valid-p
+                        context session-id run-id task-id)))))
+       (che-run-intervention-unregister-runtime
+        session (che-agent-run-state-run-id run) run)))))
 
 (ert-deftest che-agent-refuses-full-message-execution-context ()
   "A full-message run snapshot cannot become a second state shape."
@@ -3824,7 +3876,7 @@ per piece for that to stop being true."
       (should (= complete-count (cdr case)))
       (should (= progress-count (cdr case)))
       (should (equal observed-status
-                     (list (if (zerop (cdr case)) 'untracked 'changed)))))))
+                     (if (zerop (cdr case)) '(untracked) '(changed changed)))))))
 
 (ert-deftest che-agent-plan-mode-refuses-write-before-plan-and-checkpoint-gates ()
   "Plan Mode is an execution boundary even when a work-plan item is active."

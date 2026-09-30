@@ -45,6 +45,39 @@
      (should (equal '("Preserve existing behavior")
                     (che-goal-constraints restored))))))
 
+(ert-deftest che-goal-updates-append-state-without-rewriting-history ()
+  "Goal creation and progress preserve the existing journal byte prefix."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save t)
+          (session (che-goal-test--session))
+          (message (make-che-message :id "retained-goal-history" :role :user
+                                    :content "Keep the original history"
+                                    :timestamp (current-time))))
+     (che-session-add-message session message)
+     (let* ((file (che-session--file-name (che-session-id session)))
+            (before (with-temp-buffer (insert-file-contents file)
+                                      (buffer-string)))
+            goal)
+       (cl-letf (((symbol-function 'che-session-save)
+                  (lambda (&rest _) (error "Goal rewrote message history"))))
+         (setq goal (che-goal-test--create session))
+         (setq goal (che-goal-progress session (che-goal-id goal)
+                                       (che-goal-revision goal)
+                                       :checkpoint "State persisted")))
+       (let* ((after (with-temp-buffer (insert-file-contents file)
+                                      (buffer-string)))
+              (loaded (che-session-load (che-session-id session)))
+              (restored (che-goal-current loaded)))
+         (should (string-prefix-p before after))
+         (should (> (length after) (length before)))
+         (should (= 2 (che-goal-revision restored)))
+         (should (equal "State persisted" (che-goal-current-checkpoint restored)))
+         (should (equal (che-goal-id goal) (che-goal-id restored)))
+         (should (= 1 (length (che-session-messages loaded))))
+         (should (equal "retained-goal-history"
+                        (che-message-id (car (che-session-messages loaded))))))))))
+
 (ert-deftest che-goal-refuses-incomplete-contracts ()
   "A Goal needs an objective, criteria and stopping condition."
   (che-test-with-temp-dir
@@ -325,3 +358,31 @@
 
 (provide 'test-che-goal)
 ;;; test-che-goal.el ends here
+
+(ert-deftest che-goal-repeated-attention-preserves-observed-revision ()
+  "Repeated budget observation neither persists nor invalidates a tool write."
+  (che-test-with-temp-dir
+   (let* ((session (che-goal-test--session))
+          (goal (che-goal-test--create session))
+          (reason "Continuation budget exhausted")
+          (marked (che-goal-mark-needs-attention session reason))
+          (revision (che-goal-revision marked))
+          (saved 0) (emitted 0))
+     (should (= revision 2))
+     (cl-letf (((symbol-function 'che-goal--replace)
+                (lambda (&rest _) (cl-incf saved)))
+               ((symbol-function 'che-goal--emit)
+                (lambda (&rest _) (cl-incf emitted))))
+       (dotimes (_ 3)
+         (should (= revision (che-goal-revision
+                             (che-goal-mark-needs-attention session reason))))))
+     (should (= saved 0))
+     (should (= emitted 0))
+     (setq goal (che-goal-progress session (che-goal-id goal) revision
+                                   :message "Verified progress"))
+     (should (= (che-goal-revision goal) (1+ revision)))
+     (setq goal (che-goal-mark-needs-attention session "A distinct interruption"))
+     (should (= (che-goal-revision goal) (+ revision 2)))
+     (should-error (che-goal-progress session (che-goal-id goal) revision
+                                      :message "Stale write")
+                   :type 'che-goal-stale-revision))))

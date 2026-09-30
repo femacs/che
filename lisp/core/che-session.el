@@ -529,7 +529,11 @@ skipped."
                       (line-end-position)))))
           (unless (string-empty-p line)
             (let ((entry (condition-case nil
-                             (json-read-from-string line)
+                             (json-parse-string line
+                                                :object-type 'alist
+                                                :array-type 'array
+                                                :null-object nil
+                                                :false-object :json-false)
                            (error nil))))
               (when entry
                 (pcase (cdr (assoc 'type entry))
