@@ -228,6 +228,40 @@
       (additionalProperties . :json-false))))
   "Kernel-owned provider tool definition for the Run Stage control.")
 
+(defconst che-agent--progress-control-tool
+  '((type . "function")
+    (function
+     (name . "progress_report")
+     (description . "Report task progress using successful tool-call IDs, or declare bounded intentional repetition. Call alone. Reports do not bypass refusals or global budgets.")
+     (parameters
+      (type . "object")
+      (properties
+       (objective (type . "string") (minLength . 1) (maxLength . 1000))
+       (finding (type . "string") (minLength . 1) (maxLength . 1000))
+       (evidence (type . "array") (items (type . "string")) (maxItems . 8))
+       (next_action (type . "string") (minLength . 1) (maxLength . 1000))
+       (repeat_calls (type . "integer") (minimum . 0) (maximum . 24))
+       (stop_condition (type . "string") (minLength . 1) (maxLength . 1000)))
+      (required . ["objective" "finding" "evidence" "next_action" "repeat_calls" "stop_condition"])
+      (additionalProperties . :json-false))))
+  "Kernel-owned progress report and bounded repeat declaration.")
+
+(defconst che-agent--progress-system-note
+  (concat
+   "che reviews task progress, not just command repetition. Call progress_report"
+   " alone before prolonged research reaches 12 inspections, or when reminded."
+   " Explain objective, new finding, evidence (successful tool-call IDs),"
+   " next_action and stop_condition; use repeat_calls=0 for evidence-backed"
+   " progress. Novel output is evidence, not proof of relevance: state how it"
+   " advances the user's goal. Command changes and bookkeeping alone are not"
+   " progress. For necessary polling or repeated sampling, declare repeat_calls"
+   " before starting, with its reason in finding and a concrete stop_condition."
+   " The total repeat allowance is 24 calls between real mutations/verifications;"
+   " rewording reports cannot renew it. Permission refusals and overall budgets"
+   " always remain enforced. Stop or report a blocker if evidence no longer"
+   " advances the task.")
+  "Stable provider-neutral guidance for progress accountability.")
+
 (defconst che-agent--run-stage-system-note
   (concat
    "Run Stage starts as `working`. Keep it there while new user Input can still"
@@ -241,9 +275,9 @@
   "Stable system guidance for the model-owned Run Stage declaration.")
 
 (defun che-agent--provider-tools ()
-  "Return ordinary provider tools plus the kernel Run Stage control."
+  "Return ordinary provider tools plus kernel-owned controls."
   (vconcat (or (che-tool-caller-provider-tools) [])
-           (vector che-agent--run-stage-control-tool)))
+           (vector che-agent--run-stage-control-tool che-agent--progress-control-tool)))
 
 (defun che-agent-incorporation-point (run)
   "Return RUN's exact structured Incorporation Point."
@@ -1200,7 +1234,8 @@ again even though the native create tool has already disappeared."
                   base
                   (che-agent-run-state-max-steps run)
                   (che-agent-run-execution-session run)
-                  che-agent--run-stage-system-note))
+                  (concat che-agent--run-stage-system-note "\n\n"
+                          che-agent--progress-system-note)))
            copy))))
    messages))
 
@@ -1819,7 +1854,7 @@ from roles, which cannot tell an intermediate step from a final answer."
    :connection-profile
    (copy-tree (che-agent-run-state-connection-profile run))
    :request-options (che-agent--options-for-turn run)
-   :kernel-tool-definitions (vector che-agent--run-stage-control-tool)
+   :kernel-tool-definitions (vector che-agent--run-stage-control-tool che-agent--progress-control-tool)
    :capability-snapshot (che-agent-run-state-capability-snapshot run)
    :capability-snapshot-id
    (when-let* ((snapshot (che-agent-run-state-capability-snapshot run)))
@@ -2286,6 +2321,8 @@ refused tool be retried with a new directory until the run looped."
   (let ((name (or (plist-get call :name) "")))
     (cond
      (refusal 'refusal)
+     ((and (equal name "progress_report") (eq change-status 'reported))
+      'neutral)
      ((or (equal name che-agent--run-stage-control-name)
           (string-match-p
            "\\`\\(?:programming_plan_\\|goal_\\|work_note_\\|todo_\\)"
@@ -2303,19 +2340,76 @@ refused tool be retried with a new directory until the run looped."
       'progress)
      (t 'inspection))))
 
+(defun che-agent--progress-canonical-value (value &optional omitted-fields)
+  "Canonicalize JSON VALUE, excluding only caller-owned OMITTED-FIELDS."
+  (cond
+   ((vectorp value)
+    (vconcat (mapcar (lambda (item)
+                      (che-agent--progress-canonical-value item omitted-fields)) value)))
+   ((and (consp value) (seq-every-p #'consp value)
+         (seq-every-p (lambda (entry) (or (stringp (car entry))
+                                         (symbolp (car entry)))) value))
+    (sort
+     (delq nil
+           (mapcar (lambda (entry)
+                     (let ((key (format "%s" (car entry))))
+                       (unless (member key omitted-fields)
+                         (cons key (che-agent--progress-canonical-value
+                                    (cdr entry) omitted-fields)))))
+                   value))
+     (lambda (a b) (string< (car a) (car b)))))
+   ((consp value)
+    (mapcar (lambda (item)
+              (che-agent--progress-canonical-value item omitted-fields)) value))
+   (t value)))
+
 (defun che-agent--progress-inspection-key (call)
-  "Return a bounded semantic inspection key for CALL."
-  (let ((resources
-         (sort
-          (delete-dups
-           (mapcar
-            (lambda (access) (format "%s" (plist-get access :resource)))
-            (che-tool-caller-call-resource-accesses call)))
-          #'string<)))
-    (secure-hash
-     'sha256
-     (concat (or (plist-get call :name) "unknown") "\0"
-             (string-join resources "\0")))))
+  "Hash actual inspection semantics rather than only scheduler resources."
+  (let* ((arguments (plist-get call :arguments))
+         (name (plist-get call :name))
+         (process-p (member name '("process_run" "process_pipeline")))
+         (semantics
+          (if (and process-p arguments)
+              (progn
+                (require 'che-tool-process)
+                (che-tool-process--normalized-plan call))
+            arguments))
+         (resources
+          (sort (delete-dups
+                 (mapcar (lambda (access) (format "%s" (plist-get access :resource)))
+                         (che-tool-caller-call-resource-accesses call))) #'string<)))
+    (secure-hash 'sha256
+                 (prin1-to-string
+                  (list name resources
+                        (che-agent--progress-canonical-value
+                         semantics (and process-p '("digest" "timeoutMs"))))))))
+
+(defun che-agent--progress-result-digest (result &optional call)
+  "Hash task observations in RESULT, excluding runtime envelopes for CALL."
+  (let* ((text (if (stringp result) result (prin1-to-string result)))
+         (body (replace-regexp-in-string "\\`Evidence ID: [^\n]*\n" "" text))
+         (process-p (member (plist-get call :name) '("process_run" "process_pipeline")))
+         (value (and process-p (che-mdp-parse body)))
+         (stages (and (listp value) (cdr (assoc "stages" value))))
+         (semantic
+          (if (and process-p (listp value) (not (che-mdp-error-p value))
+                   (member (cdr (assoc "operation" value))
+                           '("process_run" "process_pipeline"))
+                   (consp stages) (seq-every-p #'listp stages))
+              (mapcar
+               (lambda (stage)
+                 (mapcar
+                  (lambda (field)
+                    (let ((value (cdr (assoc field stage))))
+                      (if (and (member field '("stdout" "stderr")) (stringp value))
+                          (replace-regexp-in-string
+                           "full output saved to [^]\n]+]\\'"
+                           "full output saved to <spill>]" value)
+                        value)))
+                  '("status" "exitCode" "stdout" "stderr")))
+               stages)
+            body)))
+    (secure-hash 'sha256 (prin1-to-string semantic))))
 
 (defun che-agent--result-failed-p (result)
   "Return non-nil when RESULT reports a failed tool observation.
@@ -2340,28 +2434,40 @@ that refuses; the Agent loop only names a refusal it made itself."
   "Update RUN progress from ordered tool observations.
 
 REFUSALS carries one structured refusal record per call, or nil when the runtime
-did not refuse it, and only that reaches a stagnation threshold.  FAILURES
+did not refuse it; only that advances the refusal threshold.  FAILURES
 carries whether the call succeeded at all, which is what the failure ledger
-records: an execution outcome advances no stagnation count but is still a
-failure the loop may not repeat unchanged."
+records: an execution outcome never advances refusal counts, cannot prove
+progress, and remains subject to inspection review and unchanged-retry policy."
   (let ((state (che-agent-run-state-progress-state run)))
     (while calls
       (let* ((call (car calls))
              (refusal (car refusals))
              (kind (che-agent--progress-tool-kind
                     call refusal (car progresses)))
+             (digest (che-agent--progress-result-digest (car results) call))
+             (observation-kind
+              (cond
+               ((and (eq kind 'neutral)
+                     (not (member (plist-get call :name)
+                                  '("run_stage_set" "progress_report")))) 'activity)
+               ((and (car failures) (not refusal) (not (eq kind 'neutral))) 'inspection)
+               (t kind)))
              (event
               (che-agent-progress-observe
-               state kind
-               (pcase kind
+               state observation-kind
+               (pcase observation-kind
                  ('refusal (che-agent--progress-refusal-key call refusal))
-                 ('inspection (che-agent--progress-inspection-key call))
+                 ('inspection (concat (che-agent--progress-inspection-key call) ":" digest))
                  (_ nil))
-               (and refusal (plist-get refusal :text)))))
+               refusal)))
+        (unless (or refusal (car failures) (eq kind 'neutral))
+          (che-agent-progress-record-evidence
+           state (che-agent-tool-call-id call) digest))
         (when event
           (che-agent--emit
            run (plist-get event :event)
            :inspection-count (plist-get event :inspection-count)
+           :review-count (plist-get event :review-count)
            :repeat-count (plist-get event :repeat-count)
            :warning-count (plist-get event :warning-count)
            :refusal-count (plist-get event :refusal-count)
@@ -2559,10 +2665,40 @@ TRUNCATED is non-nil when tool calls were refused for length."
                nil)
               t))))))))
 
+(defun che-agent--handle-progress-control (run result content calls)
+  "Own progress_report calls without executing an ordinary tool."
+  (when (seq-some (lambda (call) (equal (plist-get call :name) "progress_report")) calls)
+    (if (or (/= (length calls) 1) (not (string-blank-p content)))
+        (progn
+          (che-agent--finish run 'error "progress_report must be the only content and tool call")
+          t)
+      (let* ((state (che-agent-run-state-progress-state run))
+             (was-reminded (che-agent-progress-state-reminder state))
+             (call (car calls))
+             failed
+             (message
+              (condition-case err
+                  (che-agent-progress-report state (plist-get call :arguments))
+                (error (setq failed t)
+                       (concat "Error: " (error-message-string err))))))
+        (when (and was-reminded (not failed)
+                   (not (che-agent-progress-state-reminder state)))
+          (che-agent--emit run 'stagnation-recovered))
+        (che-agent--complete-result
+         run result
+         (list :content "" :tool-calls calls :tool-results (list message)
+               :tool-content-parts '(nil) :tool-refusals '(nil)
+               :tool-failures (list failed)
+               :tool-progresses (list (if failed 'untracked 'reported))
+               :tool-events nil :parse-error nil)
+         nil)
+        t))))
+
 (defun che-agent--execute-result-plan
     (run result content calls blocker truncated &optional continuation)
   "Execute the already parsed response plan for RUN."
   (cond
+     ((che-agent--handle-progress-control run result content calls))
      ((che-agent--handle-run-stage-control run result content calls))
      (blocker
       (che-agent--block-for-requirement run blocker))

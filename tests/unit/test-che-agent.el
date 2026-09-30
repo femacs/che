@@ -3274,6 +3274,8 @@ nothing to call."
       (should (string-match-p "programming_plan_transition" content))
       (should (string-match-p "Run Stage starts as `working`" content))
       (should (string-match-p "run_stage_set" content))
+      (should (string-match-p "progress_report" content))
+      (should (string-match-p "repeat allowance" content))
       (should-not (string-match-p "Before the first gated action" content))
       (should (equal (che-message-content message) "stale create prompt")))))
 

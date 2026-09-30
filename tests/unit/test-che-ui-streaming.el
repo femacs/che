@@ -46,7 +46,7 @@ has to be named here or given a branch; it cannot simply vanish.")
     (delete-dups types)))
 
 (defun test-che-ui--handled-events ()
-  "Return every event type the UI handler names in a branch."
+  "Return every event type named in individual or grouped UI branches."
   (let ((types nil))
     (with-temp-buffer
       (insert-file-contents
@@ -54,12 +54,17 @@ has to be named here or given a branch; it cannot simply vanish.")
       (goto-char (point-min))
       (when (re-search-forward
              "defun che-ui--make-agent-event-handler" nil t)
-        (let ((end (save-excursion
+        (let ((start (point))
+              (end (save-excursion
                      (beginning-of-line)
                      (forward-sexp)
                      (point))))
           (while (re-search-forward "(eq type '\\([a-z-]+\\))" end t)
-            (push (intern (match-string 1)) types)))))
+            (push (intern (match-string 1)) types))
+          (goto-char start)
+          (while (re-search-forward
+                  "(memq type '(\\([a-z[:space:]-]+\\))" end t)
+            (setq types (append (read (concat "(" (match-string 1) ")")) types))))))
     (delete-dups types)))
 
 (ert-deftest che-ui-every-agent-event-is-accounted-for ()
@@ -78,6 +83,7 @@ anywhere.  This is the test that makes the omission loud."
                        emitted)))
     (should emitted)
     (should (memq 'stream-reasoning handled))
+    (should (memq 'stagnation-recovered handled))
     (should (null unaccounted))))
 
 (ert-deftest che-ui-the-event-handler-has-a-catch-all ()

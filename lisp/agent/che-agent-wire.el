@@ -334,6 +334,16 @@ a run that worked into a run that failed while being watched."
                                          (and (che-message-p message)
                                               (che-message-id message)))
                                        messages))))))
+      ((or 'stagnation-detected 'stagnation-recovered 'stagnation-stopped)
+       (list (cons 'inspection_count (plist-get event :inspection-count))
+             (cons 'review_count (plist-get event :review-count))
+             (cons 'repeat_count (plist-get event :repeat-count))
+             (cons 'warning_count (plist-get event :warning-count))
+             (cons 'refusal_count (plist-get event :refusal-count))
+             (cons 'refusal_class (che-agent-wire--name
+                                   (plist-get event :refusal-class)))
+             (cons 'tool (che-agent-wire--name (plist-get event :tool)))
+             (cons 'reason (che-agent-wire--short (plist-get event :reason)))))
       ('run-stage-changed
        (list (cons 'previous (che-agent-wire--name
                               (plist-get event :previous)))

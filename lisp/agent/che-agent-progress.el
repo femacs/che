@@ -14,6 +14,7 @@
 
 (require 'cl-lib)
 (require 'seq)
+(require 'subr-x)
 
 (defconst che-agent-progress-inspection-warning-threshold 6
   "Equivalent inspection calls before the Agent receives a reminder.")
@@ -33,66 +34,155 @@ to receive, and the fourth time the run ends.  Only a real mutation or
 verification resets the count -- an inspection does not, because inspecting and
 then retrying the refused call is the loop this counts.
 
-Only a refusal is counted.  An execution outcome -- a process exit status, a
+Only a refusal advances these refusal thresholds.  An execution outcome -- a
+process exit status, a
 platform that rejects an argument, any failure of a call that ran -- is
-research, not a loop, and never advances either threshold.")
+research, and never advances either refusal threshold.")
+
+(defconst che-agent-progress-review-warning-threshold 12
+  "Inspections without an evidence-backed progress report before review.")
+(defconst che-agent-progress-review-stop-threshold 24
+  "Inspections without an accepted report before stopping.")
+(defconst che-agent-progress-repeat-budget 24
+  "Total intentional repetition allowance between real progress actions.")
 
 (cl-defstruct (che-agent-progress-state
                (:constructor che-agent-progress-state-create))
   last-inspection-key
   (same-inspection-count 0)
+  (review-count 0)
+  (repeat-remaining 0)
+  (repeat-spent 0)
+  evidence
+  used-evidence
+  findings
   last-refusal-key
   (same-refusal-count 0)
   (warning-count 0)
   reminder
   stop-reason)
 
+(defconst che-agent-progress--fields
+  '((lastInspectionKey . last-inspection-key)
+    (sameInspectionCount . same-inspection-count)
+    (reviewCount . review-count) (repeatRemaining . repeat-remaining)
+    (repeatSpent . repeat-spent) (evidence . evidence)
+    (usedEvidence . used-evidence) (findings . findings)
+    (lastRefusalKey . last-refusal-key) (sameRefusalCount . same-refusal-count)
+    (warningCount . warning-count) (reminder . reminder) (stopReason . stop-reason)))
+
 (defun che-agent-progress-state-to-alist (state)
-  "Return a JSON-safe durable projection of progress STATE."
-  `((lastInspectionKey .
-                       ,(che-agent-progress-state-last-inspection-key state))
-    (sameInspectionCount .
-                         ,(che-agent-progress-state-same-inspection-count
-                           state))
-    (lastRefusalKey .
-                   ,(che-agent-progress-state-last-refusal-key state))
-    (sameRefusalCount .
-                      ,(che-agent-progress-state-same-refusal-count state))
-    (warningCount . ,(che-agent-progress-state-warning-count state))
-    (reminder . ,(che-agent-progress-state-reminder state))
-    (stopReason . ,(che-agent-progress-state-stop-reason state))))
+  "Return the exact JSON-safe durable projection of STATE."
+  (mapcar (lambda (field)
+            (let ((value (funcall (intern (format "che-agent-progress-state-%s"
+                                                  (cdr field))) state)))
+              (cons (car field)
+                    (if (memq (cdr field) '(evidence used-evidence findings))
+                        (vconcat value) value))))
+          che-agent-progress--fields))
 
 (defun che-agent-progress-state-from-alist (data)
-  "Rebuild and validate an Agent progress state from durable DATA."
-  (let* ((get (lambda (key) (or (cdr (assq key data))
-                                (cdr (assoc (symbol-name key) data)))))
-         (counts (mapcar (lambda (key)
-                           ;; A record written before a counter existed means
-                           ;; that counter was zero, not that the record is
-                           ;; invalid: refusing every existing session over a
-                           ;; field it never had is the failure this project has
-                           ;; already made once with a durable store.
-                           (or (funcall get key) 0))
-                         '(sameInspectionCount sameRefusalCount warningCount))))
-    (unless (and (listp data)
-                 (seq-every-p (lambda (value)
-                                (and (integerp value) (>= value 0)))
-                              counts)
+  "Validate and reconstruct the sole durable progress shape in DATA."
+  (let* ((keys (mapcar (lambda (entry) (format "%s" (car entry))) data))
+         (expected (mapcar (lambda (field) (symbol-name (car field)))
+                           che-agent-progress--fields))
+         (state (che-agent-progress-state-create)))
+    (unless (and (= (length keys) (length expected))
+                 (equal (sort (copy-sequence keys) #'string<)
+                        (sort expected #'string<)))
+      (error "Invalid durable Agent progress fields"))
+    (dolist (field che-agent-progress--fields)
+      (let* ((key (car field)) (slot (cdr field))
+             (value (cdr (or (assq key data) (assoc (symbol-name key) data)))))
+        (cond
+         ((memq slot '(same-inspection-count review-count repeat-remaining
+                        repeat-spent same-refusal-count warning-count))
+          (unless (and (integerp value) (>= value 0))
+            (error "Invalid durable progress count")))
+         ((memq slot '(evidence used-evidence findings))
+          (unless (and (vectorp value) (<= (length value) 128)
+                       (seq-every-p
+                        (if (eq slot 'evidence)
+                            (lambda (entry)
+                              (and (vectorp entry) (= (length entry) 2)
+                                   (seq-every-p #'stringp entry)))
+                          #'stringp) value))
+            (error "Invalid durable progress evidence"))
+          (setq value (append value nil)))
+         (t (unless (or (null value) (stringp value))
+              (error "Invalid durable progress string"))))
+        (setf (cl-struct-slot-value 'che-agent-progress-state slot state) value)))
+    (unless (<= (+ (che-agent-progress-state-repeat-spent state)
+                   (che-agent-progress-state-repeat-remaining state))
+                che-agent-progress-repeat-budget)
+      (error "Invalid durable repetition budget"))
+    state))
+
+(defun che-agent-progress-record-evidence (state id digest)
+  "Retain bounded successful tool evidence ID and result DIGEST on STATE."
+  (when (and (stringp id) (stringp digest))
+    (push (vector id digest) (che-agent-progress-state-evidence state))
+    (setf (che-agent-progress-state-evidence state)
+          (seq-take (che-agent-progress-state-evidence state) 32))))
+
+(defun che-agent-progress-report (state arguments)
+  "Validate a model progress report in ARGUMENTS against STATE.
+Reports never clear refusal counters or replenish repetition allowance."
+  (let* ((fields '("objective" "finding" "evidence" "next_action"
+                   "repeat_calls" "stop_condition"))
+         (get (lambda (key) (cdr (assoc key arguments))))
+         (refs (funcall get "evidence"))
+         (repeat (funcall get "repeat_calls"))
+         (finding (funcall get "finding"))
+         (finding-key (and (stringp finding) (secure-hash 'sha256 finding)))
+         digests)
+    (unless (and (listp arguments)
+                 (equal (sort (mapcar #'car arguments) #'string<)
+                        (sort (copy-sequence fields) #'string<))
                  (seq-every-p
-                  (lambda (value) (or (null value) (stringp value)))
-                  (list (funcall get 'lastInspectionKey)
-                        (funcall get 'lastRefusalKey)
-                        (funcall get 'reminder)
-                        (funcall get 'stopReason))))
-      (error "Invalid durable Agent progress state"))
-    (che-agent-progress-state-create
-     :last-inspection-key (funcall get 'lastInspectionKey)
-     :same-inspection-count (nth 0 counts)
-     :same-refusal-count (nth 1 counts)
-     :last-refusal-key (funcall get 'lastRefusalKey)
-     :warning-count (nth 2 counts)
-     :reminder (funcall get 'reminder)
-     :stop-reason (funcall get 'stopReason))))
+                  (lambda (key) (let ((value (funcall get key)))
+                                  (and (stringp value) (<= (length value) 1000)
+                                       (not (string-blank-p value)))))
+                  '("objective" "finding" "next_action" "stop_condition"))
+                 (vectorp refs) (<= (length refs) 8)
+                 (seq-every-p #'stringp refs)
+                 (integerp repeat) (<= 0 repeat che-agent-progress-repeat-budget))
+      (error "Invalid progress_report: provide all six fields with bounded values"))
+    (when (che-agent-progress-state-stop-reason state)
+      (error "A terminal progress stop cannot be reopened"))
+    (dolist (ref (append refs nil))
+      (let ((entry (seq-find (lambda (entry) (equal ref (aref entry 0)))
+                             (che-agent-progress-state-evidence state))))
+        (unless entry (error "Unknown or unsuccessful evidence call ID: %s" ref))
+        (push (aref entry 1) digests)))
+    (when (> repeat (- che-agent-progress-repeat-budget
+                       (che-agent-progress-state-repeat-spent state)
+                       (che-agent-progress-state-repeat-remaining state)))
+      (error "Intentional repetition budget is exhausted; it cannot be renewed"))
+    (unless (or (> repeat 0)
+                (and digests
+                     (<= (length (delete-dups
+                                  (append digests
+                                          (che-agent-progress-state-used-evidence state)))) 128)
+                     (< (length (che-agent-progress-state-findings state)) 128)
+                     (not (member finding-key (che-agent-progress-state-findings state)))
+                     (seq-some (lambda (digest)
+                                 (not (member digest
+                                              (che-agent-progress-state-used-evidence state))))
+                               digests)))
+      (error "Report needs a new finding supported by unused successful result evidence"))
+    (when (= repeat 0)
+      (setf (che-agent-progress-state-used-evidence state)
+            (delete-dups
+             (append digests (che-agent-progress-state-used-evidence state))))
+      (push finding-key (che-agent-progress-state-findings state)))
+    (cl-incf (che-agent-progress-state-repeat-remaining state) repeat)
+    (setf (che-agent-progress-state-review-count state) 0
+          (che-agent-progress-state-same-inspection-count state) 0
+          (che-agent-progress-state-last-inspection-key state) nil)
+    (unless (> (che-agent-progress-state-same-refusal-count state) 0)
+      (setf (che-agent-progress-state-reminder state) nil))
+    "Progress report accepted; repetition allowance is bounded and refusals remain enforced."))
 
 (defun che-agent-progress--reset (state)
   "Reset transient no-progress facts on STATE.
@@ -101,6 +191,12 @@ Reached by a real mutation or verification only.  A repeated refusal is not
 cleared by looking somewhere else, because inspecting and then retrying the
 refused call is the loop the refusal count exists to end."
   (setf (che-agent-progress-state-last-inspection-key state) nil
+        (che-agent-progress-state-review-count state) 0
+        (che-agent-progress-state-repeat-remaining state) 0
+        (che-agent-progress-state-repeat-spent state) 0
+        (che-agent-progress-state-evidence state) nil
+        (che-agent-progress-state-used-evidence state) nil
+        (che-agent-progress-state-findings state) nil
         (che-agent-progress-state-last-refusal-key state) nil
         (che-agent-progress-state-same-refusal-count state) 0
         (che-agent-progress-state-same-inspection-count state) 0
@@ -148,9 +244,14 @@ the next."
           "Do not repeat another inspection merely to revisit evidence already read. "
           "Use the current evidence to perform one precise corrective action, choose "
           "a different inspection target, mutation or verification tool, or report "
-          "a concrete blocker.")
+          "a concrete blocker. Call progress_report alone with objective, finding, "
+          "successful tool-call IDs as evidence, next_action, repeat_calls and "
+          "stop_condition. For intentional polling or sampling, declare a bounded "
+          "repeat_calls allowance; it cannot be renewed without real progress.")
          reason))
   (list :event 'stagnation-detected
+        :reason reason
+        :review-count (che-agent-progress-state-review-count state)
         :inspection-count
         (che-agent-progress-state-same-inspection-count state)
         :repeat-count
@@ -161,7 +262,8 @@ the next."
 (defun che-agent-progress-observe (state kind &optional key detail)
   "Record one semantic action KIND on STATE and return an event plist.
 
-KIND is `refusal', `inspection', `progress', or `neutral'.  For a refusal,
+KIND is `refusal', `inspection', `activity', `progress', or `neutral'.
+`activity' counts bookkeeping toward task review without supplying evidence.  For a refusal,
 KEY is the counting identity (`tool:class') and DETAIL is the structured
 refusal with `:tool', `:class' and `:text'.  For an inspection, KEY identifies
 the inspection target without retaining tool arguments or output.  `progress'
@@ -206,31 +308,47 @@ stagnation event."
        (che-agent-progress--reset state)
        (and recovered (list :event 'stagnation-recovered))))
     ('neutral nil)
-    ('inspection
-     (if (equal key (che-agent-progress-state-last-inspection-key state))
+    ((or 'inspection 'activity)
+     (if (and (eq kind 'inspection)
+              (> (che-agent-progress-state-repeat-remaining state) 0))
+         (progn
+           (cl-decf (che-agent-progress-state-repeat-remaining state))
+           (cl-incf (che-agent-progress-state-repeat-spent state))
+           nil)
+       (cl-incf (che-agent-progress-state-review-count state))
+     (if (and (eq kind 'inspection)
+              (equal key (che-agent-progress-state-last-inspection-key state)))
          (setf (che-agent-progress-state-same-inspection-count state)
                (1+ (che-agent-progress-state-same-inspection-count state)))
        (setf (che-agent-progress-state-last-inspection-key state) key
-             (che-agent-progress-state-same-inspection-count state) 1))
+             (che-agent-progress-state-same-inspection-count state)
+             (if (eq kind 'inspection) 1 0)))
      (cond
-      ((>= (che-agent-progress-state-same-inspection-count state)
-           che-agent-progress-inspection-stop-threshold)
+      ((or (>= (che-agent-progress-state-same-inspection-count state)
+                che-agent-progress-inspection-stop-threshold)
+           (>= (che-agent-progress-state-review-count state)
+               che-agent-progress-review-stop-threshold))
        (setf (che-agent-progress-state-stop-reason state)
              (format
-              (concat "Agent repeated the same inspection target %d times "
-                      "without changing strategy")
+              "Agent stopped after %d inspections without an evidence-backed progress report or bounded repeat intent (same observation: %d)"
+              (che-agent-progress-state-review-count state)
               (che-agent-progress-state-same-inspection-count state)))
        (list :event 'stagnation-stopped
+             :reason (che-agent-progress-state-stop-reason state)
+             :review-count (che-agent-progress-state-review-count state)
              :inspection-count
              (che-agent-progress-state-same-inspection-count state)))
       ((and (null (che-agent-progress-state-reminder state))
-            (>= (che-agent-progress-state-same-inspection-count state)
-                che-agent-progress-inspection-warning-threshold))
+            (or (>= (che-agent-progress-state-same-inspection-count state)
+                    che-agent-progress-inspection-warning-threshold)
+                (>= (che-agent-progress-state-review-count state)
+                    che-agent-progress-review-warning-threshold)))
        (che-agent-progress--warning
         state
-        (format "the same inspection target was queried %d times"
+        (format "%d inspections need a task progress review (same observation: %d)"
+                (che-agent-progress-state-review-count state)
                 (che-agent-progress-state-same-inspection-count state))))
-      (t nil)))
+      (t nil))))
       (_ (error "Unknown Agent progress action: %S" kind)))))
 
 (provide 'che-agent-progress)

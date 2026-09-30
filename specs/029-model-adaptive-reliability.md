@@ -23,8 +23,8 @@ of them is evidence of a loop:
 - an **execution outcome**: the call ran and the program, tool or effect it
   invoked reported failure — a process exit status, a command that does not
   accept an argument on this platform, a compiler that rejected the input. This
-  is ordinary research. It is recorded and shown, and it never counts toward a
-  stagnation threshold.
+  is ordinary research. It is recorded and shown, and it never advances the
+  refusal threshold. Repeated unproductive activity is reviewed separately.
 
 A refusal carries exactly one class from this closed set:
 
@@ -43,10 +43,10 @@ structured data, and is never recovered by matching prose in the result text.
 - repeated refusals of the *same operation by class* (tool plus refusal class,
   never the arguments) are counted; a refusal for one path is a refusal for
   every path;
-- at `che-agent-progress-failure-warning-threshold` (2) the request the model is
+- at `che-agent-progress-refusal-warning-threshold` (2) the request the model is
   about to receive carries a reminder that names the boundary and forbids trying
   another path or argument, and asks it to change approach or state the blocker;
-- at `che-agent-progress-failure-stop-threshold` (4) the run stops with the
+- at `che-agent-progress-refusal-stop-threshold` (4) the run stops with the
   tool, the refusal class and the boundary text in its stop reason;
 - only a real mutation or verification clears the count. An inspection does not:
   inspecting and then retrying the refused call is the loop this exists to end.
@@ -143,19 +143,61 @@ contract. Repeating the same request shape after a semantic failure is not a
 strategy. Transport retries may repeat the same payload only for the explicitly
 classified transient conditions covered by the transport policy.
 
-The Agent also measures semantic progress independently of model identity. A
-successful project mutation or verification resets its no-progress state.
-Coordination-only mutations such as creating a Plan do not prove task progress.
-A tool error is explicit evidence about that call, not proof that later successful
-read-only work is stagnant. It does not start or latch a mutation countdown.
-Six consecutive successful inspections with the same bounded semantic identity
-append one request-only recovery instruction that requires a precise corrective
-action, a different inspection target, a mutation or verification tool, or an
-explicit blocker. Twelve consecutive equivalent inspections terminate the Run
-with an explicit stagnation reason instead of consuming the outer timeout.
-Changing to a distinct inspection identity resets that repetition count. Distinct
-successful inspections therefore remain valid bounded research, including after
-an unrelated tool error and for requests whose correct result is read-only.
+### Task progress reviews and intentional repetition
+
+Revised 2026-09-30: this replaces the earlier inspection identity and automatic
+same-target stop policy. Refusal authority, failure retry policy and global
+step/time/request budgets remain unchanged.
+
+Command equality alone does not establish stagnation. Inspection identity hashes
+the normalized operation (including executable, arguments, directory and pipeline
+structure), not merely scheduler resources. Generic inspection arguments include
+read ranges and search criteria. Transport call IDs and process timeout differences
+do not define identity. Prepared and raw process calls produce equal identities.
+Outcome identity hashes result content with runtime evidence/execution provenance
+removed. A changed result makes the same command a different observation.
+
+Six equivalent observations request a progress report; twelve equivalent
+observations without an accepted report or declared repeat intent stop explicitly.
+Independently, twelve inspection calls of any identity request a task review, and
+twenty-four without an accepted report stop. Coordination-only bookkeeping also
+counts toward this periodic review but cannot supply evidence. Switching commands, result novelty,
+failed executions and bookkeeping are not evidence of task advancement by
+themselves. Execution failures remain separate from refusal counting; they count
+as inspection activity but cannot supply successful evidence for a report.
+
+The model receives stable guidance about this policy and the kernel-owned JSON
+control `progress_report`, sent alone as a Model Response tool call. It requires
+exactly `objective`, `finding`, `evidence` (up to eight successful tool-call IDs),
+`next_action`, `repeat_calls` (0..24) and `stop_condition`. Text fields are nonempty
+and at most 1,000 characters. With zero repeat calls, the runtime requires a new
+finding plus at least one unused successful result digest referenced from the last
+32 successful observations. An accepted evidence report resets inspection review
+counters, but never refusal counts. Up to 128 consumed result digests and finding
+digests remain retained between real progress actions; exhaustion requires real
+progress rather than dropping consumed evidence to manufacture novelty.
+
+Before polling, sampling or another necessary repeated operation, the model can
+request a positive repeat allowance, explaining why in `finding` and stating a
+concrete stop condition. It need not invent new evidence for an intentional wait.
+The allowance totals at most 24 calls between real mutations/verifications and is
+consumed by inspection calls regardless of their command. Allocated and consumed
+calls cannot be renewed by more reports, new wording or a restart. After exhaustion,
+ordinary review thresholds resume. The stop condition is a model obligation, not an
+arbitrary expression executed by the runtime. The request does not grant authority,
+extend global budgets, reset refusal counters or reopen a terminal stop.
+
+Reports are declarations rather than a semantic oracle. The runtime validates
+references, successful results, bounded novelty and budgets, but cannot prove that
+a novel output or finding is useful to the user's objective. This limitation remains
+explicit: the model must explain the relevance and conclude or state a blocker;
+global budgets remain the final bound. Avoid a second unbounded model judge.
+
+Durable state stores only bounded call IDs, digests and counters for this detector;
+report arguments remain in the normal tool transcript. Restart reconstructs the
+exact current state shape and cannot recreate consumed allowances. Inexact or
+obsolete resumable progress state is rejected without altering saved conversation
+messages or guessing budgets. A new Run starts with the current shape.
 
 Direct file writes count as progress only when the checkpoint observes a state
 change relative to that path's immediately preceding captured or owned state. A
@@ -320,9 +362,13 @@ session migration or a second Agent implementation.
 - A candidate and control campaign can be compared without changing fixtures or
   acceptance thresholds.
 - No adaptation can expand authority or convert a failed judge into success.
-- A recoverable tool error or repeated same-target inspection followed by
-  inspection churn receives bounded common recovery guidance and cannot run
-  until the outer timeout without an explicit stagnation outcome.
+- Necessary declared repetition remains valid inside a consumable allowance.
+- Distinct process commands under identical scheduler resources do not trigger a
+  false equivalent-observation stop; raw and prepared process identities agree.
+- Changing commands indefinitely without an accepted evidence report receives a
+  review and an explicit stop before the outer timeout.
+- Reworded reports, invalid references, failed results and renewed repeat intent
+  cannot replenish consumed budgets or reset refusal protection.
 - A direct write that leaves every target unchanged cannot reset progress state;
   a subsequent observable mutation can.
 - Only a refusal, carrying one class from `contract`, `boundary`,

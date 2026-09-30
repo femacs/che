@@ -228,6 +228,19 @@ than in the middle of somebody's run."
     (should-not missing)
     (should-not raised)))
 
+(ert-deftest che-wire-stagnation-events-carry-bounded-review-and-refusal-facts ()
+  (dolist (type '(stagnation-detected stagnation-recovered stagnation-stopped))
+    (let ((payload (che-agent-wire-payload
+                    (list :type type :run 'private-run :inspection-count 6
+                          :review-count 12 :refusal-count 2 :refusal-class 'boundary
+                          :tool "files_read" :reason (make-string 10000 ?x)))))
+      (should (= 6 (alist-get 'inspection_count payload)))
+      (should (= 12 (alist-get 'review_count payload)))
+      (should (= 2 (alist-get 'refusal_count payload)))
+      (should (equal "boundary" (alist-get 'refusal_class payload)))
+      (should (< (length (alist-get 'reason payload)) 10000))
+      (should-not (assq 'run payload)))))
+
 (ert-deftest che-wire-a-projection-never-carries-the-run ()
   "The run is not in the payload, at any depth.
 It holds the session, so one event printed whole was 1.4MB, and 77 of
