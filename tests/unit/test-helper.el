@@ -73,6 +73,7 @@
          (let* ((che-state-dir (make-temp-file "che-state-" t))
                 (che-session-directory (expand-file-name "sessions/" che-state-dir))
                 (che-task-directory (expand-file-name "tasks/" che-state-dir))
+                (che-notes-directory (expand-file-name "notes/" che-state-dir))
                 (che-task--registry (make-hash-table :test 'equal))
                 (che-task--loaded-p t)
                 (che-task--scheduling-p nil)

@@ -95,3 +95,70 @@
 
 (provide 'test-che-runtime-status)
 ;;; test-che-runtime-status.el ends here
+
+(ert-deftest che-ui-runtime-observer-requires-an-owned-chat-projection ()
+  "Ambient Session binding must not turn transport buffers into chat views."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "Observer owner" 'kimi))
+          (foreign (che-session-create "Other owner" 'kimi))
+          (che--current-session session)
+          (transport (generate-new-buffer " *che-observer-transport*"))
+          (partial (generate-new-buffer " *che-observer-uninitialized*"))
+          (chat (generate-new-buffer " *che-observer-chat*"))
+          (other (generate-new-buffer " *che-observer-other*"))
+          (event (che-event-create :type 'context-bundle-built
+                                   :session-id (che-session-id session))))
+     (unwind-protect
+         (progn
+           (dolist (buffer (list transport partial))
+             (with-current-buffer buffer
+               (insert "transport header\nunchanged bytes\n")))
+           (with-current-buffer partial (setq-local che--current-session session))
+           (dolist (entry (list (cons chat session) (cons other foreign)))
+             (with-current-buffer (car entry)
+               (setq-local che--current-session (cdr entry))
+               (che-ui-setup-buffer (cdr entry))))
+           (cl-letf (((symbol-function 'buffer-list)
+                      (lambda (&rest _) (list transport partial chat other))))
+             (che-ui--observe-runtime-event event))
+           (dolist (buffer (list transport partial))
+             (with-current-buffer buffer
+               (should (equal (buffer-string) "transport header\nunchanged bytes\n"))
+               (should-not che-ui--runtime-status)))
+           (with-current-buffer chat
+             (should (eq (che-runtime-status-phase che-ui--runtime-status) 'understanding)))
+           (with-current-buffer other (should-not che-ui--runtime-status)))
+       (dolist (buffer (list transport partial chat other)) (kill-buffer buffer))))))
+
+(ert-deftest che-ui-runtime-observer-cannot-corrupt-chunked-http ()
+  "Actual HTTP parsing keeps pending octets intact across lifecycle callbacks."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che--current-session (che-session-create "Headless stream" 'kimi))
+          (event (che-event-create :type 'context-bundle-built
+                                   :session-id (che-session-id che--current-session)))
+          (buffer (generate-new-buffer " *che-observer-http*"))
+          (proc (make-pipe-process :name "che-observer-http" :noquery t))
+          (frames '("data: {\"text\":\"one\"}\n\n" "data: {\"text\":\"two\"}\n\n"))
+          received)
+     (unwind-protect
+         (progn
+           (with-current-buffer buffer (set-buffer-multibyte nil))
+           (process-put proc 'che-stream-net-buffer buffer)
+           (process-put proc 'che-stream-net-on-terminal #'ignore)
+           (process-put proc 'che-stream-net-on-data
+                        (lambda (_proc bytes)
+                          (push bytes received)
+                          (che-ui--observe-runtime-event event)))
+           (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (list buffer))))
+             (che-stream-net--filter
+              proc (concat "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                           (mapconcat (lambda (frame)
+                                        (format "%x\r\n%s\r\n" (string-bytes frame) frame))
+                                      frames "")
+                           "0\r\n\r\n")))
+           (should (equal (apply #'concat (nreverse received)) (apply #'concat frames)))
+           (should (process-get proc 'che-stream-net-complete)))
+       (delete-process proc)
+       (when (buffer-live-p buffer) (kill-buffer buffer))))))

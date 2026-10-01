@@ -19,6 +19,45 @@
   (list :class class :reason 'test :text (or text "refused by the runtime")
         :tool tool))
 
+(defun che-agent-progress-test--request-text (state)
+  "Return the actual request text projected from progress STATE."
+  (let* ((che-session-auto-save nil)
+         (run (che-agent--run-create
+               :provider 'kimi-code :model "kimi-for-coding" :max-steps 40 :step 15
+               :session (make-che-session :id "review-projection")
+               :messages (list (make-che-message :id "user-1" :role :user
+                                                  :content "Continue the task."))
+               :progress-state state)))
+    (mapconcat #'che-message-content (che-agent--request-messages run 0) "\n")))
+
+(ert-deftest che-agent-progress-request-review-survives-refusal-hint ()
+  "The model sees both independent recovery obligations at the review boundary."
+  (let ((state (che-agent-progress-state-create))
+        (refusal (che-agent-progress-test--refusal "files_read" 'boundary)))
+    (dotimes (_ 2) (che-agent-progress-observe state 'refusal "files_read:boundary" refusal))
+    (dotimes (i 12) (che-agent-progress-observe state 'inspection (format "observation-%d" i)))
+    (let ((text (che-agent-progress-test--request-text state)))
+      (should (string-match-p "files_read:boundary" text))
+      (should (string-match-p "\\[task progress review required\\]" text))
+      (should (string-match-p "progress_report" text))
+      (should (= 2 (che-agent-progress-state-same-refusal-count state)))
+      (should (= 12 (che-agent-progress-state-review-count state))))))
+
+(ert-deftest che-agent-progress-accepted-report-clears-only-due-review ()
+  "An accepted report clears its derived hint while refusal guidance remains."
+  (let ((state (che-agent-progress-state-create))
+        (refusal (che-agent-progress-test--refusal "files_read" 'boundary)))
+    (dotimes (_ 2) (che-agent-progress-observe state 'refusal "files_read:boundary" refusal))
+    (dotimes (i 12) (che-agent-progress-observe state 'inspection (format "observation-%d" i)))
+    (che-agent-progress-record-evidence state "read-1" "observed-result")
+    (che-agent-progress-report state
+      (che-agent-progress-test--report 0 ["read-1"] "Located the missing task boundary"))
+    (let ((text (che-agent-progress-test--request-text state)))
+      (should (string-match-p "files_read:boundary" text))
+      (should-not (string-match-p "\\[task progress review required\\]" text))
+      (should (= 2 (che-agent-progress-state-same-refusal-count state)))
+      (should (= 0 (che-agent-progress-state-review-count state))))))
+
 (ert-deftest che-agent-progress-durable-state-roundtrips ()
   "Stagnation counters and guidance survive executable run attachment."
   (let ((state (che-agent-progress-state-create

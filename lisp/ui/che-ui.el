@@ -21,6 +21,9 @@
 (require 'che-input-hint)
 (require 'che-mark)
 (require 'che-shell-builtins)
+(declare-function che-shell-job-start "che-shell-job" (argv callback &optional timeout))
+(declare-function che-shell-job-cancel "che-shell-job" (job))
+(declare-function che-shell-job-done "che-shell-job" (job))
 ;; Owned by `che', which loads after this file.
 (defvar che-commands-help)
 (defvar che-auto-save-sessions)
@@ -1876,6 +1879,7 @@ doubles as the answer to why a reply mentioned a file nobody named."
 
 (defun che-ui-setup-buffer (session)
   "Setup chat buffer for SESSION."
+  (che-ui--cancel-shell-jobs)
   (che-ui--clear-request-hint-timer)
   (che-ui--clear-request-refresh-timer)
   (che-ui--unsubscribe-request-diagnostics)
@@ -3393,13 +3397,20 @@ from it rather than left blank."
                che-ui--work-shelf-expanded-sections)
       (che-ui--render-work-shelf))))
 
+(defun che-ui--owned-session-projection-p ()
+  "Return non-nil for an initialized, explicitly attached chat buffer."
+  (and (local-variable-p 'che--current-session)
+       che--current-session
+       (markerp che-ui--input-overlay)
+       (eq (marker-buffer che-ui--input-overlay) (current-buffer))))
+
 (defun che-ui--observe-work-shelf-event (event)
   "Refresh work shelves whose session is affected by EVENT."
   (when (che-work-shelf-event-relevant-p event)
     (dolist (buffer (buffer-list))
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
-          (when (and che--current-session
+          (when (and (che-ui--owned-session-projection-p)
                      (markerp che-ui--work-shelf-start)
                      (equal (che-session-id che--current-session)
                             (che-event-session-id event)))
@@ -3415,7 +3426,7 @@ from it rather than left blank."
       (dolist (buffer (buffer-list))
         (when (buffer-live-p buffer)
           (with-current-buffer buffer
-            (when (and che--current-session
+            (when (and (che-ui--owned-session-projection-p)
                        (equal (che-session-id che--current-session)
                               (che-event-session-id event)))
               (che-ui--project-runtime-event
@@ -4815,6 +4826,7 @@ is what lets the display group them instead of guessing from position."
 (defun che-ui--command-cancel (arg)
   "Force-stop an Agent run, or cancel a direct request; ARG must be empty."
   (che-ui--require-empty-control-argument "cancel" arg)
+  (che-ui--cancel-shell-jobs)
   (if (che-agent-active-p che-ui--active-agent-run)
       (che-ui--run-control 'stop)
     (che-ui-cancel-response)
@@ -8071,6 +8083,15 @@ restrictions as the model."
 (defvar-local che-ui--last-shell-command nil
   "The most recent shell command run from this buffer.")
 
+(defvar-local che-ui--shell-jobs nil
+  "Transient shell jobs owned by this exact buffer and Session.")
+
+(defun che-ui--cancel-shell-jobs ()
+  "Cancel only this buffer's jobs, with no later successful output."
+  (let ((jobs che-ui--shell-jobs))
+    (setq che-ui--shell-jobs nil)
+    (dolist (job jobs) (che-shell-job-cancel job))))
+
 (defun che-ui--handle-shell-command (command)
   "Run COMMAND and report the result in the chat buffer.
 
@@ -8084,11 +8105,24 @@ nothing that outlives them.  Everything else goes to a real shell."
         (che-ui--handle-shell-builtin builtin)
       (setq che-ui--last-shell-command trimmed)
       (che-ui--insert-shell-echo trimmed)
-      (let ((output (che-ui--execute-shell-safe trimmed)))
-        (che-ui--insert-shell-output
-         (if (and output (not (string-empty-p (string-trim output))))
-             output
-           (che-i18n 'no-output "(no output)")))))))
+      (let ((buffer (current-buffer)) (session che--current-session) job)
+        (add-hook 'kill-buffer-hook #'che-ui--cancel-shell-jobs nil t)
+        (setq job
+              (che-ui--execute-shell-safe
+               trimmed
+               (lambda (output)
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (setq che-ui--shell-jobs (delq job che-ui--shell-jobs))
+                     (when (eq session che--current-session)
+                       (che-ui--insert-shell-output
+                        (concat "[" trimmed "]\n"
+                                (if (and output (not (string-empty-p (string-trim output))))
+                                    output (che-i18n 'no-output "(no output)"))))))))))
+        (when (and job (not (che-shell-job-done job)))
+          (push job che-ui--shell-jobs)
+          (che-ui--insert-system-message
+           (che-i18n 'shell-running "Running shell command; /cancel to cancel.")))))))
 
 (defconst che-ui--shell-tab-width 8
   "Tab stop width shell tools assume when they align columns.
@@ -8266,35 +8300,18 @@ reports that there is nowhere to go back to yet."
     (che-ui--insert-system-message
      (che-i18n 'shell-nothing-to-repeat "⚠️ No shell command to repeat yet"))))
 
-(defun che-ui--execute-shell-safe (command)
-  "Run COMMAND for the chat buffer and return its output.
-
-Runs with whatever this buffer has exported, so a variable set on one line
-is there on the next.  Every command is its own subshell, so without this
-an `export' would reach only the process that performed it: the variable
-would appear to be set and then not be, which is worse than declining to
-set it."
-  (let ((process-environment (che-shell-builtins-process-environment)))
-    (che-ui--execute-shell-safe-1 command)))
-
-(defun che-ui--execute-shell-safe-1 (command)
-  "Run COMMAND and return its output."
+(defun che-ui--execute-shell-safe (command callback)
+  "Start human COMMAND asynchronously, reporting its text through CALLBACK.
+Capture this buffer's exports, directory and current execution permissions."
   (condition-case err
-      (cond
-       ((and che-ui-shell-unrestricted
-             (require 'che-tool-shell nil t)
-             (fboundp 'che-tool-shell-execute-unrestricted))
-        (che-tool-shell-execute-unrestricted command))
-       ((and (featurep 'che-tool-shell)
-             (fboundp 'che-tool-shell-execute)
-             (boundp 'che-tool-shell-enabled)
-             che-tool-shell-enabled)
-        (che-tool-shell-execute command))
-       (t
-        (with-output-to-string
-          (with-current-buffer standard-output
-            (call-process-shell-command command nil t)))))
-    (error (format "Error: %s" (error-message-string err)))))
+      (let* ((process-environment (che-shell-builtins-process-environment))
+             (_ (require 'che-shell-job))
+             (prepared (che-tool-shell--prepare-command command che-ui-shell-unrestricted)))
+        (if (plist-member prepared :result)
+            (progn (funcall callback (plist-get prepared :result)) nil)
+          (let ((default-directory (plist-get prepared :directory)))
+            (che-shell-job-start (plist-get prepared :argv) callback))))
+    (error (funcall callback (format "Error: %s" (error-message-string err))) nil)))
 
 (defun che-ui--handle-direct-query (question)
   "Ask AI QUESTION directly without saving to session history.
@@ -8493,8 +8510,9 @@ This is an ephemeral query - the result is displayed but not persisted."
 
 ;;;###autoload
 (defun che-ui-cancel-response ()
-  "Cancel the current agent run or in flight request."
+  "Cancel owned shell jobs and the current agent run or in flight request."
   (interactive)
+  (che-ui--cancel-shell-jobs)
   (cond
    ((timerp che-ui--pending-agent-start-timer)
     (che-ui--clear-pending-agent-start)

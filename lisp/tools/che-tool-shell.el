@@ -439,6 +439,29 @@ directory."
               (member (che-command-gate-refusal-token refusal) '("&&" ";")))
      ". A single `cd DIR && COMMAND' prefix is the one exception and does work")))
 
+(defun che-tool-shell--prepare-command (command &optional unrestricted)
+  "Validate COMMAND once and return its argv/directory or immediate result.
+UNRESTRICTED is only the explicitly trusted human UI choice."
+  (condition-case err
+      (cond
+       (unrestricted
+        (list :argv (list shell-file-name shell-command-switch command) :directory default-directory))
+       ((not che-tool-shell-enabled) (list :result "Error: Shell tool is disabled"))
+       ((and (fboundp 'che-approval-command-consent-p) (che-approval-command-consent-p))
+        (list :argv (list shell-file-name shell-command-switch command) :directory default-directory))
+       ((let ((refusal (che-tool-shell-refusal command)))
+          (when refusal (list :result (che-tool-shell--refusal-message refusal command)))))
+       (t
+        (let ((prefix (che-tool-shell--parse-cd-prefix command)))
+          (if prefix
+              (let* ((directory (che-tool-shell--safe-directory (plist-get prefix :directory)))
+                     (default-directory (file-name-as-directory directory))
+                     (rest (plist-get prefix :rest)))
+                (if rest (che-tool-shell--prepare-command rest)
+                  (list :result (concat directory "\n"))))
+            (list :argv (che-command-gate-split command) :directory default-directory)))))
+    (error (list :result (format "Error executing command: %s" (error-message-string err))))))
+
 (defun che-tool-shell-execute (command &optional timeout)
   "Execute shell COMMAND and return output.
 Optional TIMEOUT (seconds) overrides `che-tool-shell-timeout' and is
@@ -454,26 +477,12 @@ only overrule the decision -- which is what happened when a user approved
 The list still applies to an exact authorization.  Authorization skips the
 question, not the rules; only a person looking at this particular command can
 override them for that execution."
-  (if (not che-tool-shell-enabled)
-      "Error: Shell tool is disabled"
-    (if (and (fboundp 'che-approval-command-consent-p)
-             (che-approval-command-consent-p))
-        (che-tool-shell-execute-unrestricted command timeout)
-      (if-let* ((refusal (che-tool-shell-refusal command)))
-          (che-tool-shell--refusal-message refusal command)
-        (condition-case err
-            (let ((cd-prefix (che-tool-shell--parse-cd-prefix command)))
-              (if cd-prefix
-                  (let ((safe-dir (che-tool-shell--safe-directory
-                                   (plist-get cd-prefix :directory)))
-                        (rest (plist-get cd-prefix :rest)))
-                    (if rest
-                        (let ((default-directory (file-name-as-directory safe-dir)))
-                          (che-tool-shell-execute rest timeout))
-                      (concat safe-dir "\n")))
-                (che-tool-shell--execute-argv command timeout)))
-          (error (format "Error executing command: %s"
-                         (error-message-string err))))))))
+  (let ((prepared (che-tool-shell--prepare-command command)))
+    (if (plist-member prepared :result) (plist-get prepared :result)
+      (condition-case err
+          (let ((default-directory (plist-get prepared :directory)))
+            (che-tool-shell--run-argv (plist-get prepared :argv) timeout))
+        (error (format "Error executing command: %s" (error-message-string err)))))))
 
 (provide 'che-tool-shell)
 ;;; che-tool-shell.el ends here

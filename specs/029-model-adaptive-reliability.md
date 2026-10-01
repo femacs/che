@@ -166,6 +166,11 @@ failed executions and bookkeeping are not evidence of task advancement by
 themselves. Execution failures remain separate from refusal counting; they count
 as inspection activity but cannot supply successful evidence for a report.
 
+Due task-review guidance is projected from its own counters on every request,
+alongside any refusal or unchanged-retry recovery hint. Another recovery hint
+must not hide the report required before the task-review stop. An accepted report
+clears the due-review projection without clearing refusal authority.
+
 The model receives stable guidance about this policy and the kernel-owned JSON
 control `progress_report`, sent alone as a Model Response tool call. It requires
 exactly `objective`, `finding`, `evidence` (up to eight successful tool-call IDs),

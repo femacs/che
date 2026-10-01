@@ -184,6 +184,23 @@ Reports never clear refusal counters or replenish repetition allowance."
       (setf (che-agent-progress-state-reminder state) nil))
     "Progress report accepted; repetition allowance is bounded and refusals remain enforced."))
 
+(defun che-agent-progress-review-reminder (state)
+  "Return the review due on STATE independently of other recovery hints."
+  (when (or (>= (che-agent-progress-state-review-count state)
+                 che-agent-progress-review-warning-threshold)
+            (>= (che-agent-progress-state-same-inspection-count state)
+                 che-agent-progress-inspection-warning-threshold))
+    (format
+     (concat "[task progress review required]\n"
+             "%d inspections require a task progress review (same observation: %d). "
+             "Call progress_report alone with objective, finding, evidence "
+             "(successful Progress call IDs), next_action, repeat_calls and stop_condition. "
+             "Explain how the finding advances the task. For necessary repeated "
+             "observations declare bounded repeat_calls before continuing. "
+             "This does not resolve any permission refusal or extend global budgets.")
+     (che-agent-progress-state-review-count state)
+     (che-agent-progress-state-same-inspection-count state))))
+
 (defun che-agent-progress--reset (state)
   "Reset transient no-progress facts on STATE.
 

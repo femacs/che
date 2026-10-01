@@ -2569,8 +2569,8 @@ steps spent on the question left the correction two."
                   (che-agent-test--stub-transport
                    (list
                     '(:content "" :tool-calls
-                      ((:id "parsed-call" :name "demo-tool"
-                        :arguments (("input" . "later")))))
+			       ((:id "parsed-call" :name "demo-tool"
+				     :arguments (("input" . "later")))))
                     '(:content "done"))
                    transport-calls)))
          ;; The parser callback runs synchronously, so expose the constructed
@@ -2582,16 +2582,20 @@ steps spent on the question left the correction two."
                       :on-event
                       (lambda (event)
                         (setq run (plist-get event :run))))))))
-     (let* ((run-id (che-agent-run-state-run-id run))
-            (record (che-run-intervention-current session run-id)))
-       (should (eq 'paused (che-run-intervention-state record)))
-       (should (= 0 (car executions)))
-       (che-run-intervention-request
-        session run-id (che-run-intervention-revision record)
-        'resume "resume-after-parse")
-       (should (che-agent-continue-intervention run))
-       (should (= 1 (car executions)))
-       (should (che-agent-run-state-done run))))))
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
+                 '((:content "done")) transport-calls)))
+       (let* ((run-id (che-agent-run-state-run-id run))
+              (record (che-run-intervention-current session run-id)))
+	 (should (eq 'paused (che-run-intervention-state record)))
+	 (should (= 0 (car executions)))
+	 (che-run-intervention-request
+          session run-id (che-run-intervention-revision record)
+          'resume "resume-after-parse")
+	 (should (che-agent-continue-intervention run))
+	 (should (= 1 (car executions)))
+	 (should (che-agent-run-state-done run))
+	 (should (eq 'completed (che-agent-run-state-status run))))))))
 
 (ert-deftest che-agent-pause-between-tool-waves-does-not-start-next-call ()
   "Pause drains an active write and freezes the next serialized write."
@@ -2617,10 +2621,10 @@ steps spent on the question left the correction two."
                 (che-agent-test--stub-transport
                  (list
                   '(:content "" :tool-calls
-                    ((:id "pause-write-1" :name "pause-write"
-                      :arguments (("key" . "one")))
-                     (:id "pause-write-2" :name "pause-write"
-                      :arguments (("key" . "two")))))
+			     ((:id "pause-write-1" :name "pause-write"
+				   :arguments (("key" . "one")))
+			      (:id "pause-write-2" :name "pause-write"
+				   :arguments (("key" . "two")))))
                   '(:content "done"))
                  transport-calls)))
        (setq run
@@ -2628,55 +2632,59 @@ steps spent on the question left the correction two."
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (che-agent-test--user-message))))))
      (should (equal (mapcar #'car callbacks) '("one")))
-     (let* ((run-id (che-agent-run-state-run-id run))
-            (record (che-run-intervention-current session run-id))
-            (batch (che-run-intervention-current-tool-batch session run-id)))
-       (should batch)
-       (should
-        (equal '("running" "planned")
-               (mapcar (lambda (call) (alist-get 'status call))
-                       (append (alist-get 'calls batch) nil))))
-       (che-run-intervention-request
-        session run-id (che-run-intervention-revision record)
-        'pause "pause-tool-wave")
-       (funcall (cdr (car callbacks)) "first")
-       (setq record (che-run-intervention-current session run-id))
-       (should (eq 'paused (che-run-intervention-state record)))
-       (should (equal (mapcar #'car callbacks) '("one")))
-       (setq batch (che-run-intervention-current-tool-batch session run-id))
-       (should
-        (equal '("succeeded" "planned")
-               (mapcar (lambda (call) (alist-get 'status call))
-                       (append (alist-get 'calls batch) nil))))
-       (che-run-intervention-request
-        session run-id (che-run-intervention-revision record)
-        'resume "resume-tool-wave")
-       (should (che-agent-continue-intervention run))
-       (should (equal (mapcar #'car callbacks) '("one" "two")))
-       (setq batch (che-run-intervention-current-tool-batch session run-id))
-       (should
-        (equal '("succeeded" "running")
-               (mapcar (lambda (call) (alist-get 'status call))
-                       (append (alist-get 'calls batch) nil))))
-       (funcall (cdr (cadr callbacks)) "second")
-       (should (che-agent-run-state-done run))
-       (should
-        (equal
-         (mapcar
-          (lambda (result)
-            (should (string-match "\\`Evidence ID: \\([^[:space:]]+\\)\n" result))
-            (let ((id (match-string 1 result))
-                  (body (substring result (match-end 0))))
-              (should (che-work-plan-evidence-known-p session nil id))
-              body))
-          (che-agent-run-state-tool-results run))
-         '("Progress call ID: pause-write-1\nfirst"
-           "Progress call ID: pause-write-2\nsecond")))
-       (setq batch (che-run-intervention-current-tool-batch session run-id))
-       (should (equal "completed" (alist-get 'state batch)))
-       (should (equal (che-agent-run-state-tool-results run)
-                      (mapcar (lambda (call) (alist-get 'result call))
-                              (append (alist-get 'calls batch) nil))))))))
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
+                 '((:content "done")) transport-calls)))
+       (let* ((run-id (che-agent-run-state-run-id run))
+              (record (che-run-intervention-current session run-id))
+              (batch (che-run-intervention-current-tool-batch session run-id)))
+	 (should batch)
+	 (should
+          (equal '("running" "planned")
+		 (mapcar (lambda (call) (alist-get 'status call))
+			 (append (alist-get 'calls batch) nil))))
+	 (che-run-intervention-request
+          session run-id (che-run-intervention-revision record)
+          'pause "pause-tool-wave")
+	 (funcall (cdr (car callbacks)) "first")
+	 (setq record (che-run-intervention-current session run-id))
+	 (should (eq 'paused (che-run-intervention-state record)))
+	 (should (equal (mapcar #'car callbacks) '("one")))
+	 (setq batch (che-run-intervention-current-tool-batch session run-id))
+	 (should
+          (equal '("succeeded" "planned")
+		 (mapcar (lambda (call) (alist-get 'status call))
+			 (append (alist-get 'calls batch) nil))))
+	 (che-run-intervention-request
+          session run-id (che-run-intervention-revision record)
+          'resume "resume-tool-wave")
+	 (should (che-agent-continue-intervention run))
+	 (should (equal (mapcar #'car callbacks) '("one" "two")))
+	 (setq batch (che-run-intervention-current-tool-batch session run-id))
+	 (should
+          (equal '("succeeded" "running")
+		 (mapcar (lambda (call) (alist-get 'status call))
+			 (append (alist-get 'calls batch) nil))))
+	 (funcall (cdr (cadr callbacks)) "second")
+	 (should (che-agent-run-state-done run))
+	 (should (eq 'completed (che-agent-run-state-status run)))
+	 (should
+          (equal
+           (mapcar
+            (lambda (result)
+              (should (string-match "\\`Evidence ID: \\([^[:space:]]+\\)\n" result))
+              (let ((id (match-string 1 result))
+                    (body (substring result (match-end 0))))
+		(should (che-work-plan-evidence-known-p session nil id))
+		body))
+            (che-agent-run-state-tool-results run))
+           '("Progress call ID: pause-write-1\nfirst"
+             "Progress call ID: pause-write-2\nsecond")))
+	 (setq batch (che-run-intervention-current-tool-batch session run-id))
+	 (should (equal "completed" (alist-get 'state batch)))
+	 (should (equal (che-agent-run-state-tool-results run)
+			(mapcar (lambda (call) (alist-get 'result call))
+				(append (alist-get 'calls batch) nil)))))))))
 
 (ert-deftest che-agent-hold-before-next-request-preserves-incorporation-queue ()
   "Hold waits at dispatch and leaves queued incorporation untouched."
@@ -4247,3 +4255,48 @@ per piece for that to stop being true."
 
 (provide 'test-che-agent)
 ;;; test-che-agent.el ends here
+
+(ert-deftest che-agent-closeout-preserves-live-checkpoint-owner-and-detached-recovery ()
+  "Real closeout publication avoids live journal reads and preserves recovery."
+  (require 'che-checkpoint)
+  (dolist (live '(t nil))
+    (che-test-with-temp-dir
+     (let* ((che-task-directory (expand-file-name "tasks/" temp-dir))
+            (che-task--registry (make-hash-table :test 'equal))
+            (che-task--loaded-p nil)
+            (che-checkpoint-directory (expand-file-name "checkpoints/" temp-dir))
+            (che-checkpoint--registry (make-hash-table :test 'equal))
+            (che-event-observer-functions (list #'che-checkpoint-observe-event))
+            (session (che-session-create "Closeout ownership" 'test-model))
+            (messages (che-session-messages session))
+            (checkpoint (che-checkpoint-create-record
+                         :id "closeout-checkpoint" :session-id (che-session-id session)
+                         :turn-id 1 :reason 'user-turn :status 'active
+                         :workspace-kind 'checkout :created-at 1))
+            (task (che-task-adopt :id "closeout-task" :kind 'agent
+                                 :status 'running :session-id (che-session-id session)))
+            (lookup (symbol-function 'che-session-get))
+            (reads 0))
+       (che-checkpoint-save checkpoint)
+       (che-session-metadata-set session 'latest-checkpoint-id "closeout-checkpoint")
+       (che-session-save-state session)
+       (cl-letf (((symbol-function 'che-session-get)
+                  (lambda (id)
+                    (cl-incf reads)
+                    (funcall lookup id))))
+         (should (eq 'completed
+                     (che-agent--finish-task task '(:status completed :content "done")
+                                             (and live session))))
+         (should (= reads (if live 0 1)))
+         (should (eq 'completed
+                     (che-agent--finish-task task '(:status completed :content "done")
+                                             (and live session))))
+         (should (= reads (if live 0 1))))
+       (should (eq messages (che-session-messages session)))
+       (setq che-checkpoint--registry (make-hash-table :test 'equal))
+       (let ((restored (che-checkpoint-get "closeout-checkpoint" (che-session-id session))))
+         (should (= 1 (length (che-checkpoint-boundaries restored))))
+         (should (equal "external-completion"
+                        (alist-get 'type (car (che-checkpoint-boundaries restored)))))
+         (should (equal "closeout-task"
+                        (alist-get 'taskId (car (che-checkpoint-boundaries restored))))))))))

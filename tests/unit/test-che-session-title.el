@@ -171,5 +171,55 @@
       session 'auto-title-requested-at (+ (float-time) 60))
      (should (che-session-title-needed-p session)))))
 
+(ert-deftest che-session-title-state-preserves-journal-prefix-and-restart ()
+  "Async naming retains existing bytes and restores each durable outcome."
+  (dolist (outcome '(title empty error))
+    (che-test-with-temp-dir
+     (let* ((che-session-directory temp-dir)
+            (session (che-test-silently (che-session-create nil 'kimi)))
+            (messages nil) callback
+            (file (che-session--file-name (che-session-id session)))
+            prefix requesting-prefix)
+       (che-session-add-message
+        session (che-session-title-test--user-message "Recover title state"))
+       (setq messages (che-session-messages session))
+       ;; Retain an older state row too; a full rewrite would discard it.
+       (che-session-save-state session)
+       (setq prefix (with-temp-buffer (insert-file-contents-literally file)
+                                     (buffer-string)))
+       (cl-letf (((symbol-function 'che-model-request-events)
+                  (lambda (_provider _messages handler _options)
+                    (setq callback handler) 'pending-title)))
+         (should (eq 'pending-title
+                     (che-session-title-request session 'kimi "k3-256k"))))
+       (setq requesting-prefix
+             (with-temp-buffer (insert-file-contents-literally file) (buffer-string)))
+       (should (string-prefix-p prefix requesting-prefix))
+       (let ((restored (che-session-load (che-session-id session))))
+         (should (eq 'requesting (che-session-title--state restored)))
+         (should (= 1 (che-session-title--attempts restored)))
+         (should (numberp (che-session-metadata-get restored 'auto-title-requested-at)))
+         (should-not (che-session-title-needed-p restored)))
+       (funcall callback
+                (che-model-event-make
+                 (if (eq outcome 'error) 'error 'completed)
+                 'kimi "k3-256k" "title-state" 1
+                 (if (eq outcome 'error) '(:message "failed")
+                   (list :result (list :content (if (eq outcome 'title) "Named" " "))))))
+       (should (eq messages (che-session-messages session)))
+       (should (string-prefix-p
+                requesting-prefix
+                (with-temp-buffer (insert-file-contents-literally file) (buffer-string))))
+       (let ((restored (che-session-load (che-session-id session))))
+         (should (= 1 (che-session-title--attempts restored)))
+         (should-not (che-session-metadata-get restored 'auto-title-requested-at))
+         (should (eq (if (eq outcome 'title) 'complete 'failed)
+                     (che-session-title--state restored)))
+         (if (eq outcome 'title)
+             (progn (should (equal "Named" (che-session-name restored)))
+                    (should-not (che-session-title-needed-p restored)))
+           (should (che-session-title-needed-p restored)))
+         (should (= 1 (length (che-session-messages restored)))))))))
+
 (provide 'test-che-session-title)
 ;;; test-che-session-title.el ends here

@@ -225,6 +225,15 @@ context 的字节数。列会话只读索引,不遍历会话文件。
 **5.2** 索引可以从会话文件重建。索引丢失或损坏不构成数据丢失——它是投影,不是
 事实来源。
 
+### 6. 自动标题状态持久化
+
+自动标题的 requesting、failed、complete 状态、尝试次数与请求时刻是 Session
+状态，不是消息。已有会话文件必须通过统一状态追加写入器保存这些变化，保留之前的
+所有字节，不得重新编码或改写历史消息。缺失会话文件仍由写入器执行首次完整保存。
+请求先保存 requesting 状态再异步分发；回调保存结果，失败不能影响 Agent 终态。
+重启以最后一条完整状态恢复重试上限、请求时刻与命名决策；手工命名继续阻止迟到
+回调覆盖。这个边界减少历史规模的同步工作，并不声称状态编码和写盘已异步化。
+
 ## 非目标
 
 - **不做 SQLite。** 追加一行 JSON 就够,引依赖不值得
@@ -247,3 +256,14 @@ context 的字节数。列会话只读索引,不遍历会话文件。
   计数断言:同一次发送在开关两侧的分配差应当只剩写盘那部分)
 - 索引删掉后能从会话文件重建,重建结果与删除前一致
 - 诊断日志在一次典型会话后的增量,由测试给出一个具体的字节上界
+
+
+## Ordered Asynchronous Write Successor
+
+Spec 059 (`059-ordered-asynchronous-session-persistence.md`) defines the accepted
+replacement write owner, commit acknowledgement and full-result descriptor
+contract. Production activation is pending and must jointly replace all writers,
+event/continuation ordering, restart and viewer/export/retention surfaces. This
+Spec's implemented status describes the current runtime, not completed Spec 059
+acceptance. No timer-based fire-and-forget persistence, guessed inline/reference
+formats, integrity bypass or deletion of useful pending work is authorized.

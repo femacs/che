@@ -324,8 +324,52 @@ The preview used to keep only the first characters, so the tail of a build log
          (with-temp-buffer
            (insert-file-contents spill)
            (should (string-prefix-p "1\n2\n" (buffer-string)))
-           (should (string-suffix-p "3000\n" (buffer-string)))))))))
+           (should (string-suffix-p "3000\n" (buffer-string)))
+           (should (equal (buffer-string)
+                          (mapconcat (lambda (n) (format "%d\n" n))
+                                     (number-sequence 1 3000) "")))))))))
 
+
+(ert-deftest che-tool-process-spill-keeps-octets-without-coding-prompt ()
+  "Spilling arbitrary octets never invokes interactive encoding selection."
+  (let* ((bytes (concat (encode-coding-string "字🌍" 'utf-8)
+                        (unibyte-string 255 0 226)))
+         spill)
+    (unwind-protect
+        (cl-letf (((symbol-function 'select-safe-coding-system)
+                   (lambda (&rest _) (ert-fail "interactive coding selection"))))
+          (setq spill (che-tool-process--spill-create
+                       (substring bytes 0 2) (substring bytes 2 5)))
+          (setq spill (che-tool-process--spill-append spill (substring bytes 5)))
+          (should (= (cdr spill) (length bytes)))
+          (with-temp-buffer
+            (set-buffer-multibyte nil)
+            (insert-file-contents-literally (car spill))
+            (should (equal (buffer-string) bytes))))
+      (when spill (delete-file (car spill))))))
+
+(ert-deftest che-tool-process-unicode-overflow-keeps-full-output-and-safe-preview ()
+  "A real Unicode child stream spills exactly and yields encodable preview text."
+  (che-test-with-temp-dir
+   (let* ((che-execution-auto-save nil)
+          (che-execution--records (make-hash-table :test 'equal))
+          (che-tool-process-preview-max-chars 64)
+          (text (apply #'concat (make-list 600 "字🌍")))
+          (result (che-tool-process-test--run
+                   (che-tool-process-test--run-operation
+                    temp-dir "/usr/bin/printf" (list "%s" text))))
+          (preview (alist-get 'stdout (car (alist-get 'stages result))))
+          path)
+     (unwind-protect
+         (progn
+           (should (string-match "full output saved to \\([^]]+\\)" preview))
+           (setq path (match-string 1 preview))
+           (with-temp-buffer
+             (set-buffer-multibyte nil)
+             (insert-file-contents-literally path)
+             (should (equal (buffer-string) (encode-coding-string text 'utf-8))))
+           (should (seq-every-p (lambda (char) (<= char #x10ffff)) preview)))
+       (when path (delete-file path))))))
 
 (provide 'test-che-tool-process)
 ;;; test-che-tool-process.el ends here

@@ -348,6 +348,11 @@ shell, so pipes, redirection and variables work. Set
 `che-ui-shell-unrestricted` to nil to hold typed commands to the same
 restrictions as the model.
 
+Typed shell commands run asynchronously, so input remains editable while the
+command runs. Results name their command when parallel jobs complete. `/cancel`
+cancels this buffer's shell jobs as well as its existing response operation;
+closing or switching its Session cancels owned jobs. There is no automatic retry.
+
 Read-only `git` is available, per subcommand rather than as a word:
 `log`, `show`, `diff`, `status`, `rev-parse`, `rev-list`, `describe`,
 `blame` and friends run, while `push`, `commit`, `reset` and `checkout` do

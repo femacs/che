@@ -206,10 +206,12 @@ hid exactly the lines that explained what had happened."
 
 (defun che-tool-process--spill-create (head chunk)
   "Create a spill file holding HEAD plus CHUNK and return (PATH . BYTES)."
-  (let ((file (make-temp-file "che-process-output-" nil ".log")))
-    (with-temp-file file
-      (insert head))
-    (append-to-file chunk nil file)
+  (let ((file (make-temp-file "che-process-output-" nil ".log"))
+        (coding-system-for-write 'no-conversion))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert head chunk)
+      (write-region (point-min) (point-max) file nil 'silent))
     (cons file (+ (length head) (length chunk)))))
 
 (defun che-tool-process--spill-append (spill chunk)
@@ -217,7 +219,8 @@ hid exactly the lines that explained what had happened."
   (if (or (null spill)
           (>= (cdr spill) che-tool-process-spill-max-bytes))
       spill
-    (append-to-file chunk nil (car spill))
+    (let ((coding-system-for-write 'no-conversion))
+      (append-to-file chunk nil (car spill)))
     (cons (car spill) (+ (cdr spill) (length chunk)))))
 
 (defun che-tool-process--spill-path (spill handle)
@@ -229,7 +232,10 @@ hid exactly the lines that explained what had happened."
 
 SPILL, when non-nil, is a file holding the whole stream, so the marker tells
 the model where to look instead of only that something is missing."
-  (concat (decode-coding-string bytes 'utf-8 t)
+  (concat (replace-regexp-in-string
+           "[\x3fff80-\x3fffff]"
+           (lambda (raw) (format "\\x%02x" (logand (aref raw 0) 255)))
+           (decode-coding-string bytes 'utf-8 t) t t)
           (when truncated
             (if spill
                 (format (concat "\n... [output preview truncated: the middle of this"
@@ -379,13 +385,12 @@ the model where to look instead of only that something is missing."
               (aset truncated index t)
               ;; The head was kept whole until this chunk overflowed, so it
               ;; plus this chunk starts a file holding the entire stream.
-              (unless (or redirected (aref spills index))
+              (unless redirected
                 (aset spills index
-                      (che-tool-process--spill-create
-                       (aref spill-heads index) chunk)))
-              (when-let ((spill (aref spills index)))
-                (aset spills index
-                      (che-tool-process--spill-append spill chunk))))
+                      (if-let* ((spill (aref spills index)))
+                          (che-tool-process--spill-append spill chunk)
+                        (che-tool-process--spill-create
+                         (aref spill-heads index) chunk)))))
             (unless (aref truncated index)
               (aset spill-heads index
                     (concat (aref spill-heads index) chunk)))

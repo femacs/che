@@ -251,6 +251,12 @@ A background adapter's asynchronous completion/failure callback may explicitly
 supply the Session it captured at submission. Task transition validates its ID
 before any mutation and supplies it only to the resulting event publication.
 The callback never discovers an owner from the current buffer or another call.
+
+Foreground Agent closeout also supplies its captured Session to both closing
+and terminal Task transitions. The checkpoint boundary must use this exact
+object rather than reload the transcript. Detached closeout still uses the
+Session-ID lookup; event scope, durable Task fields and wire projection are
+unchanged. Repeated terminal closeout does not publish another boundary.
 Detached callbacks without an owner continue to use the Session-ID lookup.
 The live object is not a durable Task field or a global Session cache; a late
 callback cannot change an already terminal outcome or emit a second boundary.

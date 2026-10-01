@@ -50,6 +50,19 @@ The envelope contains:
 The envelope is transient. It is not persisted, written into the transcript,
 copied into restart state or exposed to provider-visible prompts.
 
+## Stream Byte Framing
+
+The SSE response is UTF-8. Native transport chunks are arbitrary octet fragments,
+not character or JSON boundaries. Keep an incomplete line as octets; join it with
+subsequent octets before decoding each complete line once. Native transport stays
+binary in both directions because the canonical request body is already encoded.
+This clarifies the response framing boundary without changing request preparation,
+provider payload contracts or supported SSE event grammar. Malformed JSON still
+reaches the normalized request error; no replacement, silent skip or synchronous
+retry is authorized. Cancellation and terminal flushing keep existing ownership.
+The regression must split Unicode content and reasoning at every byte boundary
+and preserve the exact decoded payload without additional network requests.
+
 ## Header Ownership
 
 The core request layer owns `Content-Type` and `User-Agent`. `User-Agent` is

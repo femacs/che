@@ -19,6 +19,18 @@ does not own the ordered TODO steps inside a task; those belong to the
 revision-controlled `che-work-plan` projection defined by Spec 022. A task can
 exist without a plan, while governed coding actions may require one.
 
+### UI Observer Ownership
+
+Runtime lifecycle observers project only into initialized chat buffers with an
+explicit buffer-local Session and an input marker owned by that same buffer.
+An ambient or dynamically bound Session in a headless caller is not a UI
+attachment. Transport, parser, temporary and uninitialized buffers must remain
+byte-for-byte unchanged during publication. An initialized chat for the matching
+Session still updates; a different Session does not. The same destination rule
+applies to status and work-shelf observers. This clarifies local projection
+ownership without activating the distributed runtime in Spec033 or changing
+execution/persistence authority.
+
 ### Work Identity Is Not Session Identity
 
 A Task is the smallest independently manageable work unit. It owns an

@@ -40,8 +40,8 @@
 ;; Variables
 ;; ------------------------------------------------------------------
 
-(defvar-local che-stream--partial-line ""
-  "Incomplete SSE line carried between process filter calls.")
+(defvar-local che-stream--partial-line (unibyte-string)
+  "Incomplete UTF-8 SSE octets carried between process filter calls.")
 
 ;; ------------------------------------------------------------------
 ;; SSE Parsing
@@ -578,9 +578,13 @@ Both paths return structured terminal state on the process."
                (+ (or (process-get proc 'che-stream-input-bytes) 0)
                   (string-bytes string)))
   (condition-case err
-      (let ((decoded-str (decode-coding-string string 'utf-8)))
+      ;; Binary transport may split inside a UTF-8 character.  Decode only
+      ;; after joining a complete line; request bytes remain binary too.
+      (let ((octets (if (multibyte-string-p string)
+                        (encode-coding-string string 'utf-8)
+                      string)))
         (with-current-buffer (process-buffer proc)
-          (let* ((combined (concat (or che-stream--partial-line "") decoded-str))
+          (let* ((combined (concat (or che-stream--partial-line (unibyte-string)) octets))
                  (complete-lines (split-string combined "\n"))
                  (has-trailing-newline (string-suffix-p "\n" combined))
                  (request-id (process-get proc 'che-request-id)))
@@ -591,7 +595,8 @@ Both paths return structured terminal state on the process."
             (unless has-trailing-newline
               (setq complete-lines (butlast complete-lines)))
             (dolist (line complete-lines)
-              (let* ((clean-line (string-trim-right line "\r"))
+              (let* ((clean-line (string-trim-right
+                                  (decode-coding-string line 'utf-8) "\r"))
                      (data (che-stream--parse-sse-line clean-line)))
                 (if data
                     (let ((decoded (condition-case nil

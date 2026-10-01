@@ -120,7 +120,7 @@
   (unless (eq state 'requesting)
     (che-session-metadata-set session 'auto-title-requested-at nil))
   (when che-session-auto-save
-    (che-session-save session)))
+    (che-session-save-state session)))
 
 (defun che-session-title--request-messages (source)
   "Return the isolated title-generation messages for SOURCE."

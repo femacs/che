@@ -82,6 +82,53 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest che-stream-handle-output-preserves-split-utf8 ()
+  "Every byte boundary preserves the same complete Unicode payload."
+  (let* ((frame "data: {\"choices\":[{\"delta\":{\"content\":\"你好🌍\",\"reasoning_content\":\"检查🧪\"}}]}\n")
+         (bytes (encode-coding-string frame 'utf-8)))
+    (dotimes (split (1+ (length bytes)))
+      (let* ((buffer (generate-new-buffer " *che-utf8-split*"))
+             (proc (make-pipe-process :name "che-utf8-split" :buffer buffer :noquery t))
+             content reasoning payload)
+        (unwind-protect
+            (progn
+              (dolist (chunk (list (substring bytes 0 split) (substring bytes split)))
+                (che-stream--handle-output
+                 proc chunk 'kimi (lambda (value) (push value content))
+                 (lambda (value) (push value reasoning)) nil nil
+                 (lambda (_raw value) (push value payload))))
+              (should (equal content '("你好🌍")))
+              (should (equal reasoning '("检查🧪")))
+              (should (= (length payload) 1))
+              (should-not (eq (car payload) :invalid-json)))
+          (delete-process proc)
+          (kill-buffer buffer))))))
+
+(ert-deftest che-stream-handle-output-buffers-utf8-octets-until-flush ()
+  "Single-byte chunks remain undecoded until the terminal line flush."
+  (let* ((buffer (generate-new-buffer " *che-utf8-flush*"))
+         (proc (make-pipe-process :name "che-utf8-flush" :buffer buffer :noquery t))
+         (bytes (encode-coding-string
+                 "data: {\"choices\":[{\"delta\":{\"content\":\"字🧪\"}}]}" 'utf-8))
+         received)
+    (unwind-protect
+        (progn
+          (dotimes (index (length bytes))
+            (che-stream--handle-output
+             proc (substring bytes index (1+ index)) 'kimi
+             (lambda (value) (push value received))))
+          (should-not received)
+          (with-current-buffer buffer
+            (should (equal che-stream--partial-line bytes))
+            (should-not (multibyte-string-p che-stream--partial-line)))
+          (che-stream--handle-output proc "\n" 'kimi
+                                     (lambda (value) (push value received)))
+          (should (equal received '("字🧪")))
+          (with-current-buffer buffer
+            (should (string-empty-p che-stream--partial-line))))
+      (delete-process proc)
+      (kill-buffer buffer))))
+
 (ert-deftest che-stream-handle-output-exposes-complete-payloads ()
   "The normalized runtime can observe each complete raw SSE payload."
   (let ((buffer (generate-new-buffer " *che-stream-payload-test*"))

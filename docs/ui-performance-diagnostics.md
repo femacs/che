@@ -43,8 +43,14 @@ the continuation still runs on Emacs' main loop, so every preparation phase
 must remain bounded.  Provider I/O is asynchronous after dispatch.  Required
 pre-effect checkpoints are ordered durability records, not fire-and-forget
 writes; their payloads use message references, bounded Git summaries and
-append-only state records so that ordering does not imply multi-megabyte
-serialization.
+append-only state records. Accumulated full tool-result strings still recur in
+recovery snapshots, so ordered persistence is not yet bounded or asynchronous.
+Tool-message projections trim/truncate results and cannot serve as lossless
+recovery references. A private lossless storage probe establishes feasibility;
+it does not establish a supported recovery format or UI latency improvement.
+Spec 059 defines the accepted ordered worker/commit/result-reference design;
+its production activation is pending. Native IPC probes preserve parent timers
+under delayed child I/O, but do not establish graphical responsiveness.
 
 The send trace includes `record`, `redraw`, `live`, `PAINT`, `tools` and `start`
 marks.  A delay before `record` belongs to checkpoint/admission persistence; a

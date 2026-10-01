@@ -17,6 +17,7 @@
 (require 'cl-lib)
 (require 'test-helper)
 (require 'che-ui)
+(require 'che-shell-job)
 (require 'che-request-diagnostics)
 
 (ert-deftest che-ui-setup-buffer-creates-correct-structure ()
@@ -1075,7 +1076,7 @@ both arrive from the same place."
      (with-temp-buffer
        (cl-letf (((symbol-function 'che-ui--insert-system-message) #'ignore)
                  ((symbol-function 'che-ui--execute-shell-safe)
-                  (lambda (_cmd) (setq shell-ran t) "out")))
+                  (lambda (_cmd callback) (setq shell-ran t) (funcall callback "out") nil)))
          (che-ui--handle-shell-command (concat "cd " temp-dir))
          (should-not shell-ran)
          (should (string= default-directory
@@ -1204,10 +1205,10 @@ gone by the next command."
                   (lambda (text) (push text messages)))
                  ((symbol-function 'che-ui--insert-shell-echo) #'ignore)
                  ((symbol-function 'che-ui--insert-shell-output) #'ignore)
-                 ((symbol-function 'che-ui--execute-shell-safe-1)
-                  (lambda (_command)
+                 ((symbol-function 'che-shell-job-start)
+                  (lambda (_argv callback &optional _timeout)
                     (setq seen (getenv "CHAT_TEST_EXPORTED"))
-                    "")))
+                    (funcall callback "") nil)))
          (setq che-shell-environment nil)
          (che-ui--handle-shell-command "export CHAT_TEST_EXPORTED=yes")
          (che-ui--handle-shell-command "printenv CHAT_TEST_EXPORTED")
@@ -1230,7 +1231,7 @@ gone by the next command."
        (cl-letf (((symbol-function 'che-ui--insert-system-message)
                   (lambda (text) (push text messages)))
                  ((symbol-function 'che-ui--execute-shell-safe)
-                  (lambda (cmd) (push cmd ran) "out")))
+                  (lambda (cmd callback) (push cmd ran) (funcall callback "out") nil)))
          (che-ui--repeat-shell-command)
          (should-not ran)
          (should (string-match-p "repeat" (car messages)))
@@ -1245,28 +1246,27 @@ gone by the next command."
      (with-temp-buffer
        (cl-letf (((symbol-function 'che-ui--insert-system-message) #'ignore)
                  ((symbol-function 'che-ui--execute-shell-safe)
-                  (lambda (cmd) (push cmd ran) "out")))
+                  (lambda (cmd callback) (push cmd ran) (funcall callback "out") nil)))
          (che-ui--handle-shell-command "echo one")
          (che-ui--handle-shell-command (concat "cd " temp-dir))
          (che-ui--repeat-shell-command)
          (should (equal '("echo one" "echo one") ran)))))))
 
 (ert-deftest che-ui-execute-shell-safe-uses-a-real-shell-when-unrestricted ()
-  "A typed command reaches the system shell, so a pipe works."
-  (let ((che-ui-shell-unrestricted t))
-    (should (string-match-p
-             "\\`2"
-             (string-trim (che-ui--execute-shell-safe "printf 'a\\nb\\n' | wc -l")))))
-  ;; Held to the tool restrictions, the same command is refused -- and the
-  ;; refusal names the pipe, which is the part that cannot work here.  The
-  ;; old assertion was on the words "not allowed", which was all the
-  ;; message said and all the reader got.
-  (let ((che-ui-shell-unrestricted nil)
-        (che-tool-shell-enabled t))
-    (let ((result (che-ui--execute-shell-safe "printf x | wc -l")))
-      (should (string-prefix-p "Error:" result))
-      (should (string-match-p "|" result))
-      (should (string-match-p "own call" result)))))
+  "Typed pipes run asynchronously; restricted pipes retain the existing refusal."
+  (che-test-with-shell-jobs
+   (let ((che-ui-shell-unrestricted t) result job)
+     (setq job (che-ui--execute-shell-safe "printf 'a\\nb\\n' | wc -l"
+                                          (lambda (text) (setq result text))))
+     (should-not result)
+     (che-test-shell-job-wait (lambda () result))
+     (should (string-match-p "\\`2" (string-trim result)))
+     (should (che-shell-job-done job)))
+   (let ((che-ui-shell-unrestricted nil) (che-tool-shell-enabled t) result)
+     (should-not (che-ui--execute-shell-safe "printf x | wc -l" (lambda (text) (setq result text))))
+     (should (string-prefix-p "Error:" result))
+     (should (string-match-p "|" result))
+     (should (string-match-p "own call" result)))))
 
 (ert-deftest che-ui-slash-commands-cover-the-documented-names ()
   "Every command named in the help text has a handler."

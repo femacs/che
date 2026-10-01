@@ -69,6 +69,7 @@ A spec without a status line is stale by definition; this index file is the only
 | `056-knowledge.md` | 056 — 知识：协议化只读外置知识源 | implemented (2026-09-24; the knowledge layer is what `lisp/knowledge/che-knowledge.el` does: read-only mounts, three tools, `/knowledge`, ingest, composed assembly and fault cases) |
 | `057-provider-protocols-and-session-fields.md` | 057 — Provider 协议、兼容接口与会话字段 | implemented (2026-09-25; three wire symbols, compatible hosts, envelope boundary, and session-field order) |
 | `058-cli.md` | 058 — 命令行入口 | implemented (2026-09-25; `chat` one-shot print, resume by id or name) |
+| `059-ordered-asynchronous-session-persistence.md` | Ordered Asynchronous Session Persistence | accepted design; native append feasibility verified; production implementation pending |
 
 ## Retired
 

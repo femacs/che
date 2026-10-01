@@ -283,3 +283,14 @@ remaining operation identity, never as successful termination.
   operation/event identity, prevent all later work and expose partial cancellation;
 - 1,000 Run-provider refreshes neither move point nor make the force-stop control
   unavailable while the run remains nonterminal.
+
+
+## Ordered Asynchronous Write Successor
+
+Spec 059 (`059-ordered-asynchronous-session-persistence.md`) defines the accepted
+replacement write owner, commit acknowledgement and full-result descriptor
+contract. Production activation is pending and must jointly replace all writers,
+event/continuation ordering, restart and viewer/export/retention surfaces. This
+Spec's implemented status describes the current runtime, not completed Spec 059
+acceptance. No timer-based fire-and-forget persistence, guessed inline/reference
+formats, integrity bypass or deletion of useful pending work is authorized.

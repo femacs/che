@@ -242,6 +242,17 @@ commands are a separate UI facility and are not part of this grammar. Unknown
 or obsolete fields, including `grammarVersion`, fail closed; there is no
 migration, alias, fallback parser, or dual representation.
 
+Process output is an octet stream. Overflow artifacts preserve the received bytes
+exactly once, independently of ambient buffer/file coding preferences. Both initial
+spill and append use an explicit binary write boundary and never ask for a coding
+system. Preview truncation must not duplicate the overflowing chunk in the full
+artifact. Preview decoding displays valid UTF-8 normally; raw byte characters
+left by an invalid or truncation-split sequence are shown as literal hex byte
+escapes, so model/UI strings remain encodable. The full artifact remains the byte
+authority; a clipped preview is not reconstructed as a complete stream.
+This repairs output preservation; synchronous spill I/O is not thereby
+accepted as nonblocking or as a power-loss-safe persistence implementation.
+
 The typed VCS grammar is also closed. `vcs_query` accepts only local
 `status`, `history`, `diff` and `refs` operations. It validates revisions and
 repository-relative paths, constructs exact Git argv without a shell, disables

@@ -345,6 +345,7 @@ Auto（默认命令）：
    (shell-usage . "用法：!<命令>")
    (shell-nothing-to-repeat . "⚠️ 还没有可重复的 shell 命令")
    (no-output . "（无输出）")
+   (shell-running . "shell 命令运行中；/cancel 可取消。")
    (directory-changed . "📁 工作目录已切换到：%s")
    (directory-missing . "❌ 找不到目录：%s")
    (shell-no-previous-directory . "cd：还没有上一个目录")

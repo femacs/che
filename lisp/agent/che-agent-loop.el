@@ -1300,6 +1300,8 @@ state and are rebuilt after compaction instead of entering the transcript."
                        (che-agent-run-state-step run))
                       (che-context-budget-reminder context)
                       (che-agent-progress-state-reminder
+                       (che-agent-run-state-progress-state run))
+                      (che-agent-progress-review-reminder
                        (che-agent-run-state-progress-state run))))))
     ;; Reported once per run rather than per step: it is a configuration
     ;; problem for a person to fix, and repeating it every step would bury

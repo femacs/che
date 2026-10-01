@@ -265,7 +265,7 @@ tasks deliberately leave their requirement pending for later reconciliation."
            (reason (che-agent--task-result (plist-get event :reason))))
       (che-agent--set-task-metadata task 'closeoutOutcome
                                      (symbol-name outcome))
-      (che-task-transition task 'closing :result content :error reason)
+      (che-task-transition task 'closing :result content :error reason :session session)
       (condition-case err
           (progn
             (when (che-agent--closeout task)
@@ -293,7 +293,7 @@ tasks deliberately leave their requirement pending for later reconciliation."
                reason (format "Task closeout failed: %s"
                               (error-message-string err)))))
       (che-task-transition
-       task outcome :result content
+       task outcome :result content :session session
        :error (unless (eq outcome 'completed)
                 (or reason
                     (and (string-blank-p (or content ""))
