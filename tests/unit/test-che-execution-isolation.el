@@ -231,6 +231,30 @@
          (when (buffer-live-p output) (kill-buffer output))
          (when (buffer-live-p errors) (kill-buffer errors)))))))
 
+(ert-deftest che-execution-isolation-app-runtime-root-is-exact-and-read-only ()
+  "An installed entrypoint grants its bundle, never arbitrary app arguments."
+  (che-test-with-temp-dir
+   (let ((root "/Applications/Fixture.app")
+         (entry "/Applications/Fixture.app/Contents/MacOS/bin/tool")
+         (request (che-execution-isolation-test--request
+                   temp-dir '("/bin/true" "/Applications/Other.app") 'build)))
+     (cl-letf (((symbol-function 'file-truename)
+                (lambda (path)
+                  (if (equal path "/opt/tools/tool") entry path)))
+               ((symbol-function 'file-directory-p) (lambda (_path) t)))
+       (should (equal root
+                      (che-execution-darwin--application-bundle "/opt/tools/tool")))
+       (should-not (che-execution-darwin--application-bundle
+                    "/path/to/Fixture.app/Contents/MacOS/tool"))
+       (should-not (che-execution-darwin--application-bundle "/bin/true"))
+       (let* ((profile (che-execution-darwin--profile request temp-dir entry))
+              (write-start (string-match "(allow file-write" profile)))
+         (should (string-match-p (regexp-quote root) profile))
+         (should-not (string-match-p
+                      (regexp-quote root) (substring profile write-start)))
+         (should-not (string-match-p "Other.app" profile))
+         (should-not (string-match-p "(subpath \"/Applications/\")" profile)))))))
+
 (ert-deftest che-execution-isolation-build-runs-emacs-with-managed-home ()
   "A sandboxed Emacs must not consult the developer's AppKit state."
   (skip-unless (and (eq system-type 'darwin)
@@ -247,16 +271,22 @@
                    (che-execution-isolation-test--request
                     project
                     (list (executable-find "emacs") "-Q" "--batch"
-                          "--eval" "(princ \"sandboxed-emacs-ok\")")
+                          "--eval"
+                          "(princ (concat \"sandboxed-emacs-ok|\" (getenv \"HOME\")))")
                     'build nil 10)
                    :buffer output :stderr errors)))
              (che-execution-isolation-test--wait run 10)
              (ert-info ((concat (with-current-buffer output (buffer-string))
                                 (with-current-buffer errors (buffer-string))))
                (should (eq 'completed (che-execution-record-status run))))
-             (should (string-match-p
-                      "sandboxed-emacs-ok"
-                      (with-current-buffer output (buffer-string)))))
+             (let* ((text (with-current-buffer output (buffer-string)))
+                    (home (cadr (split-string text "|"))))
+               (should (string-prefix-p "sandboxed-emacs-ok|" text))
+               (should (stringp home))
+               (should (string-prefix-p
+                        (expand-file-name "sandbox/" che-execution-directory) home))
+               (should-not (equal (getenv "HOME") home))
+               (should-not (file-exists-p home))))
          (when (buffer-live-p output) (kill-buffer output))
          (when (buffer-live-p errors) (kill-buffer errors)))))))
 

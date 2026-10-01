@@ -409,3 +409,57 @@
 
 (provide 'test-model-selection)
 ;;; test-model-selection.el ends here
+
+(ert-deftest che-model-selection-persists-only-state-with-existing-history ()
+  "Prepare, command and activation append state without re-encoding messages."
+  (che-test-with-temp-dir
+   (let* ((che-session-auto-save t)
+          (session (che-session-create "bounded-model-state" 'kimi))
+          (message (make-che-message :id "stable-message" :role :assistant
+                                     :content "stable history"
+                                     :raw-response "retained user history"
+                                     :timestamp (current-time)))
+          (target (che-test-model-target 'deepseek))
+          (file (che-session-history-file session))
+          before pending)
+     (che-session-add-message session message)
+     (setq before (with-temp-buffer
+                    (insert-file-contents-literally file) (buffer-string)))
+     (cl-letf (((symbol-function 'che-message--serialize)
+                (lambda (&rest _) (error "Historical message was re-encoded"))))
+       (che-model-selection-prepare session target)
+       (setq pending (che-model-selection-request session target 'command))
+       (should (equal pending (che-model-selection-activate session target))))
+     (let ((after (with-temp-buffer
+                    (insert-file-contents-literally file) (buffer-string)))
+           (loaded (che-session-load (che-session-id session))))
+       (should (string-prefix-p before after))
+       (should (> (length after) (length before)))
+       (should (= 1 (length (che-session-messages loaded))))
+       (should (equal "stable-message"
+                      (che-message-id (car (che-session-messages loaded)))))
+       (should (equal "retained user history"
+                      (che-message-raw-response (car (che-session-messages loaded)))))
+       (should (che-model-selection-target-equal-p
+                target (che-model-selection-active loaded)))
+       (should (che-model-selection-target-equal-p
+                target (che-model-selection-prepared loaded)))
+       (should-not (che-model-selection-pending loaded))))))
+
+(ert-deftest che-model-selection-initial-state-save-keeps-unsaved-history ()
+  "A missing journal still uses the session writer's complete initial save."
+  (che-test-with-temp-dir
+   (let* ((che-session-auto-save nil)
+          (session (che-session-create "initial-model-state" 'kimi))
+          (target (che-test-model-target 'deepseek)))
+     (che-session-add-message
+      session (make-che-message :id "initial-message" :role :user
+                                :content "before first save" :timestamp (current-time)))
+     (let ((che-session-auto-save t))
+       (che-model-selection-prepare session target))
+     (let ((loaded (che-session-load (che-session-id session))))
+       (should (= 1 (length (che-session-messages loaded))))
+       (should (equal "initial-message"
+                      (che-message-id (car (che-session-messages loaded)))))
+       (should (che-model-selection-target-equal-p
+                target (che-model-selection-prepared loaded)))))))

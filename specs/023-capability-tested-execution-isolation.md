@@ -52,7 +52,11 @@ canonical project roots, a backend-owned temporary HOME/TMPDIR, a filtered
 environment, optional backend timeout and a private process group. The backend
 derives Xcode developer and SDK paths and resolves Apple tool shims to real
 binaries so compilers work without granting writes to the system user temp
-directory.
+directory. Installed command entrypoints whose canonical path is inside an
+application bundle under `/Applications` receive read access to that exact
+bundle's runtime resources. This includes symlinked CLI wrappers. The backend
+uses the resolved executable, not arbitrary argument paths; it never adds all
+of `/Applications`, a user-directory bundle, write access or network access.
 
 Terminal exit, timeout, explicit cancellation and start-preparation errors all
 remove backend temporary state. Timeout and cancellation send TERM and then KILL

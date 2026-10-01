@@ -1498,8 +1498,7 @@ for the historical curl exit codes in saved logs."
       (let* ((incoming (plist-get payload :result))
              (result
               (che-agent--materialize-provider-result run incoming)))
-        ;; The restart copy drops the wire bodies.  The transcript message
-        ;; still keeps them, which is what the exchange page reads.
+        ;; Normalized model results omit wire bodies; opt-in diagnostics own them.
         (setf (che-agent-run-state-raw-request run)
               (plist-get incoming :raw-request)
               (che-agent-run-state-raw-response run)

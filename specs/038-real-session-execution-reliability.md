@@ -581,6 +581,14 @@ item stays explicitly pending.
    terminal observer event. Raw provider diagnostics are default-off,
    request-private, separate from ordinary snapshots and observers, and bounded
    by event count, per-event bytes and per-request bytes.
+   The transport must not maintain a second unbounded raw SSE accumulator.
+   Completed model results and newly recorded transcript messages contain
+   normalized content, tool calls and usage, never raw provider wire bodies.
+   Raw-exchange commands read the owning buffer's request diagnostics, show
+   capture/retention limits and truncation, and explicitly report unavailable
+   capture. They must not search another session's traces or silently show an
+   older transcript exchange. Existing user history is not rewritten or deleted
+   by this repair; this is a producer/inspection correction, not a data migration.
    Representative acceptance records likewise persist only aggregate request
    counts, exact provider/model identity, booleans, fixed tool cardinalities and
    classified failure digests. They never persist request IDs, response text,

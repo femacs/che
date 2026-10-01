@@ -138,7 +138,7 @@ can go and fix."
                (and pending (cons 'pending pending)))))
   (setf (che-session-updated-at session) (current-time))
   (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-    (che-session-save session))
+    (che-session-save-state session))
   prepared)
 
 (defun che-model-selection-prepare (session target &optional keep-pending)

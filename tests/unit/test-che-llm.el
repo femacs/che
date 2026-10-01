@@ -283,8 +283,8 @@ catalogue of everything the package was built against."
                        (should nil)))))
         (should (eq handle 'fake-handle))
         (should (equal (plist-get captured-result :content) "async ok"))
-        (should (stringp (plist-get captured-result :raw-request)))
-        (should (stringp (plist-get captured-result :raw-response)))))))
+        (should-not (plist-member captured-result :raw-request))
+        (should-not (plist-member captured-result :raw-response))))))
 
 (ert-deftest che-llm-request-async-calls-error-callback ()
   "Test async requests surface transport errors."
@@ -555,7 +555,7 @@ catalogue of everything the package was built against."
   "A missing status cannot turn a transport failure into a format exception."
   (dolist (status '(nil "200"))
     (let ((err (should-error
-                (che-llm--decode-response nil "request" "" status))))
+                (che-llm--decode-response nil "" status))))
       (should (string-match-p "status code" (error-message-string err)))
       (should-not (string-match-p "Format specifier" (error-message-string err)))))
   (with-temp-buffer
@@ -1018,7 +1018,7 @@ one."
            '(:response-fn che-llm-parse-openai-compatible-response
              :content-parts-fn
              che-llm-parse-openai-compatible-content-parts)
-           "{}" raw 200))
+           raw 200))
          (parts (plist-get result :provider-parts)))
     (should (equal "beforeafter" (plist-get result :content)))
     (should (equal '(text image text)

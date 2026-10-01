@@ -1257,8 +1257,8 @@ Anthropic style top level `stop_reason', normalizing
   "Extract normalized token usage from JSON-DATA."
   (che-model-event-normalize-usage json-data))
 
-(defun che-llm--decode-response (config raw-request raw-response status-code)
-  "Decode one response using CONFIG and request metadata."
+(defun che-llm--decode-response (config raw-response status-code)
+  "Decode normalized response content using CONFIG."
   (unless (integerp status-code)
     (error "Malformed HTTP response: missing or invalid status code"))
   (let ((parser (che-llm--response-parser config)))
@@ -1276,9 +1276,7 @@ Anthropic style top level `stop_reason', normalizing
               :reasoning (che-llm--extract-reasoning json-data)
               :tool-calls (che-llm--extract-tool-calls json-data)
               :finish-reason (che-llm--extract-finish-reason json-data)
-              :usage (che-llm--extract-usage json-data)
-              :raw-request raw-request
-              :raw-response raw-response)))))
+              :usage (che-llm--extract-usage json-data))))))
 
 ;; ------------------------------------------------------------------
 ;; Main API
@@ -1291,7 +1289,7 @@ PROVIDER is a symbol identifying the provider.
 MESSAGES is a list of che-message structs.
 OPTIONS is an optional plist of request parameters.
 
-Returns a plist with :content, :raw-request and :raw-response."
+Returns normalized content and usage; raw wire capture belongs to diagnostics."
   (che-log "[LLM] Starting request to provider: %s" provider)
   (let* ((envelope (che-llm--prepare-request provider messages options))
          (config (che-llm-request-envelope-transport-policy envelope))
@@ -1319,7 +1317,7 @@ Returns a plist with :content, :raw-request and :raw-response."
           (che-request-diagnostics-record-raw
            request-id 'response raw-response "application/json"))
         (che-llm--decode-response
-         config raw-request raw-response status-code)))))
+         config raw-response status-code)))))
 
 (defun che-llm-request-async (provider messages success-callback error-callback &optional options)
   "Send an asynchronous request to PROVIDER with MESSAGES.
@@ -1371,7 +1369,7 @@ Returns a request handle."
                 :summary (format "Received HTTP %s" status-code)))
              (condition-case err
                  (funcall success-callback
-                          (che-llm--decode-response config raw-request raw-response status-code))
+                          (che-llm--decode-response config raw-response status-code))
                (error
                 (when request-id
                   (che-request-diagnostics-record

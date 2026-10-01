@@ -243,6 +243,9 @@ See `che-ui-send-modes'.")
 (defvar-local che-ui--current-request-id nil
   "Diagnostics request id for the current chat buffer.")
 
+(defvar-local che-ui--latest-diagnostic-request-id nil
+  "Last request trace owned by this chat buffer, retained for raw inspection.")
+
 (defvar-local che-ui--request-hint-timer nil
   "Timer used to show stalled request hints.")
 
@@ -1135,7 +1138,8 @@ improvement."
           model
           (list :session-id (che-session-id session)
                 :session-name (che-session-name session)))))
-    (setq che-ui--current-request-id request-id)
+    (setq che-ui--current-request-id request-id
+          che-ui--latest-diagnostic-request-id request-id)
     (che-ui--performance-start request-id (che-session-id session))
     ;; A new request replaces the last outcome: while it runs, the status
     ;; line belongs to the phase in flight, not to what finished before.
@@ -8444,49 +8448,30 @@ This is an ephemeral query - the result is displayed but not persisted."
 
 ;;;###autoload
 (defun che-view-raw-message ()
-  "View raw API request/response for message at point."
+  "Inspect this chat buffer's latest bounded raw request diagnostics."
   (interactive)
-  (if (and (boundp 'che--current-session) che--current-session)
-      (let* ((session che--current-session)
-             (messages (che-session-messages session))
-             ;; Find the last assistant message with raw data
-             (msg (cl-find-if (lambda (m)
-                               (and (eq (che-message-role m) :assistant)
-                                    (or (che-message-raw-request m)
-                                        (che-message-raw-response m))))
-                             (reverse messages))))
-        (if msg
-            (che-ui--display-raw-exchange msg)
-          (message "No raw message data found in current session")))
-    (message "No active chat session")))
+  (if (and che--current-session che-ui--latest-diagnostic-request-id)
+      (let* ((id che-ui--latest-diagnostic-request-id)
+             (trace (che-request-diagnostics-get id)))
+        (if (and trace
+                 (equal (plist-get (che-request-trace-metadata trace) :session-id)
+                        (che-session-id che--current-session)))
+            (che-ui--display-raw-diagnostics id)
+          (message "Raw request diagnostics are no longer available")))
+    (message "No request diagnostics available in this chat buffer")))
 
-(defun che-ui--display-raw-exchange (msg)
-  "Display raw request/response for MSG in a buffer."
-  (let* ((msg-id (che-message-id msg))
-         (raw-request (che-message-raw-request msg))
-         (raw-response (che-message-raw-response msg))
-         (buf (get-buffer-create (format "*che-raw:%s*" msg-id))))
-    (with-current-buffer buf
-      (erase-buffer)
-      (insert "========================================\n")
-      (insert (format "Message ID: %s\n" msg-id))
-      (insert "========================================\n\n")
-      
-      (when raw-request
-        (insert "--- REQUEST ---\n")
-        (insert raw-request)
-        (insert "\n\n"))
-      
-      (when raw-response
-        (insert "--- RESPONSE ---\n")
-        (insert raw-response)
-        (insert "\n")))
-    
-    (with-current-buffer buf
-      (json-pretty-print-buffer)
+(defun che-ui--display-raw-diagnostics (request-id)
+  "Display the bounded private diagnostic snapshot for REQUEST-ID."
+  (let* ((snapshot (che-request-diagnostics-raw-snapshot request-id))
+         (buffer (get-buffer-create (format "*che-raw:%s*" request-id))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t)
+            (json-encoding-pretty-print t))
+        (erase-buffer)
+        (insert (json-encode snapshot) "\n"))
       (goto-char (point-min))
-      (view-mode)
-      (pop-to-buffer buf))))
+      (view-mode))
+    (pop-to-buffer buffer)))
 
 ;;;###autoload
 (defun che-view-last-raw-exchange ()

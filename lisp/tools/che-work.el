@@ -392,8 +392,8 @@ automatic decisions keep the build sandbox: project roots only, no network."
        :idempotency 'non-idempotent
        :metadata '((kind . "background-task"))))))
 
-(defun che-work--run-process-task (task _runtime-task complete fail)
-  "Start process adapter TASK for RUNTIME-TASK and finish through callbacks."
+(defun che-work--run-process-task (task _runtime-task complete fail request)
+  "Start TASK with its submission-owned REQUEST and finish through callbacks."
   (let* ((id (che-work-task-id task))
          (log-file (che-work-task-log-file task))
          (default-directory (che-work-task-directory task))
@@ -405,7 +405,7 @@ automatic decisions keep the build sandbox: project roots only, no network."
         (progn
           (let ((record
                  (che-execution-start
-                  (che-work--execution-request task)
+                  request
                   :name (concat "che-work-" id)
                   :buffer nil
                   :noquery t
@@ -496,7 +496,10 @@ anything."
                 :command command
                 :directory task-directory
                 :status 'queued
-                :log-file log-file)))
+                :log-file log-file))
+         (request
+          (let ((process-environment (che-command-gate-environment)))
+            (che-work--execution-request task))))
     (with-temp-file log-file)
     (puthash id task che-work--tasks)
     (che-work-save-tasks)
@@ -509,7 +512,7 @@ anything."
       (che-task-submit
        runtime-task
        (lambda (generic complete fail _attention)
-         (che-work--run-process-task task generic complete fail))
+         (che-work--run-process-task task generic complete fail request))
        (lambda (generic reason)
          (che-work--cancel-process-task task generic reason))))
     (che-work-task-summary task)))

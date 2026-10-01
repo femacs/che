@@ -105,8 +105,17 @@
           (che-execution-darwin--scheme-string
            (file-name-as-directory (file-truename path)))))
 
-(defun che-execution-darwin--profile (request temp-root)
-  "Build a deny-default sandbox profile for REQUEST and TEMP-ROOT."
+(defun che-execution-darwin--application-bundle (executable)
+  "Return the installed application bundle containing EXECUTABLE, or nil.
+Only canonical entrypoints under /Applications grant bundle runtime reads."
+  (when (stringp executable)
+    (let ((canonical (file-truename executable)))
+      (when (string-match "\\`\\(/Applications/.+\\.app\\)/Contents/" canonical)
+        (let ((bundle (match-string 1 canonical)))
+          (when (file-directory-p bundle) bundle))))))
+
+(defun che-execution-darwin--profile (request temp-root &optional executable)
+  "Build a deny-default profile for REQUEST, TEMP-ROOT and resolved EXECUTABLE."
   (let* ((standard
           (seq-filter #'file-directory-p
                       che-execution-darwin--standard-read-roots))
@@ -117,6 +126,9 @@
                    (delq nil (list (che-execution-darwin--developer-directory
                                     request)
                                    (che-execution-darwin--rustup-home request)
+                                   (che-execution-darwin--application-bundle
+                                    (or executable
+                                        (car (che-execution-darwin--program request))))
                                    temp-root)))))
          (write-roots
           (delete-dups
@@ -290,7 +302,7 @@
                 (file-name-as-directory
                  (make-temp-file (expand-file-name "execution-" base) t)))
           (let* ((argv (che-execution-darwin--program request))
-                 (profile (che-execution-darwin--profile request temp-root))
+                 (profile (che-execution-darwin--profile request temp-root (car argv)))
                  (command
                   (append (list "/usr/bin/sandbox-exec" "-p" profile) argv))
                  (default-directory

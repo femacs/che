@@ -129,6 +129,12 @@ malformed payloads; malformed JSON produces no decoded content or metadata and
 does not discard subsequent lines. Standalone extraction and accumulation APIs
 retain their own decode boundary. Tool argument JSON retains its string-key
 contract. No transport, callback ordering or provider wire shape changes.
+The request-local decoded-payload callback passes the original payload and the
+filter's decoded value to the high-level model runtime. It also passes an
+explicit invalid-JSON sentinel so the runtime records the payload error rather
+than parsing malformed text again. Raw callbacks retain their original position
+and argument. Direct runtime helpers decode independently with the same native
+parser; the production stream path never invokes that independent boundary.
 
 ## Non-streaming Response Status
 
@@ -136,3 +142,11 @@ HTTP response parsing and response decoding reject a missing or non-integer
 status code with a descriptive malformed-response error before JSON parsing.
 Integer non-success statuses retain their HTTP status and body diagnostic. A
 malformed transport result must not be masked by a numeric format exception.
+
+## EOF And Content-Length
+
+At remote EOF, the final unterminated body line is delivered and counted before
+Content-Length completion is evaluated. A response carrying its full declared
+body is complete even without a trailing newline. Fewer body bytes remain a
+truncated response; flushing the final line cannot bypass missing framing.
+This does not declare an arbitrary close-delimited SSE response complete.

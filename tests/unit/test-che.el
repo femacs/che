@@ -23,8 +23,8 @@
 ;; ------------------------------------------------------------------
 
 (ert-deftest che-feature-is-loaded ()
-  "Test that chat feature is properly loaded."
-  (should (featurep 'chat)))
+  "Test that the current che feature is properly loaded."
+  (should (featurep 'che)))
 
 ;; ------------------------------------------------------------------
 ;; Configuration Variables
@@ -99,8 +99,8 @@
 
 (ert-deftest che-command-is-bound ()
   "Test that M-x che is bound."
-  (should (fboundp 'chat))
-  (should (commandp 'chat)))
+  (should (fboundp 'che))
+  (should (commandp 'che)))
 
 (ert-deftest che-new-session-command-is-bound ()
   "Test that che-new-session is bound."

@@ -1299,8 +1299,13 @@ pretty-prints that one body; later open and close only change its
 visibility. Press `RET` or `TAB` on a header to toggle it. Opening a fold
 leaves point on that header. Characters, including non-ASCII text, are
 shown as characters. `g` refreshes the page.
-`M-x che-view-last-raw-exchange` opens the latest assistant request and
-response.
+`M-x che-view-last-raw-exchange` shows the current chat buffer's latest request
+trace as bounded JSON diagnostics. Raw capture is disabled by default; explicitly
+set `che-request-diagnostics-raw-capture-enabled` before the request to capture it.
+The page shows retention limits, capture state and dropped/truncated event counts.
+Captured bodies remain request-private and are not saved in ordinary conversation
+messages. Once the trace is discarded, its raw data is unavailable. Inspection
+does not silently substitute an older exchange or another session's trace.
 
 ### Markdown, Shown As A Document
 

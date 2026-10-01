@@ -294,15 +294,6 @@ Handles format: data: {...} or data:{...} (with or without space)"
                                            'che-stream-reasoning-parts))))
     (apply #'concat (reverse parts))))
 
-(defun che-stream-raw-request (proc)
-  "Return the request body PROC sent, or nil."
-  (and proc (process-get proc 'che-stream-raw-request)))
-
-(defun che-stream-raw-response (proc)
-  "Return the response events PROC received, as one JSON array."
-  (when-let ((parts (and proc (process-get proc 'che-stream-raw-response-parts))))
-    (concat "[\n" (mapconcat #'identity (nreverse parts) ",\n") "\n]")))
-
 (defun che-stream-native-result (proc)
   "Return accumulated native tool-calls and finish-reason from PROC."
   (let* ((acc (and proc (process-get proc 'che-stream-tool-calls-acc)))
@@ -454,6 +445,7 @@ Both paths return structured terminal state on the process."
                                 :request-id))
          (reasoning-callback (plist-get options :on-reasoning))
          (payload-callback (plist-get options :on-payload))
+         (decoded-payload-callback (plist-get options :on-decoded-payload))
          (timeout (che-llm-request-envelope-timeout envelope))
          (_ (che-log-timing-mark "build"))
          (body-str (che-llm-request-body-text envelope))
@@ -488,7 +480,7 @@ Both paths return structured terminal state on the process."
                      (process-put proc 'che-stream-net-saw-done t))
                    (che-stream--handle-output
                     proc chunk provider callback reasoning-callback
-                    payload-callback config)))
+                    payload-callback config decoded-payload-callback)))
                 (on-terminal
                  (lambda (proc terminal)
                    (unless (process-get proc 'che-stream-request-settled)
@@ -556,7 +548,6 @@ Both paths return structured terminal state on the process."
        (kill-buffer buffer)
        (signal (car err) (cdr err))))
     (che-log-timing-mark "spawn")
-    (process-put process 'che-stream-raw-request body-str)
     (when request-id
       (process-put process 'che-request-id request-id)
       (che-request-diagnostics-record
@@ -576,7 +567,7 @@ Both paths return structured terminal state on the process."
 
 (defun che-stream--handle-output
     (proc string provider callback
-          &optional reasoning-callback payload-callback config)
+          &optional reasoning-callback payload-callback config decoded-payload-callback)
   "Handle output STRING from process PROC."
   ;; Per-process-filter file writes made a burst of tiny provider chunks do
   ;; hundreds of synchronous write-region calls on Emacs's UI thread.  Keep
@@ -606,10 +597,6 @@ Both paths return structured terminal state on the process."
                     (let ((decoded (condition-case nil
                                        (che-stream--decode-payload data)
                                      (error :invalid-json))))
-                      (process-put proc 'che-stream-raw-response-parts
-                                   (cons data
-                                         (process-get
-                                          proc 'che-stream-raw-response-parts)))
                       (when request-id
                         (che-request-diagnostics-record-raw
                          request-id 'response data "text/event-stream"))
@@ -621,6 +608,13 @@ Both paths return structured terminal state on the process."
                           (error
                            (che-log
                             "[STREAM] Payload callback error: %s"
+                            (error-message-string callback-error)))))
+                      (when decoded-payload-callback
+                        (condition-case callback-error
+                            (funcall decoded-payload-callback data decoded)
+                          (error
+                           (che-log
+                            "[STREAM] Decoded payload callback error: %s"
                             (error-message-string callback-error)))))
                       (when reasoning-callback
                         (let* ((reasoning

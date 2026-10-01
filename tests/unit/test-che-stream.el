@@ -206,6 +206,7 @@
                   ((symbol-function 'che-stream-net-post)
                    (lambda (&rest _) stand-in)))
           (che-stream-request 'deepseek nil #'ignore (list :request-id id))
+          (should-not (process-get stand-in 'che-stream-raw-request))
           (let* ((raw (che-request-diagnostics-raw-snapshot id))
                  (events (plist-get raw :events)))
             (should (= 1 (length events)))
@@ -707,7 +708,7 @@ cost that cannot be measured anywhere but the sender's own Emacs."
 (ert-deftest che-stream-filter-decodes-once-and-preserves-raw-malformed-data ()
   "Each SSE payload decodes once, preserving callbacks and later valid lines."
   (let ((buffer (generate-new-buffer " *che-stream-single-decode*"))
-        proc (decodes 0) content reasoning raw
+        proc (decodes 0) content reasoning raw decoded
         (decoder (symbol-function 'che-stream--decode-payload)))
     (unwind-protect
         (progn
@@ -724,8 +725,11 @@ cost that cannot be measured anywhere but the sender's own Emacs."
              'kimi (lambda (text) (push text content))
              (lambda (text) (push text reasoning))
              (lambda (text) (push text raw))
-             (list :stream-fn #'che-stream--extract-openai-content)))
+             (list :stream-fn #'che-stream--extract-openai-content)
+             (lambda (_raw value) (push value decoded))))
           (should (= decodes 3))
+          (should (= (length decoded) 3))
+          (should (eq (car (last decoded)) :invalid-json))
           (should (equal '("你好") content))
           (should (equal '("检查") reasoning))
           (should (= (length raw) 3))
@@ -734,3 +738,33 @@ cost that cannot be measured anywhere but the sender's own Emacs."
           (should (equal "检查" (che-stream--reasoning-text proc))))
       (when (and proc (process-live-p proc)) (delete-process proc))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest che-stream-does-not-accumulate-raw-wire-outside-diagnostics ()
+  "Long streams retain only normalized output and bounded opt-in diagnostics."
+  (dolist (capture '(nil t))
+    (let* ((che-request-diagnostics--traces (make-hash-table :test 'equal))
+           (che-request-diagnostics-raw-capture-enabled capture)
+           (che-request-diagnostics-raw-max-events 2)
+           (che-request-diagnostics-raw-max-request-bytes 128)
+           (che-request-diagnostics-raw-max-event-bytes 64)
+           (buffer (generate-new-buffer " *bounded-wire-test*"))
+           (proc (make-pipe-process :name "bounded-wire-test"
+                                    :buffer buffer :noquery t))
+           (id (che-request-diagnostics-create 'chat 'kimi "model"))
+           (text ""))
+      (unwind-protect
+          (progn
+            (process-put proc 'che-request-id id)
+            (with-current-buffer buffer (setq-local che-stream--partial-line ""))
+            (dotimes (_ 100)
+              (che-stream--handle-output
+               proc "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n"
+               'kimi (lambda (chunk) (setq text (concat text chunk)))))
+            (should (= 100 (length text)))
+            (should-not (process-get proc 'che-stream-raw-response-parts))
+            (let ((raw (che-request-diagnostics-raw-snapshot id)))
+              (should (<= (plist-get raw :retained-bytes) 128))
+              (should (<= (length (plist-get raw :events)) 2))
+              (unless capture (should-not (plist-get raw :events)))))
+        (delete-process proc)
+        (kill-buffer buffer)))))

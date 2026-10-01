@@ -146,6 +146,14 @@ subagents, stdio extension clients and code test processes. Model transport
 processes remain in the Model Runtime because they implement request transport,
 not task execution.
 
+Background task submission constructs its execution request while the exact
+call's approval, live Session and execution correlation are still bound. The
+scheduler closure owns that request until dispatch; delayed dispatch does not
+resolve approval again from an ambient Session or reload the transcript. It
+freezes argv, directory, environment, policy and correlation, without retaining
+a live Session in durable task data. Request construction precedes task publication.
+Restart still interrupts recorded running work and never replays this closure.
+
 ## Lifecycle Events
 
 The runtime publishes correlated events for:

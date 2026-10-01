@@ -914,7 +914,7 @@
         (should (file-directory-p observed-home))))
      (should-not (file-exists-p observed-home))
      (should
-      (equal (expand-file-name ".chat/evaluations/coding-campaigns/"
+      (equal (expand-file-name ".che/evaluations/coding-campaigns/"
                                developer-home)
              observed-campaign-root)))))
 

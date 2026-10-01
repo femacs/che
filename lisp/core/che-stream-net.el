@@ -494,6 +494,14 @@ per-chunk UTF-8 decoding in the SSE layer safe."
             (funcall (process-get proc 'che-stream-net-on-data)
                      proc carry)
           (error nil))))
+    ;; An unterminated final line is counted only by the EOF flush above.
+    ;; Re-evaluate fixed-length framing after that flush, without accepting
+    ;; a chunked response that never supplied its terminal chunk.
+    (when (and (process-get proc 'che-stream-net-headers-done)
+               (not (process-get proc 'che-stream-net-chunked)))
+      (when-let ((length (process-get proc 'che-stream-net-content-length)))
+        (when (>= (or (process-get proc 'che-stream-net-body-bytes) 0) length)
+          (process-put proc 'che-stream-net-complete t))))
     (che-stream-net--finalize proc))
    ((string-match-p "failed\\|broken pipe\\|deleted" event)
     (if (string-match-p "deleted" event)

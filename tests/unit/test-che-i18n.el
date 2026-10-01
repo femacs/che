@@ -329,9 +329,18 @@ of `发送'."
       ;; And it says not to translate the things that have to stay
       ;; searchable, which is the failure mode of asking for a language.
       (should (string-match-p "file paths" prompt))))
-  (let ((che-reply-language nil))
-    (should-not (string-match-p "Answer in"
-                                (che-tool-caller-build-system-prompt "Base.")))))
+  (let* ((che-reply-language 'en)
+         (language-note (che-tool-caller--reply-language-note)))
+    (should (stringp language-note))
+    (should (string-match-p
+             (regexp-quote language-note)
+             (che-tool-caller-build-system-prompt "Base.")))
+    (let ((che-reply-language nil))
+      (should-not (che-tool-caller--reply-language-note))
+      ;; Other instructions can contain "Answer in" without naming a language.
+      (should-not (string-match-p
+                   (regexp-quote language-note)
+                   (che-tool-caller-build-system-prompt "Base."))))))
 
 (ert-deftest che-prompt-language-is-a-separate-switch ()
   "What the user reads is cosmetic.  What the model reads is not."

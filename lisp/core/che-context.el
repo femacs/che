@@ -26,7 +26,7 @@ callers that do not supply `max-tokens'."
   :group 'chat)
 
 (defcustom che-context-summary-max-chars 600
-  "Maximum characters kept in generated context summaries."
+  "Maximum characters kept in a short synthetic context summary."
   :type 'integer
   :group 'chat)
 
@@ -90,20 +90,23 @@ its own prose shape.")
   :type 'integer
   :group 'chat)
 
+(defun che-context--non-ascii-count (text)
+  "Count TEXT's non-ASCII characters without changing caller match state."
+  (let ((case-fold-search nil))
+    (save-match-data
+      (if (string-match-p "[^\0-\177]" text)
+          (length (replace-regexp-in-string "[\0-\177]+" "" text t t))
+        0))))
+
 (defun che-context-count-tokens (text)
   "Estimate token count for TEXT without undercounting multilingual input.
 
 ASCII prose averages about four characters per token.  CJK and many other
 non-ASCII scripts are commonly much closer to one character per token, so a
 single divisor for the whole string can overrun a provider window badly."
-  (let ((text (or text ""))
-        (ascii 0)
-        (non-ascii 0))
-    (dotimes (index (length text))
-      (if (< (aref text index) 128)
-          (setq ascii (1+ ascii))
-        (setq non-ascii (1+ non-ascii))))
-    (+ (ceiling (/ ascii 4.0)) non-ascii)))
+  (let* ((text (or text ""))
+         (non-ascii (che-context--non-ascii-count text)))
+    (+ (ceiling (- (length text) non-ascii) 4) non-ascii)))
 
 (defun che-context--tool-calls-snippet (msg)
   "Return a short snippet of tool calls from MSG."
@@ -120,6 +123,45 @@ single divisor for the whole string can overrun a provider window badly."
                 tool-calls
                 " | "))))
 
+(defvar che-context--argument-buffer nil
+  "Owned reusable buffer for structured argument budget inspection.")
+
+(defvar che-context--argument-buffer-busy nil
+  "Non-nil while a budget inspection owns the reusable buffer.")
+
+(defun che-context--structured-argument-tokens (arguments)
+  "Count ARGUMENTS using the wire JSON printer without per-call buffer churn."
+  (let* ((nested che-context--argument-buffer-busy)
+         (buffer
+          (if nested
+              (generate-new-buffer " *che-context-argument-reentrant*")
+            (or (and (buffer-live-p che-context--argument-buffer)
+                     che-context--argument-buffer)
+                (setq che-context--argument-buffer
+                      (generate-new-buffer " *che-context-argument-budget*")))))
+         (che-context--argument-buffer-busy t))
+    (unwind-protect
+        (with-current-buffer buffer
+          (let ((standard-output buffer)
+                (inhibit-modification-hooks t))
+            (setq buffer-undo-list t)
+            (erase-buffer)
+            ;; This is the printer used by json-encode; its wrapper creates
+            ;; and kills a buffer, invoking installed UI advice on every call.
+            (json--print arguments)
+            (che-context-count-tokens (buffer-string))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (let ((inhibit-modification-hooks t)) (erase-buffer)))
+        (when nested (kill-buffer buffer))))))
+
+(defun che-context-unload-function ()
+  "Release the context module's owned argument inspection buffer."
+  (when (buffer-live-p che-context--argument-buffer)
+    (kill-buffer che-context--argument-buffer))
+  (setq che-context--argument-buffer nil)
+  nil)
+
 (defun che-context--argument-tokens (arguments)
   "Estimate tokens for tool call ARGUMENTS as the request will encode them.
 Mirrors `che-llm--tool-call-payload': a string goes out as itself, and
@@ -127,7 +169,7 @@ anything else is JSON on the wire."
   (cond
    ((stringp arguments) (che-context-count-tokens arguments))
    ((null arguments) 0)
-   (t (che-context-count-tokens (json-encode arguments)))))
+   (t (che-context--structured-argument-tokens arguments))))
 
 (defun che-context--content-part-tokens (part)
   "Estimate the extra request tokens contributed by typed PART."
@@ -547,9 +589,22 @@ ERROR-CALLBACK receives transport errors."
             ;; was unusable on it for want of one optional field.
             (when (che-context--summarization-temperature-supported-p session)
               (list :temperature 0.1))
-            (list :stream nil
-                  :connection-session session
+            (when (che-session-model-name session)
+              (list :model (che-session-model-name session)))
+            (che-context--summarization-stream-options session)
+            (list :connection-session session
                   :max-tokens (max 1024 (floor (* window 0.05)))))))))))
+
+(defun che-context--summarization-stream-options (session)
+  "Return the declared stream preference for SESSION's summary request.
+Fixed modes belong to capability preparation, which validates and injects them."
+  (let* ((provider (che-session-model-id session))
+         (model (or (che-session-model-name session)
+                    (plist-get (che-llm--ensure-provider provider) :model)))
+         (facts (che-model-capabilities-resolve provider model))
+         (fixed (che-model-capabilities-fixed-options facts)))
+    (unless (and (listp fixed) (plist-member fixed :stream))
+      (list :stream (eq t (che-model-capabilities-stream facts))))))
 
 (defun che-context--summarization-temperature-supported-p (session)
   "Return non-nil when SESSION's model declares support for a temperature.
@@ -660,10 +715,17 @@ it shares with every other request."
                             calls ", ")))))
      "\n")))
 
-(defun che-context--serialize-messages (messages)
-  "Return MESSAGES as one text a summarizer reads."
-  (string-join (mapcar #'che-context--summary-message-text messages)
-               "\n\n"))
+(defun che-context--serialize-messages (messages max-tokens)
+  "Return MESSAGES as summary input, or nil once MAX-TOKENS is exceeded."
+  (cl-loop with parts = nil with size = 0 with non-ascii = 0
+           for message in messages for index from 0
+           for part = (che-context--summary-message-text message)
+           do (cl-incf size (+ (length part) (if (zerop index) 0 2)))
+              (cl-incf non-ascii (che-context--non-ascii-count part))
+           when (> (+ (ceiling (- size non-ascii) 4) non-ascii) max-tokens)
+           return nil
+           do (push part parts)
+           finally return (string-join (nreverse parts) "\n\n")))
 
 (defun che-context--summarization-source (messages window)
   "Return (TEXT . KIND) for summarizing MESSAGES within WINDOW.
@@ -672,10 +734,10 @@ KIND is `messages' when the real text fits the share of the window a
 summarization request may take, and `digest' when it does not.  A compaction
 that asked the model to read more than the window holds would fail exactly
 where it is needed most."
-  (let* ((text (che-context--serialize-messages messages))
-         (limit (max 1 (floor (* window
-                                che-context-summarization-input-max-ratio)))))
-    (if (<= (che-context-count-tokens text) limit)
+  (let* ((limit (max 1 (floor (* window
+                                 che-context-summarization-input-max-ratio))))
+         (text (che-context--serialize-messages messages limit)))
+    (if text
         (cons text 'messages)
       (cons (che-context--durable-summary-text nil messages) 'digest))))
 
@@ -698,7 +760,7 @@ where it is needed most."
               che-context-summary-sections
               "\n")))
 
-(defcustom che-context-summary-max-chars 12000
+(defcustom che-context-compaction-summary-max-chars 12000
   "Largest summary accepted in place of the messages it replaces.
 
 A summary is what the next request carries instead of the dropped range, so it
@@ -735,7 +797,7 @@ do is stay invisible."
   "Return TEXT as a summary fit to replace the messages it covers, or nil.
 
 Usable means: something rather than nothing, and within
-`che-context-summary-max-chars', because this text is what the next request
+`che-context-compaction-summary-max-chars', because this text is what the next request
 carries in place of the dropped range.  A longer one is truncated with a
 marker, and an empty one returns nil so the caller keeps the deterministic
 digest.  Section coverage is reported by
@@ -743,10 +805,10 @@ digest.  Section coverage is reported by
   (let ((text (string-trim (or text ""))))
     (cond
      ((string-empty-p text) nil)
-     ((<= (length text) che-context-summary-max-chars) text)
+     ((<= (length text) che-context-compaction-summary-max-chars) text)
      (t
       (concat (string-trim-right
-               (substring text 0 (- che-context-summary-max-chars 40)))
+               (substring text 0 (- che-context-compaction-summary-max-chars 40)))
               "\n\n(summary truncated)\n")))))
 
 (defun che-context--summarization-user-prompt (source previous kind)

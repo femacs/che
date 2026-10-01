@@ -4177,3 +4177,47 @@ The canonical name has to match too, and the completion table has to offer both.
          (should (equal (file-truename path)
                         (che-session-metadata-get restored
                                                   :che-ui-preferred-target-path))))))))
+
+(ert-deftest che-ui-raw-view-uses-only-own-request-diagnostics ()
+  "Inspection never falls back to a historical message or foreign request."
+  (let* ((che-request-diagnostics--traces (make-hash-table :test 'equal))
+         (session (make-che-session :id "own-session"))
+         (id (che-request-diagnostics-create
+              'chat 'deepseek "model" '(:session-id "own-session")))
+         displayed)
+    (with-temp-buffer
+      (setq-local che--current-session session)
+      (setq-local che-ui--latest-diagnostic-request-id id)
+      (cl-letf (((symbol-function 'che-ui--display-raw-diagnostics)
+                 (lambda (request-id) (setq displayed request-id))))
+        (che-view-raw-message)
+        (should (equal displayed id))
+        (setq displayed nil)
+        (setf (che-request-trace-metadata (che-request-diagnostics-get id))
+              '(:session-id "other-session"))
+        (che-view-last-raw-exchange)
+        (should-not displayed)
+        (che-request-diagnostics-clear id)
+        (che-view-raw-message)
+        (should-not displayed)))))
+
+(ert-deftest che-ui-raw-view-reopens-a-bounded-snapshot ()
+  "Refresh works in view mode and exposes capture and truncation facts."
+  (let* ((che-request-diagnostics--traces (make-hash-table :test 'equal))
+         (che-request-diagnostics-raw-capture-enabled t)
+         (che-request-diagnostics-raw-max-event-bytes 4)
+         (id (che-request-diagnostics-create 'chat 'deepseek "model"))
+         buffer)
+    (unwind-protect
+        (cl-letf (((symbol-function 'pop-to-buffer)
+                   (lambda (value &rest _) (setq buffer value))))
+          (che-request-diagnostics-record-raw id 'response "abcdefgh")
+          (dotimes (_ 2) (che-ui--display-raw-diagnostics id))
+          (with-current-buffer buffer
+            (let* ((json-object-type 'plist)
+                   (data (json-read-from-string (buffer-string))))
+              (should (= 4 (plist-get data :retained-bytes)))
+              (should (= 1 (plist-get data :truncated-events)))
+              (should (plist-get data :capture-enabled))
+              (should-not (string-match-p "abcdefgh" (buffer-string))))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))

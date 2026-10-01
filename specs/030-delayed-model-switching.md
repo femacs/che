@@ -98,6 +98,14 @@ the exact common prefix of multiple candidates and never opens a selection UI.
 ## Persistence And Evidence
 
 Active, prepared and pending state are session-owned and survive reopening.
+Preparation, pending-switch publication and activation persist one complete
+Session state snapshot through the state writer. Existing journal/message bytes
+remain unchanged; these state-only transitions must not serialize or rewrite
+conversation history. The latest complete state is authoritative for the active
+provider/model even when the initial header contains an earlier provider. A
+missing journal uses the Session writer's complete initial-save rule. Persistence
+still precedes publication and dispatch; this bounds work by state size without
+claiming that encoding and disk I/O are fully asynchronous.
 Applied switches emit a structured agent event and append a display-only transcript
 record carrying operation ID, provider, model and source. A pending operation is
 single-slot latest-wins state. Operation IDs prevent late events from consuming a

@@ -228,6 +228,39 @@
       (should (equal (mapcar #'che-model-event-type (nreverse events))
                      '(started error))))))
 
+(ert-deftest che-model-runtime-stream-shares-filter-decoded-payload ()
+  "The real runtime callback consumes one filter decode without Lisp buffers."
+  (test-che-model-runtime--isolated
+    (test-che-model-runtime--register)
+    (let* ((buffer (generate-new-buffer " *model-shared-decode*"))
+           (stand-in (make-pipe-process :name "model-shared-decode"
+                                       :buffer buffer :noquery t))
+           (decoder (symbol-function 'che-stream--decode-payload))
+           (decodes 0) on-data events)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-llm--make-headers)
+                     (lambda (&rest _) nil))
+                    ((symbol-function 'che-llm--build-request)
+                     (lambda (&rest _) '(:messages [])))
+                    ((symbol-function 'che-stream-net-post)
+                     (lambda (_url _headers _body data _terminal &optional _timeout)
+                       (setq on-data data) stand-in))
+                    ((symbol-function 'che-stream--decode-payload)
+                     (lambda (json) (cl-incf decodes) (funcall decoder json)))
+                    ((symbol-function 'json-read-from-string)
+                     (lambda (&rest _) (error "Unexpected Lisp payload decoder"))))
+            (che-model-request-events
+             'model-runtime-fixture nil
+             (lambda (event) (push event events)) '(:stream t))
+            (funcall on-data stand-in
+                     "data: {\"choices\":[{\"delta\":{\"content\":\"你好\",\"reasoning_content\":\"检查\"}}],\"usage\":{\"prompt_tokens\":0}}\n")
+            (should (= decodes 1))
+            (should (member 'text-delta (mapcar #'che-model-event-type events)))
+            (should (member 'reasoning-delta (mapcar #'che-model-event-type events)))
+            (should (member 'usage (mapcar #'che-model-event-type events))))
+        (when (process-live-p stand-in) (delete-process stand-in))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 (ert-deftest che-model-runtime-stream-timeout-emits-one-terminal-error ()
   "A stream deadline closes the public request with one typed error."
   (test-che-model-runtime--isolated
@@ -425,7 +458,7 @@
   (let* ((config '(:response-parser che-llm-parse-openai-compatible-response))
          (result
           (che-llm--decode-response
-           config "{}"
+           config
            "{\"choices\":[{\"message\":{\"content\":\"yes\",\"reasoning_content\":\"why\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}"
            200)))
     (should (equal (plist-get result :reasoning) "why"))
@@ -439,3 +472,21 @@
 
 (provide 'test-che-model-runtime)
 ;;; test-che-model-runtime.el ends here
+
+(ert-deftest che-model-runtime-completion-excludes-wire-bodies ()
+  "Normalized completions cannot carry raw bodies into transcript persistence."
+  (test-che-model-runtime--isolated
+    (test-che-model-runtime--register)
+    (let* ((original (list :content "answer" :raw-request "private request"
+                           :raw-response "private response"))
+           events)
+      (cl-letf (((symbol-function 'che-llm-request-async)
+                 (lambda (_provider _messages success _error _options)
+                   (funcall success original) 'fixture-handle)))
+        (che-model-request-events
+         'model-runtime-fixture nil (lambda (event) (push event events))))
+      (let ((result (plist-get (che-model-event-payload (car events)) :result)))
+        (should (equal (plist-get result :content) "answer"))
+        (should-not (plist-member result :raw-request))
+        (should-not (plist-member result :raw-response)))
+      (should (equal (plist-get original :raw-request) "private request")))))

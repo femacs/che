@@ -70,6 +70,97 @@
   "CJK text is budgeted near one character per token, not one per four."
   (should (= (che-context-count-tokens "abcd中文测试") 5)))
 
+(ert-deftest che-context-token-estimate-preserves-exact-character-boundaries ()
+  "ASCII boundaries, Unicode case folding and binary text keep exact budgets."
+  (let ((case-fold-search t))
+    (dolist (case (list (cons nil 0) (cons "" 0) (cons "abcd" 1)
+                       (cons "abcde" 2) (cons "中文😀" 3)
+                       (cons "aſbKcİd" 4)
+                       (cons (unibyte-string 0 127 128 255) 3)
+                       (cons (concat (make-string 200000 ?a)
+                                     (make-string 20000 ?中)) 70000)))
+      (should (= (cdr case) (che-context-count-tokens (car case)))))))
+
+(ert-deftest che-context-token-estimate-preserves-input-and-match-state ()
+  "Budget inspection leaves callers' text and regexp state intact."
+  (let ((text (propertize "a中😀bcde" 'sample t)))
+    (string-match "marker" "marker")
+    (let ((before (match-data)) (copy (copy-sequence text)))
+      (should (= 4 (che-context-count-tokens text)))
+      (should (equal before (match-data)))
+      (should (equal-including-properties copy text)))))
+
+(defmacro che-context-test--with-argument-buffer (&rest body)
+  "Run BODY with an independently owned estimator resource."
+  (declare (indent 0) (debug t))
+  `(let ((che-context--argument-buffer nil)
+         (che-context--argument-buffer-busy nil))
+     (unwind-protect (progn ,@body)
+       (che-context-unload-function))))
+
+(ert-deftest che-context-argument-budget-matches-current-wire-encoding ()
+  "Nested arrays, object keys, duplicate keys and JSON settings keep wire budgets."
+  (che-context-test--with-argument-buffer
+    (let ((hash (make-hash-table :test 'equal)))
+      (puthash "string-key" [1 "中😀" :json-false nil] hash)
+      (dolist (json-encoding-pretty-print '(nil t))
+        (dolist (arguments (list '((items . (1 2 "中")) (enabled . t))
+                                '(("key" . "value"))
+                                '((key . 1) (key . 2))
+                                '(:key "中" :array [nil :json-false 3])
+                                hash))
+          (let* ((payload (che-llm--tool-call-payload
+                           (list :id "budget-call" :name "inspect"
+                                 :arguments arguments)))
+                 (encoded (alist-get 'arguments (alist-get 'function payload))))
+            (should (= (che-context-count-tokens encoded)
+                       (che-context--argument-tokens arguments))))))
+      (let ((json-false :no) (json-null :nothing))
+        (let ((arguments '((flag . :no) (empty . :nothing))))
+          (should (= (che-context-count-tokens (json-encode arguments))
+                     (che-context--argument-tokens arguments)))))
+      (should (= 0 (che-context--argument-tokens nil)))
+      (should (= (che-context-count-tokens "{raw}")
+                 (che-context--argument-tokens "{raw}"))))))
+
+(ert-deftest che-context-argument-budget-does-not-trigger-buffer-close-advice ()
+  "Repeated inspection leaves caller hooks intact and never closes a buffer."
+  (che-context-test--with-argument-buffer
+    (with-temp-buffer
+      (setq-local kill-buffer-hook '(ignore))
+      (let ((hooks kill-buffer-hook) (caller (current-buffer)))
+        (cl-letf (((symbol-function 'kill-buffer)
+                   (lambda (&rest _args) (ert-fail "Budget inspection closed a buffer"))))
+          (dotimes (_ 5)
+            (che-context--argument-tokens '((code . "keep exact text")))))
+        (should (eq caller (current-buffer)))
+        (should (equal hooks kill-buffer-hook))
+        (should (= 0 (buffer-size che-context--argument-buffer)))
+        (let ((owned che-context--argument-buffer))
+          (che-context-unload-function)
+          (should-not (buffer-live-p owned))
+          (should-not che-context--argument-buffer))))))
+
+(ert-deftest che-context-argument-budget-clears-error-and-reentrant-state ()
+  "Failures and reentrant printing cannot retain arguments or leak buffers."
+  (che-context-test--with-argument-buffer
+    (should-error (che-context--argument-tokens (make-marker)) :type 'json-error)
+    (should (= 0 (buffer-size che-context--argument-buffer)))
+    (let ((printer (symbol-function 'json--print))
+          (before (buffer-list)) nested nested-budget)
+      (cl-letf (((symbol-function 'json--print)
+                 (lambda (object)
+                   (unless nested
+                     (setq nested t
+                           nested-budget (che-context--argument-tokens '((nested . 1)))))
+                   (funcall printer object))))
+        (should (= (che-context-count-tokens (json-encode '((outer . "中"))))
+                   (che-context--argument-tokens '((outer . "中"))))))
+      (should (= nested-budget
+                 (che-context-count-tokens (json-encode '((nested . 1))))))
+      (should (equal before (buffer-list)))
+      (should (= 0 (buffer-size che-context--argument-buffer))))))
+
 (ert-deftest che-context-message-tokens-counts-typed-attachments ()
   "Images and files consume budget even though compatibility text is short."
   (let* ((image-digest (make-string 64 ?a))
@@ -146,9 +237,12 @@
                     :content (make-string 160 (+ ?a index)))))
          stored)
     (setf (che-session-messages session) messages)
-    (cl-letf (((symbol-function 'che-llm-request-async)
-               (lambda (_model _messages success _error _options)
-                 (funcall success '(:content "Durable model summary"))
+    (cl-letf (((symbol-function 'che-model-request-events)
+               (lambda (_provider _messages callback &optional _options)
+                 (funcall callback
+                          (che-model-event-create
+                           :type 'completed
+                           :payload '(:result (:content "Durable model summary"))))
                  'handle)))
       (che-context-compact-session-with-llm
        session

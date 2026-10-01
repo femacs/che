@@ -55,6 +55,77 @@ would see nothing happen."
   (let ((entry (car (last (che-context-compaction-test--summaries session)))))
     (and entry (cdr (assoc 'summary entry)))))
 
+(ert-deftest che-context-compaction-selects-declared-stream-mode ()
+  "Request preferences use the session model and defer exact fixed options."
+  (dolist (case '((t unknown (:stream t))
+                  (nil unknown (:stream nil))
+                  (unknown unknown (:stream nil))
+                  (t (:stream nil) nil)
+                  (t (:stream t) nil)))
+    (let* ((che-session-auto-save nil)
+           (session (che-context-compaction-test--session 8))
+           (resolve (symbol-function 'che-model-capabilities-resolve))
+           options)
+      (cl-letf (((symbol-function 'che-model-capabilities-resolve)
+                 (lambda (provider &optional model)
+                   (should (equal model "k3-256k"))
+                   (let ((facts (funcall resolve provider model)))
+                     (setf (che-model-capabilities-stream facts) (nth 0 case)
+                           (che-model-capabilities-fixed-options facts) (nth 1 case))
+                     facts)))
+                ((symbol-function 'che-model-request-events)
+                 (lambda (_provider _messages _callback &optional request-options)
+                   (setq options request-options)
+                   'cancellable-handle)))
+        (should (eq 'cancellable-handle
+                    (che-context-compact-session-with-llm
+                     session #'ignore #'ert-fail 2000))))
+      (should (equal "k3-256k" (plist-get options :model)))
+      (should (eq session (plist-get options :connection-session)))
+      (if (nth 2 case)
+          (progn
+            (should (plist-member options :stream))
+            (should (equal (plist-get options :stream)
+                           (plist-get (nth 2 case) :stream))))
+        (should-not (plist-member options :stream)))
+      (should-not (che-session-summaries session)))))
+
+(ert-deftest che-context-compaction-stream-persists-only-completed-content ()
+  "Intermediate model events never become a durable summary."
+  (let* ((che-session-auto-save nil)
+         (session (che-context-compaction-test--session 8))
+         callback stored)
+    (cl-letf (((symbol-function 'che-model-request-events)
+               (lambda (_provider _messages listener &optional _options)
+                 (setq callback listener)
+                 'handle)))
+      (che-context-compact-session-with-llm
+       session (lambda (entry) (setq stored entry)) #'ert-fail 2000))
+    (funcall callback
+             (che-model-event-create :type 'text-delta
+                                     :payload '(:delta "partial")))
+    (should-not stored)
+    (should-not (che-session-summaries session))
+    (funcall callback
+             (che-model-event-create
+              :type 'completed :payload '(:result (:content "Complete summary"))))
+    (should (equal "Complete summary" (cdr (assoc 'summary stored))))))
+
+(ert-deftest che-context-compaction-stream-resolves-configured-default-model ()
+  "An unnamed session uses the same configured model as the request runtime."
+  (let ((session (make-che-session :model-id 'summary-fixture)))
+    (cl-letf (((symbol-function 'che-llm--ensure-provider)
+               (lambda (provider)
+                 (should (eq provider 'summary-fixture))
+                 '(:model "configured-model")))
+              ((symbol-function 'che-model-capabilities-resolve)
+               (lambda (provider model)
+                 (should (eq provider 'summary-fixture))
+                 (should (equal model "configured-model"))
+                 (che-model-capabilities-create :stream t))))
+      (should (equal '(:stream t)
+                     (che-context--summarization-stream-options session))))))
+
 ;; ------------------------------------------------------------------
 ;; What a summarizer is given
 ;; ------------------------------------------------------------------
@@ -72,6 +143,37 @@ that keeps the shape of a file path."
     (should (eq (cdr input) 'messages))
     (should (string-match-p "src/app\\.el:42" (car input)))
     (should (string-match-p "\\[user\\]" (car input)))))
+
+(ert-deftest che-context-summarization-budget-matches-whole-text-boundaries ()
+  "Budgeting includes separators and rounds ASCII only once across messages."
+  (let ((che-context-summarization-input-max-ratio 1))
+    (dolist (contents '(("a" "b" "c") ("ab" "cd") ("中" "aſbKcİd") nil))
+      (let* ((messages (mapcar (lambda (content)
+                                (make-che-message :role :user :content content))
+                              contents))
+             (text (string-join (mapcar #'che-context--summary-message-text messages)
+                                "\n\n"))
+             (cost (che-context-count-tokens text))
+             (digest (che-context--durable-summary-text nil messages)))
+        (dolist (limit (delete-dups (list 1 (max 1 (1- cost)) (max 1 cost) (1+ cost))))
+          (should (equal (if (<= cost limit) (cons text 'messages)
+                           (cons digest 'digest))
+                         (che-context--summarization-source messages limit))))))))
+
+(ert-deftest che-context-summarization-stops-formatting-after-budget-is-exceeded ()
+  "An already oversized prefix does not format the messages it will discard."
+  (let* ((messages (cl-loop repeat 40 collect
+                           (make-che-message :role :user :content (make-string 2000 ?中))))
+         (formatter (symbol-function 'che-context--summary-message-text))
+         (digest (che-context--durable-summary-text nil messages))
+         (formatted 0) input)
+    (cl-letf (((symbol-function 'che-context--summary-message-text)
+               (lambda (message)
+                 (cl-incf formatted)
+                 (funcall formatter message))))
+      (setq input (che-context--summarization-source messages 1000)))
+    (should (= 1 formatted))
+    (should (equal (cons digest 'digest) input))))
 
 (ert-deftest che-context-summarization-source-degrades-when-it-cannot-fit ()
   "A segment larger than the summarization share falls back to its digest.
@@ -521,6 +623,24 @@ next request, or an empty one standing in for the conversation."
   (should-not (che-context-normalize-summary nil))
   (should-not (che-context-normalize-summary "   \n" )))
 
+(ert-deftest che-context-compaction-summary-has-an-independent-default-bound ()
+  "A complete summary survives the short synthetic summary budget."
+  (should (= 12000 (default-value 'che-context-compaction-summary-max-chars)))
+  (let* ((che-context-summary-max-chars 80)
+         (summary (replace-regexp-in-string
+                   "Something decided." (make-string 200 ?x)
+                   (che-context-compaction-test--summary)))
+         (messages (list (make-che-message :role :user
+                                            :content (make-string 1000 ?x))))
+         (short (che-context--summary-message messages)))
+    (should (> (length summary) 600))
+    (should (equal (string-trim summary)
+                   (che-context-normalize-summary summary)))
+    (should-not (che-context-summary-missing-sections
+                 (che-context-normalize-summary summary)))
+    (should (<= (length (che-message-content short))
+                (+ 80 (length "Earlier conversation summary:\n"))))))
+
 (ert-deftest che-context-summary-contract-truncates-a-long-one ()
   "A summary longer than the bound is truncated, not refused."
   (let* ((long (replace-regexp-in-string
@@ -529,7 +649,7 @@ next request, or an empty one standing in for the conversation."
                 (che-context-compaction-test--summary)))
          (bounded (che-context-normalize-summary long)))
     (should bounded)
-    (should (<= (length bounded) che-context-summary-max-chars))
+    (should (<= (length bounded) che-context-compaction-summary-max-chars))
     (should (string-match-p "(summary truncated)" bounded))))
 
 ;; ------------------------------------------------------------------

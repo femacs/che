@@ -320,6 +320,53 @@ chunk boundary."
      (should (test-che-stream-net--await (lambda () terminal)))
      (should (equal (nreverse received) '("中文内容\n"))))))
 
+(ert-deftest che-stream-net-content-length-completes-without-final-newline ()
+  "EOF flush counts a complete final body line toward HTTP framing."
+  (test-che-stream-net--with-server
+   (lambda (proc)
+     (process-send-string
+      proc "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+     (run-at-time 0.05 nil #'delete-process proc))
+   (let (chunks terminal)
+     (che-stream-net-post
+      (format "http://127.0.0.1:%d/" port) nil "{}"
+      (lambda (_proc chunk) (push chunk chunks))
+      (lambda (_proc term) (setq terminal term)))
+     (should (test-che-stream-net--await (lambda () terminal)))
+     (should (eq (plist-get terminal :status) 'ok))
+     (should (equal (apply #'concat (nreverse chunks)) "{}")))))
+
+(ert-deftest che-stream-net-chunked-eof-cannot-use-content-length ()
+  "Content-Length cannot replace the missing terminal chunk."
+  (test-che-stream-net--with-server
+   (lambda (proc)
+     (process-send-string
+      proc (concat "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                   "Content-Length: 2\r\nConnection: close\r\n\r\n2\r\n{}\r\n"))
+     (run-at-time 0.05 nil #'delete-process proc))
+   (let (terminal)
+     (che-stream-net-post
+      (format "http://127.0.0.1:%d/" port) nil "{}" #'ignore
+      (lambda (_proc term) (setq terminal term)))
+     (should (test-che-stream-net--await (lambda () terminal)))
+     (should (eq (plist-get terminal :status) 'error))
+     (should (eq (plist-get terminal :class) 'mid-stream-close)))))
+
+(ert-deftest che-stream-net-incomplete-content-length-remains-truncated ()
+  "Flushing a partial line cannot complete a response missing body bytes."
+  (test-che-stream-net--with-server
+   (lambda (proc)
+     (process-send-string
+      proc "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{}")
+     (run-at-time 0.05 nil #'delete-process proc))
+   (let (terminal)
+     (che-stream-net-post
+      (format "http://127.0.0.1:%d/" port) nil "{}" #'ignore
+      (lambda (_proc term) (setq terminal term)))
+     (should (test-che-stream-net--await (lambda () terminal)))
+     (should (eq (plist-get terminal :status) 'error))
+     (should (eq (plist-get terminal :class) 'mid-stream-close)))))
+
 ;; ------------------------------------------------------------------
 ;; Endpoint health
 ;; ------------------------------------------------------------------

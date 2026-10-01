@@ -72,10 +72,7 @@ logged and the application callback still receives the original event."
 
 (defun che-model-runtime--json (json-string)
   "Decode JSON-STRING into symbol-keyed alists and lists."
-  (let ((json-object-type 'alist)
-        (json-array-type 'list)
-        (json-key-type 'symbol))
-    (json-read-from-string json-string)))
+  (che-stream--decode-payload json-string))
 
 (defun che-model-runtime--tool-deltas (data)
   "Return normalized raw tool deltas from stream DATA."
@@ -136,12 +133,16 @@ logged and the application callback still receives the original event."
                             (plist-get merged :output-tokens))))))
     merged))
 
-(defun che-model-runtime--stream-payload
+(cl-defun che-model-runtime--stream-payload
     (provider config json-string emit record-text record-reasoning
-              record-provider-parts record-usage record-error)
-  "Normalize one stream JSON-STRING and report through callbacks."
+              record-provider-parts record-usage record-error
+              &optional (decoded nil decoded-p))
+  "Normalize one stream payload and report through callbacks.
+Transport callers supply DECODED; direct helper callers supply JSON-STRING."
   (condition-case err
-      (let* ((data (che-model-runtime--json json-string))
+      (let* ((data (if decoded-p decoded (che-model-runtime--json json-string)))
+             (_ (when (eq data :invalid-json)
+                  (error "Malformed stream JSON payload")))
              (provider-parts
               (when-let* ((parser (che-llm--content-parts-parser config)))
                 (che-content-provider-parts-normalize
@@ -149,7 +150,7 @@ logged and the application callback still receives the original event."
              (reasoning (che-stream--extract-reasoning-data data))
              (text (if provider-parts
                        (che-content-provider-parts-text provider-parts)
-                     (che-stream--extract-content json-string provider)))
+                     (che-stream--extract-content-data data provider config)))
              (usage (che-model-event-normalize-usage data))
              (provider-error (che-model-runtime--stream-error data)))
         (when provider-parts
@@ -228,6 +229,11 @@ failure."
             (unless finished
               ;; Close first so callback re-entry cannot emit a second
               ;; terminal event for the same request.
+              (when (and (eq type 'completed) (plist-get payload :result))
+                (let ((result (copy-sequence (plist-get payload :result))))
+                  (cl-remf result :raw-request)
+                  (cl-remf result :raw-response)
+                  (setq payload (plist-put (copy-sequence payload) :result result))))
               (setq finished t
                     sequence (1+ sequence))
               (che-model-runtime--deliver-event
@@ -301,8 +307,8 @@ failure."
                     provider messages #'ignore
                     (plist-put
                      (plist-put (copy-tree prepared) :on-reasoning nil)
-                     :on-payload
-                     (lambda (json-string)
+                     :on-decoded-payload
+                     (lambda (json-string decoded)
                        (che-model-runtime--stream-payload
                         provider (plist-get prepared :provider-config)
                         json-string emit
@@ -312,7 +318,8 @@ failure."
                         (lambda (update)
                           (setq usage
                                 (che-model-runtime--merge-usage usage update)))
-                        (lambda (message) (setq payload-error message)))))))
+                        (lambda (message) (setq payload-error message))
+                        decoded)))))
                   (let ((inner (process-sentinel proc)))
                     (set-process-sentinel
                      proc
@@ -359,11 +366,7 @@ failure."
                                                 (apply #'append
                                                        (nreverse
                                                         provider-parts))
-                                                :usage usage
-                                                :raw-request
-                                                (che-stream-raw-request process)
-                                                :raw-response
-                                                (che-stream-raw-response process))
+                                                :usage usage)
                                           native)))
                                    (funcall finish 'completed
                                             (list
