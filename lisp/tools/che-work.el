@@ -392,7 +392,7 @@ automatic decisions keep the build sandbox: project roots only, no network."
        :idempotency 'non-idempotent
        :metadata '((kind . "background-task"))))))
 
-(defun che-work--run-process-task (task _runtime-task complete fail request)
+(defun che-work--run-process-task (task _runtime-task complete fail request session)
   "Start TASK with its submission-owned REQUEST and finish through callbacks."
   (let* ((id (che-work-task-id task))
          (log-file (che-work-task-log-file task))
@@ -425,10 +425,10 @@ automatic decisions keep the build sandbox: project roots only, no network."
                           (che-work-save-tasks)
                           (if (zerop exit-code)
                               (funcall complete `((exitCode . ,exit-code)
-                                                  (logFile . ,log-file)))
+                                                  (logFile . ,log-file)) session)
                             (funcall fail
                                      (format "Process exited with %d"
-                                             exit-code)))
+                                             exit-code) session))
                           (che-work--notify-task-finished task))))))))
             (setq process (che-execution-native-handle record)))
           (setf (che-work-task-process task) process)
@@ -439,6 +439,7 @@ automatic decisions keep the build sandbox: project roots only, no network."
              (che-work-task-ended-at task) (che-work--timestamp))
        (che-work-save-tasks)
        (che-work--notify-task-finished task)
+       (funcall fail (error-message-string err) session)
        (signal (car err) (cdr err))))))
 
 (defun che-work--cancel-process-task (task _runtime-task reason)
@@ -512,7 +513,7 @@ anything."
       (che-task-submit
        runtime-task
        (lambda (generic complete fail _attention)
-         (che-work--run-process-task task generic complete fail request))
+         (che-work--run-process-task task generic complete fail request session))
        (lambda (generic reason)
          (che-work--cancel-process-task task generic reason))))
     (che-work-task-summary task)))
@@ -709,12 +710,17 @@ Return a cancellation handle for the durable waiter."
                   (che-timer-cancel timer-id nil 'run-canceled))))))))
 
 (defun che-work-task-stop (id)
-  "Stop running task ID."
-  (let ((task (gethash id che-work--tasks)))
+  "Stop task ID, scoped to the Session currently executing the work tool."
+  (let ((task (gethash id che-work--tasks))
+        (session (che-work--current-session)))
     (unless task
       (error "Task not found: %s" id))
+    (when (and session
+               (not (equal (che-session-id session)
+                           (che-work-task-session-id task))))
+      (error "Task does not belong to the current session: %s" id))
     (if (che-task-get id)
-        (che-task-cancel id "stopped by user")
+        (che-task-cancel id "stopped by user" session)
       (che-work--cancel-process-task task nil "stopped by user"))
     (che-work-task-summary task)))
 

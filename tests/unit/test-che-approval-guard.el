@@ -1791,6 +1791,8 @@ a guard may refuse at all is that its refusals are survivable."
                (allowed (test-che-guard-run
                          (test-che-guard-process-call "TWO" t)
                          nil)))
+           (should-not (plist-get denied :error))
+           (should-not (plist-get allowed :error))
            (should (string-match-p "Denied" (plist-get denied :result)))
            (should (string-match-p "TWO" (plist-get allowed :result)))
            (should (= asked 2))))))))

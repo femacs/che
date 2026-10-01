@@ -242,5 +242,57 @@
      (should (= 0 (hash-table-count che-task--registry)))
      (should-not (file-exists-p file)))))
 
+
+(ert-deftest che-task-async-completion-publishes-explicit-session-owner ()
+  "Detached callbacks preserve checkpoint ownership without journal replay."
+  (che-task-test--isolated
+   (let* ((owner (make-che-session :id "async-owner"))
+          (foreign (make-che-session :id "foreign"))
+          (task (che-task-test--task "async-owned" :session-id "async-owner"))
+          complete fail observed)
+     (che-event-add-observer
+      (lambda (event)
+        (when (eq (che-event-type event) 'task-ended)
+          (push (che-event-live-session event) observed))))
+     (che-task-submit task
+                      (lambda (_task done failed _attention)
+                        (setq complete done fail failed) :async))
+     (let ((che-tool-caller-current-session foreign))
+       (should-error (funcall complete "wrong" foreign))
+       (should (eq (che-task-status task) 'running))
+       (funcall complete "done" owner)
+       (funcall fail "late" foreign))
+     (should (equal observed (list owner)))
+     (should (equal (che-task-result task) "done"))
+     (should-not (che-event-live-session
+                  (che-event-create :type 'task-ended :session-id "async-owner"))))))
+
+(ert-deftest che-task-cancel-scopes-live-owner-across-mixed-session-children ()
+  "Tree cancellation publishes the owner only for matching Session identities."
+  (che-task-test--isolated
+   (let* ((owner (make-che-session :id "owner"))
+          (foreign (make-che-session :id "foreign"))
+          (parent (che-task-register
+                   (che-task-test--task "parent" :session-id "owner")))
+          (same (che-task-register
+                 (che-task-test--task "same" :session-id "owner" :parent-id "parent")))
+          (other (che-task-register
+                  (che-task-test--task "other" :session-id "other" :parent-id "parent")))
+          observed)
+     (che-event-add-observer
+      (lambda (event)
+        (when (eq (che-event-type event) 'task-ended)
+          (push (cons (che-event-task-id event) (che-event-live-session event)) observed))))
+     (should-error (che-task-cancel "parent" "wrong" foreign))
+     (should (cl-every (lambda (task) (eq (che-task-status task) 'queued))
+                       (list parent same other)))
+     (che-task-cancel "parent" "stop" owner)
+     (should (eq (cdr (assoc "parent" observed)) owner))
+     (should (eq (cdr (assoc "same" observed)) owner))
+     (should (assoc "other" observed))
+     (should-not (cdr (assoc "other" observed)))
+     (che-task-cancel "parent" "duplicate" owner)
+     (should (= (length observed) 3)))))
+
 (provide 'test-che-task)
 ;;; test-che-task.el ends here

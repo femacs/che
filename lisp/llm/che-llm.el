@@ -647,9 +647,12 @@ request field."
 
 (defun che-llm--request-timeout (config options)
   "Return the effective response timeout from CONFIG and OPTIONS."
-  (or (plist-get (che-llm--connection-profile config) :request-timeout)
-      (plist-get options :timeout)
-      60))
+  (let ((connection (che-llm--connection-profile config)))
+    (or (and (eq (plist-get connection :source) 'provider-registration)
+             (plist-get options :timeout))
+        (plist-get connection :request-timeout)
+        (plist-get options :timeout)
+        60)))
 
 (defun che-llm--proxy-mode (config)
   "Return the request-local proxy mode for CONFIG."

@@ -246,3 +246,17 @@ approval supplies its existing Session; checkpoint observation uses that object
 instead of reloading the transcript. No ambient buffer Session or global Session
 cache is consulted. Detached events without a live owner retain the explicit
 Session-ID lookup. Wire projection never includes the live object.
+
+A background adapter's asynchronous completion/failure callback may explicitly
+supply the Session it captured at submission. Task transition validates its ID
+before any mutation and supplies it only to the resulting event publication.
+The callback never discovers an owner from the current buffer or another call.
+Detached callbacks without an owner continue to use the Session-ID lookup.
+The live object is not a durable Task field or a global Session cache; a late
+callback cannot change an already terminal outcome or emit a second boundary.
+
+Work-tool cancellation supplies the caller-owned Session explicitly. A foreign
+Session is refused before process, cancellation-token, child or Task mutations.
+Tree cancellation carries that live owner only to children with the same Session
+ID; cross-Session children remain detached publications with explicit ID lookup.
+Parent cancellation policy and idempotent terminal handling remain unchanged.

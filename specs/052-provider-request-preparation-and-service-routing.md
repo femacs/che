@@ -40,7 +40,8 @@ The envelope contains:
 - HTTP method, currently `POST`;
 - canonical HTTP headers;
 - one UTF-8 encoded JSON request body;
-- request timeout;
+- request timeout computed by Spec 041 profile-selection ownership, also used
+  by Agent safe-checkpoint deadlines;
 - request-local transport policy for proxy, TLS and curl selection;
 - identity fields: `client-id`, `session-id`, `request-id` and optional
   `project-id`;

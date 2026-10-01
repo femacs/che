@@ -214,6 +214,37 @@
        (should-not (string-match-p "Plan \\[[^]]+\\]"
                                    (che-work-plan-ui-test--region)))))))
 
+(ert-deftest che-ui-stopped-run-respects-per-run-goal-exclusion ()
+  "Terminal attention writes use the run policy without changing Goal lifecycle."
+  (che-test-with-temp-dir
+   (let ((che-session-auto-save nil))
+     (dolist (disabled '(nil (programming_goal_progress)))
+       (let* ((session (che-work-plan-ui-test--session))
+              (goal (che-goal-create
+                     session "Observe only"
+                     '(((id . "done") (title . "Evidence is known")))
+                     "Evidence is known"))
+              (before (che-goal-revision goal))
+              (prepared (che-agent-profile-restrict-config
+                         (list :session session :disabled-tools disabled)))
+              (run (che-agent--run-create
+                    :session session
+                    :execution-session (plist-get prepared :execution-session)))
+              (handler (che-ui--make-agent-event-handler
+                        session nil nil "scope-request" 'kimi-code "k3-256k")))
+         (cl-letf (((symbol-function 'che-ui--finalize-response) #'ignore))
+           (funcall handler (list :type 'agent-end :run run :status 'stopped
+                                  :reason 'budget :content "scoped result")))
+         (let ((current (che-goal-current session)))
+           (should (eq 'active (che-goal-status current)))
+           (if disabled
+               (progn (should (= before (che-goal-revision current)))
+                      (should-not (che-goal--get (che-goal-metadata current)
+                                                'needsAttention)))
+             (should (= (1+ before) (che-goal-revision current)))
+             (should (che-goal--get (che-goal-metadata current)
+                                   'needsAttention)))))))))
+
 (ert-deftest che-goal-automatic-continuation-is-bounded-and-auditable ()
   "Goal continuation stops at its own budget and leaves needs-attention state."
   (che-test-with-temp-dir

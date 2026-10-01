@@ -268,10 +268,11 @@ failure."
           (che-connection-profile-assert-resolved
            connection provider (che-llm-provider-protocol provider))
           (cl-remf transport-options :connection-profile-id)
-          (unless (plist-member transport-options :timeout)
-            (setq transport-options
-                  (plist-put transport-options :timeout
-                             (plist-get connection :request-timeout))))
+          (setq transport-options
+                (plist-put transport-options :timeout
+                           (che-llm--request-timeout
+                            (list :connection-profile connection)
+                            transport-options)))
           (setq prepared
                 (che-model-capabilities-prepare-options
                  provider model (plist-put transport-options

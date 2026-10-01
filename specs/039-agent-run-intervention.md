@@ -74,9 +74,17 @@ reference, Goal and work-plan revisions, pending model switch, capability
 snapshot, file read set, progress breaker and failure breaker. Raw transport
 bodies, callbacks, credentials and process handles are excluded.
 Sealing and verification normalize the complete context once per operation;
+nested message-sequence validators consume those normalized entries directly
+and must not normalize each entry again;
 the digest consumes that normalized value directly. The digest bytes, object
 order and tamper rejection remain unchanged. No mutable validity cache or
-skipped integrity check may replace verification.
+skipped integrity check may replace verification. Internal typed-record cloning copies
+each nested mutable tool batch and execution context once, then validates the
+complete detached record. Encoding and decoding remain persistence boundaries,
+not intermediate cloning operations. Recursive object-entry normalization
+uses shared callbacks rather than constructing a closure per nested object,
+including when the source is loaded without compiled artifacts. Canonical key
+order, JSON sentinel values, detached containers and digest bytes stay unchanged.
 
 `che-agent-attach` accepts only a paused or held record whose session, run, task,
 provider, concrete model and resolved profile still match. It reconstructs one of

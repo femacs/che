@@ -71,7 +71,9 @@ family after a failure.
   慢都是常见且合法的；超过
   `che-stream-slow-notice-seconds`（默认 120 秒）没有新数据时，写入一条
   "超出预期、仍在等待"的诊断提示并随实时状态展示。请求仍必须服从已冻结
-  connection profile 或本轮显式 `:timeout`；到达截止时间时产生唯一的
+  Spec 041 定义的有效超时：用户选定的 connection profile 拥有该值；
+  自动 provider 默认 profile 使用本轮已冻结的显式 `:timeout`，未提供时
+  才使用 profile 的默认值。到达截止时间时产生唯一的
   `timeout` 终态并关闭底层进程。用户也可在截止前手动 C-g / C-c C-c。
 - 无字节重试（既有合同不变）：一个 payload 都没收到的瞬态失败，按
   `che-agent-model-transport-retry-delays` 退避自动重发。瞬态判定扩展为

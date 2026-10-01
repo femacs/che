@@ -28,6 +28,22 @@ The resolved profile id and digest are frozen in the run capability snapshot. A
 change while a run is active applies to the next model request only through a new
 run revision; no in-flight request mutates transport configuration.
 
+Response timeout ownership follows profile selection. An operator-selected run,
+Session, provider or application profile owns its frozen `requestTimeout`, even
+when a caller also supplies `:timeout`. The automatic `provider-registration`
+profile instead supplies a fallback (60 seconds): an explicit request timeout
+from the run's frozen options takes precedence over that fallback. Its public
+profile facts and digest retain the fallback value and source; the effective
+request budget is frozen separately in the canonical envelope. Initial and
+follow-up options are already durable run inputs, so recovery must reuse them,
+not current UI defaults. This source distinction does not override endpoint,
+credential, connect-timeout, proxy or TLS ownership.
+
+All transport modes and Agent safe-checkpoint deadlines use the same effective
+response timeout. Each request selects its budget before dispatch; an initial
+and follow-up budget may differ without mutating the profile or its digest.
+Explicit profile drift remains a failed-closed restart error.
+
 Spec 052 adds the next boundary after profile resolution: endpoint choice and
 connection-profile override freeze the final URL before service-client routing
 runs. Service routing may add host-service policy such as custom-gateway attribution
@@ -80,15 +96,14 @@ stdin, so credentials and payloads do not enter argv or ordinary transport logs.
 
 After Spec 052, the transport slice consumes the canonical request envelope rather
 than independent URL/header/body arguments. The frozen connection profile remains
-the source of timeout, proxy and TLS policy; protocol authentication and
-host-service headers are already present in the envelope before any transport
+the source of proxy and TLS policy; response timeout uses the selection rule
+above. Protocol authentication and host-service headers are already present in the envelope before any transport
 opens a buffer, process or network connection.
 
 Connection timeout is enforced independently of response time. Non-streaming
-requests also honor the frozen request timeout; streaming retains an unbounded
-response interval after connection so a slow but live model is not terminated by
-an unrelated wall-clock limit. Unsupported URL schemes, malformed proxy/TLS facts
-and missing auth-source material fail before dispatch with bounded diagnostics.
+and streaming requests both honor the effective frozen response timeout.
+Streaming slow notices do not extend that deadline, as specified by Spec 037.
+Unsupported URL schemes, malformed proxy/TLS facts and missing auth-source material fail before dispatch with bounded diagnostics.
 
 The exact-model slice resolves context window, maximum output, supported tuning
 keys, fixed values, thinking choices, reasoning-effort vocabulary and declared

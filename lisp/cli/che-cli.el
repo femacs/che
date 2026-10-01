@@ -216,6 +216,9 @@ onto SESSION, which is what makes --resume see them next time."
            :context-target-path (or (che-session-working-directory session)
                                     default-directory)
            :transport 'sync
+           :request-options (list :timeout che-ui-request-timeout)
+           :followup-request-options
+           (list :timeout che-ui-tool-followup-timeout)
            :on-event
            (lambda (event)
              (pcase (plist-get event :type)

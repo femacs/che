@@ -165,16 +165,25 @@ tasks deliberately leave their requirement pending for later reconciliation."
      (che-closeout-revision closeout) name status
      :evidence-id evidence-id :summary summary :error error)))
 
+(defun che-agent--plan-applies-to-task-p (plan session task-id)
+  "Return non-nil when PLAN in SESSION is unassigned or owned by TASK-ID."
+  (and plan session
+       (equal (che-work-plan-session-id plan) (che-session-id session))
+       (or (null (che-work-plan-task-id plan))
+           (equal task-id (che-work-plan-task-id plan)))))
+
 (defun che-agent--closeout-plan (task session)
-  "Return the work plan governed by TASK in SESSION, if any."
+  "Return TASK's plan in SESSION, refusing an invalid declared binding."
   (when session
-    (let ((plan-id (che-agent--task-metadata-id task 'planId)))
-      (or (and plan-id (che-work-plan-find session plan-id))
-          (when-let ((plan (che-work-plan-current session)))
-            (and (or (null (che-work-plan-task-id plan))
-                     (equal (che-task-id task)
-                            (che-work-plan-task-id plan)))
-                 plan))))))
+    (let* ((plan-id (che-agent--task-metadata-id task 'planId))
+           (plan (if plan-id (che-work-plan-find session plan-id)
+                   (che-work-plan-current session))))
+      (cond
+       ((che-agent--plan-applies-to-task-p plan session (che-task-id task))
+        plan)
+       (plan-id
+        (error "Declared work plan %s is missing or belongs to another task"
+               plan-id))))))
 
 (defun che-agent--closeout-pending-names (closeout)
   "Return unsatisfied required condition names from CLOSEOUT."
@@ -349,6 +358,9 @@ function never executes remote, integration, workspace or local cleanup."
                       (che-session-new-message-id "agent-task")))
          (run-id (plist-get config :run-id))
          (plan (and session (che-work-plan-current session)))
+         (_plan-ownership
+          (unless (che-agent--plan-applies-to-task-p plan session task-id)
+            (setq plan nil)))
          (plan-id (and plan (che-work-plan-id plan)))
          (workspace
           (and session (fboundp 'che-workspace-get)
@@ -410,7 +422,10 @@ function never executes remote, integration, workspace or local cleanup."
          (che-task-transition task 'failed
                                :error (error-message-string err))
          (signal (car err) (cdr err)))))
-    (when session
+    (when (and session
+               (che-session-tool-enabled-p
+                (or (plist-get config :execution-session) session)
+                'programming_goal_progress))
       (che-goal-link-task session (che-task-id task)))
     task))
 
@@ -424,6 +439,7 @@ CONFIG is a plist with these keys:
                    registration supplies one)
   :messages        initial list of che-message structs (required)
   :session         session passed to tool execution
+  :disabled-tools  per-run tool exclusions; only narrows Session/profile policy
   :profile         optional agent profile id
   :project-root    root used for trusted project extension discovery
   :context-target-path
@@ -461,7 +477,8 @@ Events are delivered synchronously through :on-event.  The final
 `agent-end' event carries :status one of `completed', `stopped',
 `error', or `cancelled', plus accumulated :content, :tool-calls,
 :tool-results, :tool-events, :raw-request, :raw-response, and :steps."
-  (setq config (che-agent-profile-prepare-config config))
+  (setq config (che-agent-profile-restrict-config
+                (che-agent-profile-prepare-config config)))
   (let* ((session (plist-get config :session))
          (provider (plist-get config :provider))
          (attach-record (plist-get config :attach-record))
@@ -557,6 +574,15 @@ Events are delivered synchronously through :on-event.  The final
                              :task-outcome 'partial)
                             :task-outcome-error
                             (error-message-string err)))))
+                  ;; A normal closeout can retain a partial Task even when
+                  ;; the runtime completed.  Its durable reason must reach UI
+                  ;; consumers just like a persistence exception does.
+                  (when-let ((task-error
+                              (and (not (plist-get event :task-outcome-error))
+                                   (che-task-error task))))
+                    (setq event
+                          (plist-put event :task-outcome-error
+                                     (che-agent--task-result task-error))))
                   (when-let ((closeout (ignore-errors
                                         (che-agent--closeout task))))
                     (setq event

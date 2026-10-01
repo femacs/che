@@ -275,5 +275,103 @@
       :type 'che-connection-profile-invalid)
      (should-not (che-agent-run-state-connection-profile run)))))
 
+(ert-deftest che-connection-profile-cli-freezes-effective-initial-and-followup-timeouts ()
+  "Real CLI/model preparation agrees with its checkpoint for both owners."
+  (dolist (selected '(nil t))
+    (che-connection-profile-test--isolated
+     (let* ((default-directory temp-dir)
+            (che-ui-request-timeout 180)
+            (che-ui-tool-followup-timeout 300)
+            (che-tool-forge--registry (make-hash-table :test 'eq))
+            (session (che-session-create "Timeout CLI" 'fixture "fixture-model"))
+            (set-phase (symbol-function 'che-agent--set-phase))
+            (bodies
+             (list "- tool_call:\n  - name: timeout-observe\n  - arguments:\n    - input: ready"
+                   "done"))
+            timeouts checkpoints profiles)
+       (when selected
+         (che-connection-profile-create
+          "selected-timeout" 'fixture 'openai "https://registered.example/v1"
+          :request-timeout 41)
+         (che-connection-profile-bind-session session "selected-timeout"))
+       (che-test-register-tool
+        (make-che-forged-tool
+         :id 'timeout-observe :name "Timeout observation" :language 'elisp
+         :description "Read an observation"
+         :parameters '((:name "input" :type "string" :required t))
+         :compiled-function #'identity :is-active t))
+       (che-cli--record-user session "Read once")
+       (cl-letf (((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
+                 ((symbol-function 'che-agent--set-phase)
+                  (lambda (run phase &optional at basis)
+                    (when (eq phase 'model-request)
+                      (should (eq basis 'model-timeout))
+                      (push (round (/ (- at (* 1000 (float-time))) 1000.0))
+                            checkpoints))
+                    (funcall set-phase run phase at basis)))
+                 ((symbol-function 'che-llm--post-async-dispatch)
+                  (lambda (envelope success _error)
+                    (push (che-llm-request-envelope-timeout envelope) timeouts)
+                    (push (copy-tree (plist-get
+                                      (che-llm-request-envelope-transport-policy envelope)
+                                      :connection-profile)) profiles)
+                    (funcall success
+                             (json-encode
+                              `((choices . [((message . ((role . "assistant")
+                                                         (content . ,(pop bodies))))) ])))
+                             200)
+                    nil)))
+         (should (eq 'completed (plist-get (che-cli--run-agent session) :status))))
+       (let ((expected (if selected '(41 41) '(180 300))))
+         (should (equal expected (nreverse timeouts)))
+         (should (equal expected (nreverse checkpoints))))
+       (should (= 2 (length profiles)))
+       (should (equal (car profiles) (cadr profiles)))
+       (should (= (if selected 41 60)
+                  (plist-get (car profiles) :request-timeout)))))))
+
+(ert-deftest che-connection-profile-restored-request-budgets-retain-profile-identity ()
+  "Durable options survive restart without changing the frozen profile digest."
+  (dolist (selected '(nil t))
+    (che-connection-profile-test--isolated
+     (let* ((session (che-session-create "Restored timeout" 'fixture "fixture-model"))
+            (run (che-agent--run-create
+                  :provider 'fixture :model "fixture-model" :session session
+                  :execution-session session :run-id "timeout-recovery"
+                  :step 1 :max-steps 8 :step-budget 8 :native-tools nil
+                  :request-options '(:timeout 180)
+                  :followup-request-options '(:timeout 300))))
+       (when selected
+         (che-connection-profile-create
+          "restart-timeout" 'fixture 'openai "https://registered.example/v1"
+          :request-timeout 41)
+         (che-connection-profile-bind-session session "restart-timeout"))
+       (should (che-agent--synchronize-capability-snapshot run))
+       (let ((facts (copy-tree
+                     (che-connection-profile-public-facts
+                      (che-agent-run-state-connection-profile run)))))
+         (setf (che-agent-run-state-request-options run)
+               (che-agent--restore-request-options
+                (che-agent--durable-request-options
+                 (che-agent-run-state-request-options run)))
+               (che-agent-run-state-followup-request-options run)
+               (che-agent--restore-request-options
+                (che-agent--durable-request-options
+                 (che-agent-run-state-followup-request-options run)))
+               (che-agent-run-state-connection-profile run) nil)
+         (che-agent--restore-connection-profile run)
+         (cl-loop for step in '(1 2) for expected in (if selected '(41 41) '(180 300))
+                  do
+                  (setf (che-agent-run-state-step run) step)
+                  (should (che-agent--synchronize-capability-snapshot run))
+                  (let* ((options (che-agent--options-for-turn run))
+                         (connection (plist-get options :connection-profile))
+                         (config (che-connection-profile-apply-provider-config
+                                  connection (che-llm-get-provider-config 'fixture)))
+                         (envelope (che-llm--prepare-request
+                                    'fixture nil (plist-put options :provider-config config))))
+                    (should (= expected (che-llm-request-envelope-timeout envelope)))
+                    (should (equal facts (che-connection-profile-public-facts connection))))))))))
+
 (provide 'test-che-connection-profile)
 ;;; test-che-connection-profile.el ends here

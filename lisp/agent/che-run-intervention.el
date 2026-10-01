@@ -439,9 +439,15 @@
   record)
 
 (defun che-run-intervention--clone (record)
-  "Return a detached copy of RECORD."
-  (che-run-intervention-from-alist
-   (che-run-intervention-to-alist record)))
+  "Copy RECORD's nested containers once and validate the detached record."
+  (let ((copy (copy-che-run-intervention record)))
+    (setf (che-run-intervention-tool-batch copy)
+          (che-run-intervention--deep-copy
+           (che-run-intervention-tool-batch record))
+          (che-run-intervention-execution-context copy)
+          (che-run-intervention--deep-copy
+           (che-run-intervention-execution-context record)))
+    (che-run-intervention-validate copy)))
 
 (defun che-run-intervention--compact-terminal-record (record)
   "Return RECORD without restart-only payload after it becomes terminal.
@@ -949,6 +955,16 @@ BOUNDARY-ID makes repeated delivery idempotent."
      'run-intervention-closed record nil nil t nil nil completion-id)
     record))
 
+(defun che-run-intervention--json-object-entry-p (entry)
+  "Return non-nil when ENTRY has a JSON object key."
+  (and (consp entry)
+       (or (symbolp (car entry)) (stringp (car entry)))))
+
+(defun che-run-intervention--json-object-entry (entry)
+  "Copy object ENTRY using its canonical string key and normalized value."
+  (cons (if (symbolp (car entry)) (symbol-name (car entry)) (car entry))
+        (che-run-intervention--json-value (cdr entry))))
+
 (defun che-run-intervention--json-value (value)
   "Return a stable JSON-safe copy of VALUE with string object keys."
   (cond
@@ -966,16 +982,9 @@ BOUNDARY-ID makes repeated delivery idempotent."
     (vconcat (mapcar #'che-run-intervention--json-value
                      (append value nil))))
    ((and (listp value)
-         (seq-every-p (lambda (entry)
-                        (and (consp entry)
-                             (or (symbolp (car entry))
-                                 (stringp (car entry)))))
+         (seq-every-p #'che-run-intervention--json-object-entry-p
                       value))
-    (mapcar (lambda (entry)
-              (cons (if (symbolp (car entry))
-                        (symbol-name (car entry))
-                      (car entry))
-                    (che-run-intervention--json-value (cdr entry))))
+    (mapcar #'che-run-intervention--json-object-entry
             value))
    ((listp value)
     (vconcat (mapcar #'che-run-intervention--json-value value)))
@@ -1051,14 +1060,13 @@ Callers must normalize their input before calling this internal helper."
          (null (che-run-intervention--get message 'rawRequest))
          (null (che-run-intervention--get message 'rawResponse)))))
 
-(defun che-run-intervention--execution-message-sequence-entry-valid-p (entry)
-  "Return non-nil when ENTRY is one durable message reference or value."
+(defun che-run-intervention--normalized-message-sequence-entry-valid-p (entry)
+  "Validate one already normalized durable message ENTRY without copying it."
   (condition-case nil
-      (let* ((normalized (che-run-intervention--json-value entry))
-             (keys (mapcar #'car normalized))
-             (ref (che-run-intervention--get normalized 'ref))
-             (message (che-run-intervention--get normalized 'message)))
-        (and (listp normalized)
+      (let* ((keys (mapcar #'car entry))
+             (ref (che-run-intervention--get entry 'ref))
+             (message (che-run-intervention--get entry 'message)))
+        (and (listp entry)
              (= (length keys) 1)
              (or (and (member "ref" keys)
                       (stringp ref)
@@ -1180,7 +1188,7 @@ Callers must normalize their input before calling this internal helper."
                    '(t nil :json-false))
              (or (vectorp message-sequence) (listp message-sequence))
              (seq-every-p
-              #'che-run-intervention--execution-message-sequence-entry-valid-p
+              #'che-run-intervention--normalized-message-sequence-entry-valid-p
               (append message-sequence nil))
              (or (vectorp incorporation-queue) (listp incorporation-queue))
              (seq-every-p #'che-run-intervention--execution-message-valid-p
@@ -1229,7 +1237,9 @@ Callers must normalize their input before calling this internal helper."
              (che-run-intervention-task-id record))
       (signal 'che-run-intervention-invalid
               '("invalid Agent execution context")))
-    (setq record (che-run-intervention--clone record))
+    ;; `--require' already returns a detached, fully validated record.
+    ;; Its old context is about to be replaced; copying and validating that
+    ;; payload again only allocates work that cannot reach persistence.
     (setf (che-run-intervention-revision record)
           (1+ (che-run-intervention-revision record))
           (che-run-intervention-execution-context record)

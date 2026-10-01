@@ -92,7 +92,12 @@ without consuming formal trial identities.
 
 1. **One active run snapshot.** A run capability revision freezes provider, concrete model, tool schemas,
    execution backend facts, credential class, session root, working directory,
-   workspace id, task id, plan revision and effective authorization ids.
+   workspace id, task id, plan revision, effective authorization ids and the
+   complete effective tool exclusions (`toolExclusions`, sorted unique tool IDs).
+   Exclusions are frozen even when those tools are absent from the current
+   staged menu. Neither lifecycle refresh nor model switch may change this fact.
+   Restart with omitted or changed exclusions stops on capability drift; it
+   never widens authority by reconstructing only the currently advertised menu.
    A recorded tool effect or model switch may create an explicit new capability
    revision at the next turn boundary, but only for its declared field set;
    unrelated drift stops before the next model request. No component silently

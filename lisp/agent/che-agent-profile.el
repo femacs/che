@@ -724,6 +724,35 @@ When ALLOW-NIL is non-nil, nil is accepted."
           (che-session-approval-mode execution) approval-mode)
     execution))
 
+(defun che-agent-profile-restrict-config (config)
+  "Narrow prepared CONFIG by its caller's per-run `:disabled-tools'.
+
+Keep canonical Session policy unchanged.  The execution Session carries the
+restrictions through the existing capability snapshot and execution gate."
+  (let ((disabled (plist-get config :disabled-tools)))
+    (unless (and (proper-list-p disabled)
+                 (seq-every-p (lambda (id)
+                                (and id (symbolp id) (not (keywordp id))))
+                              disabled))
+      (error "Per-run disabled tools must be a list of tool symbols"))
+    (if (null disabled)
+        config
+      (let* ((owner (or (plist-get config :execution-session)
+                        (plist-get config :session)))
+             (execution (if owner (copy-che-session owner)
+                          (make-che-session)))
+             (policy (copy-tree (and owner (che-session-tool-config owner))))
+             (excluded (che-agent-profile--ordered-union
+                        (plist-get policy :disabled-tools) disabled)))
+        (setq policy (plist-put policy :disabled-tools excluded))
+        (when (plist-member policy :advertised-tools)
+          (setq policy
+                (plist-put policy :advertised-tools
+                           (seq-remove (lambda (id) (memq id excluded))
+                                       (plist-get policy :advertised-tools)))))
+        (setf (che-session-tool-config execution) policy)
+        (plist-put (copy-sequence config) :execution-session execution)))))
+
 (defun che-agent-profile-prepare-config (config)
   "Resolve the selected profile in CONFIG and return prepared run config.
 

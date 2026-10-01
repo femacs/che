@@ -32,6 +32,48 @@
   (che-model-capabilities-register
    provider model '(:context-window 262144) 'user))
 
+(ert-deftest che-run-capability-exclusions-fence-restart-with-unchanged-menu ()
+  "An unadvertised denied tool cannot regain authority through restart/refresh."
+  (che-test-with-temp-dir
+   (let* ((che-session-auto-save nil)
+          (che-tool-forge--registry (make-hash-table :test 'eq))
+          (session (make-che-session
+                    :id "exclusion-snapshot"
+                    :tool-config '(:disabled-tools (future-write inspect future-write))
+                    :metadata `((root-directory . ,temp-dir)
+                                (working-directory . ,temp-dir))))
+          (snapshot (che-test-run-capability--capture
+                     session 'kimi-code "k3-256k" "run-exclusions" 1))
+          (stored (che-run-capability-to-alist snapshot))
+          (restored (che-run-capability-from-alist stored))
+          events)
+     (should (equal (alist-get 'toolExclusions
+                              (che-run-capability-snapshot-facts restored))
+                    ["future-write" "inspect"]))
+     (setf (che-session-tool-config session) nil)
+     (let* ((current (che-test-run-capability--capture
+                      session 'kimi-code "k3-256k" "run-exclusions" 2))
+            (run (che-agent--run-create
+                  :run-id "run-exclusions" :capability-snapshot restored
+                  :capability-snapshot-refresh-required
+                  '(:reason tool-effect :allowed-fields (toolMenuVersion toolSchemas))
+                  :on-event (lambda (event) (push event events)))))
+       (should (equal (alist-get 'toolMenuVersion
+                                (che-run-capability-snapshot-facts restored))
+                      (alist-get 'toolMenuVersion
+                                 (che-run-capability-snapshot-facts current))))
+       (should (equal '(toolExclusions)
+                      (che-run-capability-diff restored current)))
+       (cl-letf (((symbol-function 'che-agent--capture-capability-snapshot)
+                  (lambda (&rest _) current)))
+         (should-not (che-agent--synchronize-capability-snapshot run)))
+       (should (che-agent-run-state-done run))
+       (should (seq-some
+                (lambda (event)
+                  (and (eq (plist-get event :type) 'agent-end)
+                       (eq (plist-get event :reason) 'capability-snapshot-stale)))
+                events))))))
+
 (ert-deftest che-run-capability-freezes-exact-effective-model-profile ()
   "The immutable snapshot preserves exact tuning, limits and provenance."
   (che-test-with-temp-dir

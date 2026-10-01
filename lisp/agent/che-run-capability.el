@@ -337,6 +337,17 @@ Symbol and string object keys have the same durable identity."
                                          (che-run-capability--digest root)))
              (toolMenuVersion . ,(alist-get 'toolMenuVersion tool-facts))
              (toolSchemas . ,(alist-get 'toolSchemas tool-facts))
+             (toolExclusions .
+                             ,(vconcat
+                               (sort
+                                (delete-dups
+                                 (mapcar #'symbol-name
+                                         (plist-get
+                                          (and execution-session
+                                               (che-session-tool-config
+                                                execution-session))
+                                          :disabled-tools)))
+                                #'string<)))
              (executionBackends . ,(che-execution-backend-capability-snapshot))
              (credential . ,(che-run-capability--credential-facts provider))
              (workspace . ,(che-run-capability--workspace-facts state-session))

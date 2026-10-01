@@ -564,7 +564,113 @@ car collects the messages of every request."
        (should (eq (che-task-status task) 'partial))
        (should (eq (plist-get end :task-outcome) 'partial))
        (should (string-match-p "without a final answer"
-                               (che-task-error task)))))))
+                               (che-task-error task)))
+       ;; Runtime completion has no stop reason; the visible Task must still
+       ;; explain why it did not complete.
+       (should-not (plist-get end :reason))
+       (should (equal (che-task-error task)
+                      (plist-get end :task-outcome-error)))))))
+
+(ert-deftest che-agent-new-task-does-not-adopt-another-tasks-plan ()
+  "An independent Task settles its intake without closing another Task's Plan."
+  (dolist (blocked '(nil t))
+    (che-test-with-temp-dir
+     (let* ((che-task-directory temp-dir)
+            (che-task--registry (make-hash-table :test 'equal))
+            (che-task--loaded-p nil)
+            (session (che-session-create "Independent review" 'kimi-code))
+            (plan (che-work-plan-create
+                   session "Existing work"
+                   '(((id . "verify") (title . "Verify existing work")))
+                   :task-id "other-task"))
+            original run)
+       (when blocked
+         (setq plan (che-work-plan-transition-item
+                     session (che-work-plan-id plan) (che-work-plan-revision plan)
+                     "verify" 'in-progress))
+         (setq plan (che-work-plan-transition-item
+                     session (che-work-plan-id plan) (che-work-plan-revision plan)
+                     "verify" 'blocked :blocker-reason "Pending external decision")))
+       (setq original (che-work-plan-to-alist plan))
+       (let* ((input (che-user-input-record session "Read-only review"
+                                            :message-id "review-input"))
+              (intake (che-requirement-admit
+                       session input :active-run nil :model-dispatch-p t)))
+         (cl-letf (((symbol-function 'che-llm-request-async)
+                    (che-agent-test--stub-transport
+                     '((:content "Review evidence returned")) (list nil))))
+           (setq run (che-agent-start
+                      (list :provider 'kimi-code :session session :track-task t
+                            :task-id "review-task"
+                            :messages (list (che-agent-test--user-message))
+                            :task-metadata
+                            `((requirementIntakeId . ,(che-requirement-intake-id intake)))))))
+         (let ((task (che-task-get (che-agent-run-state-task-id run))))
+           (should (eq 'completed (che-task-status task)))
+           (should-not (che-agent--task-metadata-id task 'planId))
+           (should-not (che-closeout-plan-id (che-agent--closeout task)))
+           (should (eq 'completed
+                       (che-requirement-intake-status
+                        (che-requirement-get session (che-requirement-intake-id intake)))))))
+       (should (equal original
+                      (che-work-plan-to-alist (che-work-plan-current session))))))))
+
+(ert-deftest che-agent-assigned-and-unassigned-plans-retain-completion-barrier ()
+  "Same-Task and pre-admission Plans still prevent false completion."
+  (dolist (owner '(nil "owned-task"))
+    (che-test-with-temp-dir
+     (let* ((che-task-directory temp-dir)
+            (che-task--registry (make-hash-table :test 'equal))
+            (che-task--loaded-p nil)
+            (session (che-session-create "Owned blocked plan" 'kimi-code))
+            (plan (che-work-plan-create
+                   session "Pending work" '(((id . "verify") (title . "Verify")))
+                   :task-id owner))
+            run)
+       (setq plan (che-work-plan-transition-item
+                   session (che-work-plan-id plan) (che-work-plan-revision plan)
+                   "verify" 'in-progress))
+       (setq plan (che-work-plan-transition-item
+                   session (che-work-plan-id plan) (che-work-plan-revision plan)
+                   "verify" 'blocked :blocker-reason "Not yet verified"))
+       (cl-letf (((symbol-function 'che-llm-request-async)
+                  (che-agent-test--stub-transport '((:content "done")) (list nil))))
+         (setq run (che-agent-start
+                    (list :provider 'kimi-code :session session :track-task t
+                          :task-id "owned-task"
+                          :messages (list (che-agent-test--user-message))))))
+       (let ((task (che-task-get (che-agent-run-state-task-id run))))
+         (should (eq 'blocked (che-task-status task)))
+         (should (equal (che-work-plan-id plan)
+                        (che-agent--task-metadata-id task 'planId)))
+         (should (equal (che-work-plan-id plan)
+                        (che-closeout-plan-id (che-agent--closeout task)))))))))
+
+(ert-deftest che-agent-declared-plan-binding-never-substitutes-current-plan ()
+  "Missing and foreign declared Plans fail closure instead of borrowing evidence."
+  (dolist (binding '("missing-plan" "foreign"))
+    (che-test-with-temp-dir
+     (let* ((che-task-directory temp-dir)
+            (che-task--registry (make-hash-table :test 'equal))
+            (che-task--loaded-p nil)
+            (session (che-session-create "Invalid plan binding" 'kimi-code))
+            (plan (che-work-plan-create
+                   session "Other work" '(((id . "verify") (title . "Verify")))
+                   :task-id "other-task"))
+            (id (if (equal binding "foreign") (che-work-plan-id plan) binding))
+            (task (che-task-adopt
+                   :id "invalid-task" :kind 'agent :title "Invalid binding"
+                   :status 'running :session-id (che-session-id session)
+                   :metadata `((planId . ,id) (closeoutId . "invalid-closeout")))))
+       (che-closeout-open
+        session (che-task-id task) "invalid-run"
+        (che-agent--default-closeout-postconditions nil)
+        :id "invalid-closeout" :plan-id id)
+       (should-error (che-agent--closeout-plan task session))
+       (should (eq 'partial
+                   (che-agent--finish-task task '(:status completed :content "done") session)))
+       (should (string-match-p "missing or belongs to another task" (che-task-error task)))
+       (should (eq 'active (che-work-plan-status (che-work-plan-current session))))))))
 
 (ert-deftest che-agent-blocked-stop-persists-blocked-task-outcome ()
   "A plan barrier is a blocked task, never an optimistic completion."
@@ -1947,8 +2053,14 @@ steps spent on the question left the correction two."
          (should (string-match-p
                   "preparation failed"
                   (che-message-content (car tool-messages))))
-         (should (string= "Progress call ID: good-2\nobserved"
-                          (che-message-content (cadr tool-messages)))))
+         (let ((text (che-message-content (cadr tool-messages))))
+           (should (string-match
+                    "\\`Evidence ID: \\([^[:space:]]+\\)\nProgress call ID: good-2\nobserved\\'"
+                    text))
+           (should (che-work-plan-evidence-known-p
+                    session nil (match-string 1 text))))
+         (should-not (string-match-p
+                      "Evidence ID:" (che-message-content (car tool-messages)))))
        (should
         (seq-some
          (lambda (event)
@@ -2548,13 +2660,21 @@ steps spent on the question left the correction two."
                        (append (alist-get 'calls batch) nil))))
        (funcall (cdr (cadr callbacks)) "second")
        (should (che-agent-run-state-done run))
-       (should (equal (che-agent-run-state-tool-results run)
-                      '("Progress call ID: pause-write-1\nfirst"
-                        "Progress call ID: pause-write-2\nsecond")))
+       (should
+        (equal
+         (mapcar
+          (lambda (result)
+            (should (string-match "\\`Evidence ID: \\([^[:space:]]+\\)\n" result))
+            (let ((id (match-string 1 result))
+                  (body (substring result (match-end 0))))
+              (should (che-work-plan-evidence-known-p session nil id))
+              body))
+          (che-agent-run-state-tool-results run))
+         '("Progress call ID: pause-write-1\nfirst"
+           "Progress call ID: pause-write-2\nsecond")))
        (setq batch (che-run-intervention-current-tool-batch session run-id))
        (should (equal "completed" (alist-get 'state batch)))
-       (should (equal '("Progress call ID: pause-write-1\nfirst"
-                        "Progress call ID: pause-write-2\nsecond")
+       (should (equal (che-agent-run-state-tool-results run)
                       (mapcar (lambda (call) (alist-get 'result call))
                               (append (alist-get 'calls batch) nil))))))))
 
@@ -2765,6 +2885,59 @@ steps spent on the question left the correction two."
                          (che-agent--restore-message-sequence
                           restored sequence)))))))))
 
+(ert-deftest che-agent-context-refresh-preserves-isolation-and-rejection ()
+  "Refresh detaches new payloads and preserves durable state on refusal."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Refresh isolation" 'kimi-code "k3-256k"))
+          (message (che-agent-test--user-message)) run)
+     (che-session-add-message session message)
+     (cl-letf (((symbol-function 'che-model-request-events)
+                (lambda (&rest _args) "model-handle")))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :messages (list message) :track-task t))))
+     (unwind-protect
+         (let* ((run-id (che-agent-run-state-run-id run))
+                (previous (che-run-intervention-current session run-id))
+                (old-context (che-run-intervention-execution-context previous))
+                (old-copy (che-run-intervention--deep-copy old-context))
+                (input (che-run-intervention--deep-copy old-context)))
+           (setcdr (assoc "toolResults" input) (vector "fresh result"))
+           (setq input (che-run-intervention-seal-execution-context input))
+           (let* ((revision (che-run-intervention-revision previous))
+                  (updated (che-run-intervention-set-execution-context
+                            session run-id revision input)))
+             (should (= (1+ revision) (che-run-intervention-revision updated)))
+             (should (equal old-copy old-context))
+             ;; Neither a caller's input nor the returned payload owns storage.
+             (aset (cdr (assoc "toolResults" input)) 0 "caller mutation")
+             (aset (cdr (assoc "toolResults"
+                               (che-run-intervention-execution-context updated)))
+                   0 "return mutation")
+             (let* ((stored (che-run-intervention-current session run-id))
+                    (context (che-run-intervention-execution-context stored))
+                    (bad (che-run-intervention--deep-copy context)))
+               (should (equal ["fresh result"]
+                              (cdr (assoc "toolResults" context))))
+               (should-error
+                (che-run-intervention-set-execution-context
+                 session run-id revision context)
+                :type 'che-run-intervention-stale-revision)
+               (setcdr (assoc "step" bad) (1+ (cdr (assoc "step" bad))))
+               (should-error
+                (che-run-intervention-set-execution-context
+                 session run-id (che-run-intervention-revision stored) bad)
+                :type 'che-run-intervention-invalid)
+               (let ((loaded (che-session-load (che-session-id session))))
+                 (should (equal
+                          (che-run-intervention--json-value
+                           (che-run-intervention-to-alist stored))
+                          (che-run-intervention--json-value
+                           (che-run-intervention-to-alist
+                            (che-run-intervention-current loaded run-id)))))))))
+       (che-run-intervention-unregister-runtime
+        session (che-agent-run-state-run-id run) run)))))
+
 (ert-deftest che-agent-execution-context-normalizes-once-per-operation ()
   "Sealing and verification copy once while retaining restart integrity."
   (che-test-with-temp-dir
@@ -2782,10 +2955,15 @@ steps spent on the question left the correction two."
                 (task-id (che-run-intervention-task-id record))
                 (session-id (che-session-id session))
                 (original (symbol-function 'che-run-intervention--json-value))
-                (depth 0) (copies 0))
-           (setq context (che-run-intervention-execution-context record))
+                (depth 0) (copies 0) (entry-copies 0) entry)
+           (setq context (che-run-intervention-execution-context record)
+                 entry (elt (che-run-intervention--get context 'messageSequence) 0))
            (cl-letf (((symbol-function 'che-run-intervention--json-value)
                       (lambda (value)
+                        (when (and (listp value) (= (length value) 1)
+                                   (equal (che-run-intervention--get value 'ref)
+                                          (che-run-intervention--get entry 'ref)))
+                          (cl-incf entry-copies))
                         (when (and (zerop depth)
                                    (equal run-id
                                           (che-run-intervention--get value 'runId)))
@@ -2795,20 +2973,102 @@ steps spent on the question left the correction two."
                           (cl-decf depth)))))
              (let ((sealed (che-run-intervention-seal-execution-context context)))
                (should (= copies 1))
+               (should (= entry-copies 1))
                (should (equal sealed context))
                (should (che-run-intervention-execution-context-valid-p
                         sealed session-id run-id task-id))
                (should (= copies 2))
+               (should (= entry-copies 2))
                (should (che-run-intervention-execution-context-valid-p
                         (json-parse-string (json-encode sealed)
                                            :object-type 'alist :array-type 'array
                                            :null-object nil :false-object :json-false)
                         session-id run-id task-id))
+               (should (= entry-copies 3))
+               ;; A correctly sealed digest cannot authorize an unknown entry key.
+               (let ((invalid (che-run-intervention--deep-copy context)))
+                 (setcdr (assoc "messageSequence" invalid)
+                         (vector (list (cons "unknown" "message-1"))))
+                 (should-not
+                  (che-run-intervention-execution-context-valid-p
+                   (che-run-intervention-seal-execution-context invalid)
+                   session-id run-id task-id)))
                (setcdr (assoc "step" sealed) (1+ (cdr (assoc "step" sealed))))
                (should-not (che-run-intervention-execution-context-valid-p
                             sealed session-id run-id task-id))
                (should (che-run-intervention-execution-context-valid-p
                         context session-id run-id task-id)))))
+       (che-run-intervention-unregister-runtime
+        session (che-agent-run-state-run-id run) run)))))
+
+(ert-deftest che-agent-intervention-clone-copies-payloads-once-and-validates ()
+  "Typed clones detach both payloads and still reject invalid state or digests."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Clone integrity" 'kimi-code "k3-256k"))
+          (message (che-agent-test--user-message))
+          (call '(:id "clone-call" :name "files_read"
+                  :arguments (("path" . "README.md"))))
+          run)
+     (che-session-add-message session message)
+     (cl-letf (((symbol-function 'che-model-request-events)
+                (lambda (&rest _args) "model-handle")))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :messages (list message) :track-task t))))
+     (unwind-protect
+         (let* ((run-id (che-agent-run-state-run-id run))
+                (response-ref
+                 (che-run-intervention-persist-response
+                  session run-id 1 "clone-response" "clone-request"
+                  'kimi-code "k3-256k"
+                  (list :content "" :finish-reason "tool_calls"
+                        :tool-calls (list call))))
+                record context batch copy
+                (original (symbol-function 'che-run-intervention--deep-copy))
+                (context-copies 0) (batch-copies 0))
+           (che-run-intervention-plan-tool-batch
+            session run-id "clone-batch" response-ref 1
+            (list (list :call call :idempotency 'read-only)))
+           (setq record (che-run-intervention-current session run-id)
+                 context (che-run-intervention-execution-context record)
+                 batch (che-run-intervention-tool-batch record))
+           (cl-letf (((symbol-function 'che-run-intervention--deep-copy)
+                      (lambda (value)
+                        (when (equal value context) (cl-incf context-copies))
+                        (when (equal value batch) (cl-incf batch-copies))
+                        (funcall original value))))
+             (setq copy (che-run-intervention--clone record)))
+           (should (= context-copies 1))
+           (should (= batch-copies 1))
+           (should (equal record copy))
+           (should-not (eq record copy))
+           (should-not (eq context (che-run-intervention-execution-context copy)))
+           (should-not (eq batch (che-run-intervention-tool-batch copy)))
+           (let* ((copied-context (che-run-intervention-execution-context copy))
+                  (copied-sequence (che-run-intervention--get copied-context
+                                                            'messageSequence))
+                  (source-sequence (che-run-intervention--get context
+                                                            'messageSequence)))
+             (should-not (eq copied-sequence source-sequence))
+             (setcdr (assoc "ref" (elt copied-sequence 0)) "changed-reference")
+             (should-not (equal copied-sequence source-sequence))
+             (should-error (che-run-intervention--clone copy)
+                           :type 'che-run-intervention-invalid))
+           (setq copy (che-run-intervention--clone record))
+           (let* ((copied-batch (che-run-intervention-tool-batch copy))
+                  (copied-calls (che-run-intervention--get copied-batch 'calls))
+                  (source-calls (che-run-intervention--get batch 'calls)))
+             (should-not (eq copied-calls source-calls))
+             (setcdr (assq 'argumentsDigest (elt copied-calls 0))
+                     (make-string 64 ?0))
+             (should-not (equal copied-calls source-calls))
+             (should-error (che-run-intervention--clone copy)
+                           :type 'che-run-intervention-invalid))
+           (should (che-run-intervention-validate record))
+           (setq copy (che-run-intervention--clone record))
+           (setf (che-run-intervention-state copy) 'invalid-state)
+           (should-error (che-run-intervention--clone copy)
+                         :type 'che-run-intervention-invalid))
        (che-run-intervention-unregister-runtime
         session (che-agent-run-state-run-id run) run)))))
 

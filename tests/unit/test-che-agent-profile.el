@@ -308,5 +308,118 @@
                              (plist-get event :profile))))
                 "review"))))))
 
+(ert-deftest che-agent-per-run-exclusions-refuse-effects-without-changing-owner ()
+  "Caller exclusions survive synchronization and refuse even forged tool calls."
+  (che-agent-profile-test--isolated
+   (che-test-with-temp-dir
+    (let* ((che-tool-forge-directory temp-dir)
+           (che-tool-forge--registry (make-hash-table :test 'eq))
+           (session (make-che-session
+                     :id "run-scope" :approval-mode 'dangerous
+                     :tool-config '(:enabled-tools (inspect mutate)
+                                    :disabled-tools (inherited)
+                                    :advertised-tools (inspect mutate))))
+           (original (copy-tree (che-session-tool-config session)))
+           (effects 0))
+      (che-test-register-tool
+       (make-che-forged-tool
+        :id 'mutate :name "Mutate" :description "Record state"
+        :language 'elisp :parameters nil :is-active t :usage-count 0
+        :compiled-function (lambda () (setq effects (1+ effects)) "changed")))
+      (dolist (profile '(nil scoped))
+        (when profile
+          (che-agent-profile-test--register
+           profile :tools '(inspect mutate) :tools-specified-p t))
+        (let* ((config (list :profile profile :session session :provider 'kimi-code
+                             :disabled-tools '(mutate) :messages nil))
+               (prepared (che-agent-profile-restrict-config
+                          (che-agent-profile-prepare-config config)))
+               (execution (plist-get prepared :execution-session))
+               (run (che-agent--run-create :session session
+                                          :execution-session execution))
+               result)
+          (should-not (eq execution session))
+          (should (che-session-tool-enabled-p execution 'inspect))
+          (should-not (che-session-tool-enabled-p execution 'mutate))
+          (should-not (che-session-tool-enabled-p execution 'inherited))
+          (should-not (memq 'mutate (plist-get (che-session-tool-config execution)
+                                              :advertised-tools)))
+          (setf (che-session-metadata session) '((newState . "canonical")))
+          (che-agent--synchronize-execution-session run)
+          (should (equal (che-session-metadata execution)
+                         (che-session-metadata session)))
+          (che-tool-caller-execute-async
+           '(:name "mutate" :arguments nil) execution nil
+           (lambda (value) (setq result value))
+           (lambda (error) (ert-fail error)) nil session)
+          (should (string-match-p "disabled for this session" result))
+          (should (= effects 0))
+          (should (equal (che-session-tool-config session) original))
+          (should (eq (che-session-approval-mode execution) 'dangerous))))))))
+
+(ert-deftest che-agent-per-run-exclusions-reject-malformed-before-effects ()
+  "Invalid scope cannot dispatch a model or create a tracked Task."
+  (che-agent-profile-test--isolated
+   (let (dispatch task)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (lambda (&rest _) (setq dispatch t)))
+               ((symbol-function 'che-agent--create-task)
+                (lambda (&rest _) (setq task t))))
+       (dolist (value '("mutate" [mutate] (mutate . tail) (nil) (:mutate)))
+         (should-error
+          (che-agent-start
+           (list :provider 'kimi-code :model "k3-256k" :messages nil
+                 :track-task t :disabled-tools value))))
+       (should-not dispatch)
+       (should-not task)))))
+
+(ert-deftest che-agent-tracked-task-respects-per-run-goal-exclusion ()
+  "Task tracking must not mutate a Goal when progress is forbidden this run."
+  (che-agent-profile-test--isolated
+   (che-test-with-temp-dir
+    (let ((che-task-auto-save nil)
+          (che-task--registry (make-hash-table :test 'equal)))
+      (dolist (disabled '(nil (programming_goal_progress)))
+        (let* ((session (make-che-session :id "tracking-goal"))
+               (goal (che-goal-create
+                      session "Preserve scoped objective"
+                      '(((id . "done") (title . "Evidence is known")))
+                      "Evidence is known"))
+               (before (che-goal-revision goal))
+               (prepared
+                (che-agent-profile-restrict-config
+                 (list :session session :provider 'kimi-code :model "k3-256k"
+                       :run-id "tracking-scope" :disabled-tools disabled)))
+               (task (che-agent--create-task prepared))
+               (current (che-goal-current session)))
+          (should (eq (che-task-status task) 'running))
+          (if disabled
+              (progn (should (= before (che-goal-revision current)))
+                     (should-not (che-goal-task-ids current)))
+            (should (= (1+ before) (che-goal-revision current)))
+            (should (member (che-task-id task) (che-goal-task-ids current))))))))))
+
+(ert-deftest che-agent-start-applies-per-run-exclusions ()
+  "The public run entry applies restrictions even without a profile."
+  (che-agent-profile-test--isolated
+   (che-model-capabilities-register
+    'kimi-code "k3-256k" '(:tools nil :context-window 262144) 'user)
+   (let* ((user (make-che-message :id "scope-user" :role :user :content "inspect"))
+          (session (make-che-session :id "scoped-run" :messages (list user)
+                                     :tool-config '(:disabled-tools (inherited))))
+          run)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (lambda (_model _messages success _error _options)
+                  (funcall success '(:content "done")) 'stub)))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :messages (list user) :disabled-tools '(mutate)))))
+     (should-not (che-session-tool-enabled-p
+                  (che-agent-run-execution-session run) 'mutate))
+     (should-not (che-session-tool-enabled-p
+                  (che-agent-run-execution-session run) 'inherited))
+     (should (equal (che-session-tool-config session)
+                    '(:disabled-tools (inherited)))))))
+
 (provide 'test-che-agent-profile)
 ;;; test-che-agent-profile.el ends here

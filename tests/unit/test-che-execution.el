@@ -5,11 +5,31 @@
 (require 'che-execution)
 
 (defun che-execution-test--wait (record)
-  "Wait for local execution RECORD to finish."
-  (let ((process (che-execution-native-handle record)))
-    (while (and process (process-live-p process))
-      (accept-process-output process 0.05)))
+  "Wait for RECORD's terminal publication, including after process exit."
+  (let ((deadline (+ (float-time) 3)))
+    (while (and (memq (che-execution-record-status record) '(pending running))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.01)))
+  (should-not (memq (che-execution-record-status record) '(pending running)))
   record)
+
+(ert-deftest che-execution-wait-observes-terminal-publication-after-process-exit ()
+  "An exited handle does not substitute for the asynchronous durable outcome."
+  (let* ((process (make-pipe-process :name "execution-wait-fixture" :noquery t))
+         (record (che-execution-record-create :status 'running
+                                               :native-handle process))
+         timer)
+    (delete-process process)
+    (setq timer (run-at-time 0.01 nil
+                             (lambda ()
+                               (setf (che-execution-record-status record)
+                                     'completed))))
+    (unwind-protect
+        (progn
+          (should-not (process-live-p process))
+          (che-execution-test--wait record)
+          (should (eq (che-execution-record-status record) 'completed)))
+      (when (timerp timer) (cancel-timer timer)))))
 
 (ert-deftest che-execution-local-attempt-is-durable-and-correlated ()
   "A local attempt records identity without persisting environment values."

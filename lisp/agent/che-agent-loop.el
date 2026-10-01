@@ -1571,7 +1571,9 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
     (che-agent--block-for-requirement run blocker)
     (cl-return-from che-agent--dispatch-model nil))
   (let* ((options (plist-put (che-agent--options-for-turn run) :stream stream))
-         (timeout (plist-get options :timeout))
+         (timeout (che-llm--request-timeout
+                   (list :connection-profile (plist-get options :connection-profile))
+                   options))
          (content (che-agent--stream-text-create))
          (reasoning (che-agent--stream-text-create))
          (received-payload nil)
@@ -2032,7 +2034,6 @@ need approval carry exclusive accesses and therefore remain serialized."
                   (evidence-id
                    (and (not failed)
                         (che-agent-run-state-session run)
-                        (che-agent-run-state-task-id run)
                         (che-event-id (car lifecycle)))))
              (unless failed
                (aset results index

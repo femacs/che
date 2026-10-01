@@ -281,11 +281,12 @@ with every descendant, while unrelated siblings remain parallel."
          (when (che-task-error task)
            (cons 'error (che-task--event-text (che-task-error task)))))))
 
-(defun che-task--emit (task type)
-  "Emit lifecycle TYPE for TASK."
+(defun che-task--emit (task type &optional session)
+  "Emit lifecycle TYPE for TASK with its explicit producer-owned SESSION."
   (che-event-emit
    type
    :session-id (che-task-session-id task)
+   :session session
    :task-id (che-task-id task)
    :parent-id (che-task-parent-id task)
    :source (or (che-task-source task) 'task)
@@ -558,7 +559,8 @@ tasks and all stale closing tasks become `partial'."
     (task-or-id status
                 &key ((:result result) nil result-supplied-p)
                 ((:error error) nil error-supplied-p)
-                ((:checkpoint checkpoint) nil checkpoint-supplied-p))
+                ((:checkpoint checkpoint) nil checkpoint-supplied-p)
+                session)
   "Move TASK-OR-ID to STATUS with optional durable outcome fields."
   (let* ((task (if (che-task-p task-or-id)
                    task-or-id
@@ -569,6 +571,10 @@ tasks and all stale closing tasks become `partial'."
          (state-changed-p (not (eq from to)))
          (data-updated-p (or result-supplied-p error-supplied-p
                              checkpoint-supplied-p)))
+    (when session
+      (unless (and (che-session-p session)
+                   (equal (che-session-id session) (che-task-session-id task)))
+        (error "Task live Session does not match its Session ID")))
     (unless (memq to che-task-statuses)
       (error "Unknown task status: %S" to))
     (when (and (che-task-terminal-p from) (not (eq from to)))
@@ -601,14 +607,14 @@ tasks and all stale closing tasks become `partial'."
      (state-changed-p
       (cond
        ((and (eq to 'running) (not (eq from 'waiting)))
-        (che-task--emit task 'task-started))
+        (che-task--emit task 'task-started session))
        ((che-task-terminal-p to)
         (unless (che-task-terminal-event-p task)
           (setf (che-task-terminal-event-p task) t)
-          (che-task--emit task 'task-ended)))
-       (t (che-task--emit task 'task-updated))))
+          (che-task--emit task 'task-ended session)))
+       (t (che-task--emit task 'task-updated session))))
      ((and data-updated-p (not (che-task-terminal-p to)))
-      (che-task--emit task 'task-updated)))
+      (che-task--emit task 'task-updated session)))
     (when (and (or (che-task-terminal-p to)
                    (and (eq from 'running)
                         (memq to '(waiting waiting-approval
@@ -673,12 +679,12 @@ When SESSION-ID is non-nil, return only tasks for that session."
         (let ((value
                (funcall
                 runner task
-                (lambda (&optional result)
+                (lambda (&optional result session)
                   (when (eq (che-task-status task) 'running)
-                    (che-task-transition task 'completed :result result)))
-                (lambda (error)
+                    (che-task-transition task 'completed :result result :session session)))
+                (lambda (error &optional session)
                   (when (eq (che-task-status task) 'running)
-                    (che-task-transition task 'failed :error error)))
+                    (che-task-transition task 'failed :error error :session session)))
                 (lambda (status &optional checkpoint)
                   (when (eq (che-task-status task) 'running)
                     (che-task-transition
@@ -752,16 +758,24 @@ When SESSION-ID is non-nil, return only tasks for that session."
   "Return non-terminal direct children of TASK."
   (seq-remove #'che-task-terminal-p (che-task-children task)))
 
-(defun che-task-cancel (id &optional reason)
-  "Cancel task ID once, applying its explicit child policy."
+(defun che-task-cancel (id &optional reason session)
+  "Cancel ID once with its child policy and explicit producer-owned SESSION."
   (let ((task (or (che-task-get id) (error "Task not found: %s" id))))
+    (when session
+      (unless (and (che-session-p session)
+                   (equal (che-session-id session) (che-task-session-id task)))
+        (error "Task live Session does not match its Session ID")))
     (if (che-task-terminal-p task)
         task
       (let ((children (che-task--active-children task)))
         (pcase (che-task-child-policy task)
           ('cancel
            (dolist (child children)
-             (che-task-cancel (che-task-id child) "parent cancelled")))
+             (che-task-cancel
+              (che-task-id child) "parent cancelled"
+              (and session
+                   (equal (che-session-id session) (che-task-session-id child))
+                   session))))
           ('wait
            (when children
              (error "Task %s still has active children" id)))
@@ -778,7 +792,7 @@ When SESSION-ID is non-nil, return only tasks for that session."
               (error
                (setq cancel-error (error-message-string err)))))
           (che-task-transition task 'cancelled
-                                :error (or cancel-error reason)))))))
+                                :error (or cancel-error reason) :session session))))))
 
 (defun che-task-summary (task)
   "Return a bounded public summary for TASK."

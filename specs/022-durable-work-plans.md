@@ -19,6 +19,14 @@ these contracts duplicates the others.
 
 The UI owns fold state and rendering only. Runtime state remains authoritative.
 
+A Session's current Plan is not automatically a new Task's Plan. Task admission
+and closeout may use it only when its foreground Task ID matches that Task, or
+when the Plan has no assigned Task yet. A Plan assigned to another Task remains
+owned by that Task. An explicitly declared Plan ID must resolve in the owning
+Session and satisfy the same ownership rule; a missing or foreign binding fails
+closeout instead of substituting another Plan. Same-Task continuation and an
+unassigned pre-admission Plan retain the usual completion barrier.
+
 ## Plan Contract
 
 The sole unversioned `che-work-plan` record contains:
@@ -93,6 +101,11 @@ Evidence IDs refer to existing runtime facts, including:
 The plan store validates that an evidence ID is syntactically valid and known
 to the current session/task before completing an item. It stores IDs, not
 copied output.
+Successful session-owned tool results expose the persisted post-tool event ID
+as `Evidence ID`, including untracked CLI runs. `Progress call ID` addresses
+run progress and is not a durable Plan evidence reference. Session persistence
+and the existing Session/Task evidence resolver remain the authority; a result
+without a Session does not advertise a persistent evidence ID.
 
 ## Agent Projection
 
@@ -149,6 +162,37 @@ advertise the Plan lifecycle tools. A blocked plan stops with
 `work-plan-blocked`; an active plan that cannot be closed within the bounded
 attempts stops with `active-plan-unclosed`. A terminal plan permits ordinary Agent
 completion.
+
+## Per-Run Authority And Goal Continuation
+
+Automatic Goal continuation is a runtime reminder, not new user authorization.
+The current user's constraints remain effective after every natural model stop;
+a bounded inspection request must not become a Goal/Plan/note mutation merely
+because its selected Goal remains active. Continuation guidance must explicitly
+preserve those constraints and may request lifecycle changes only when authorized.
+
+A caller may supply `:disabled-tools` to `che-agent-start` as a proper list of
+non-nil, non-keyword tool symbols. The list only narrows the resolved Session and
+profile policy. It is unioned with existing exclusions on a private execution
+Session, removed from the advertised menu, and enforced by the ordinary tool
+execution gate. Malformed restrictions fail before model dispatch or Task effects.
+There is no natural-language scope classifier: callers must provide structured
+restrictions when deterministic enforcement is required. A caller can also omit
+`:followup-fn` to make its scoped run finish without automatic Goal continuation.
+
+When `programming_goal_progress` is excluded, built-in Task creation must not
+implicitly link the Task into the Goal, and the UI must not mutate Goal attention
+on terminal events. Task tracking and terminal evidence remain independent.
+Callers restricting all Goal writes must omit automatic Goal follow-up, including
+its budget-exhaustion attention mutation.
+
+Restrictions apply with or without a profile, never alter canonical Session
+policy, and remain in the existing frozen capability policy across synchronization
+and refresh. Restart must reproduce the same restricted capability snapshot; a
+caller that omits the restrictions fails the existing drift check rather than
+resuming with broader authority. They grant no tools or approval authority.
+Neither an empty caller list nor a later lifecycle transition clears inherited exclusions. This
+extends run configuration without a second durable policy record or mode.
 
 ## Recovery
 
@@ -241,8 +285,8 @@ maintaining a second plan store.
 - a stateful tool writes the canonical Session, the execution Session observes the
   committed metadata before the next request, and stale execution metadata can
   never overwrite canonical state;
-- an active or blocked plan can never produce a completed Agent run, while a
-  terminal plan can complete normally;
+- an applicable Task-owned or unassigned active/blocked plan can never produce
+  a completed Agent run, while a terminal plan can complete normally;
 - 1,000 consecutive updates move neither input point nor user scroll position
   and leave no timers or overlays behind;
 - the active plan projection uses at most 5% of median input tokens on the

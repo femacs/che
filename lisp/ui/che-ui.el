@@ -6862,8 +6862,10 @@ is synchronous so completion cannot leave an undrawn final state."
           (setq continuations (1+ continuations))
           (format
            (concat
-            "The selected Goal remains active at revision %d. Continue making concrete progress toward its stopping condition. "
-            "Do not merely restate status. Record verified progress with the Goal tools; if a real external dependency prevents progress, block the Goal with an actionable resume condition; if all required evidence is known, request deterministic completion.")
+            "The selected Goal remains active at revision %d. This runtime reminder grants no new user authorization. "
+            "Keep every current user constraint in force, including read-only scope, attempt limits and prohibitions on Goal, Plan or note mutations. "
+            "Continue only with actions authorized within that scope. If the scoped request is finished or no permitted action remains, answer and stop without expanding the task or recording forbidden bookkeeping. "
+            "When authorized, record verified Goal progress; block only for a real external dependency with an actionable resume condition, and request deterministic completion only when all required evidence is known.")
            (che-goal-revision goal))))))))
 
 (defcustom che-ui-tool-loop-max-steps nil
@@ -7377,6 +7379,11 @@ that may be reused by an isolated automatic-title request."
               (che-ui--performance-report
                (che-ui--agent-task-outcome event))))
           (when (and (eq (plist-get event :status) 'stopped)
+                     (che-session-tool-enabled-p
+                      (if-let* ((run (plist-get event :run)))
+                          (che-agent-run-execution-session run)
+                        session)
+                      'programming_goal_progress)
                      (che-goal-current session)
                      (eq (che-goal-status (che-goal-current session))
                          'active))

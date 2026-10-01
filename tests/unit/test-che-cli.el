@@ -56,7 +56,9 @@
       (delete-directory che-session-directory t))))
 
 (ert-deftest che-cli-run-prints-reply-and-keeps-the-turn ()
-  (let ((che-session-directory (make-temp-file "che-cli-" t)))
+  (let ((che-session-directory (make-temp-file "che-cli-" t))
+        (che-ui-request-timeout 19)
+        (che-ui-tool-followup-timeout 29))
     (unwind-protect
         (cl-letf (((symbol-function 'che-agent-start)
                    (lambda (config)
@@ -74,6 +76,12 @@
                                       :status 'completed
                                       :content "saved reply"))
                        (should (eq (plist-get config :transport) 'sync))
+                       (should (= 19 (plist-get
+                                      (plist-get config :request-options)
+                                      :timeout)))
+                       (should (= 29 (plist-get
+                                      (plist-get config :followup-request-options)
+                                      :timeout)))
                        session)))
                   ((symbol-function 'che-ui--prepare-messages-with-tools)
                    (lambda (messages) messages)))
@@ -110,6 +118,69 @@
                                   (che-cli-parse '("wait"))))))))
             (should (string-match-p "late reply" printed))))
       (delete-directory che-session-directory t))))
+
+(ert-deftest che-cli-tool-evidence-survives-session-resume ()
+  "Untracked CLI tool results expose durable, Session-scoped Plan evidence."
+  (che-test-with-temp-dir
+   (let* ((default-directory temp-dir)
+          (che-session-auto-save t)
+          (che-tool-forge--registry (make-hash-table :test 'eq))
+          (session (che-session-create "CLI evidence" 'kimi-code))
+          (responses
+           (list '(:content "- tool_call:\n  - name: cli-evidence-echo\n  - arguments:\n    - input: observed")
+                 '(:content "done")))
+          (requests nil))
+     (che-test-register-tool
+      (make-che-forged-tool
+       :id 'cli-evidence-echo :name "CLI evidence echo"
+       :description "Return an observation" :language 'elisp
+       :parameters '((:name "input" :type "string" :required t))
+       :compiled-function (lambda (input) (concat "echo:" input))
+       :is-active t :usage-count 0))
+     (che-cli--record-user session "Inspect once")
+     (cl-letf (((symbol-function 'che-ui--prepare-messages-with-tools)
+                #'identity)
+               ((symbol-function 'che-llm-request-async)
+                (lambda (_provider messages success _error _options)
+                  (push messages requests)
+                  (funcall success (pop responses)))))
+       (should (eq 'completed
+                   (plist-get (che-cli--run-agent session) :status))))
+     (should (= 2 (length requests)))
+     (let* ((loaded (che-session-load (che-session-id session)))
+            (tool-message
+             (seq-find (lambda (message) (eq :tool (che-message-role message)))
+                       (che-session-messages loaded)))
+            (text (and tool-message (che-message-text tool-message))))
+       (should (stringp text))
+       (should (string-match
+                "\\`Evidence ID: \\([^[:space:]]+\\)\nProgress call ID: [^\n]+\necho:observed\\'"
+                text))
+       (let* ((id (match-string 1 text))
+              (record (seq-find
+                       (lambda (entry) (equal id (alist-get 'event_id entry)))
+                       (che-session-wire-read-all (che-session-id loaded))))
+              (plan (che-work-plan-create
+                     loaded "Close observed work"
+                     '(((id . "inspect") (title . "Inspect")
+                        (acceptance . "A saved tool observation is available")))))
+              (other (make-che-session :id "foreign-cli-session")))
+         (should record)
+         (should (equal "post-tool" (alist-get 'kind record)))
+         (should-not (alist-get 'agent_task_id record))
+         (should-not (che-work-plan-task-id plan))
+         (should (che-work-plan-evidence-known-p loaded nil id))
+         (should-not (che-work-plan-evidence-known-p other nil id))
+         (setq plan (che-work-plan-transition-item
+                     loaded (che-work-plan-id plan) (che-work-plan-revision plan)
+                     "inspect" 'in-progress))
+         (setq plan (che-work-plan-transition-item
+                     loaded (che-work-plan-id plan) (che-work-plan-revision plan)
+                     "inspect" 'completed :evidence (list id)))
+         (should (eq 'completed (che-work-plan-status plan)))
+         (should (equal (list id)
+                        (che-work-plan-item-evidence
+                         (car (che-work-plan-items plan))))))))))
 
 (provide 'test-che-cli)
 ;;; test-che-cli.el ends here
