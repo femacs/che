@@ -177,7 +177,24 @@ exactly `objective`, `finding`, `evidence` (up to eight successful tool-call IDs
 `next_action`, `repeat_calls` (0..24) and `stop_condition`. Successful tool results
 show a `Progress call ID` naming the exact tool-call ID accepted here. Lifecycle
 `Evidence ID`, execution IDs and task IDs have separate owners and are not report
-references. Bookkeeping results cannot supply progress evidence. Text fields are nonempty
+references. Unknown references are rejected with an explicit namespace explanation
+and up to eight retained tool-call IDs whose result digests are unused. When none
+remain, feedback states that a needed successful observation is required for a
+new finding. This recovery feedback does not accept lifecycle IDs, expose result
+bodies, mutate progress state or extend any budget.
+A response containing accompanying text or companion calls is rejected as an
+entire batch before any report acceptance or ordinary tool effect. Each call
+receives correction feedback; exactly the first progress_report carries the
+kernel contract refusal for that batch. Companion calls are failed observations,
+never successful evidence or mutations. Changed companion names or arguments
+cannot reset the progress_report refusal key. Existing refusal warning/stop
+thresholds and global budgets bound correction attempts; no new retry budget is
+allocated. A later valid standalone report follows the unchanged evidence and
+repeat-allowance rules and does not clear refusal counts. This replaces immediate
+termination on malformed progress-control shape only; Run Stage exclusivity and
+all other control contracts remain unchanged.
+
+Bookkeeping results cannot supply progress evidence. Text fields are nonempty
 and at most 1,000 characters. With zero repeat calls, the runtime requires a new
 finding plus at least one unused successful result digest referenced from the last
 32 successful observations. An accepted evidence report resets inspection review

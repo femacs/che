@@ -272,6 +272,7 @@ No Session mutation API activates this engine yet.  Startup failure is async."
     (unless (and (stringp runtime) (< 0 (length runtime) 257)) (error "Invalid storage runtime"))
     (if existing
         (if (and (equal runtime (che-session-writer-runtime existing))
+                 (not (che-session-writer-closing existing))
                  (memq (che-session-writer-status existing) '(starting idle receiving awaiting-commit)))
             existing
           (error "Session storage ownership is unavailable"))

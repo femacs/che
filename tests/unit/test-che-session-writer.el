@@ -173,6 +173,33 @@
        (che-test-writer-close writer)))))
 
 
+(ert-deftest che-session-writer-close-before-ready-refuses-owner-reuse ()
+  "Closing a starting owner must not return it as a new writable owner."
+  (che-test-with-temp-dir
+   (let* ((che-session-writer--owners (make-hash-table :test #'equal))
+          (writer (che-session-writer-open "closing-owner" temp-dir "runtime"))
+          replacement)
+     (unwind-protect
+         (progn
+           (should (eq 'starting (che-session-writer-status writer)))
+           (che-session-writer-close writer)
+           (should (che-session-writer-closing writer))
+           (should-error
+            (che-session-writer-open "closing-owner" temp-dir "runtime"))
+           (should (eq writer (gethash (che-session-writer-key writer)
+                                      che-session-writer--owners)))
+           (should-not (che-session-writer-queue writer))
+           (che-test-writer-wait
+            (lambda () (eq 'closed (che-session-writer-status writer))))
+           (should-not (gethash (che-session-writer-key writer)
+                                che-session-writer--owners))
+           (setq replacement (che-session-writer-open "closing-owner" temp-dir "runtime"))
+           (should-not (eq replacement writer))
+           (che-test-writer-ready replacement)
+           (should (eq 'idle (che-session-writer-status replacement))))
+       (che-test-writer-close replacement)
+       (che-test-writer-close writer)))))
+
 (defun che-test-writer-wrapper (directory body)
   "Create a test-owned worker wrapper in DIRECTORY with instrumented BODY."
   (let ((file (expand-file-name "worker-wrapper.el" directory)))

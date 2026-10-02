@@ -536,7 +536,7 @@ token cost and a removal condition. This prevents a larger corpus from turning
 into a larger collection of unmeasured prompt folklore.
 
 Language-specific guidance is one input to the model-adaptation policy defined
-by `specs/029-model-adaptive-reliability.md`. Corpus tasks provide evidence; they
+by `specs/0029-model-adaptive-reliability.md`. Corpus tasks provide evidence; they
 do not embed provider or model branches. The initial portability check runs the
 same core manifest independently with DeepSeek `deepseek-flash` and Kimi Code
 `k3-256k`. Results retain separate campaign identities and are never pooled.

@@ -153,7 +153,26 @@ Reports never clear refusal counters or replenish repetition allowance."
     (dolist (ref (append refs nil))
       (let ((entry (seq-find (lambda (entry) (equal ref (aref entry 0)))
                              (che-agent-progress-state-evidence state))))
-        (unless entry (error "Unknown or unsuccessful evidence call ID: %s" ref))
+        (unless entry
+          (let ((available
+                 (seq-take
+                  (delete-dups
+                   (mapcar (lambda (item) (aref item 0))
+                           (seq-remove
+                            (lambda (item)
+                              (member (aref item 1)
+                                      (che-agent-progress-state-used-evidence state)))
+                            (che-agent-progress-state-evidence state))))
+                  8)))
+            (error (concat "Unknown or unsuccessful evidence call ID: %s. "
+                           "Use the exact Progress call ID from a successful tool result. "
+                           "Lifecycle Evidence IDs are not progress references. %s "
+                           "Rejection does not reset counters or extend budgets.")
+                   ref
+                   (if available
+                       (format "Retained unused Progress call IDs (up to eight): %s."
+                               (mapconcat (lambda (id) (format "%S" id)) available ", "))
+                     "No unused successful Progress call IDs are retained; obtain a needed successful observation before reporting a new finding."))))
         (push (aref entry 1) digests)))
     (when (> repeat (- che-agent-progress-repeat-budget
                        (che-agent-progress-state-repeat-spent state)

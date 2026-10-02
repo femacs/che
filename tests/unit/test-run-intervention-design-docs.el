@@ -36,7 +36,7 @@
 (ert-deftest test-run-intervention-design-keeps-state-and-restart-contract ()
   "Pause, hold, stop and restart must retain distinct executable semantics."
   (let ((text (test-run-intervention-design--contents
-               "specs/039-agent-run-intervention.md")))
+               "specs/0039-agent-run-intervention.md")))
     (dolist (required '("pause-pending" "hold-pending" "unknown-after-restart"
                         "Model Request In Flight" "Tool Calls In Flight"
                         "Before The Next Model Request" "non-idempotent"
@@ -46,7 +46,7 @@
 (ert-deftest test-run-intervention-design-keeps-session-vocabulary ()
   "Session grouping, roots, directories and real work targets stay separate."
   (let ((text (test-run-intervention-design--contents
-               "specs/036-session-root-and-current-directory.md")))
+               "specs/0036-session-root-and-current-directory.md")))
     (dolist (required '("session group" "session root" "working directory"
                         "work target" "active target" "owned workspace"
                         "che-switch-session-workdir" "Workspace Return"))
@@ -57,9 +57,9 @@
 (ert-deftest test-run-intervention-design-keeps-control-and-provider-contracts ()
   "Programmatic control and provider runtime specs remain testable."
   (let ((control (test-run-intervention-design--contents
-                  "specs/040-session-control-and-introspection.md"))
+                  "specs/0040-session-control-and-introspection.md"))
         (provider (test-run-intervention-design--contents
-                   "specs/041-provider-connectivity-and-local-runtime.md")))
+                   "specs/0041-provider-connectivity-and-local-runtime.md")))
     (dolist (required '("che-send" "che-cmd" "Session Runtime Projection"
                         "Buffer And Prompt Invariants" "Role Presentation"))
       (should (string-match-p (regexp-quote required) control)))
@@ -73,7 +73,7 @@
   (should
    (equal
     (test-run-intervention-design--goal-quote
-     "specs/038-real-session-execution-reliability.md"
+     "specs/0038-real-session-execution-reliability.md"
      "## Canonical Goal Wording")
     (test-run-intervention-design--goal-quote
      ".agents/10-active/programming-capability-reliability-plan.md"
@@ -82,7 +82,7 @@
 (ert-deftest test-run-intervention-design-keeps-clean-multimodal-schema ()
   "Multimodal persistence must define one current artifact representation."
   (let ((text (test-run-intervention-design--contents
-               "specs/017-multimodal-content.md")))
+               "specs/0017-multimodal-content.md")))
     (should (string-match-p "bidirectional" text))
     (should (string-match-p "no dual-write" text))
     (should-not (string-match-p "Persistence And Migration" text))))

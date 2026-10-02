@@ -51,6 +51,12 @@ an async result handle; it cannot synchronously wait on the UI thread. The
 registry rejects another runtime's live ownership, rather than appending beside
 it. Ownership is not inferred from a stale lock file or PID alone.
 
+Once close is requested, that owner is unavailable for reuse even while its
+worker is still starting. Normal reopen waits for the exact old owner's close
+acknowledgement and registration release; no queued write is accepted through
+an owner already committed to closing. Interrupted ownership still requires
+the separate reconciliation and retirement contracts below.
+
 ### Engine Construction Boundary
 
 The detached engine API opens an owner, submits the four closed job kinds,

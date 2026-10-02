@@ -156,7 +156,7 @@ session. The command does not accept a key as an argument.
 | `--model <name>` | Model name, or `provider/model` |
 | `--provider <symbol>` | Provider symbol, such as `deepseek` |
 | `--name <name>` | Name for a new session |
-| `--output-format text\|json` | Default `text`. `json` is one object with `session`, `status`, and `content` |
+| `--output-format text\|json` | Default `text`. `json` reports Run and Task outcomes separately |
 | `--session-dir <dir>` | Session directory for this run |
 
 `--resume` and `--continue` together are an error. A name or prefix that
@@ -169,9 +169,15 @@ model and directory stored on it, unless this invocation overrides the model.
 A session with no stored directory records the current directory.
 
 `text` writes the final reply to standard output. Diagnostics and usage
-errors go to standard error. Exit status is 0 when the turn completes, 1
-when the run fails or is stopped, and 2 when the arguments or the session
-selector are wrong. The process waits for that one turn, up to 10 minutes.
+errors go to standard error. JSON contains `session`, composed `status`,
+`runStatus`, `taskId`, `taskOutcome`, exact `content` and `reason`. A completed
+Run with a partial Task reports `status: partial`; it does not become success.
+Task fields are null for an untracked call. A tracked Task with an unknown
+outcome reports an error, and successful output has a null reason.
+
+Exit status is 0 when the Run and any tracked Task complete, 1 when either is
+incomplete, stopped or unknown, and 2 when arguments or session selection are
+wrong. The process waits for that one turn, up to 10 minutes.
 
 Calls that need a person's approval are denied. Batch Emacs sets
 `noninteractive`, and `che-approval-noninteractive-policy` defaults to
@@ -179,7 +185,7 @@ Calls that need a person's approval are denied. Batch Emacs sets
 policy to allow every call.
 
 There is no interactive loop, session chooser, or daemon on this entry.
-The contract is [Spec 058](../../specs/058-cli.md).
+The contract is [Spec 058](../../specs/0058-cli.md).
 
 ## Session And Work Concepts
 
@@ -1477,7 +1483,7 @@ These commands exist in the repository but are still being repaired and validate
 - **LSP integration** - Optional integration points exist
 - **Experimental modules** - Refactor, git, indexing extras, and perf helpers are under repair
 
-See `../../specs/021-structured-work-context.md`, `specs/022-durable-work-plans.md` and `specs/042-phase-one-conversational-coding-readiness.md` for the normative contracts; the retired `002-code-mode` series is recorded in `.agents/30-records/logs/stage-2026-09-16-code-mode-spec-family-retired.md`.
+See `../../specs/0021-structured-work-context.md`, `specs/0022-durable-work-plans.md` and `specs/0042-phase-one-conversational-coding-readiness.md` for the normative contracts; the retired `002-code-mode` series is recorded in `.agents/30-records/logs/stage-2026-09-16-code-mode-spec-family-retired.md`.
 
 ## External Capabilities
 

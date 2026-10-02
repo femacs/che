@@ -16,10 +16,10 @@
 
 ;;; Code:
 
-(declare-function che-log "che-log" (format-string &rest arguments))
 
 (require 'cl-lib)
 (require 'json)
+(require 'che-log)
 (require 'subr-x)
 (require 'che-approval-mode)
 (require 'che-content)
@@ -514,6 +514,22 @@ repair below prevents it from being joined to the next valid record."
         (unless (eq (char-before (point-max)) ?\n)
           (write-region "\n" nil filename 'append 'silent))))))
 
+(defun che-session--decoded-json-value (value)
+  "Normalize parsed JSON VALUE to alists while preserving empty objects."
+  (cond
+   ((hash-table-p value)
+    (if (zerop (hash-table-count value))
+        value
+      (let (entries)
+        (maphash (lambda (key item)
+                   (push (cons (intern key)
+                               (che-session--decoded-json-value item)) entries))
+                 value)
+        (nreverse entries))))
+   ((vectorp value)
+    (vconcat (mapcar #'che-session--decoded-json-value (append value nil))))
+   (t value)))
+
 (defun che-session--load-jsonl (filename)
   "Load a session from the JSONL file FILENAME.
 Later state entries override earlier ones.  Corrupt lines are
@@ -529,13 +545,14 @@ skipped."
                       (line-end-position)))))
           (unless (string-empty-p line)
             (let ((entry (condition-case nil
-                             (json-parse-string line
-                                                :object-type 'alist
-                                                :array-type 'array
-                                                :null-object nil
-                                                :false-object :json-false)
+                             (che-session--decoded-json-value
+                              (json-parse-string line
+                                                 :object-type 'hash-table
+                                                 :array-type 'array
+                                                 :null-object nil
+                                                 :false-object :json-false))
                            (error nil))))
-              (when entry
+              (when (and entry (listp entry))
                 (pcase (cdr (assoc 'type entry))
                   ("header"
                    (che-session--assert-json-keys

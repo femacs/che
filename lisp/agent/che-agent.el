@@ -30,6 +30,7 @@
 (require 'che-work-plan)
 (require 'che-workspace)
 (require 'che-run-intervention)
+(require 'che-context)
 
 (defun che-agent-active-p (run)
   "Return non-nil while RUN is still in flight."
@@ -525,6 +526,12 @@ Events are delivered synchronously through :on-event.  The final
                      (plist-put config :model model)
                      :request-options request-options)
                     :run-id run-id))
+         ;; Prove restart continuity before this admission creates a Task or
+         ;; changes activeTaskId.  Later same-runtime lifecycle changes may
+         ;; refresh the summary at the normal request boundary.
+         (_identity-check
+          (when session
+            (che-context--apply-session-summary nil session)))
          (previous-active-id
           (and (null attach-record) session
                (cdr (assoc 'activeTaskId
@@ -863,7 +870,16 @@ alone.  This keeps UI supersession from cancelling intent it did not create."
       t)))
 
 (defun che-agent--queue-message (run queue message)
-  "Queue MESSAGE on RUN QUEUE respecting queue mode."
+  "Queue typed MESSAGE on RUN QUEUE respecting queue mode."
+  (unless (che-message-p message)
+    (signal 'wrong-type-argument (list 'che-message message)))
+  (unless (and (stringp (che-message-content message))
+               (condition-case nil
+                   (che-run-intervention--execution-message-valid-p
+                    (che-run-intervention--json-value
+                     (che-agent--durable-message message)))
+                 (error nil)))
+    (error "Invalid restart-safe Agent feedback message"))
   (let* ((getter (pcase queue
                    ('incorporation #'che-agent-run-state-incorporation-queue)
                    ('successor-incorporation

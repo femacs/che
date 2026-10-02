@@ -2680,8 +2680,27 @@ TRUNCATED is non-nil when tool calls were refused for length."
   "Own progress_report calls without executing an ordinary tool."
   (when (seq-some (lambda (call) (equal (plist-get call :name) "progress_report")) calls)
     (if (or (/= (length calls) 1) (not (string-blank-p content)))
-        (progn
-          (che-agent--finish run 'error "progress_report must be the only content and tool call")
+        (let* ((message
+                "Error: progress_report must be the only content and tool call. The entire batch was refused; no tool ran and no report was accepted. Send one standalone progress_report with empty content, or change approach.")
+               (refusal (che-agent--refusal 'contract 'progress-report-shape message))
+               (assigned nil)
+               (refusals
+                (mapcar (lambda (call)
+                          (when (and (not assigned)
+                                     (equal (plist-get call :name) "progress_report"))
+                            (setq assigned t)
+                            refusal))
+                        calls)))
+          (che-agent--complete-result
+           run result
+           (list :content "" :tool-calls calls
+                 :tool-results (make-list (length calls) message)
+                 :tool-content-parts (make-list (length calls) nil)
+                 :tool-refusals refusals
+                 :tool-failures (make-list (length calls) t)
+                 :tool-progresses (make-list (length calls) 'untracked)
+                 :tool-events nil :parse-error nil)
+           nil)
           t)
       (let* ((state (che-agent-run-state-progress-state run))
              (was-reminded (che-agent-progress-state-reminder state))

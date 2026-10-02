@@ -260,7 +260,7 @@ context 的字节数。列会话只读索引,不遍历会话文件。
 
 ## Ordered Asynchronous Write Successor
 
-Spec 059 (`059-ordered-asynchronous-session-persistence.md`) defines the accepted
+Spec 059 (`0059-ordered-asynchronous-session-persistence.md`) defines the accepted
 replacement write owner, commit acknowledgement and full-result descriptor
 contract. Production activation is pending and must jointly replace all writers,
 event/continuation ordering, restart and viewer/export/retention surfaces. This

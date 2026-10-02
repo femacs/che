@@ -93,10 +93,12 @@ instead of granting every successful tool authority to absorb runtime drift.")
                  (push (cons key (che-run-capability--canonical item))
                        entries))
                value)
-      (sort entries
-            (lambda (left right)
-              (string< (format "%s" (car left))
-                       (format "%s" (car right)))))))
+      (if entries
+          (sort entries
+                (lambda (left right)
+                  (string< (format "%s" (car left))
+                           (format "%s" (car right)))))
+        :json-empty-object)))
    ((vectorp value)
     (vconcat (mapcar #'che-run-capability--canonical (append value nil))))
    ((and (listp value)
@@ -291,6 +293,16 @@ Symbol and string object keys have the same durable identity."
                        (listp definitions))
                    (integerp created-at) (>= created-at 0))
         (error "Invalid durable Agent capability snapshot"))
+      (let ((normalized-facts (che-run-capability--json-stable facts))
+            (tool-facts
+             (che-run-capability--json-stable
+              (che-run-capability--tool-facts
+               (che-run-capability--copy-tool-definitions definitions)))))
+        (unless (and (equal (alist-get 'toolMenuVersion normalized-facts)
+                            (alist-get 'toolMenuVersion tool-facts))
+                     (equal (alist-get 'toolSchemas normalized-facts)
+                            (alist-get 'toolSchemas tool-facts)))
+          (error "Durable tool definitions differ from frozen capability facts")))
       (che-run-capability-snapshot-create-record
        :id id :revision revision :run-id run-id
        :facts (che-run-capability--json-stable facts)

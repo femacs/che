@@ -642,5 +642,48 @@ the same tool are different operations."
               (che-agent--progress-tool-kind
                '(:name "programming_goal_create") nil 'changed))))
 
+(ert-deftest che-agent-progress-wrong-namespace-guides-without-state-change ()
+  "Reject lifecycle IDs and guide recovery using exact retained call IDs."
+  (let ((state (che-agent-progress-state-create)))
+    (che-agent-progress-record-evidence state "provider-opaque-id" "fresh-result")
+    (setf (che-agent-progress-state-review-count state) 12
+          (che-agent-progress-state-same-refusal-count state) 2
+          (che-agent-progress-state-repeat-spent state) 3)
+    (let* ((before (copy-tree (che-agent-progress-state-to-alist state) t))
+           (failure (should-error
+                     (che-agent-progress-report state
+                       (che-agent-progress-test--report 0 ["event-other"] "Found cause"))))
+           (text (error-message-string failure)))
+      (should (string-match-p "Progress call ID" text))
+      (should (string-match-p "Lifecycle Evidence IDs are not progress references" text))
+      (should (string-match-p "provider-opaque-id" text))
+      (should (equal before (che-agent-progress-state-to-alist state))))
+    (should (che-agent-progress-report state
+              (che-agent-progress-test--report 0 ["provider-opaque-id"] "Found cause")))
+    (should (= 2 (che-agent-progress-state-same-refusal-count state)))
+    (should (= 3 (che-agent-progress-state-repeat-spent state)))))
+
+(ert-deftest che-agent-progress-recovery-hints-bound-unused-references ()
+  "Hints exclude consumed digests, bound IDs and never expose result bodies."
+  (let ((state (che-agent-progress-state-create)))
+    (dotimes (i 12)
+      (che-agent-progress-record-evidence state (format "opaque-%02d" i)
+                                          (format "private-result-%d" i)))
+    (setf (che-agent-progress-state-used-evidence state) '("private-result-11"))
+    (let ((text (error-message-string
+                 (should-error (che-agent-progress-report state
+                                 (che-agent-progress-test--report 0 ["event-bad"] "Cause"))))))
+      (should (string-match-p "opaque-10" text))
+      (should (string-match-p "opaque-03" text))
+      (should-not (string-match-p "opaque-11\\|opaque-02\\|private-result" text)))
+    (setf (che-agent-progress-state-used-evidence state)
+          (mapcar (lambda (entry) (aref entry 1))
+                  (che-agent-progress-state-evidence state)))
+    (let ((text (error-message-string
+                 (should-error (che-agent-progress-report state
+                                 (che-agent-progress-test--report 0 ["event-bad"] "Cause"))))))
+      (should (string-match-p "No unused successful Progress call IDs are retained" text))
+      (should-not (string-match-p "opaque-" text)))))
+
 (provide 'test-che-agent-progress)
 ;;; test-che-agent-progress.el ends here

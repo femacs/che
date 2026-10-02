@@ -121,8 +121,10 @@ che "summarize the files in this directory"
 
 Arguments after the options are the prompt. With no prompt, a pipe supplies it.
 `--continue` resumes the latest session; `--resume <id-or-name>` resumes one
-session. `--output-format json` prints one result object. Exit status is 0 when
-the turn completes, 1 when it fails, and 2 when the arguments are wrong. Calls
+session. `--output-format json` distinguishes `runStatus` from `taskOutcome`
+and includes the composed `status` and failure `reason`. Exit status is 0 when
+the Run and any tracked Task complete, 1 when either is incomplete or unknown,
+and 2 when the arguments are wrong. Calls
 that need approval are denied; the command does not wait for input. The option
 list is in the [user guide](docs/books/user-guide.md#one-turn-from-the-shell).
 

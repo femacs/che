@@ -785,9 +785,9 @@ M-x lsp 或 M-x eglot
 ## 相关文档
 
 - [快速参考卡](code-mode-cheatsheet.md) - 一页速查
-- [结构化工作上下文](../specs/021-structured-work-context.md) - 当前契约
-- [持久化工作计划](../specs/022-durable-work-plans.md) - 当前契约
-- [会话执行可靠性](../specs/038-real-session-execution-reliability.md) - 当前契约
+- [结构化工作上下文](../specs/0021-structured-work-context.md) - 当前契约
+- [持久化工作计划](../specs/0022-durable-work-plans.md) - 当前契约
+- [会话执行可靠性](../specs/0038-real-session-execution-reliability.md) - 当前契约
 - 旧的 002 code-mode 系列已退役：见 `.agents/30-records/logs/stage-2026-09-16-code-mode-spec-family-retired.md`
 
 ---

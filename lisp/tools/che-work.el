@@ -194,10 +194,15 @@ something is missing, so the gap says how to close itself."
           (body (format "%s\n%s"
                         (che-work-task-id task)
                         (che-work-task-command task))))
-      (if (and (require 'notifications nil t)
-               (fboundp 'notifications-notify))
-          (notifications-notify :title title :body body
-                                :app-name "che.el")
+      (if (and (not noninteractive)
+               (featurep 'dbusbind))
+          (condition-case nil
+              (if (and (require 'notifications nil t)
+                       (fboundp 'notifications-notify))
+                  (notifications-notify :title title :body body
+                                        :app-name "che.el")
+                (message "%s: %s" title body))
+            (error (message "%s: %s" title body)))
         (message "%s: %s" title body)))))
 
 (defun che-work--task-to-json (task)

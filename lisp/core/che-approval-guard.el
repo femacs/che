@@ -38,7 +38,7 @@
 ;; rather than a blocked user.  That is why this guard is allowed to refuse
 ;; at all, where the tools it was modelled on only ever stay quiet.
 ;;
-;; See specs/013-guard-model-approval.md.
+;; See specs/0013-guard-model-approval.md.
 ;;; Code:
 (require 'cl-lib)
 (require 'seq)

@@ -3,7 +3,7 @@
 ;; Author: che contributors
 ;; Keywords: tests
 ;;; Commentary:
-;; Covers specs/013-guard-model-approval.md.
+;; Covers specs/0013-guard-model-approval.md.
 ;;
 ;; Two groups carry most of the weight.  The floor, because a verdict skips
 ;; the tool's own gate and so the floor is the only thing left underneath

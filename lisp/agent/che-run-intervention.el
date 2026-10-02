@@ -207,6 +207,11 @@
 (defun che-run-intervention--deep-copy (value)
   "Return a detached copy of VALUE, including nested vectors."
   (cond
+   ((hash-table-p value)
+    (let ((copy (copy-hash-table value)))
+      (maphash (lambda (key item)
+                 (puthash key (che-run-intervention--deep-copy item) copy)) value)
+      copy))
    ((vectorp value)
     (vconcat (mapcar #'che-run-intervention--deep-copy
                      (append value nil))))
@@ -976,8 +981,10 @@ BOUNDARY-ID makes repeated delivery idempotent."
                      (che-run-intervention--json-value item))
                entries))
        value)
-      (sort entries (lambda (left right)
-                      (string-lessp (car left) (car right))))))
+      (if entries
+          (sort entries (lambda (left right)
+                          (string-lessp (car left) (car right))))
+        (make-hash-table :test 'equal))))
    ((vectorp value)
     (vconcat (mapcar #'che-run-intervention--json-value
                      (append value nil))))

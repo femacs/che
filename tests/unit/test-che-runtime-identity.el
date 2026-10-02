@@ -245,5 +245,48 @@
          (should-not
           (che-runtime-identity-snapshot-valid-p resigned)))))))
 
+(ert-deftest che-runtime-identity-new-run-verifies-before-task-admission ()
+  "A fresh runtime adopts intact identities before changing the active Task."
+  (che-runtime-identity-test-with-state
+   (che-context-compact-session session 1 nil "manual")
+   (let ((che-runtime-identity-runtime-id "runtime-after-restart")
+         advanced run)
+     (cl-letf (((symbol-function 'che-agent--turn)
+                (lambda (current)
+                  (che-context--apply-session-summary
+                   (che-session-messages session) session)
+                  (setq advanced t run current))))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :track-task t :messages (che-session-messages session)))))
+     (unwind-protect
+         (progn
+           (should advanced)
+           (should-not (equal "task-active" (che-agent-run-state-task-id run)))
+           (should (equal che-runtime-identity-runtime-id
+                          (alist-get 'identityRuntimeId
+                                     (che-context--summary-metadata
+                                      (car (last (che-session-summaries session))))))))
+       (when (and run (che-agent-active-p run)) (che-agent-cancel run))))))
+
+(ert-deftest che-runtime-identity-stale-admission-creates-no-task ()
+  "A mismatched restart fails before Task allocation or active identity change."
+  (che-runtime-identity-test-with-state
+   (che-context-compact-session session 1 nil "manual")
+   (setf (che-workspace-base-revision (che-workspace-get session)) "changed")
+   (let ((che-runtime-identity-runtime-id "runtime-after-restart")
+         (before (hash-table-count che-task--registry)))
+     (cl-letf (((symbol-function 'che-agent--turn)
+                (lambda (_run)
+                  (che-context--apply-session-summary
+                   (che-session-messages session) session))))
+       (should-error
+        (che-agent-start
+         (list :provider 'kimi-code :model "k3-256k" :session session
+               :track-task t :messages (che-session-messages session)))
+        :type 'che-runtime-identity-stale))
+     (should (= before (hash-table-count che-task--registry)))
+     (should (equal "task-active" (che-session-metadata-get session 'activeTaskId))))))
+
 (provide 'test-che-runtime-identity)
 ;;; test-che-runtime-identity.el ends here

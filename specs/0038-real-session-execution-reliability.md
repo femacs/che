@@ -625,7 +625,10 @@ item stays explicitly pending.
    cross-session references, changed workspace ownership or oversized identity
    sets produce an explicit `compaction-identity-stale` event and fail before
    context projection. Successful verification acknowledges the new runtime and
-   persists the refreshed snapshot.
+   persists the refreshed snapshot. Agent admission performs this continuity
+   check before allocating a new Task or replacing the active Task identity;
+   mismatch leaves the Task registry and active identity untouched. Only after
+   verification may the same runtime refresh deliberate lifecycle changes.
 
 ### M22.6: Deterministic And Live Acceptance
 

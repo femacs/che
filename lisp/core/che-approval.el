@@ -20,8 +20,8 @@
 ;; inform the other, so a person could approve a command and watch it be
 ;; refused anyway.
 ;;
-;; See specs/012-approval-modes-and-authorizations.md and
-;; specs/013-guard-model-approval.md.
+;; See specs/0012-approval-modes-and-authorizations.md and
+;; specs/0013-guard-model-approval.md.
 ;;; Code:
 (require 'cl-lib)
 (require 'seq)

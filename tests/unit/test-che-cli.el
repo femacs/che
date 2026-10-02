@@ -182,5 +182,81 @@
                         (che-work-plan-item-evidence
                          (car (che-work-plan-items plan))))))))))
 
+
+(defun test-che-cli--capture-result (session event format)
+  "Capture CLI stdout, stderr and the success value for EVENT."
+  (let (success output errors)
+    (cl-letf (((symbol-function 'external-debugging-output)
+               (lambda (character) (push character errors))))
+      (setq output
+            (with-output-to-string
+              (setq success (che-cli--emit session event format)))))
+    (list :success success :stdout output
+          :stderr (apply #'string (nreverse errors)))))
+
+(ert-deftest che-cli-real-tracked-blank-answer-is-not-success ()
+  "A real partial Task must not become CLI success because its Run completed."
+  (che-test-with-temp-dir
+   (let ((default-directory temp-dir)
+         (session (che-session-create "CLI empty answer" 'kimi-code))
+         end run)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport '((:content "")) (list nil))))
+       (setq run
+             (che-agent-start
+              (list :provider 'kimi-code :session session :track-task t
+                    :messages (list (che-agent-test--user-message))
+                    :on-event (lambda (event)
+                                (when (eq (plist-get event :type) 'agent-end)
+                                  (setq end event)))))))
+     (let* ((task (che-task-get (che-agent-run-state-task-id run)))
+            (captured (test-che-cli--capture-result session end "json"))
+            (record (json-parse-string (plist-get captured :stdout)
+                                       :object-type 'alist)))
+       (should (eq (che-task-status task) 'partial))
+       (should (eq (plist-get end :status) 'completed))
+       (should-not (plist-get captured :success))
+       (should (equal "partial" (alist-get 'status record)))
+       (should (equal "completed" (alist-get 'runStatus record)))
+       (should (equal (che-task-id task) (alist-get 'taskId record)))
+       (should (equal "partial" (alist-get 'taskOutcome record)))
+       (should (equal (che-task-error task) (alist-get 'reason record)))
+       (should (string-match-p "without a final answer"
+                               (plist-get captured :stderr)))))))
+
+(ert-deftest che-cli-tracked-missing-outcome-is-not-success ()
+  "Missing Task outcome is unknown even if the runtime and text look complete."
+  (let* ((session (make-che-session :id "cli-missing-outcome"))
+         (captured (test-che-cli--capture-result
+                    session '(:status completed :task-id "tracked-task"
+                              :content "apparently finished") "json"))
+         (record (json-parse-string (plist-get captured :stdout)
+                                    :object-type 'alist :null-object nil)))
+    (should-not (plist-get captured :success))
+    (should (equal "error" (alist-get 'status record)))
+    (should (equal "completed" (alist-get 'runStatus record)))
+    (should (equal "tracked-task" (alist-get 'taskId record)))
+    (should-not (alist-get 'taskOutcome record))
+    (should (string-match-p "outcome is unavailable" (alist-get 'reason record)))
+    (should (equal "apparently finished" (alist-get 'content record)))))
+
+(ert-deftest che-cli-completed-task-json-preserves-content-and-identities ()
+  "Successful tracked output retains both identities and exact result content."
+  (let* ((session (make-che-session :id "cli-completed-task"))
+         (content "完成\0\n\n")
+         (captured (test-che-cli--capture-result
+                    session (list :status 'completed :task-id "completed-task"
+                                  :task-outcome 'completed :content content) "json"))
+         (record (json-parse-string (plist-get captured :stdout)
+                                    :object-type 'alist :null-object nil)))
+    (should (plist-get captured :success))
+    (should (equal "completed" (alist-get 'status record)))
+    (should (equal "completed" (alist-get 'runStatus record)))
+    (should (equal "completed-task" (alist-get 'taskId record)))
+    (should (equal "completed" (alist-get 'taskOutcome record)))
+    (should (equal content (alist-get 'content record)))
+    (should-not (alist-get 'reason record))
+    (should (string-empty-p (plist-get captured :stderr)))))
+
 (provide 'test-che-cli)
 ;;; test-che-cli.el ends here

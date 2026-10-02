@@ -234,7 +234,7 @@ does not determine workload identity.
 
 - [Architecture](architecture/design.md)
 - [User guide](books/user-guide.md)
-- [Running-input behavior](../specs/010-send-while-running.md)
-- [Unified runtime tasks](../specs/016-unified-runtime-tasks.md)
-- [Durable work plans](../specs/022-durable-work-plans.md)
-- [Multi-session delegation](../specs/049-multi-session-delegation-and-transfer.md)
+- [Running-input behavior](../specs/0010-send-while-running.md)
+- [Unified runtime tasks](../specs/0016-unified-runtime-tasks.md)
+- [Durable work plans](../specs/0022-durable-work-plans.md)
+- [Multi-session delegation](../specs/0049-multi-session-delegation-and-transfer.md)

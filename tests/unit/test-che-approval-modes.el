@@ -3,7 +3,7 @@
 ;; Author: che contributors
 ;; Keywords: tests
 ;;; Commentary:
-;; Covers specs/012-approval-modes-and-authorizations.md: the three modes, exact
+;; Covers specs/0012-approval-modes-and-authorizations.md: the three modes, exact
 ;; operation authorization, and the command gate's human-consent boundary.
 ;;; Code:
 (require 'ert)

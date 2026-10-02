@@ -115,7 +115,12 @@ retention.
 
 Every transition is compare-and-swap against run id and revision. Duplicate
 commands are idempotent and every accepted or refused transition emits one
-bounded session event.
+bounded session event. Agent incorporation and follow-up APIs require typed
+Message records whose durable projection has a nonempty bounded ID, a supported
+role and string content. Invalid types or invalid durable message shapes fail
+before changing any queue, emitting
+an admission event, refreshing a budget or persisting execution context; valid
+messages keep the same incorporation and follow-up semantics.
 
 Every live record also names its owning Emacs runtime instance. Loading the same
 session again inside that process is observation, not restart. Restart
@@ -211,7 +216,12 @@ quota. Pause never creates an unbounded second transcript.
 The executable context is strict and digest-protected. Capability definitions and
 facts are normalized through the same JSON value shape used by session storage,
 so a restart cannot create false drift from alist/vector or inherited approval
-representations. The capability snapshot records effective approval authority and
+representations. Empty objects, arrays, null and false retain distinct JSON types
+through sealing and Session persistence. Capability digests distinguish an empty
+object from null, and restored tool definitions must match both the frozen menu
+and per-tool schema digests. Damaged snapshots are rejected, never reconstructed
+by guessing a schema or silently using the live menu for an attached Run.
+The capability snapshot records effective approval authority and
 the legacy approval enable gate separately, while credential facts remain
 non-secret. Invalid shapes, changed digests, identity drift and unknown actions
 fail attachment before any request or tool effect.
@@ -287,7 +297,7 @@ remaining operation identity, never as successful termination.
 
 ## Ordered Asynchronous Write Successor
 
-Spec 059 (`059-ordered-asynchronous-session-persistence.md`) defines the accepted
+Spec 059 (`0059-ordered-asynchronous-session-persistence.md`) defines the accepted
 replacement write owner, commit acknowledgement and full-result descriptor
 contract. Production activation is pending and must jointly replace all writers,
 event/continuation ordering, restart and viewer/export/retention surfaces. This

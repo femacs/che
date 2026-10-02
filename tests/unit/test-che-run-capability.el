@@ -129,11 +129,11 @@
                         (working-directory . ,temp-dir))))
           (snapshot (che-test-run-capability--capture
                      session 'kimi-code "k3-256k" "run-json" 1))
-          (json-object-type 'alist)
-          (json-array-type 'vector)
-          (json-key-type 'symbol)
-          (stored (json-read-from-string
-                   (json-encode (che-run-capability-to-alist snapshot))))
+          (stored (che-session--decoded-json-value
+                   (json-parse-string
+                    (json-encode (che-run-capability-to-alist snapshot))
+                    :object-type 'hash-table :array-type 'array
+                    :null-object nil :false-object :json-false)))
           (restored (che-run-capability-from-alist stored)))
      (should (equal (che-run-capability-snapshot-id snapshot)
                     (che-run-capability-snapshot-id restored)))
@@ -226,11 +226,8 @@
                         (working-directory . ,temp-dir))))
           (snapshot (che-test-run-capability--capture
                      session 'kimi-code "k3-256k" "run-string-keys" 1))
-          (json-object-type 'alist)
-          (json-array-type 'vector)
-          (json-key-type 'string)
-          (stored (json-read-from-string
-                   (json-encode (che-run-capability-to-alist snapshot))))
+          (stored (che-run-intervention--json-value
+                   (che-run-capability-to-alist snapshot)))
           (restored (che-run-capability-from-alist stored)))
      (should (equal (che-run-capability-snapshot-id snapshot)
                     (che-run-capability-snapshot-id restored)))
@@ -705,6 +702,53 @@
                  (equal '(toolMenuVersion toolSchemas)
                         (plist-get event :changed-fields))))
           events))))))
+
+(defun che-test-run-capability--empty-object-tool ()
+  "Return one native no-argument tool with explicit JSON types."
+  (vector `((type . "function")
+            (function . ((name . "no_arguments")
+                         (description . "Observe the date")
+                         (parameters . ((type . "object")
+                                        (properties . ,(make-hash-table :test 'equal))
+                                        (required . [])
+                                        (additionalProperties . :json-false))))))))
+
+(ert-deftest che-run-capability-session-roundtrip-preserves-empty-schema-objects ()
+  "Exercise real Session JSONL persistence, not an in-memory snapshot copy."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Schema roundtrip" 'kimi-code "k3-256k"))
+          (snapshot (che-run-capability-capture
+                     :revision 1 :run-id "schema-roundtrip" :provider 'kimi-code
+                     :model "k3-256k"
+                     :tool-definitions (che-test-run-capability--empty-object-tool))))
+     (che-session-metadata-set session 'capturedCapability
+                               (che-run-capability-to-alist snapshot))
+     (che-session-save-state session)
+     (let* ((loaded (che-session-load (che-session-id session)))
+            (restored (che-run-capability-from-alist
+                       (che-session-metadata-get loaded 'capturedCapability)))
+            (tool (aref (che-run-capability-snapshot-tool-definitions restored) 0))
+            (schema (alist-get 'parameters (alist-get 'function tool))))
+       (should (equal "{}" (json-encode (alist-get 'properties schema))))
+       (should (equal "[]" (json-encode (alist-get 'required schema))))
+       (should (eq :json-false (alist-get 'additionalProperties schema)))
+       (should (equal (che-run-capability-snapshot-id snapshot)
+                      (che-run-capability-snapshot-id restored)))))))
+
+(ert-deftest che-run-capability-digest-distinguishes-null-and-empty-object ()
+  (should-not (equal (che-run-capability--digest nil)
+                     (che-run-capability--digest (make-hash-table :test 'equal)))))
+
+(ert-deftest che-run-capability-refuses-definitions-not-bound-to-facts ()
+  "A changed schema must not be adopted under the frozen capability facts."
+  (let* ((snapshot (che-run-capability-capture
+                    :revision 1 :run-id "schema-boundary" :provider 'kimi-code
+                    :model "k3-256k"
+                    :tool-definitions (che-test-run-capability--empty-object-tool)))
+         (stored (che-run-capability-to-alist snapshot))
+         (tool (aref (alist-get 'toolDefinitions stored) 0)))
+    (setf (alist-get 'properties (alist-get 'parameters (alist-get 'function tool))) nil)
+    (should-error (che-run-capability-from-alist stored))))
 
 (provide 'test-che-run-capability)
 ;;; test-che-run-capability.el ends here

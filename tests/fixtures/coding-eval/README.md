@@ -186,4 +186,4 @@ after a campaign, compare repository status and disk use and scan for owned
 processes, copied workspaces, build directories and temporary worktrees.
 
 The complete design and final thresholds are in
-`specs/028-programming-evaluation-corpus.md`.
+`specs/0028-programming-evaluation-corpus.md`.

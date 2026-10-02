@@ -40,7 +40,7 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 |---|---|---|
 | `knowledge.json` | 必需 | 源清单（manifest） |
 | `index.jsonl` | 可选 | 检索索引；没有它的源**不可检索**，但可按路径读 |
-| 清单 `entry` 字段指定的文件（惯例 `README.md`） | 必需 | 入口页：这个源是什么、怎么用 |
+| 清单 `entry` 字段指定的文件（惯例 `0061-index.md`） | 必需 | 入口页：这个源是什么、怎么用 |
 
 除这三个保留名字外，其余材料文件的名字与目录布局由源作者决定，本文不做规定。
 
@@ -50,7 +50,7 @@ Does not own: 权威阶梯、跨层通道、密钥栅栏、预算表、注入与
 
 ```json
 {"id":"rust-book","title":"The Rust Book","revision":"2024-03","kinds":["book"],
- "topics":["rust","lifetimes"],"license":"CC-BY-4.0","entry":"README.md","index":"index.jsonl"}
+ "topics":["rust","lifetimes"],"license":"CC-BY-4.0","entry":"0061-index.md","index":"index.jsonl"}
 ```
 
 | 字段 | 语义 |

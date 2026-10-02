@@ -110,6 +110,13 @@ unified-task projection.
 
 ## Composed Closure
 
+Consumers must preserve the distinction between normal Run termination and
+Task completion. The CLI projects the terminal event's Task identity/outcome
+and returns failure for a non-completed or unknown tracked Task, even when the
+Run completed. It never reloads a Session or infers completion from final text;
+Spec058 defines the output and exit contract.
+
+
 Every session-backed Agent task creates a closeout record before execution. The
 record binds one session, task, run, optional plan and optional workspace to an
 ordered declaration of remote, integration, workspace and local postconditions.

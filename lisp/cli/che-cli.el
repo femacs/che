@@ -44,8 +44,8 @@ A new run records the current directory.  A resumed run uses the
 directory stored on the session.  An empty stored directory uses
 the current directory.
 
-Exit status is 0 when the turn completes, 1 when the run fails, and
-2 when the arguments or the session selector are wrong.
+Exit status is 0 when the Run and any tracked Task complete, 1 when
+either does not complete, and 2 for invalid arguments or session selection.
 "
   "Help text for the chat command.")
 
@@ -238,19 +238,39 @@ onto SESSION, which is what makes --resume see them next time."
               :reason "the turn did not finish"))))
 
 (defun che-cli--emit (session event format)
-  "Print EVENT for SESSION in FORMAT."
-  (let ((status (plist-get event :status))
-        (content (or (plist-get event :content) "")))
-    (unless (eq status 'completed)
-      (princ (format "che: %s\n"
-                     (or (plist-get event :reason) status "the turn failed"))
-             #'external-debugging-output))
+  "Print EVENT for SESSION in FORMAT and return composed success."
+  (let* ((run-status (plist-get event :status))
+         (task-id (plist-get event :task-id))
+         (task-outcome (plist-get event :task-outcome))
+         (known-outcome
+          (memq task-outcome '(completed partial blocked failed cancelled)))
+         (status (cond ((not (eq run-status 'completed))
+                        (or run-status 'error))
+                       ((and task-id (not known-outcome)) 'error)
+                       ((and task-id (not (eq task-outcome 'completed)))
+                        task-outcome)
+                       (t run-status)))
+         (content (or (plist-get event :content) ""))
+         (reason
+          (unless (eq status 'completed)
+            (if (and task-id (not known-outcome))
+                "Tracked task outcome is unavailable."
+              (format "%s" (or (plist-get event :task-outcome-error)
+                               (plist-get event :reason)
+                               status "the turn failed"))))))
+    (when reason
+      (princ (format "che: %s\n" reason) #'external-debugging-output))
     (if (equal format "json")
         (princ (concat
                 (json-encode
                  `((session . ,(che-session-id session))
-                   (status . ,(symbol-name (or status 'error)))
-                   (content . ,content)))
+                   (status . ,(symbol-name status))
+                   (runStatus . ,(symbol-name (or run-status 'error)))
+                   (taskId . ,task-id)
+                   (taskOutcome . ,(and known-outcome
+                                        (symbol-name task-outcome)))
+                   (content . ,content)
+                   (reason . ,reason)))
                 "\n"))
       (when (and (stringp content) (not (string-empty-p content)))
         (princ content)

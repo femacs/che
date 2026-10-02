@@ -9,6 +9,16 @@
   "Return one isolated test session."
   (che-session-create "Run intervention" 'kimi-code "k3-256k"))
 
+(defun che-run-intervention-test--mutate (operation session run-id &rest arguments)
+  "Await an owned mutation in the batch fixture and return committed authority."
+  (let ((handle (apply operation session run-id arguments)))
+    (when handle
+      (should (che-session-store-handle-p handle))
+      (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+      (should (che-session-store-handle-committed-p handle))
+      (should-not (che-session-store-handle-reason handle)))
+    (che-run-intervention-current session run-id)))
+
 (ert-deftest che-run-intervention-digest-retains-canonical-bytes ()
   "Unicode, nested objects and JSON sentinel values retain their digest."
   (should
@@ -155,13 +165,13 @@
   "The shelf receives one bounded projection of the newest active run."
   (che-test-with-temp-dir
    (let* ((session (che-run-intervention-test--session))
-          (record (che-run-intervention-open session "run-visible")))
+          (record (che-run-intervention-test--mutate #'che-run-intervention-open session "run-visible")))
      (setq record
-           (che-run-intervention-request
+           (che-run-intervention-test--mutate #'che-run-intervention-request
             session "run-visible" (che-run-intervention-revision record)
             'pause "pause-visible"))
      (setq record
-           (che-run-intervention-reach-boundary
+           (che-run-intervention-test--mutate #'che-run-intervention-reach-boundary
             session "run-visible" (che-run-intervention-revision record)
             'response-ready 'response-persisted-before-parse
             "boundary-visible" :next-action 'parse-response))
@@ -264,7 +274,7 @@
   (che-test-with-temp-dir
    (let* ((session (che-run-intervention-test--session))
           (record (che-run-intervention-to-alist
-                   (che-run-intervention-open session "future")))
+                   (che-run-intervention-test--mutate #'che-run-intervention-open session "future")))
           (raw (list (append '((obsoleteField . t)) record))))
      (che-session-metadata-set session 'runInterventions (vconcat raw))
      (let ((before (copy-tree
@@ -280,7 +290,7 @@
   (che-test-with-temp-dir
    (let* ((session (che-run-intervention-test--session))
           (valid (che-run-intervention-to-alist
-                  (che-run-intervention-open session "valid"))))
+                  (che-run-intervention-test--mutate #'che-run-intervention-open session "valid"))))
      (che-session-metadata-set
       session 'runInterventions
       (vector (assq-delete-all 'runId (copy-tree valid))))
@@ -311,13 +321,13 @@
           (push (list (che-event-type event)
                       (che-event-payload event))
                 events))))
-     (che-run-intervention-open session "run-events")
-     (che-run-intervention-request
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "run-events")
+     (che-run-intervention-test--mutate #'che-run-intervention-request
       session "run-events" 1 'pause "pause-events")
-     (che-run-intervention-request
+     (che-run-intervention-test--mutate #'che-run-intervention-request
       session "run-events" 1 'pause "pause-events")
      (should-error
-      (che-run-intervention-request
+      (che-run-intervention-test--mutate #'che-run-intervention-request
        session "run-events" 1 'resume "resume-stale")
       :type 'che-run-intervention-stale-revision)
      (should (= 4 (length events)))
@@ -339,10 +349,10 @@
       (lambda (event)
         (when (eq 'run-intervention (che-event-source event))
           (push event events))))
-     (che-run-intervention-open session "run-boundary-events")
-     (che-run-intervention-request
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "run-boundary-events")
+     (che-run-intervention-test--mutate #'che-run-intervention-request
       session "run-boundary-events" 1 'pause "pause-events")
-     (che-run-intervention-reach-boundary
+     (che-run-intervention-test--mutate #'che-run-intervention-reach-boundary
       session "run-boundary-events" 2 'response-ready
       'response-persisted-before-parse "response-boundary")
      (let* ((event (seq-find
@@ -384,12 +394,12 @@
   (che-test-with-temp-dir
    (let ((che-run-intervention-max-records 2)
          (session (che-run-intervention-test--session)))
-     (che-run-intervention-open session "terminal")
-     (che-run-intervention-request session "terminal" 1 'stop "stop-old")
-     (che-run-intervention-complete-stop
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "terminal")
+     (che-run-intervention-test--mutate #'che-run-intervention-request session "terminal" 1 'stop "stop-old")
+     (che-run-intervention-test--mutate #'che-run-intervention-complete-stop
       session "terminal" 2 "complete-old")
-     (che-run-intervention-open session "active-1")
-     (che-run-intervention-open session "active-2")
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "active-1")
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "active-2")
      (let ((ids (mapcar #'che-run-intervention-run-id
                         (che-run-intervention-list session))))
        (should (= 2 (length ids)))
