@@ -106,7 +106,7 @@ The result is runtime-authored evidence suitable for requirement admission."
 
 (defconst che-agent--runtime-task-metadata-keys
   '("adapter" "restartPolicy" "runId" "planId" "workTargetId"
-    "workspaceId" "closeoutId")
+    "workspaceId" "closeoutId" "requestEvidence")
   "Task metadata keys owned exclusively by the Agent runtime.")
 
 (defun che-agent--external-task-metadata (metadata)
@@ -397,6 +397,29 @@ function never executes remote, integration, workspace or local cleanup."
       (required . t) (retryPolicy . "idempotent")))
    (copy-tree (plist-get config :closeout-postconditions))))
 
+(defun che-agent--request-evidence (config)
+  "Capture CONFIG's explicitly identified canonical user request, without I/O."
+  (when-let* ((id (plist-get config :request-message-id)))
+    (let* ((session (plist-get config :session))
+           (find (lambda (messages)
+                   (let ((matches (seq-filter
+                                   (lambda (message) (equal id (che-message-id message))) messages)))
+                     (unless (= 1 (length matches))
+                       (error "Direct user request identity is absent or duplicated"))
+                     (car matches))))
+           (message (and session (funcall find (che-session-messages session))))
+           (initial (funcall find (plist-get config :messages))))
+      (unless (and (stringp id) (< 0 (length id) 257) message initial
+                   (eq (che-message-role message) :user)
+                   (eq (che-message-role initial) :user)
+                   (equal (che-message-content message) (che-message-content initial)))
+        (error "Direct user request identity differs"))
+      (let ((text (che-message-content message)))
+        (when (and (stringp text) (<= (string-bytes text) 8192))
+          `((messageId . ,(copy-sequence id))
+            (contentDigest . ,(secure-hash 'sha256 text))
+            (text . ,(copy-sequence text))))))))
+
 (defun che-agent--create-task (config)
   "Create the foreground runtime task requested by CONFIG."
   (let* ((session (plist-get config :session))
@@ -422,6 +445,8 @@ function never executes remote, integration, workspace or local cleanup."
            '((adapter . "agent")
              (restartPolicy . "attach"))
            `((runId . ,run-id))
+           (when-let* ((evidence (che-agent--request-evidence config)))
+             (list (cons 'requestEvidence evidence)))
            (when plan-id `((planId . ,plan-id)))
            (when work-target-id `((workTargetId . ,work-target-id)))
            (when workspace `((workspaceId . ,(che-workspace-id workspace))))

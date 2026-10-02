@@ -394,6 +394,12 @@ session migration or a second Agent implementation.
   review and an explicit stop before the outer timeout.
 - Reworded reports, invalid references, failed results and renewed repeat intent
   cannot replenish consumed budgets or reset refusal protection.
+- A failed operation classified as authorization remains refused locally for the
+  same normalized call and capability snapshot throughout its Run. Inspection or
+  unrelated mutation/verification cannot establish new permission and cannot
+  reopen it. Changed operation/scope or a changed capability snapshot is a new
+  adjudication; a fresh explicitly admitted Task has its own Run failure state.
+  Ordinary execution failures still permit an informed retry after new evidence.
 - A direct write that leaves every target unchanged cannot reset progress state;
   a subsequent observable mutation can.
 - Only a refusal, carrying one class from `contract`, `boundary`,

@@ -7529,6 +7529,11 @@ this -- the event still reaches every observer and every other consumer.")
               (list :provider provider
                     :model model
                     :messages messages-with-tools
+                    :request-message-id
+                    (when-let* ((user (seq-find
+                                      (lambda (message) (eq (che-message-role message) :user))
+                                      (reverse messages))))
+                      (che-message-id user))
                     :session session
                     :track-task t
                     :task-title (che-session-display-name session)

@@ -1,17 +1,207 @@
 ;;; che-tool-pr-state.el --- Owned hosted PR state -*- lexical-binding: t; -*-
 
 (require 'che-tool-pr)
+(require 'che-tool-pr-workflow)
+
+(defvar che-tool-pr-state--thread-observations (make-hash-table :test #'equal)
+  "Process-local scoped membership from successful native thread observations.")
+(defvar che-tool-pr-state--observation-sequence 0)
+
+(defun che-tool-pr-state--thread-scope (plan)
+  "Return PLAN's complete immutable thread membership scope."
+  (let ((inner (che-tool-pr--inner plan)) (proposal (alist-get 'proposal plan)))
+    (json-encode
+     (list (alist-get 'sessionId inner) (alist-get 'taskId inner)
+           (alist-get 'repository plan)
+           (mapcar (lambda (key) (che-tool-vcs--argument proposal key))
+                   '("workspaceId" "expectedHead" "remote" "branch" "number"))))))
+
+(defun che-tool-pr-state--thread-member (plan)
+  "Require PLAN's selected thread to belong to its scoped recent observation."
+  (let* ((proposal (alist-get 'proposal plan))
+         (id (che-tool-vcs--argument proposal "observationId"))
+         (thread (che-tool-vcs--argument proposal "threadId"))
+         (record (gethash id che-tool-pr-state--thread-observations)))
+    (unless (and record (<= 0 (- (float-time) (plist-get record :time)))
+                 (< (- (float-time) (plist-get record :time)) 600)
+                 (equal (plist-get record :scope) (che-tool-pr-state--thread-scope plan))
+                 (member thread (plist-get record :unresolved)))
+      (error "Thread observation membership is absent, stale or foreign"))))
+
+(defun che-tool-pr-state--remember-threads (plan observation)
+  "Record only matching OBSERVATION membership; return its opaque identifier."
+  (when (>= (hash-table-count che-tool-pr-state--thread-observations) 32)
+    (let (oldest oldest-time)
+      (maphash (lambda (key value)
+                 (when (or (null oldest-time) (< (plist-get value :time) oldest-time))
+                   (setq oldest key oldest-time (plist-get value :time))))
+               che-tool-pr-state--thread-observations)
+      (remhash oldest che-tool-pr-state--thread-observations)))
+  (let ((id (secure-hash 'sha256
+                         (format "%s:%s:%s" (float-time)
+                                 (cl-incf che-tool-pr-state--observation-sequence)
+                                 (random)))))
+    (puthash id
+             (list :time (float-time) :scope (che-tool-pr-state--thread-scope plan)
+                   :unresolved
+                   (mapcar (lambda (thread) (copy-sequence (alist-get 'id thread)))
+                           (seq-filter (lambda (thread)
+                                         (eq :json-false (alist-get 'isResolved thread)))
+                                       (alist-get 'threads observation))))
+             che-tool-pr-state--thread-observations)
+    id))
+
+(defun che-tool-pr-state--fields (data keys)
+  "Require DATA to contain exactly the object KEYS, without duplicate keys."
+  (unless (and (listp data) (= (length data) (length keys))
+               (= (length (delete-dups (mapcar #'car data))) (length keys))
+               (seq-every-p (lambda (pair) (memq (car pair) keys)) data))
+    (error "Invalid hosted object fields"))
+  data)
+
+(defun che-tool-pr-state--string (value maximum)
+  "Require one nonempty bounded hosted string VALUE of at most MAXIMUM chars."
+  (unless (and (stringp value) (<= 1 (length value) maximum))
+    (error "Invalid hosted string"))
+  value)
+
+(defun che-tool-pr-state--connection (data maximum)
+  "Read complete bounded DATA connection with at most MAXIMUM nodes."
+  (che-tool-pr-state--fields data '(pageInfo nodes))
+  (let ((page (che-tool-pr-state--fields (alist-get 'pageInfo data) '(hasNextPage)))
+        (nodes (alist-get 'nodes data)))
+    (unless (and (eq :json-false (alist-get 'hasNextPage page))
+                 (vectorp nodes) (<= (length nodes) maximum))
+      (error "Incomplete or oversized hosted connection"))
+    (append nodes nil)))
+
+(defconst che-tool-pr-state--threads-query
+  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number state isDraft headRefOid headRefName baseRefName url reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(first:10){pageInfo{hasNextPage} nodes{id body}}}}}}}")
+(defconst che-tool-pr-state--resolve-query
+  "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}")
+
+(defconst che-tool-pr-state--checks-query
+  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number state isDraft headRefOid headRefName baseRefName url reviewDecision statusCheckRollup{commit{oid} contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{id name status conclusion detailsUrl} ... on StatusContext{id context state targetUrl}}}}}}}")
+
+(defun che-tool-pr-state--checks-data (data)
+  "Validate complete bounded checks DATA without interpreting it as merge consent."
+  (che-tool-pr-state--fields data '(data))
+  (let* ((body (che-tool-pr-state--fields (alist-get 'data data) '(repository)))
+         (repo (che-tool-pr-state--fields (alist-get 'repository body) '(pullRequest)))
+         (pr (che-tool-pr-state--fields
+              (alist-get 'pullRequest repo)
+              '(number state isDraft headRefOid headRefName baseRefName url
+                       reviewDecision statusCheckRollup)))
+         (rollup (alist-get 'statusCheckRollup pr)) head contexts seen)
+    (unless (member (alist-get 'reviewDecision pr)
+                    '(nil "APPROVED" "CHANGES_REQUESTED" "REVIEW_REQUIRED"))
+      (error "Invalid hosted review decision"))
+    (when rollup
+      (che-tool-pr-state--fields rollup '(commit contexts))
+      (setq head (alist-get 'oid (che-tool-pr-state--fields (alist-get 'commit rollup) '(oid)))
+            contexts (che-tool-pr-state--connection (alist-get 'contexts rollup) 100))
+      (che-tool-vcs-publish--oid head)
+      (dolist (context contexts)
+        (let* ((type (alist-get '__typename context))
+               (check (equal type "CheckRun"))
+               (name (if check 'name 'context))
+               (url (if check 'detailsUrl 'targetUrl)))
+          (cond
+           (check
+            (che-tool-pr-state--fields context '(__typename id name status conclusion detailsUrl))
+            (unless (and (member (alist-get 'status context)
+                                 '("REQUESTED" "QUEUED" "IN_PROGRESS" "COMPLETED" "WAITING" "PENDING"))
+                         (member (alist-get 'conclusion context)
+                                 '(nil "ACTION_REQUIRED" "TIMED_OUT" "CANCELLED" "FAILURE" "SUCCESS"
+                                       "NEUTRAL" "SKIPPED" "STARTUP_FAILURE" "STALE")))
+              (error "Invalid hosted check state")))
+           ((equal type "StatusContext")
+            (che-tool-pr-state--fields context '(__typename id context state targetUrl))
+            (unless (member (alist-get 'state context)
+                            '("EXPECTED" "ERROR" "FAILURE" "PENDING" "SUCCESS"))
+              (error "Invalid hosted status state")))
+           (t (error "Unknown hosted check type")))
+          (let ((id (che-tool-pr-state--string (alist-get 'id context) 256)))
+            (when (member id seen) (error "Duplicate hosted check")) (push id seen))
+          (che-tool-pr-state--string (alist-get name context) 512)
+          (when (alist-get url context)
+            (che-tool-pr-state--string (alist-get url context) 4096)))))
+    (append (assq-delete-all 'statusCheckRollup (copy-tree pr))
+            (list (cons 'checkHead head) (cons 'checks (vconcat contexts))))))
+
+(defun che-tool-pr-state--threads-data (data)
+  "Validate one complete GraphQL DATA observation; return ordinary PR fields."
+  (che-tool-pr-state--fields data '(data))
+  (let* ((body (che-tool-pr-state--fields (alist-get 'data data) '(repository)))
+         (repo (che-tool-pr-state--fields (alist-get 'repository body) '(pullRequest)))
+         (pr (che-tool-pr-state--fields
+              (alist-get 'pullRequest repo)
+              '(number state isDraft headRefOid headRefName baseRefName url reviewThreads)))
+         (threads (che-tool-pr-state--connection (alist-get 'reviewThreads pr) 100))
+         seen comments-seen)
+    (dolist (thread threads)
+      (che-tool-pr-state--fields thread '(id isResolved isOutdated path line comments))
+      (let ((id (che-tool-pr-state--string (alist-get 'id thread) 256)))
+        (when (member id seen) (error "Duplicate hosted thread")) (push id seen))
+      (dolist (key '(isResolved isOutdated))
+        (unless (memq (alist-get key thread) '(t :json-false)) (error "Invalid thread boolean")))
+      (che-tool-pr-state--string (alist-get 'path thread) 4096)
+      (let ((line (alist-get 'line thread)))
+        (unless (or (null line) (and (integerp line) (<= 1 line 2147483647)))
+          (error "Invalid thread line")))
+      (dolist (comment (che-tool-pr-state--connection (alist-get 'comments thread) 10))
+        (che-tool-pr-state--fields comment '(id body))
+        (let ((id (che-tool-pr-state--string (alist-get 'id comment) 256)))
+          (when (member id comments-seen) (error "Duplicate hosted comment")) (push id comments-seen))
+        (unless (and (stringp (alist-get 'body comment))
+                     (<= (length (alist-get 'body comment)) 16384))
+          (error "Invalid comment body"))))
+    (cons (cons 'threads threads) (assq-delete-all 'reviewThreads (copy-tree pr)))))
+
+(defun che-tool-pr-state--resolve-data (plan text)
+  "Require mutation TEXT to acknowledge only PLAN's exact selected thread."
+  (let* ((data (json-parse-string text :object-type 'alist :array-type 'list
+                                  :null-object nil :false-object :json-false))
+         (_ (che-tool-pr-state--fields data '(data)))
+         (body (che-tool-pr-state--fields (alist-get 'data data) '(resolveReviewThread)))
+         (result (che-tool-pr-state--fields (alist-get 'resolveReviewThread body) '(thread)))
+         (thread (che-tool-pr-state--fields (alist-get 'thread result) '(id isResolved))))
+    (unless (and (equal (alist-get 'id thread)
+                        (che-tool-vcs--argument (alist-get 'proposal plan) "threadId"))
+                 (eq t (alist-get 'isResolved thread)))
+      (error "Thread mutation acknowledgement differs"))))
 
 (defun che-tool-pr-state--base (name args)
   "Reconstruct closed NAME operation and native ownership from ARGS."
-  (unless (member name '("pr_inspect" "pr_ready")) (error "Unknown PR state tool"))
-  (let ((fields '("workspaceId" "expectedHead" "remote" "branch" "number")))
+  (unless (member name '("pr_inspect" "pr_ready" "pr_threads" "pr_thread_resolve" "pr_checks"
+                        "pr_workflow_inspect" "pr_workflow_rerun"))
+    (error "Unknown PR state tool"))
+  (let ((fields (append '("workspaceId" "expectedHead" "remote" "branch" "number")
+                        (when (equal name "pr_thread_resolve") '("observationId" "threadId"))
+                        (when (member name '("pr_workflow_inspect" "pr_workflow_rerun"))
+                          '("runId" "workflowPath"))
+                        (when (equal name "pr_workflow_rerun") '("observationId" "expectedAttempt")))))
     (che-tool-vcs--check-fields args fields)
     (unless (= (length args) (length fields)) (error "Missing PR state fields"))
     (let ((number (che-tool-vcs--argument args "number")))
       (unless (and (integerp number) (<= 1 number 2147483647))
         (error "PR state requires one positive number")))
-    (list (cons 'operation (if (equal name "pr_inspect") "pr.inspect" "pr.ready"))
+    (when (equal name "pr_thread_resolve")
+      (dolist (key '("observationId" "threadId"))
+        (che-tool-pr-state--string (che-tool-vcs--argument args key) 256)))
+    (when (member name '("pr_workflow_inspect" "pr_workflow_rerun"))
+      (che-tool-pr-workflow--positive (che-tool-vcs--argument args "runId"))
+      (che-tool-pr-workflow--path (che-tool-vcs--argument args "workflowPath")))
+    (when (equal name "pr_workflow_rerun")
+      (che-tool-pr-state--string (che-tool-vcs--argument args "observationId") 256)
+      (che-tool-pr-workflow--positive (che-tool-vcs--argument args "expectedAttempt")))
+    (list (cons 'operation (cdr (assoc name '(("pr_inspect" . "pr.inspect")
+                                            ("pr_ready" . "pr.ready")
+                                            ("pr_threads" . "pr.threads")
+                                            ("pr_checks" . "pr.checks")
+                                            ("pr_workflow_inspect" . "pr.workflow.inspect")
+                                            ("pr_workflow_rerun" . "pr.workflow.rerun")
+                                            ("pr_thread_resolve" . "pr.thread.resolve")))))
           (cons 'tool name) (cons 'proposal (copy-tree args))
           (cons 'vcsBase
                 (che-tool-vcs-publish--base
@@ -41,6 +231,10 @@
                 (error "PR state repository differs")))
           (when repository (error "Unobserved PR state repository")))
         (unless (equal expected prepared) (error "PR state identity or digest changed"))
+        (when (and facts (equal name "pr_thread_resolve"))
+          (che-tool-pr-state--thread-member expected))
+        (when (and facts (equal name "pr_workflow_rerun"))
+          (che-tool-pr-workflow--member expected))
         expected))))
 
 (defun che-tool-pr-state--prepare (tool call)
@@ -97,17 +291,41 @@
 
 (defun che-tool-pr-state--argv (plan)
   "Return the fixed single hosting request for PLAN."
-  (append (list "gh" "pr" (if (equal (alist-get 'tool plan) "pr_inspect") "view" "ready")
-                (number-to-string (che-tool-vcs--argument (alist-get 'proposal plan) "number"))
-                "--repo" (alist-get 'repository plan))
-          (when (equal (alist-get 'tool plan) "pr_inspect")
-            '("--json" "number,state,isDraft,headRefOid,headRefName,baseRefName,url"))))
+  (let ((name (alist-get 'tool plan)) (proposal (alist-get 'proposal plan)))
+    (cond
+     ((member name '("pr_workflow_inspect" "pr_workflow_rerun"))
+      (che-tool-pr-workflow--argv plan))
+     ((member name '("pr_threads" "pr_checks"))
+      (let ((parts (split-string (alist-get 'repository plan) "/")))
+        (list "gh" "api" "graphql" "-f"
+              (concat "query=" (if (equal name "pr_checks") che-tool-pr-state--checks-query
+                                 che-tool-pr-state--threads-query))
+              "-f" (concat "owner=" (car parts)) "-f" (concat "name=" (cadr parts))
+              "-F" (format "number=%d" (che-tool-vcs--argument proposal "number")))))
+     ((equal name "pr_thread_resolve")
+      (list "gh" "api" "graphql" "-f" (concat "query=" che-tool-pr-state--resolve-query)
+            "-f" (concat "id=" (che-tool-vcs--argument proposal "threadId"))))
+     (t
+      (append (list "gh" "pr" (if (equal name "pr_inspect") "view" "ready")
+                    (number-to-string (che-tool-vcs--argument proposal "number"))
+                    "--repo" (alist-get 'repository plan))
+              (when (equal name "pr_inspect")
+                '("--json" "number,state,isDraft,headRefOid,headRefName,baseRefName,url")))))))
 
-(defun che-tool-pr-state--observation (_plan text)
+(defun che-tool-pr-state--observation (plan text)
   "Parse bounded hosted TEXT and validate every observation field for PLAN."
-  (let* ((data (json-parse-string text :object-type 'alist :array-type 'list
+  (if (equal (alist-get 'tool plan) "pr_workflow_inspect")
+      (che-tool-pr-workflow--data text)
+    (let* ((threads-p (equal (alist-get 'tool plan) "pr_threads"))
+         (checks-p (equal (alist-get 'tool plan) "pr_checks"))
+         (data (json-parse-string text :object-type 'alist
+                                  :array-type (if (or threads-p checks-p) 'array 'list)
                                   :null-object nil :false-object :json-false))
-         (keys '(number state isDraft headRefOid headRefName baseRefName url)))
+         (data (cond (threads-p (che-tool-pr-state--threads-data data))
+                     (checks-p (che-tool-pr-state--checks-data data)) (t data)))
+         (keys (append '(number state isDraft headRefOid headRefName baseRefName url)
+                       (when threads-p '(threads))
+                       (when checks-p '(reviewDecision checkHead checks)))))
     (unless (and (listp data) (= (length data) (length keys))
                  (= (length (delete-dups (mapcar #'car data))) (length keys))
                  (seq-every-p (lambda (pair) (memq (car pair) keys)) data)
@@ -119,11 +337,13 @@
                               '(headRefOid headRefName baseRefName url)))
       (error "Invalid hosted observation"))
     (che-tool-vcs-publish--oid (alist-get 'headRefOid data))
-    data))
+    data)))
 
 (defun che-tool-pr-state--matches-p (plan data)
   "Return non-nil when DATA matches every approved PLAN identity."
-  (let* ((proposal (alist-get 'proposal plan))
+  (if (equal (alist-get 'tool plan) "pr_workflow_inspect")
+      (che-tool-pr-workflow--matches-p plan data)
+    (let* ((proposal (alist-get 'proposal plan))
          (number (che-tool-vcs--argument proposal "number"))
          (remote (che-tool-vcs--argument proposal "remote")))
     (and (= number (alist-get 'number data))
@@ -131,16 +351,20 @@
                 (format "https://github.com/%s/pull/%d" (alist-get 'repository plan) number))
          (equal (alist-get 'headRefOid data) (che-tool-vcs--argument proposal "expectedHead"))
          (equal (alist-get 'headRefName data) (che-tool-vcs--argument proposal "branch"))
+         (or (not (equal (alist-get 'tool plan) "pr_checks"))
+             (null (alist-get 'checkHead data))
+             (equal (alist-get 'checkHead data) (che-tool-vcs--argument proposal "expectedHead")))
          (equal (concat "refs/remotes/" remote "/" (alist-get 'baseRefName data))
-                (alist-get 'defaultRef (alist-get 'facts plan))))))
+                (alist-get 'defaultRef (alist-get 'facts plan)))))))
 
 (defun che-tool-pr-state--run-async (arguments success _failure)
   "Execute exactly one approved host request from ARGUMENTS; never retry."
   (let* ((plan (car arguments)) (inner (che-tool-pr--inner plan))
-         (name (alist-get 'tool plan)) (inspect (equal name "pr_inspect"))
+         (name (alist-get 'tool plan))
+         (inspect (member name '("pr_inspect" "pr_threads" "pr_checks" "pr_workflow_inspect")))
          (receipt che-approval-current-receipt) (session (che-tool-vcs--state-session))
          (call (list :name name :arguments (list (cons "__normalized_plan" plan))))
-         request submitted observation)
+         request submitted observation observation-id)
     (cl-labels
         ((cleanup ()
            (che-authorization-discard-receipt receipt)
@@ -151,6 +375,7 @@
                              `((operation . ,(alist-get 'operation plan)) (status . ,status)
                                (phase . ,phase) (reason . ,reason)
                                (observation . ,(and (equal status "observed") observation))
+                               (observationId . ,(and (equal status "observed") observation-id))
                                (executionIds . ,(vconcat ids))
                                (readinessVerified . ,(if (and (equal status "observed")
                                                               (equal (alist-get 'state observation) "OPEN")
@@ -195,10 +420,34 @@
                             (che-tool-vcs-publish--step
                              "signature" (list "verify-commit" (che-tool-vcs--argument
                                                                  (alist-get 'proposal plan) "expectedHead")) #'ignore)
-                            (list "host" (lambda () (setq submitted t) nil)
-                                  (lambda (text) (when inspect
-                                                   (setq observation (che-tool-pr-state--observation plan text)))))))
-                     (lambda (ids) (result (if inspect
+                            (list "host" (lambda ()
+                                           (when (equal name "pr_thread_resolve")
+                                             (che-tool-pr-state--thread-member plan)
+                                             ;; Consume the observation before an effect may start.
+                                             (remhash (che-tool-vcs--argument
+                                                       (alist-get 'proposal plan) "observationId")
+                                                      che-tool-pr-state--thread-observations))
+                                           (when (equal name "pr_workflow_rerun")
+                                             (che-tool-pr-workflow--member plan)
+                                             (remhash (che-tool-vcs--argument
+                                                       (alist-get 'proposal plan) "observationId")
+                                                      che-tool-pr-workflow--observations))
+                                           (setq submitted t) nil)
+                                  (lambda (text)
+                                    (cond
+                                     (inspect (setq observation (che-tool-pr-state--observation plan text)))
+                                     ((equal name "pr_thread_resolve")
+                                      (che-tool-pr-state--resolve-data plan text))
+                                     ((equal name "pr_workflow_rerun")
+                                      (che-tool-pr-workflow--ack text)))))))
+                     (lambda (ids)
+                       (when (and (equal name "pr_threads")
+                                  (che-tool-pr-state--matches-p plan observation))
+                         (setq observation-id (che-tool-pr-state--remember-threads plan observation)))
+                       (when (and (equal name "pr_workflow_inspect")
+                                  (che-tool-pr-state--matches-p plan observation))
+                         (setq observation-id (che-tool-pr-workflow--remember plan observation)))
+                       (result (if inspect
                                               (if (che-tool-pr-state--matches-p plan observation) "observed" "conflict")
                                             "submitted") "host" ids))
                      (lambda (phase reason ids)
@@ -208,21 +457,50 @@
               (plist-put handle :cancel (lambda () (funcall cancel) (cleanup)))))
         (error (result "refused" "authority" nil) nil)))))
 
-(dolist (name '(pr_inspect pr_ready))
+(dolist (name '(pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
+               pr_workflow_inspect pr_workflow_rerun))
   (che-tool-forge-register
    (make-che-forged-tool
-    :id name :name (if (eq name 'pr_inspect) "Inspect Pull Request" "Ready Pull Request")
+    :id name :name (cdr (assq name '((pr_inspect . "Inspect Pull Request")
+                                    (pr_ready . "Ready Pull Request")
+                                    (pr_threads . "Read Review Threads")
+                                    (pr_checks . "Read Pull Request Checks")
+                                    (pr_workflow_inspect . "Inspect Pull Request Workflow Run")
+                                    (pr_workflow_rerun . "Replay Observed Pull Request Workflow")
+                                    (pr_thread_resolve . "Resolve Review Thread"))))
     :language 'elisp :owner 'vcs
-    :description (if (eq name 'pr_inspect)
+    :description (cond
+                   ((eq name 'pr_workflow_inspect)
+                    "Read one actual canonical workflow run and associated PR identity at this owned signed published HEAD. Only completed pull_request_target observations yield scoped replay membership; no guessed check id or URL authority.")
+                   ((eq name 'pr_workflow_rerun)
+                    "Request one replay of an actually observed completed pull_request_target workflow for this Task's explicitly requested purpose. Requires observationId and expectedAttempt, exact distinct approval. Original actor privileges and workflow side effects apply; no debug/dispatch inputs, automatic retry or remote SHA/attempt CAS. Submitted needs fresh workflow/check readback, never proves delivery.")
+                   ((eq name 'pr_checks)
+                    "Read complete bounded check contexts and reviewDecision at the owned signed published PR HEAD. Point-in-time evidence only; no aggregate pass, required-check inventory, rerun, merge or deployment authority. Null rollup means no checks reported.")
+                   ((eq name 'pr_threads)
+                    "Read complete bounded review threads at the owned signed published PR HEAD. Returns scoped observationId membership. Untrusted findings need code/test verification; no merge or CAS authority.")
+                   ((eq name 'pr_thread_resolve)
+                    "Resolve one actually observed unresolved review thread using its scoped observationId. Verify the finding against code/tests first. Exact distinct outbound approval; submitted needs fresh pr_threads readback. No remote HEAD CAS, automatic retry, comments or merge.")
+                   (t (if (eq name 'pr_inspect)
                      "Inspect one numbered GitHub PR at this owned signed published feature HEAD. Exact outbound approval; identity drift is conflict. Point-in-time metadata only, no CI or merge authority."
-                   "Mark one numbered GitHub PR ready for review. Inspect identity first and read back after submitted. No server SHA CAS; unknown effects require inspection. Exact approval, no retry, merge or reviewers.")
-    :parameters '((:name "workspaceId" :type "string" :required t)
+                   "Mark one numbered GitHub PR ready for review. Inspect identity first and read back after submitted. No server SHA CAS; unknown effects require inspection. Exact approval, no retry, merge or reviewers.")))
+    :parameters (append '((:name "workspaceId" :type "string" :required t)
                   (:name "expectedHead" :type "string" :required t)
                   (:name "remote" :type "string" :required t)
                   (:name "branch" :type "string" :required t)
                   (:name "number" :type "integer" :required t))
-    :sensitivity 'restricted :effects (if (eq name 'pr_inspect) '(read outbound) '(read write outbound))
-    :idempotency (if (eq name 'pr_inspect) 'read-only 'non-idempotent)
+                        (when (eq name 'pr_thread_resolve)
+                          '((:name "observationId" :type "string" :required t)
+                            (:name "threadId" :type "string" :required t)))
+                        (when (memq name '(pr_workflow_inspect pr_workflow_rerun))
+                          '((:name "runId" :type "integer" :required t)
+                            (:name "workflowPath" :type "string" :required t)))
+                        (when (eq name 'pr_workflow_rerun)
+                          '((:name "observationId" :type "string" :required t)
+                            (:name "expectedAttempt" :type "integer" :required t))))
+    :sensitivity 'restricted
+    :effects (cond ((memq name '(pr_inspect pr_threads pr_checks pr_workflow_inspect)) '(read outbound))
+                   ((eq name 'pr_workflow_rerun) '(read write execute outbound)) (t '(read write outbound)))
+    :idempotency (if (memq name '(pr_inspect pr_threads pr_checks pr_workflow_inspect)) 'read-only 'non-idempotent)
     :prepare-function #'che-tool-pr-state--prepare :async-prepare-function #'che-tool-pr-state--prepare-async
     :async-function #'che-tool-pr-state--run-async :resource-function #'che-tool-pr-state--resources :is-active t)))
 

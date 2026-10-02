@@ -1,5 +1,9 @@
 # Owned Workspace Pull Request State
 
+Spec065 adds a separate closed `pr_checks` observation for reviewDecision and
+complete bounded current-HEAD check contexts. It preserves this ownership and
+receipt protocol without extending `pr_inspect` into check or merge authority.
+
 Status: active; native scoped acceptance verified; real provider acceptance pending
 Date: 2026-10-02
 
@@ -64,3 +68,7 @@ observation identity conflicts, local drift/signature refusal, unknown mutation 
 and output redaction. Delayed command leaves timers responsive, cancellation cleans
 only its owned process tree and fences late callbacks. Actual provider ready/readback,
 real review jobs and business end-to-end delivery remain separate acceptance tiers.
+
+Spec064 extends this boundary with scoped complete review-thread observations and
+actual-observation membership for one thread resolution; it does not widen the
+creation, readiness, merge or general process contract.

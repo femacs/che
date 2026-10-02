@@ -4,6 +4,11 @@ Status: accepted design; detached storage engine verified; production activation
 
 ## Scope And Activation
 
+Spec068 replaces the closed job inventory and full journal-read/transfer contract.
+Its sole owned read-journal operation governs restoration and all read consumers;
+summary-only read behavior is not the replacement production design. The remaining
+write, retirement, exact serialized CAS and effect contracts below stay binding.
+
 This is the replacement write design for Specs 009/039: Session mutations use
 one ordered asynchronous writer, and executable contexts retain full result
 references instead of repeated inline strings. Request admission, messages,
@@ -145,12 +150,13 @@ a clock tick cannot change the bytes of an unchanged message or its candidate.
 The owned worker is a separate batch Emacs process with no tool, model, UI,
 credential or arbitrary code-evaluation capabilities. Blocking filesystem work
 occurs there. Production startup and cleanup use bounded process handles.
-The closed job kinds are `append-jsonl`, `replace-jsonl`, `put-result` and
-`resolve-results`. The first two validate complete journal records; put commits
-exact result bytes atomically at their content-addressed target; resolve returns
-verified result bytes. Unknown kinds or paths outside the registered ownership
-root fail before I/O. The append-only feasibility worker does not implement the
-other three kinds.
+The closed job kinds are `append-jsonl`, `replace-jsonl`, `put-result`,
+`resolve-results` and `read-journal`. The first two validate complete journal
+records; put commits exact result bytes atomically at their content-addressed
+target; resolve returns verified result bytes; read returns the full verified
+projection through the Spec068 owned transfer and publication contract. Unknown
+kinds or paths outside the registered ownership root fail before I/O. The append-only feasibility worker does not implement the
+remaining kinds or the Spec068 restoration contract.
 
 Only one frame is in flight per worker. A frame is at most 4096 bytes; payload
 chunks are at most 2048 bytes before base64 encoding. The worker consumes a

@@ -124,5 +124,26 @@
       (che-agent-failure-call-key
        right tool che-agent-failure-test--accesses)))))
 
+(ert-deftest che-agent-failure-authorization-survives-unrelated-evidence ()
+  (let* ((tool (che-agent-failure-test--tool))
+         (call (che-agent-failure-test--call))
+         (state (che-agent-failure-state-create)))
+    (che-agent-failure-record state call tool che-agent-failure-test--accesses
+                              "Denied: automatic approval did not permit this call" "event-denied" "snapshot-1")
+    (dolist (kind '(inspection progress))
+      (che-agent-failure-observe state kind)
+      (should (plist-get (che-agent-failure-check-retry
+                          state call tool che-agent-failure-test--accesses "snapshot-1") :refused)))
+    (should-not (che-agent-failure-check-retry
+                 state (che-agent-failure-test--call "permitted-scope") tool
+                 che-agent-failure-test--accesses "snapshot-1"))
+    (should-not (che-agent-failure-check-retry
+                 state call tool che-agent-failure-test--accesses "snapshot-2"))
+    (let ((restored (che-agent-failure-state-from-alist (che-agent-failure-state-to-alist state))))
+      (should (plist-get (che-agent-failure-check-retry
+                          restored call tool che-agent-failure-test--accesses "snapshot-1") :refused)))
+    (should-not (che-agent-failure-check-retry
+                 (che-agent-failure-state-create) call tool che-agent-failure-test--accesses "snapshot-1"))))
+
 (provide 'test-che-agent-failure)
 ;;; test-che-agent-failure.el ends here

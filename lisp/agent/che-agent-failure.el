@@ -321,8 +321,9 @@
   (let* ((key (che-agent-failure-call-key call tool accesses))
          (record (gethash key (che-agent-failure-state-records state))))
     (when (and record
-               (= (plist-get record :semantic-revision)
-                  (che-agent-failure-state-semantic-revision state))
+               (or (eq (car (plist-get record :classification)) 'authorization)
+                   (= (plist-get record :semantic-revision)
+                      (che-agent-failure-state-semantic-revision state)))
                (equal (plist-get record :snapshot-id) snapshot-id))
       (let* ((repeat (1+ (or (plist-get record :repeat-count) 0)))
              (fingerprint (plist-get record :fingerprint))
@@ -333,9 +334,11 @@
              (text
               (format
                (concat "Error: Unchanged retry refused locally. "
-                       "The same normalized operation already failed without "
-                       "new evidence or a capability change. Prior evidence ID: %s. "
+                       "The same normalized operation already failed. %s Prior evidence ID: %s. "
                        "Supported alternatives: %s.")
+               (if (eq (car classification) 'authorization)
+                   "Inspection or unrelated progress cannot clear an authorization denial."
+                 "No new evidence or capability change was observed.")
                (or evidence "unavailable") alternatives))
              (stop-reason
               (and (>= repeat 3)

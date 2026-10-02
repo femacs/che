@@ -389,3 +389,34 @@ bounded literal PR metadata to the canonical observed GitHub repository.
 General process publication remains unavailable. Local signature and submitted
 PR URL are not remote-head or delivery acceptance; independent readback is required.
 All preparation and execution remain asynchronous and cancellable.
+
+## Native Review Threads
+
+For the closed PR state tools, Specs064/065 define a validated bounded Guard
+adjudication view separating the local read precheck from the outbound operation.
+This display is not the authorization proposal: exact consent and one-use receipts
+continue to bind the complete original normalized plan and digest. Invalid seals
+or membership cannot be projected as validated facts.
+
+Spec064 adds closed pr_threads read and pr_thread_resolve for an actually observed
+unresolved thread in the requested review-closure Task. Native membership binds
+Session/Task, canonical repository, workspace, signed published HEAD and number.
+This is a separate scoped native allow; the general CLI allowance remains read-only.
+Guard adjudication precedes issuance of a distinct exact one-use receipt, and native
+execution rechecks membership and consumes its observation before an effect can
+start. A fresh read verifies submitted or unknown outcomes. No arbitrary thread
+IDs, comments, reviews, merge, credential changes or protection bypass are allowed.
+
+Spec066 adds actual workflow-run observation and one replay of a completed
+pull_request_target run for the active Task's explicitly verified workflow purpose.
+Bound process-local membership binds Session/Task/workspace/repository/PR/HEAD,
+run/path/attempt and requires a separate exact one-use receipt. Replay executes
+the original actor privileges and workflow side effects; unrelated merge/deploy
+purposes remain refused. Submitted or unknown outcomes require fresh readback,
+without automatic retry or a claim of remote HEAD/attempt compare-and-swap.
+
+Spec067 separates system-validated native observations from untrusted proposal
+values. Only workflow replay may expose its active Task's bounded directly
+captured user request for purpose adjudication. The request is data, never Guard
+policy; absent/foreign/corrupt evidence cannot establish purpose. General calls
+still expose no task text or conversation history. Exact authority is unchanged.

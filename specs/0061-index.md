@@ -73,6 +73,7 @@ A spec without a status line is stale by definition; this index file is the only
 | `0060-asynchronous-human-shell-jobs.md` | Asynchronous Human Shell Jobs | accepted design; native UI adapter implemented; graphical acceptance pending |
 | `0061-owned-workspace-vcs-delivery.md` | Owned Workspace VCS Delivery | scoped native tool and one real supervised delivery verified; whole-product acceptance incomplete |
 | `0062-owned-workspace-pull-requests.md` | Owned Workspace Pull Requests | active; native implementation verified; real provider acceptance pending |
+| `0068-owned-full-session-restoration.md` | Owned Full Session Restoration | active; native node codec implemented; owned reader integration pending |
 
 ## Retired
 

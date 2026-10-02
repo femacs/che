@@ -43,7 +43,10 @@
 (ert-deftest che-cli-resumes-by-name-and-continue ()
   (let ((che-session-directory (make-temp-file "che-cli-" t)))
     (unwind-protect
-        (let* ((older (test-che-cli--session "older" "first"))
+        (let* ((older (cl-letf (((symbol-function 'current-time)
+                                (let ((time (time-subtract (current-time) 2)))
+                                  (lambda () time))))
+                        (test-che-cli--session "older" "first")))
                (newer (test-che-cli--session "notes" "second"))
                (by-name (che-cli--resolve-session
                          (che-cli-parse '("--resume" "notes" "again"))))

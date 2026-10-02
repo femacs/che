@@ -803,3 +803,14 @@ bounded literal PR metadata to the canonical observed GitHub repository.
 General process publication remains unavailable. Local signature and submitted
 PR URL are not remote-head or delivery acceptance; independent readback is required.
 All preparation and execution remain asynchronous and cancellable.
+
+## Native Review Threads
+
+Spec064 adds closed pr_threads read and pr_thread_resolve for an actually observed
+unresolved thread in the requested review-closure Task. Native membership binds
+Session/Task, canonical repository, workspace, signed published HEAD and number.
+This is a separate scoped native allow; the general CLI allowance remains read-only.
+Guard adjudication precedes issuance of a distinct exact one-use receipt, and native
+execution rechecks membership and consumes its observation before an effect can
+start. A fresh read verifies submitted or unknown outcomes. No arbitrary thread
+IDs, comments, reviews, merge, credential changes or protection bypass are allowed.

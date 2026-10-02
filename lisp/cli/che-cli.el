@@ -187,6 +187,9 @@ flag means the latest session; :continue is then set as well."
       (error "Missing prompt"))
     prompt))
 
+(defvar che-cli--request-message-id nil
+  "Canonical user message owned by the current CLI ingress.")
+
 (defun che-cli--record-user (session prompt)
   "Append PROMPT as a user message on SESSION and return it."
   (let ((message (make-che-message
@@ -231,6 +234,7 @@ onto SESSION, which is what makes --resume see them next time."
                      (list :provider provider
                            :model model
                            :messages messages
+                           :request-message-id che-cli--request-message-id
                            :session session
                            :project-root (or (che-session-working-directory session)
                                              default-directory)
@@ -318,8 +322,9 @@ onto SESSION, which is what makes --resume see them next time."
            (prompt (che-cli--prompt parsed)))
       (unless (che-session-working-directory session)
         (che-session-set-working-directory session default-directory))
-      (che-cli--record-user session prompt)
-      (let ((event (che-cli--run-agent session)))
+      (let* ((user (che-cli--record-user session prompt))
+             (che-cli--request-message-id (che-message-id user))
+             (event (che-cli--run-agent session)))
         (if (che-cli--emit session event format) 0 1)))))
 
 (defun che-cli-main ()

@@ -90,7 +90,8 @@
   "Programming tools advertised for scoped context inspection.")
 
 (defconst che-capability-programming-workspace-tools
-  '(vcs_workspace vcs_remote vcs_publish pr_publish pr_inspect pr_ready)
+  '(vcs_workspace vcs_remote vcs_publish pr_publish pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
+    pr_workflow_inspect pr_workflow_rerun)
   "Programming tools advertised for typed workspace and remote inspection.")
 
 (defconst che-capability-programming-goal-tools
