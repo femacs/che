@@ -1244,16 +1244,18 @@ Callers must normalize their input before calling this internal helper."
              (che-run-intervention-task-id record))
       (signal 'che-run-intervention-invalid
               '("invalid Agent execution context")))
-    ;; `--require' already returns a detached, fully validated record.
-    ;; Its old context is about to be replaced; copying and validating that
-    ;; payload again only allocates work that cannot reach persistence.
-    (setf (che-run-intervention-revision record)
-          (1+ (che-run-intervention-revision record))
-          (che-run-intervention-execution-context record)
-          (che-run-intervention--deep-copy execution-context)
-          (che-run-intervention-updated-at record)
-          (che-run-intervention--now))
-    (che-run-intervention--replace session record)))
+    (if (equal (che-run-intervention--get execution-context 'digest)
+               (che-run-intervention--get
+                (che-run-intervention-execution-context record) 'digest))
+        record
+      ;; `--require' returns detached authority; only a changed context publishes.
+      (setf (che-run-intervention-revision record)
+            (1+ (che-run-intervention-revision record))
+            (che-run-intervention-execution-context record)
+            (che-run-intervention--deep-copy execution-context)
+            (che-run-intervention-updated-at record)
+            (che-run-intervention--now))
+      (che-run-intervention--replace session record))))
 
 (defun che-run-intervention-attach-runtime
     (session run-id expected-revision run)

@@ -849,6 +849,20 @@ on screen, where the marker would be noise.  It belongs on the wire only."
        "If the work cannot be completed now, transition the current item to blocked with a concrete reason, or cancel the plan when the work is intentionally abandoned."))
      "\n")))
 
+(defun che-agent--work-plan-budget-reminder (run)
+  "Request closure of RUN's applicable Plan while tool turns remain."
+  (let ((remaining (che-agent-budget-remaining
+                    (che-agent-run-state-max-steps run)
+                    (che-agent-run-state-step run))))
+    (when (and remaining (> remaining 0)
+               (<= remaining che-agent-work-plan-finalization-max-attempts))
+      (when-let* ((plan (che-agent--applicable-open-work-plan run)))
+        (when (eq (che-work-plan-status plan) 'active)
+          (concat
+           "[work plan budget] Settle proven items or record concrete blockers "
+           "before the final text-only turn; do not begin new work.\n"
+           (che-agent--work-plan-finalization-message plan)))))))
+
 (defun che-agent--finish-or-finalize-work-plan (run)
   "Finish RUN, or schedule a bounded attempt to settle its open work plan."
   (if-let ((plan (che-agent--applicable-open-work-plan run)))
@@ -1298,6 +1312,7 @@ state and are rebuilt after compaction instead of entering the transcript."
                 (list (che-agent-budget-reminder
                        (che-agent-run-state-max-steps run)
                        (che-agent-run-state-step run))
+                      (che-agent--work-plan-budget-reminder run)
                       (che-context-budget-reminder context)
                       (che-agent-progress-state-reminder
                        (che-agent-run-state-progress-state run))

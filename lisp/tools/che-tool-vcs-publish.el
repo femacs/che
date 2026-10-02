@@ -195,16 +195,17 @@
                              (string-match-p "(non-fast-forward)\\|(fetch first)" line)))
                       lines))))
 
-(defun che-tool-vcs-publish--pipeline (plan steps success failure &optional push-request)
+(defun che-tool-vcs-publish--pipeline (plan steps success failure &optional publication-request request-phase)
   "Run fixed asynchronous STEPS for PLAN with SUCCESS/FAILURE callbacks.
-Each step is phase, argv producer and output validator."
+Each step is phase, argv producer and output validator.
+REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
   (let ((environment (copy-sequence process-environment))
         (context (copy-tree che-execution-current-context))
         (state-session che-tool-caller-current-state-session)
         (execution-session che-tool-caller-current-session)
         (route (and (boundp 'che-tool-caller-current-route)
                     che-tool-caller-current-route))
-        (remaining steps) stopped record ids stderr)
+        (remaining steps) (effect-phase (or request-phase "push")) stopped record ids stderr)
     (cl-labels
         ((cleanup ()
            (when (and stderr (process-live-p stderr)) (delete-process stderr))
@@ -213,7 +214,7 @@ Each step is phase, argv producer and output validator."
            (unless stopped
              (setq stopped t)
              (cleanup)
-             (when push-request (che-execution--discard-network-authorization push-request))
+             (when publication-request (che-execution--discard-network-authorization publication-request))
              (funcall failure phase reason (nreverse (copy-sequence ids)))))
          (next ()
            (unless stopped
@@ -229,7 +230,7 @@ Each step is phase, argv producer and output validator."
                        (let* ((base (che-tool-vcs-publish--base (alist-get 'proposal plan)))
                               (argv (funcall (nth 1 step)))
                               (request
-                               (if (equal phase "push") push-request
+                               (if (equal phase effect-phase) publication-request
                                  (che-execution-request-from-context
                                   (append '("git" "--no-pager" "--literal-pathspecs")
                                           (list "-C" (alist-get 'repositoryRoot plan)) argv)
@@ -288,7 +289,7 @@ Each step is phase, argv producer and output validator."
                         (when (and record (che-execution-live-p record))
                           (che-execution-cancel record "native publication cancelled"))
                         (cleanup)
-                        (when push-request (che-execution--discard-network-authorization push-request))))
+                        (when publication-request (che-execution--discard-network-authorization publication-request))))
             :execution-id (lambda () (and record (che-execution-record-id record)))))))
 
 (defun che-tool-vcs-publish--step (phase argv validator)

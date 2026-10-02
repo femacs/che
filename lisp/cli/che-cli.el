@@ -18,6 +18,9 @@
 (require 'che-agent-transcript)
 (require 'che-ui)
 
+(defconst che-cli--turn-timeout 600
+  "Maximum seconds the standalone CLI waiter owns one Agent turn.")
+
 (defconst che-cli--help
   "che -- one turn of che, then exit
 
@@ -205,37 +208,59 @@ onto SESSION, which is what makes --resume see them next time."
          (messages (che-ui--prepare-messages-with-tools
                     (che-session-messages session)))
          (ended nil)
-         (deadline (+ (float-time) 600)))
-    (che-agent-start
-     (list :provider provider
-           :model model
-           :messages messages
-           :session session
-           :project-root (or (che-session-working-directory session)
-                             default-directory)
-           :context-target-path (or (che-session-working-directory session)
-                                    default-directory)
-           :transport 'sync
-           :request-options (list :timeout che-ui-request-timeout)
-           :followup-request-options
-           (list :timeout che-ui-tool-followup-timeout)
-           :on-event
-           (lambda (event)
-             (pcase (plist-get event :type)
-               ('message-appended
-                (che-agent-transcript-persist-message
-                 session (plist-get event :message)))
-               ('agent-end
-                (setq ended event))))))
-    ;; The model request returns before its reply.  Batch Emacs exits
-    ;; with the script, so this loop has to keep the process alive
-    ;; until agent-end arrives.
-    (while (and (null ended) (< (float-time) deadline))
-      (accept-process-output nil 0.2))
-    (or ended
-        (list :type 'agent-end
-              :status 'error
-              :reason "the turn did not finish"))))
+         (run nil)
+         (stopping nil)
+         (shutdown-hook nil)
+         (deadline (+ (float-time) che-cli--turn-timeout))
+         (stop-owned
+          (lambda (reason)
+            (when (and (che-agent-active-p run) (not stopping))
+              (setq stopping t)
+              (che-agent-stop run reason)))))
+    (setq shutdown-hook
+          (lambda ()
+            (when (che-agent-active-p run)
+              (remove-hook 'kill-emacs-hook shutdown-hook)
+              (unwind-protect
+                  (funcall stop-owned "CLI process is shutting down")
+                (kill-emacs 1)))))
+    (add-hook 'kill-emacs-hook shutdown-hook)
+    (unwind-protect
+        (progn
+          (setq run (che-agent-start
+                     (list :provider provider
+                           :model model
+                           :messages messages
+                           :session session
+                           :project-root (or (che-session-working-directory session)
+                                             default-directory)
+                           :context-target-path (or (che-session-working-directory session)
+                                                    default-directory)
+                           :transport 'sync
+                           :request-options (list :timeout che-ui-request-timeout)
+                           :followup-request-options
+                           (list :timeout che-ui-tool-followup-timeout)
+                           :on-event
+                           (lambda (event)
+                             (pcase (plist-get event :type)
+                               ('message-appended
+                                (che-agent-transcript-persist-message
+                                 session (plist-get event :message)))
+                               ('agent-end
+                                (setq ended event)))))))
+          ;; The model request returns before its reply.  Batch Emacs exits
+          ;; with the script, so this loop has to keep the process alive
+          ;; until agent-end arrives.
+          (while (and (null ended) (< (float-time) deadline))
+            (accept-process-output nil 0.2))
+          (unless ended
+            (funcall stop-owned "CLI turn deadline exceeded"))
+          (or ended
+              (list :type 'agent-end
+                    :status 'error
+                    :reason "the turn did not finish")))
+      (remove-hook 'kill-emacs-hook shutdown-hook)
+      (funcall stop-owned "CLI waiter left before Agent settlement"))))
 
 (defun che-cli--emit (session event format)
   "Print EVENT for SESSION in FORMAT and return composed success."

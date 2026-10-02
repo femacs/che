@@ -794,3 +794,12 @@ events report phases; no new wire/UI event vocabulary is introduced.
 Native scheduler inspection binds the supplied frozen execution context before
 deterministic preparation, so Run/snapshot identity is the same during execution
 and approval. A prepared plan must not be silently rebuilt under another Run.
+
+## Native Pull Request Creation
+
+Spec062 adds closed pr_publish creation with exact real outer consent, one-use
+outbound authority and the existing exclusive owned resources. It uploads only
+bounded literal PR metadata to the canonical observed GitHub repository.
+General process publication remains unavailable. Local signature and submitted
+PR URL are not remote-head or delivery acceptance; independent readback is required.
+All preparation and execution remain asynchronous and cancellable.

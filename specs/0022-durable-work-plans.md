@@ -157,6 +157,14 @@ independent 2,000-character hard limit and is rebuilt after compaction. Each
 run records the last projected plan revision, so later turns include only
 evidence added after that revision.
 
+Before tool withdrawal, each of the last configured finalization-attempt count
+of tool-enabled turns projects the exact applicable active Plan's current
+revision and acceptance with a closure reminder. This request-only reminder is
+independent of optional step-count disclosure. It does not extend the run budget,
+consume a finalization retry, mutate the Plan, admit effects or mark success.
+The final text-only turn retains the ordinary completion barrier; missing evidence
+must remain partial or explicitly blocked, never automatically completed.
+
 The provider prompt keeps lifecycle guidance for as long as plan transition
 tools are exposed. Before creation it explains the one atomic create step.
 After creation it states that the existing plan is authoritative, forbids a

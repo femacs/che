@@ -176,3 +176,12 @@ private-group cleanup. Push records network=true and consumes its exact token;
 read checks and commit do not claim OS network isolation. General process/file
 boundaries are unchanged. Native code validates owned Git topology and scheduler
 resources instead of declaring the shared metadata root as a generic write grant.
+
+## Native Pull Request Creation
+
+Spec062 adds closed pr_publish creation with exact real outer consent, one-use
+outbound authority and the existing exclusive owned resources. It uploads only
+bounded literal PR metadata to the canonical observed GitHub repository.
+General process publication remains unavailable. Local signature and submitted
+PR URL are not remote-head or delivery acceptance; independent readback is required.
+All preparation and execution remain asynchronous and cancellable.

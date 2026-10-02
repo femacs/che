@@ -188,6 +188,8 @@ Returns the list of files that were loaded."
 (require 'che-tool-process)
 (require 'che-tool-vcs)
 (require 'che-tool-vcs-publish)
+(require 'che-tool-pr)
+(require 'che-tool-pr-state)
 (require 'che-tool-workspace)
 (require 'che-work)
 (require 'che-timer)

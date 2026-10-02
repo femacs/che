@@ -1030,5 +1030,39 @@ configured authentication are retained; no key/config installation, force,
 unsigned fallback, hooks bypass, reset or generic metadata write grant exists.
 Generic Git mutation and outbound content denial rules exclude this precisely
 validated native protocol; all other arbitrary Git publication remains denied.
+The observation field is facts.targetDigest: SHA256 of the exact observed Git
+remote push URL output, not a remote commit SHA. There is no remoteDigest field.
+The Guard adjudicates before receipt issuance. Valid outer consent causes the
+approval layer to issue the exact one-use receipt; the native executor then
+validates and consumes it. Receipt absence from the pre-approval proposal is
+expected, never missing authority at execution. Native boundary metadata must
+state these field identities and this ordering explicitly.
 Deterministic Guard fallback cannot authorize this protocol. Native ownership,
 HEAD/topology/remote and exact receipt checks remain independent of consent.
+
+## Native Pull Request Creation
+
+Spec062 adds closed pr_publish creation with exact real outer consent, one-use
+outbound authority and the existing exclusive owned resources. It uploads only
+bounded literal PR metadata to the canonical observed GitHub repository.
+General process publication remains unavailable. Local signature and submitted
+PR URL are not remote-head or delivery acceptance; independent readback is required.
+All preparation and execution remain asynchronous and cancellable.
+
+## Guard Request Budget And Ownership
+
+The Guard judges one closed proposal, not a coding conversation. Its default
+20second deadline and policy/structured verdict remain unchanged. For an exact
+model declaring low effort and max-token tuning, this purpose explicitly requests
+low reasoning effort and at most4096output tokens (capped by a known smaller
+model maximum). Unknown/unsupported tuning is not invented; fixed/incompatible
+options still fail canonical preparation. No user/global coding preference changes.
+Provider finish reason length explicitly refuses even a parseable approval.
+Malformed verdicts remain refusals, never shortened approvals.
+
+Retain the exact request handle. Deadline settlement first fences late verdicts,
+clears its timer and cancels only its own transport. If the handle returns after
+the deadline, cancel it then. Cancellation errors cannot skip the refusal callback.
+Completed/error requests clear only their timer; foreign requests are untouched.
+One allow/deny probe pair qualifies the bounded profile only for observed cases;
+it does not replace deterministic policy-floor or whole Guard qualification.

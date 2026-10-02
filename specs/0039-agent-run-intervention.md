@@ -86,6 +86,14 @@ uses shared callbacks rather than constructing a closure per nested object,
 including when the source is loaded without compiled artifacts. Canonical key
 order, JSON sentinel values, detached containers and digest bytes stay unchanged.
 
+An execution-context refresh first validates the expected revision and both
+record and proposed context integrity. A context with the same validated normalized
+content digest returns the detached current record without incrementing its revision,
+changing its timestamp,
+or writing a Session state. Changed contexts retain one revision and one publication.
+Stale revisions and invalid contexts remain refusals even for an apparent duplicate;
+this rule does not suppress lifecycle or execution-boundary transitions.
+
 `che-agent-attach` accepts only a paused or held record whose session, run, task,
 provider, concrete model and resolved profile still match. It reconstructs one of
 the explicit actions `dispatch-model`, `parse-response`, `execute-effects`,

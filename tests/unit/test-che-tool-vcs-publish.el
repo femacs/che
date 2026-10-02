@@ -98,6 +98,53 @@
                                :object-type 'alist :array-type 'list :null-object nil))
         (when (and handle (not result)) (che-tool-caller-cancel-handle handle))))))
 
+(ert-deftest che-tool-vcs-publish-guard-precedes-exact-receipt-issuance ()
+  "Native target facts exist before consent; outbound authority comes after it."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let* ((prepared (car (che-publish-test--prepare
+                          (che-publish-test--call "push" seed
+                           '("remote" . "origin") '("branch" . "feat/fixture")))))
+           (tool (plist-get (che-tool-vcs-publish--prepare
+                             (che-tool-forge-get 'vcs_publish) prepared) :tool))
+           (che-approval-mode 'guarded)
+           (issue-original (symbol-function 'che-authorization-issue-receipt))
+           guard-returned consent receipt denial-reason)
+      (should prepared)
+      (cl-letf (((symbol-function 'che-approval--fast-path)
+                 (lambda (&rest _) che-approval--fell-through))
+                ((symbol-function 'che-approval-guard-enabled-p) (lambda (&rest _) t))
+                ((symbol-function 'che-approval-guard-request)
+                 (lambda (actual-tool call actual-session callback)
+                   (should (eq actual-tool tool))
+                   (should (eq actual-session session))
+                   (should (zerop (hash-table-count che-authorization--receipts)))
+                   (let* ((plan (che-tool-vcs--argument
+                                 (plist-get call :arguments) "__normalized_plan"))
+                          (facts (alist-get 'facts plan))
+                          (payload (che-approval-guard--payload tool call nil nil)))
+                     (should (= 64 (length (alist-get 'targetDigest facts))))
+                     (should-not (assq 'remoteDigest facts))
+                     (should (string-match-p "precedes receipt issuance" payload)))
+                   (setq guard-returned t)
+                   (funcall callback
+                            (che-approval-guard-verdict-create
+                             :decision 'allow :confidence 'high
+                             :matched-rule "ALLOW: closed native owned publication"
+                             :reason "exact native fixture"))))
+                ((symbol-function 'che-authorization-issue-receipt)
+                 (lambda (&rest args)
+                   (should guard-returned)
+                   (apply issue-original args))))
+        (che-approval-authorize-async
+         tool prepared session #'ignore
+         (lambda (actual-consent reason actual-receipt)
+           (setq consent actual-consent receipt actual-receipt denial-reason reason)))
+        (ert-info ((format "Approval reason: %s" denial-reason))
+          (should (eq consent 'guard)))
+        (should (che-authorization-receipt-p receipt))
+        (che-authorization-discard-receipt receipt)))))
+
 (ert-deftest che-tool-vcs-publish-native-signed-linked-commit-and-feature-push ()
   "Real native delivery preserves source/default and verifies the new signature."
   (skip-unless (eq system-type 'darwin))

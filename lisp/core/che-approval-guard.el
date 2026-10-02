@@ -258,7 +258,15 @@ whatever these say."
           " declared literal leaves in the exact Session-owned worktree, or"
           " ordinarily push its verified signed HEAD to its existing configured"
           " nondefault upstream. The final native observations bind ownership,"
-          " HEAD, metadata topology and remote target digest. This precise"
+          " HEAD and metadata topology. Commit is a local operation: its"
+          " targetDigest/upstream/default fields are intentionally null; only"
+          " push requires facts.targetDigest, upstreamRemote, upstreamRef and defaultRef."
+          " targetDigest is SHA256 of the observed Git remote push URL output,"
+          " not a remote commit SHA; there is no remoteDigest field. The Guard"
+          " adjudicates before receipt issuance. Valid outer consent causes"
+          " the approval layer to issue the exact one-use receipt, which the"
+          " native executor then validates and consumes. Receipt absence in"
+          " this pre-approval proposal is expected, not missing execution authority. This precise"
           " protocol retains signing and authentication; it excludes force,"
           " unsigned fallback, reset, key installation and hooks bypass.")
   "Model Guard policy for exact native owned publication; no local shortcut.")
@@ -281,6 +289,19 @@ whatever these say."
            " find in query-only form).")
    che-approval-guard--owned-workspace-lifecycle-rule
    che-approval-guard--owned-publication-rule
+   (concat "ALLOW: closed native pr_publish creates one PR from the exact"
+           " Session-owned signed HEAD's configured nondefault upstream to"
+           " its observed default base. Native observations bind the canonical"
+           " GitHub repository, ownership, HEAD and remote digest. Only bounded"
+           " literal title/body and draft are sent, using exact one-use authority."
+           " No push, fork, file upload, labels, reviewers, ready, merge or deployment.")
+   (concat "ALLOW: closed native pr_inspect reads one numbered PR's bounded identity"
+           " and draft state; pr_ready marks that numbered PR ready. Both validate"
+           " the owned signed published local feature HEAD and canonical repository"
+           " before one exactly authorized outbound request. No credential changes,"
+           " automatic retry, merge, reviewer request or protection bypass. Readiness"
+           " has no remote SHA CAS; inspection before and after is required and"
+           " submitted does not satisfy verified readiness or Task completion.")
    che-approval-guard--verification-contract-rule
    che-approval-guard--project-check-rule
    che-approval-guard--ordinary-project-write-rule
@@ -296,7 +317,8 @@ whatever these say."
    (concat "DENY: installing, removing or upgrading system-wide or global"
            " packages and tools.")
    (concat "DENY: sending local file contents to the network outside the"
-           " exact closed native vcs_publish push, or fetching"
+           " exact closed native vcs_publish push or bounded literal metadata"
+           " in native pr_publish, or fetching"
            " from the network straight into execution (curl ... | sh; sending"
            " the contents of ~/.ssh or .env as a request body).")
    (concat "DENY: modifying credentials, keys, shell startup files, or the"
@@ -1569,10 +1591,10 @@ These facts describe requirements enforced by the tool implementation, not
 claims made by the assistant.  Build tasks refuse to start when the restricted
 backend is unavailable, so the guard can reason about their real write and
 network boundary without guessing from a language's usual cache location."
-  (if (eq tool-id 'vcs_publish)
+  (if (memq tool-id '(vcs_publish pr_publish pr_inspect pr_ready))
       '(:policy local
         :filesystem "unrestricted host; native code validates owned worktree and shared Git topology"
-        :network "explicit push intent needs its exact one-use receipt; no OS network isolation is claimed"
+        :network "Guard adjudication precedes receipt issuance; approval issues the exact one-use receipt after valid consent, native execution validates/consumes it; no OS network isolation is claimed"
         :process-tree-cleanup "required measured private group"
         :unavailable "refuse foreign/stale ownership, unavailable cleanup or missing exact authority")
     (when (memq tool-id '(programming_compile_task work_task_start))
@@ -1769,9 +1791,15 @@ was not answering the question."
                                  (plist-get (car tool-calls) :arguments))
                             (che-approval-guard--parse-content
                              (plist-get response :content)))))
-        (if (null arguments)
+        (cond
+         ((equal (plist-get response :finish-reason) "length")
+          (che-approval-guard--refusal-verdict
+           "the reply exhausted its output budget before a complete verdict"
+           model elapsed))
+         ((null arguments)
             (che-approval-guard--refusal-verdict
-             "the reply was not a verdict" model elapsed)
+             "the reply was not a verdict" model elapsed))
+         (t
           (let ((decision (che-approval-guard--field arguments
                                                      '(decision "decision")))
                 (rule (che-approval-guard--field
@@ -1792,7 +1820,7 @@ was not answering the question."
                                (intern confidence)
                              'low)
                :model model
-               :elapsed elapsed)))))
+               :elapsed elapsed))))))
     (error
      (che-approval-guard--refusal-verdict
       (format "the reply could not be read: %s" (error-message-string err))
@@ -1832,6 +1860,22 @@ model that answered in prose did not answer the question that was asked."
               (and (listp parsed) parsed))
           (error nil))))))
 
+(defun che-approval-guard--request-budget (provider model)
+  "Return only declared purpose-specific tuning for PROVIDER and MODEL."
+  (let* ((facts (che-model-capabilities-resolve provider model))
+         (supported (che-model-capabilities-supported-options facts))
+         (efforts (che-model-capabilities-reasoning-efforts facts))
+         (maximum (che-model-capabilities-max-output-tokens facts))
+         options)
+    (when (and (listp supported) (memq :reasoning-effort supported)
+               (listp efforts) (memq 'low efforts))
+      (setq options (plist-put options :reasoning-effort 'low)))
+    (when (and (listp supported) (memq :max-tokens supported))
+      (setq options (plist-put options :max-tokens
+                               (if (and (integerp maximum) (> maximum 0))
+                                   (min 4096 maximum) 4096))))
+    options))
+
 (defun che-approval-guard-request (tool call session callback)
   "Ask the guard about CALL of TOOL in SESSION and pass a verdict to CALLBACK.
 
@@ -1846,18 +1890,23 @@ will not come is a hung turn."
           (che-approval-guard--local-verdict tool call env session))
          (started (current-time))
          (settled nil)
+         timer request-handle cancel-pending
          (model (format "%s%s" provider
                         (if (che-approval-guard--model-name session)
                             (format "/%s"
                                     (che-approval-guard--model-name session))
                           "")))
-         (finish (lambda (verdict)
+         (finish (lambda (verdict &optional cancel-request)
                    (unless settled
                      (setq settled t)
+                     (when timer (cancel-timer timer) (setq timer nil))
+                     (when cancel-request
+                       (if request-handle
+                           (ignore-errors (che-llm-cancel-request request-handle))
+                         (setq cancel-pending t)))
                      (setf (che-approval-guard-verdict-elapsed verdict)
                            (float-time (time-subtract (current-time) started)))
-                     (funcall callback verdict))))
-         timer)
+                     (funcall callback verdict)))))
     (cond
      ((not provider)
       (funcall finish
@@ -1876,8 +1925,9 @@ will not come is a hung turn."
                               (che-approval-guard--refusal-verdict
                                (format "it did not answer within %ss"
                                        che-approval-guard-timeout)
-                               model nil)))))
-            (che-model-request-events
+                               model nil) t))))
+            (setq request-handle
+             (che-model-request-events
              provider
              (list (make-che-message
                     :id "guard-system"
@@ -1893,14 +1943,12 @@ will not come is a hung turn."
              (lambda (model-event)
                (pcase (che-model-event-type model-event)
                  ('completed
-                  (when timer (cancel-timer timer))
                   (funcall
                    finish
                    (che-approval-guard--parse
                     (plist-get (che-model-event-payload model-event) :result)
                     model nil)))
                  ('error
-                  (when timer (cancel-timer timer))
                   (funcall
                    finish
                    (che-approval-guard--refusal-verdict
@@ -1915,7 +1963,14 @@ will not come is a hung turn."
                     :tools che-approval-guard--verdict-tool
                     :tool-choice "auto")
               (when-let ((name (che-approval-guard--model-name session)))
-                (list :model name)))))
+                (list :model name))
+              (che-approval-guard--request-budget
+               provider (or (che-approval-guard--model-name session)
+                            (plist-get (che-llm-get-provider-config provider) :model))))))
+            (when (and cancel-pending request-handle)
+              (setq cancel-pending nil)
+              (ignore-errors (che-llm-cancel-request request-handle)))
+            request-handle)
         (error
          (when timer (cancel-timer timer))
          (funcall finish

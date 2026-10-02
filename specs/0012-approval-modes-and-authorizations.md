@@ -380,3 +380,12 @@ subsequent asynchronous local prechecks cannot reuse or mint that authority.
 Failure or cancellation revokes an unconsumed token. Native resources are the
 exclusive owned workspace and source-repository identities, not a general shared
 metadata write root. Spec061 defines the complete mutation/postcondition contract.
+
+## Native Pull Request Creation
+
+Spec062 adds closed pr_publish creation with exact real outer consent, one-use
+outbound authority and the existing exclusive owned resources. It uploads only
+bounded literal PR metadata to the canonical observed GitHub repository.
+General process publication remains unavailable. Local signature and submitted
+PR URL are not remote-head or delivery acceptance; independent readback is required.
+All preparation and execution remain asynchronous and cancellable.

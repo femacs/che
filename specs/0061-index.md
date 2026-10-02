@@ -71,7 +71,8 @@ A spec without a status line is stale by definition; this index file is the only
 | `0058-cli.md` | 058 — 命令行入口 | implemented (2026-09-25; `chat` one-shot print, resume by id or name) |
 | `0059-ordered-asynchronous-session-persistence.md` | Ordered Asynchronous Session Persistence | accepted design; native append feasibility verified; production implementation pending |
 | `0060-asynchronous-human-shell-jobs.md` | Asynchronous Human Shell Jobs | accepted design; native UI adapter implemented; graphical acceptance pending |
-| `0061-owned-workspace-vcs-delivery.md` | Owned Workspace VCS Delivery | accepted design; native Git feasibility verified; implementation pending |
+| `0061-owned-workspace-vcs-delivery.md` | Owned Workspace VCS Delivery | scoped native tool and one real supervised delivery verified; whole-product acceptance incomplete |
+| `0062-owned-workspace-pull-requests.md` | Owned Workspace Pull Requests | active; native implementation verified; real provider acceptance pending |
 
 ## Retired
 

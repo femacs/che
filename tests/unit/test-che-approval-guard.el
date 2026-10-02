@@ -610,6 +610,105 @@ code matches against."
 
 ;;; Requests
 
+(ert-deftest che-approval-guard-timeout-cancels-owned-request-and-fences-late-answer ()
+  "A late approval cannot revive a timed-out request or cancel foreign work."
+  (dolist (early '(nil t))
+    (let ((che-approval-guard-provider 'test-provider)
+          (che-approval-guard-timeout 0)
+          transport-callback cancelled verdict
+          (count 0))
+      (cl-letf (((symbol-function 'che-model-request-events)
+                 (lambda (_provider _messages callback &rest _)
+                   (setq transport-callback callback)
+                   (when early (sit-for 0.05))
+                   'owned-handle))
+                ((symbol-function 'che-llm-cancel-request)
+                 (lambda (handle) (push handle cancelled))))
+        (should
+         (eq 'owned-handle
+             (che-approval-guard-request
+              (test-che-guard-tool 'shell_execute)
+              (test-che-guard-shell-call "ls") nil
+              (lambda (result) (cl-incf count) (setq verdict result)))))
+        (sit-for 0.05)
+        (test-che-guard-complete
+         transport-callback
+         '(:content "{\"decision\":\"allow\",\"matched_rule\":\"ALLOW: read files\",\"reason\":\"late\",\"confidence\":\"high\"}"))
+        (should (= count 1))
+        (should-not (che-approval-guard-verdict-allows-p verdict))
+        (should (equal cancelled '(owned-handle)))))))
+
+(ert-deftest che-approval-guard-timeout-refuses-even-if-cancellation-fails ()
+  "Transport cleanup failure must not suppress the terminal refusal."
+  (let ((che-approval-guard-provider 'test-provider)
+        (che-approval-guard-timeout 0)
+        (count 0) verdict)
+    (cl-letf (((symbol-function 'che-model-request-events)
+               (lambda (&rest _) 'owned-handle))
+              ((symbol-function 'che-llm-cancel-request)
+               (lambda (_) (error "cleanup failed"))))
+      (che-approval-guard-request
+       (test-che-guard-tool 'shell_execute)
+       (test-che-guard-shell-call "ls") nil
+       (lambda (result) (cl-incf count) (setq verdict result)))
+      (sit-for 0.05)
+      (should (= count 1))
+      (should-not (che-approval-guard-verdict-allows-p verdict)))))
+
+(ert-deftest che-approval-guard-terminal-answer-clears-deadline-without-cancellation ()
+  "A terminal provider event must not later cancel a completed transport."
+  (dolist (kind '(completed error))
+    (let ((che-approval-guard-provider 'test-provider)
+          (che-approval-guard-timeout 0)
+          (count 0) cancelled)
+      (cl-letf (((symbol-function 'che-model-request-events)
+                 (lambda (_provider _messages callback &rest _)
+                   (if (eq kind 'completed)
+                       (test-che-guard-complete
+                        callback
+                        '(:content "{\"decision\":\"deny\",\"reason\":\"policy\",\"confidence\":\"high\"}"))
+                     (test-che-guard-fail callback "provider error"))
+                   'owned-handle))
+                ((symbol-function 'che-llm-cancel-request)
+                 (lambda (handle) (push handle cancelled))))
+        (che-approval-guard-request
+         (test-che-guard-tool 'shell_execute)
+         (test-che-guard-shell-call "ls") nil
+         (lambda (_) (cl-incf count)))
+        (sit-for 0.05)
+        (should (= count 1))
+        (should-not cancelled)))))
+
+(ert-deftest che-approval-guard-truncated-reply-cannot-authorize ()
+  "Even a parseable approval cannot authorize a provider-truncated reply."
+  (dolist (content '("" "{\"decision\":\"allow\",\"matched_rule\":\"ALLOW: read files\",\"reason\":\"yes\",\"confidence\":\"high\"}"))
+    (let ((verdict (che-approval-guard--parse
+                    (list :finish-reason "length" :content content) "m" 0)))
+      (should-not (che-approval-guard-verdict-allows-p verdict))
+      (should (string-match-p "output budget"
+                              (che-approval-guard-verdict-reason verdict))))))
+
+(ert-deftest che-approval-guard-budget-is-purpose-specific-and-capability-bounded ()
+  "Guard controls neither invent support nor change the coding model defaults."
+  (let ((che-model-capabilities--registry nil)
+        (che-model-discovery--loaded t)
+        (che-model-discovery--cache (make-hash-table :test 'eq))
+        (che-model-discovery-cache-file nil)
+        (che-model-default-reasoning-effort 'high))
+    (dolist (case '(("supported" (:reasoning-effort :max-tokens) (low high) 512
+                    (:reasoning-effort low :max-tokens 512))
+                   ("large" (:reasoning-effort :max-tokens) (low high) 8192
+                    (:reasoning-effort low :max-tokens 4096))
+                   ("unsupported" nil (low high) 4096 nil)
+                   ("no-low" (:reasoning-effort) (high) 4096 nil)))
+      (che-model-capabilities-register
+       'guard-budget (nth 0 case)
+       (list :context-window 8192 :supported-options (nth 1 case)
+             :reasoning-efforts (nth 2 case) :max-output-tokens (nth 3 case)))
+      (should (equal (che-approval-guard--request-budget 'guard-budget (car case))
+                     (nth 4 case)))
+      (should (eq che-model-default-reasoning-effort 'high)))))
+
 (ert-deftest che-approval-guard-a-request-that-never-answers-refuses ()
   "A caller waiting on a verdict that will not come is a hung turn."
   (let ((che-approval-guard-provider 'test-provider)

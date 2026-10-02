@@ -3120,6 +3120,69 @@ steps spent on the question left the correction two."
                          (che-agent--restore-message-sequence
                           restored sequence)))))))))
 
+(ert-deftest che-agent-context-refresh-identical-state-skips-journal-publication ()
+  "An exact validated duplicate is inert; stale and tampered input still refuse."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Context duplicate" 'kimi-code "k3-256k"))
+          (message (che-agent-test--user-message)) run)
+     (che-session-add-message session message)
+     (cl-letf (((symbol-function 'che-model-request-events)
+                (lambda (&rest _args) "model-handle")))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :messages (list message) :track-task t))))
+     (unwind-protect
+         (let* ((run-id (che-agent-run-state-run-id run))
+                (record (che-run-intervention-current session run-id))
+                (revision (che-run-intervention-revision record))
+                (context (che-run-intervention--deep-copy
+                          (che-run-intervention-execution-context record)))
+                (file (che-session--file-name (che-session-id session)))
+                (bytes (file-attribute-size (file-attributes file)))
+                (file-digest (lambda ()
+                               (with-temp-buffer
+                                 (insert-file-contents-literally file)
+                                 (secure-hash 'sha256 (current-buffer)))))
+                (digest-before (funcall file-digest))
+                (before (che-run-intervention-to-alist record))
+                (duplicate (che-run-intervention-set-execution-context
+                            session run-id revision context)))
+           ;; Native schemas include empty JSON objects. Their detached hash
+           ;; tables compare unequal with `equal', despite identical content.
+           (should-not (equal context
+                              (che-run-intervention-execution-context record)))
+           (should (equal (json-encode before)
+                          (json-encode (che-run-intervention-to-alist duplicate))))
+           (should (= bytes (file-attribute-size (file-attributes file))))
+           (should (equal digest-before (funcall file-digest)))
+           (should-error
+            (che-run-intervention-set-execution-context
+             session run-id (1- revision) context)
+            :type 'che-run-intervention-stale-revision)
+           (let ((tampered (che-run-intervention--deep-copy context)))
+             (setcdr (assoc "toolResults" tampered) ["changed without sealing"])
+             (should-error
+              (che-run-intervention-set-execution-context
+               session run-id revision tampered)
+              :type 'che-run-intervention-invalid))
+           (should (= bytes (file-attribute-size (file-attributes file))))
+           (should (equal digest-before (funcall file-digest)))
+           (setf (che-run-intervention-next-action duplicate) 'mutated-copy)
+           (should (equal (json-encode before)
+                          (json-encode (che-run-intervention-to-alist
+                                        (che-run-intervention-current session run-id)))))
+           (setcdr (assoc "toolResults" context) ["real new result"])
+           (setq context (che-run-intervention-seal-execution-context context))
+           (let ((updated (che-run-intervention-set-execution-context
+                           session run-id revision context)))
+             (should (= (1+ revision) (che-run-intervention-revision updated)))
+             (should (> (file-attribute-size (file-attributes file)) bytes))
+             (let ((reloaded (che-session-load (che-session-id session))))
+               (should (equal (json-encode context)
+                              (json-encode (che-run-intervention-execution-context
+                                            (che-run-intervention-current reloaded run-id))))))))
+       (che-agent-stop run)))))
+
 (ert-deftest che-agent-context-refresh-preserves-isolation-and-rejection ()
   "Refresh detaches new payloads and preserves durable state on refusal."
   (che-test-with-temp-dir

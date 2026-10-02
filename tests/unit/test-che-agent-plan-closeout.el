@@ -148,5 +148,57 @@
                  (che-agent--finish-task
                   task '(:status completed :content "done") session))))))
 
+(ert-deftest che-agent-plan-closeout-budget-projects-current-plan-before-withdrawal ()
+  "Real request preparation warns before tools vanish without changing state."
+  (che-agent-plan-closeout-test--isolated
+   (let* ((plan (che-agent-plan-closeout-test--plan session "scoped-task"))
+          (che-agent-budget-disclosure 'never)
+          (run (che-agent--run-create
+                :provider 'kimi-code :model "kimi-for-coding"
+                :session session :execution-session session
+                :task-id "scoped-task" :step 22 :max-steps 24
+                :progress-state (che-agent-progress-state-create)
+                :messages (list (make-che-message
+                                 :id "user" :role :user :content "Verify"
+                                 :timestamp (current-time)))))
+          (before (che-work-plan-to-alist plan))
+          (messages (che-agent--request-messages run))
+          (note (seq-find
+                 (lambda (message)
+                   (string-match-p "\\[work plan budget\\]"
+                                   (che-message-content message))) messages)))
+     (should note)
+     (should (string-match-p (regexp-quote (che-work-plan-id plan))
+                             (che-message-content note)))
+     (should (string-match-p "revision 1" (che-message-content note)))
+     (should (string-match-p "known Evidence IDs" (che-message-content note)))
+     (should-not (memq note (che-agent-run-state-messages run)))
+     (should (equal before (che-work-plan-to-alist
+                            (che-work-plan-current session))))
+     (should (= 0 (che-agent-run-state-work-plan-finalization-attempts run)))
+     (should (= 24 (che-agent-run-state-max-steps run))))))
+
+(ert-deftest che-agent-plan-closeout-budget-preserves-scope-and-terminal-barriers ()
+  "Only owned active work in remaining tool turns receives the reminder."
+  (che-agent-plan-closeout-test--isolated
+   (let* ((plan (che-agent-plan-closeout-test--plan session "scoped-task"))
+          (run (che-agent--run-create
+                :session session :task-id "scoped-task" :step 21 :max-steps 24)))
+     (should-not (che-agent--work-plan-budget-reminder run))
+     (setf (che-agent-run-state-step run) 23)
+     (should (che-agent--work-plan-budget-reminder run))
+     (setf (che-agent-run-state-step run) 24)
+     (should-not (che-agent--work-plan-budget-reminder run))
+     (setf (che-agent-run-state-step run) 23
+           (che-agent-run-state-max-steps run) 'unlimited)
+     (should-not (che-agent--work-plan-budget-reminder run))
+     (setf (che-agent-run-state-max-steps run) 24
+           (che-agent-run-state-task-id run) "foreign-task")
+     (should-not (che-agent--work-plan-budget-reminder run))
+     (setf (che-agent-run-state-task-id run) "scoped-task")
+     (che-work-plan-cancel session (che-work-plan-id plan)
+                           (che-work-plan-revision plan))
+     (should-not (che-agent--work-plan-budget-reminder run)))))
+
 (provide 'test-che-agent-plan-closeout)
 ;;; test-che-agent-plan-closeout.el ends here
