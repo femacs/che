@@ -99,6 +99,15 @@ be bounded: past this the marker stops promising more."
     (che-files--safe-path-p path))
   plan)
 
+(defun che-tool-process--approval-required-p (call)
+  "Require exact approval when CALL cannot use the Session file boundary."
+  (condition-case nil
+      (progn
+        (che-tool-process--validate-boundary
+         (che-tool-process--normalized-plan call))
+        nil)
+    (error t)))
+
 (defun che-tool-process--prepare (tool call)
   "Normalize CALL and derive a precise approval TOOL from TOOL."
   (let* ((plan (che-tool-process--normalized-plan call))
@@ -544,6 +553,7 @@ the model where to look instead of only that something is missing."
         :owner 'process
         :sensitivity 'project
         :effects '(read)
+        :approval-predicate #'che-tool-process--approval-required-p
         :prepare-function #'che-tool-process--prepare
         :async-function #'che-tool-process--run-async
         :resource-function #'che-tool-process--resources

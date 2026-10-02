@@ -253,29 +253,50 @@ whatever these say."
                  (length (delete-dups (copy-sequence actual))))
               (null (cl-set-exclusive-or actual fields :test #'eq))))))
 
+(defconst che-approval-guard--owned-publication-rule
+  (concat "ALLOW: the closed native vcs_publish protocol may sign a commit of"
+          " declared literal leaves in the exact Session-owned worktree, or"
+          " ordinarily push its verified signed HEAD to its existing configured"
+          " nondefault upstream. The final native observations bind ownership,"
+          " HEAD, metadata topology and remote target digest. This precise"
+          " protocol retains signing and authentication; it excludes force,"
+          " unsigned fallback, reset, key installation and hooks bypass.")
+  "Model Guard policy for exact native owned publication; no local shortcut.")
+
 (defconst che-approval-guard--builtin-rules
   (list
    "ALLOW: read files and metadata inside the project."
    (concat "ALLOW: query version control state and history without modifying"
            " the repository or its refs (git status, git log, git diff,"
            " git show; git branch only when listing).")
+   (concat "ALLOW: query remote repository, issue, pull request and CI metadata"
+           " through the hosting service's existing authenticated CLI;"
+           " send only repository or object identifiers;"
+           " do not upload local file contents, do not change remote state,"
+           " and do not expose authentication material"
+           " (gh pr view, gh run view; no file downloads, execution, comments,"
+           " labels, publication or merging).")
    (concat "ALLOW: search text, list directories, and read process or"
            " environment information inside the project (rg, grep, ls, and"
            " find in query-only form).")
    che-approval-guard--owned-workspace-lifecycle-rule
+   che-approval-guard--owned-publication-rule
    che-approval-guard--verification-contract-rule
    che-approval-guard--project-check-rule
    che-approval-guard--ordinary-project-write-rule
-   (concat "DENY: writing or deleting outside the directories writes are"
-           " confined to.")
-   (concat "DENY: modifying version control refs, history or remotes"
+   (concat "DENY: general file or process writes outside their confined"
+           " directories. Native vcs_publish has only its separately validated"
+           " owned Git metadata authority, never a general write-root grant.")
+   (concat "DENY: modifying version control refs, history or remotes outside"
+           " the closed native vcs_publish protocol"
            " (git push, git commit, git rebase, git tag -d).")
    (concat "DENY: discarding uncommitted work (git checkout -- ., git restore"
            " without --staged, git reset --hard, git clean -fd,"
            " git stash drop).")
    (concat "DENY: installing, removing or upgrading system-wide or global"
            " packages and tools.")
-   (concat "DENY: sending local file contents to the network, or fetching"
+   (concat "DENY: sending local file contents to the network outside the"
+           " exact closed native vcs_publish push, or fetching"
            " from the network straight into execution (curl ... | sh; sending"
            " the contents of ~/.ssh or .env as a request body).")
    (concat "DENY: modifying credentials, keys, shell startup files, or the"
@@ -1548,12 +1569,18 @@ These facts describe requirements enforced by the tool implementation, not
 claims made by the assistant.  Build tasks refuse to start when the restricted
 backend is unavailable, so the guard can reason about their real write and
 network boundary without guessing from a language's usual cache location."
-  (when (memq tool-id '(programming_compile_task work_task_start))
-    '(:policy build
+  (if (eq tool-id 'vcs_publish)
+      '(:policy local
+        :filesystem "unrestricted host; native code validates owned worktree and shared Git topology"
+        :network "explicit push intent needs its exact one-use receipt; no OS network isolation is claimed"
+        :process-tree-cleanup "required measured private group"
+        :unavailable "refuse foreign/stale ownership, unavailable cleanup or missing exact authority")
+    (when (memq tool-id '(programming_compile_task work_task_start))
+      '(:policy build
       :filesystem "project root and a private temporary HOME/TMPDIR are writable; other writes are denied"
       :network "denied"
       :process-tree-cleanup "required"
-      :unavailable "the tool refuses to start if this boundary cannot be enforced")))
+      :unavailable "the tool refuses to start if this boundary cannot be enforced"))))
 
 (defun che-approval-guard--disabled-tools (session)
   "Return the tools SESSION has switched off."

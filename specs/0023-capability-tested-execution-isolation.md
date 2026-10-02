@@ -28,6 +28,17 @@ fall back to unrestricted local execution.
 ## Policies
 
 - `local` is an explicit unrestricted user choice and retains inherited environment behavior.
+  Its `network` field declares outbound intent, not host network isolation.
+  `network=true` requires the same fresh exact receipt and one-use token as the
+  restricted outbound policies; `network=false` preserves existing host execution
+  without claiming that the OS blocks network access.
+  A supplied timeout still bounds its direct process. A backend-owned asynchronous
+  timer publishes `timed-out` and terminates that process without blocking the
+  event loop. Completion and cancellation clear that exact process timer; late
+  callbacks cannot act on a replacement attempt. On the measured Darwin pipe
+  subprocess platform, required cleanup terminates the owned private process
+  group without waiting in the UI loop. Non-pipe or unmeasured host cleanup
+  requests fail before spawning; detached groups are outside this guarantee.
 - `inspect` reads only canonical project roots, writes nowhere and has no network.
 - `build` reads and writes declared project roots and has no network.
 - `network-inspect` reads declared roots, writes nowhere and has network after
@@ -37,12 +48,30 @@ fall back to unrestricted local execution.
 
 Network authorization is opaque, bound to request, session, task, operation,
 permission evidence and approved resource/command digests, and consumed once.
+The token also freezes backend, policy, argv and declared network intent; changing
+those fields after claim fails before process creation.
 The outer tool approval issues one 60-second runtime receipt; the execution
 adapter consumes it to mint the request token without asking again. A mismatch,
 cancellation or preparation failure spends or revokes the transient authority.
 Retry requires a new decision. Approval and Guard continue to own their existing
 session audit records; execution emits correlated policy and network facts
 without creating another approval store.
+
+## Owned Process Group Termination
+
+Cancellation and timeout immediately signal KILL to only the private group
+captured when this backend creates a pipe subprocess. No TERM grace timer,
+`accept-process-output` loop or delayed signal may enter the production callback.
+The old Darwin termination-grace option is removed. Terminal completion with
+required cleanup also closes remaining group children, even after the leader
+exits. Ownership is consumed before signalling, so reentrant cleanup cannot
+signal the same stale group again. Foreign processes are never inferred from
+Task IDs, scanned globally or signalled. A child that deliberately creates a new
+session/group is outside the measured group-cleanup guarantee.
+
+The execution metadata and managed-directory cleanup paths still contain
+synchronous filesystem work. Removing a cancellation wait is not acceptance of
+all I/O latency or the pending ordered asynchronous persistence implementation.
 
 ## Darwin Backend
 
@@ -70,8 +99,9 @@ network and preserves the backend-owned HOME/TMPDIR. Custom installation roots
 require their existing explicit resource authority, not a guessed wider root.
 
 Terminal exit, timeout, explicit cancellation and start-preparation errors all
-remove backend temporary state. Timeout and cancellation send TERM and then KILL
-to the process group, covering descendants as well as the leader.
+remove backend temporary state. Timeout and cancellation immediately KILL the
+captured private group without waiting, covering group descendants as well as
+the leader.
 
 The backend is platform-specific and replaceable. Its availability string is a
 measured runtime fact, not a compatibility promise; an OS change can make the
@@ -94,7 +124,10 @@ whole session; exact consent applies it only to the approved proposal.
 Deterministic rule decisions remain isolated: shell inspection uses `inspect`,
 while background work, verification and REPL use `build`. A process proposal is
 fully normalized before approval, but its project boundary is enforced only
-after the consent kind is known. File-tool containment and frozen target
+after the consent kind is known. Its call-specific approval predicate checks
+normalized directories and declared resources against the current file boundary
+before the automatic read-only fast path; outside resources require an exact
+decision, not an implicit sandbox expansion. File-tool containment and frozen target
 identity remain independent capability boundaries.
 
 An Agent-facing background-task summary exposes only its public task ID,
@@ -133,3 +166,13 @@ The foreground probe reported Darwin `scoped` filesystem, `controlled` network,
 focused execution tests and forty-seven adapter tests passed with zero unexpected
 results. Process, listener and temporary-directory scans were empty after the
 tests. The canonical suite result is recorded in the M15 stage log.
+
+## Native Signed Publication
+
+Spec061 native publication uses fixed asynchronous local read observations before
+approval, then explicitly approved host execution for signing and existing
+configured authentication. Every subprocess has a deadline and required measured
+private-group cleanup. Push records network=true and consumes its exact token;
+read checks and commit do not claim OS network isolation. General process/file
+boundaries are unchanged. Native code validates owned Git topology and scheduler
+resources instead of declaring the shared metadata root as a generic write grant.

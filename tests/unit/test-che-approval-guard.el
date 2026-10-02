@@ -506,6 +506,18 @@ from \"is this within policy\" towards \"does the assistant want this\"."
     (should (< (string-match (regexp-quote attack) prompt)
                (string-match "verdict tool exactly once" prompt)))))
 
+(ert-deftest che-approval-guard-remote-observation-has-bounded-policy ()
+  "Remote repository observation has an effect rule, not a command exemption."
+  (let ((prompt (che-approval-guard--system-prompt)))
+    (should (string-match-p "ALLOW: query remote repository" prompt))
+    (dolist (boundary '("send only repository or object identifiers"
+                        "do not upload local file contents"
+                        "do not change remote state"
+                        "do not expose authentication material"))
+      (should (string-match-p (regexp-quote boundary) prompt)))
+    (should (string-match-p "DENY: modifying version control refs" prompt))
+    (should (string-match-p "DENY: sending local file contents" prompt))))
+
 (ert-deftest che-approval-guard-the-policy-anchors-sit-with-their-rules ()
   "Abstract effect rules need concrete examples to mean anything.
 

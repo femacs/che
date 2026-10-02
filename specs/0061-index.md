@@ -70,6 +70,8 @@ A spec without a status line is stale by definition; this index file is the only
 | `0057-provider-protocols-and-session-fields.md` | 057 — Provider 协议、兼容接口与会话字段 | implemented (2026-09-25; three wire symbols, compatible hosts, envelope boundary, and session-field order) |
 | `0058-cli.md` | 058 — 命令行入口 | implemented (2026-09-25; `chat` one-shot print, resume by id or name) |
 | `0059-ordered-asynchronous-session-persistence.md` | Ordered Asynchronous Session Persistence | accepted design; native append feasibility verified; production implementation pending |
+| `0060-asynchronous-human-shell-jobs.md` | Asynchronous Human Shell Jobs | accepted design; native UI adapter implemented; graphical acceptance pending |
+| `0061-owned-workspace-vcs-delivery.md` | Owned Workspace VCS Delivery | accepted design; native Git feasibility verified; implementation pending |
 
 ## Retired
 

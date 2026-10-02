@@ -560,6 +560,27 @@
          (should (or (not (file-directory-p sandbox-root))
                      (null (directory-files sandbox-root nil "^[^.].*")))))))))
 
+(ert-deftest che-execution-isolation-cancel-does-not-wait-in-ui ()
+  "Cancellation cannot pump or block the UI event loop while terminating."
+  (skip-unless (eq system-type 'darwin))
+  (che-test-with-temp-dir
+   (che-execution-isolation-test--with-runtime
+     (let* ((project (expand-file-name "project/" temp-dir))
+            record native)
+       (make-directory project)
+       (setq record (che-execution-start
+                     (che-execution-isolation-test--request
+                      project '("/bin/sh" "-c" "trap '' TERM; sleep 30")
+                      'build nil 10))
+             native (che-execution-native-handle record))
+       (unwind-protect
+           (cl-letf (((symbol-function 'accept-process-output)
+                      (lambda (&rest _) (ert-fail "UI cancellation waited"))))
+             (che-execution-cancel record "nonblocking cancellation"))
+         (when (process-live-p native)
+           (ignore-errors (signal-process (- (process-id native)) 'SIGKILL))
+           (delete-process native)))))))
+
 (ert-deftest che-execution-isolation-cancel-kills-the-whole-process-group ()
   "Explicit cancellation kills descendants and removes managed temp state."
   (skip-unless (eq system-type 'darwin))
@@ -748,6 +769,116 @@
                   :type 'che-execution-unknown-backend)
     (should-not (che-execution-request-network-authorization-id request))
     (should (zerop (hash-table-count che-execution--network-authorizations)))))
+
+(ert-deftest che-execution-local-outbound-requires-one-use-receipt-before-spawn ()
+  "Explicit host outbound intent consumes one decision and cannot replay."
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         (che-execution--network-authorizations (make-hash-table :test 'equal))
+         (che-authorization--receipts (make-hash-table :test 'equal)))
+     (che-execution-install-local-backend)
+     (let ((request (che-execution-request-create
+                     :backend 'local :policy 'local :network t
+                     :command '("/usr/bin/true") :directory temp-dir :timeout 2
+                     :session-id "isolation-session" :task-id "isolation-task"
+                     :metadata '((operation . "vcs.publish.push"))))
+           record)
+       (cl-letf (((symbol-function 'make-process)
+                  (lambda (&rest _) (ert-fail "unapproved host spawn"))))
+         (should-error (che-execution-start request)
+                       :type 'che-execution-network-authorization-required))
+       (che-execution-claim-network-authorization
+        request (che-execution-isolation-test--network-receipt request))
+       (unwind-protect
+           (progn
+             (setq record (che-execution-start request))
+             (che-execution-test--wait record)
+             (should (eq 'completed (che-execution-record-status record)))
+             (should-not (che-execution-request-network-authorization-id request))
+             (should (zerop (hash-table-count che-authorization--receipts)))
+             (should (zerop (hash-table-count che-execution--network-authorizations)))
+             (cl-letf (((symbol-function 'make-process)
+                        (lambda (&rest _) (ert-fail "replayed host spawn"))))
+               (should-error (che-execution-retry record :renewed-permission t)
+                             :type 'che-execution-network-authorization-required)))
+         (when (and record (che-execution-live-p record))
+           (che-execution-cancel record)))))))
+
+(ert-deftest che-execution-local-outbound-refuses-expired-receipt ()
+  "Expired outer host consent cannot mint an execution token."
+  (let* ((che-execution--network-authorizations (make-hash-table :test 'equal))
+         (che-authorization--receipts (make-hash-table :test 'equal))
+         (request (che-execution-request-create
+                   :policy 'local :network t :session-id "isolation-session"
+                   :task-id "isolation-task"
+                   :metadata '((operation . "vcs.publish.push"))))
+         (receipt (che-execution-isolation-test--network-receipt request))
+         (expired (1+ (che-authorization-receipt-expires-at receipt))))
+    (cl-letf (((symbol-function 'che-authorization--now-ms)
+               (lambda () expired)))
+      (should-error (che-execution-claim-network-authorization request receipt)
+                    :type 'che-authorization-invalid))
+    (should (zerop (hash-table-count che-authorization--receipts)))
+    (should (zerop (hash-table-count che-execution--network-authorizations)))))
+
+(ert-deftest che-execution-network-token-freezes-command-and-policy ()
+  "Claimed authority cannot be reused for altered argv or policy."
+  (dolist (change '(command policy backend network))
+    (let* ((che-execution--network-authorizations (make-hash-table :test 'equal))
+           (che-authorization--receipts (make-hash-table :test 'equal))
+           (request (che-execution-request-create
+                     :backend 'local :policy 'local :network t
+                     :command '("/usr/bin/true") :session-id "isolation-session"
+                     :task-id "isolation-task"
+                     :metadata '((operation . "vcs.publish.push")))))
+      (che-execution-claim-network-authorization
+       request (che-execution-isolation-test--network-receipt request))
+      (pcase change
+        ('command (setf (che-execution-request-command request) '("/usr/bin/false")))
+        ('policy (setf (che-execution-request-policy request) 'networked-build))
+        ('backend (setf (che-execution-request-backend request) 'darwin-sandbox))
+        ('network (setf (che-execution-request-network request) nil)))
+      (should-error (che-execution--consume-network-authorization request)
+                    :type 'che-execution-network-authorization-required)
+      (should (zerop (hash-table-count che-execution--network-authorizations))))))
+
+(ert-deftest che-execution-local-outbound-drift-fails-before-spawn ()
+  "Foreign identity, altered digests and cleared intent cannot start a process."
+  (che-test-with-temp-dir
+   (dolist (field '(session task operation resource command-plan network))
+     (let ((che-execution-auto-save nil)
+           (che-execution--records (make-hash-table :test 'equal))
+           (che-execution--backends (make-hash-table :test 'eq))
+           (che-execution--network-authorizations (make-hash-table :test 'equal))
+           (che-authorization--receipts (make-hash-table :test 'equal))
+           (request (che-execution-request-create
+                     :backend 'local :policy 'local :network t
+                     :command '("/usr/bin/true") :directory temp-dir
+                     :session-id "isolation-session" :task-id "isolation-task"
+                     :metadata '((operation . "vcs.publish.push")))))
+       (che-execution-install-local-backend)
+       (che-execution-claim-network-authorization
+        request (che-execution-isolation-test--network-receipt request))
+       (pcase field
+         ('session (setf (che-execution-request-session-id request) "foreign"))
+         ('task (setf (che-execution-request-task-id request) "foreign"))
+         ('network (setf (che-execution-request-network request) nil))
+         (_ (setcdr
+             (assq (pcase field
+                     ('operation 'operation)
+                     ('resource 'approvalResourceSetDigest)
+                     ('command-plan 'approvalCommandPlanDigest))
+                   (che-execution-request-metadata request))
+             "altered")))
+       (cl-letf (((symbol-function 'make-process)
+                  (lambda (&rest _) (ert-fail "drifted host spawn"))))
+         (should-error (che-execution-start request)
+                       :type 'che-execution-network-authorization-required))
+       (should-not (che-execution-request-network-authorization-id request))
+       (should (zerop (hash-table-count che-execution--network-authorizations)))
+       (should (zerop (hash-table-count che-authorization--receipts)))))))
 
 (provide 'test-che-execution-isolation)
 ;;; test-che-execution-isolation.el ends here

@@ -1422,6 +1422,8 @@ callback or process sentinel."
              (che-tool-caller-current-state-session
               (or state-session che-tool-caller-current-state-session
                   session))
+             (che-tool-caller-current-execution-context execution-context)
+             (che-execution-current-context execution-context)
              (che-files-allowed-directories
               (che-tool-caller--allowed-directories))
              (default-directory
@@ -1689,6 +1691,91 @@ effect."
            (format "Error: capability snapshot validation failed: %s"
                    (error-message-string err))))))
 
+(defun che-tool-caller--authorize-prepared-async
+    (tool call session observer callback error-callback)
+  "Prepare native observations before exact approval and invoke CALLBACK.
+CALLBACK receives consent, reason, receipt and optional final inspection."
+  (if (null (che-forged-tool-async-prepare-function tool))
+      (che-approval-authorize-async tool call session observer callback)
+    (let* ((context che-tool-caller-current-execution-context)
+           (state-session che-tool-caller-current-state-session)
+           (initial-accesses
+            (che-tool-caller--prepared-resource-accesses tool call))
+           (stage 'preparing)
+           active)
+      (cl-labels
+          ((fail
+            (reason)
+            (unless (memq stage '(done cancelled))
+              (setq stage 'done)
+              (funcall error-callback reason)))
+           (ready
+            (observed-call)
+            (when (eq stage 'preparing)
+              (setq stage 'approving)
+              (condition-case err
+                  (let ((che-tool-caller-current-execution-context context)
+                        (che-tool-caller-current-state-session state-session))
+                    (che-tool-caller--with-execution-context session
+                      (unless (and (equal (plist-get observed-call :id)
+                                          (plist-get call :id))
+                                   (equal (plist-get observed-call :name)
+                                          (plist-get call :name)))
+                        (error "Native preparation identity drift"))
+                      (let* ((inspection
+                              (che-tool-caller-preflight-call
+                               observed-call session context state-session))
+                             (final-tool (plist-get inspection :tool))
+                             (final-call (plist-get inspection :call)))
+                        (when (plist-get inspection :error)
+                          (error "%s" (plist-get inspection :error-text)))
+                        (unless
+                            (and
+                             (eq (che-forged-tool-id final-tool)
+                                 (che-forged-tool-id tool))
+                             (equal (che-forged-tool-effects final-tool)
+                                    (che-forged-tool-effects tool))
+                             (eq (che-forged-tool-sensitivity final-tool)
+                                 (che-forged-tool-sensitivity tool))
+                             (eq (che-forged-tool-idempotency final-tool)
+                                 (che-forged-tool-idempotency tool))
+                             (equal (che-forged-tool-capability-fields final-tool)
+                                    (che-forged-tool-capability-fields tool))
+                             (equal initial-accesses
+                                    (plist-get inspection :accesses)))
+                          (error "Native preparation permission/resource drift"))
+                        (let ((handle
+                               (che-approval-authorize-async
+                                final-tool final-call session observer
+                                (lambda (consent reason receipt)
+                                  (if (not (eq stage 'approving))
+                                      (che-authorization-discard-receipt receipt)
+                                    (setq stage 'done)
+                                    (condition-case err
+                                        (funcall callback consent reason receipt
+                                                 inspection)
+                                      (error
+                                       (funcall error-callback
+                                                (error-message-string err)))))))))
+                          (when (eq stage 'approving)
+                            (setq active handle))))))
+                (error (fail (error-message-string err)))))))
+        (condition-case err
+            (let ((handle
+                   (funcall (che-forged-tool-async-prepare-function tool)
+                            tool call #'ready
+                            (lambda (reason)
+                              (when (eq stage 'preparing) (fail reason))))))
+              (when (eq stage 'preparing) (setq active handle)))
+          (error (fail (error-message-string err))))
+        (list :cancel
+              (lambda ()
+                (unless (memq stage '(done cancelled))
+                  (setq stage 'cancelled)
+                  (che-tool-caller-cancel-handle active)))
+              :execution-id
+              (lambda () (che-tool-caller-handle-execution-id active)))))))
+
 (defun che-tool-caller-execute-async
     (call session observer success error-callback
           &optional execution-context state-session)
@@ -1808,11 +1895,10 @@ the call from authorization into asynchronous execution."
                         (funcall error-callback text)))
                   (let* ((tool (plist-get inspection :tool))
                          (call (plist-get inspection :call))
-                         (arguments (plist-get call :arguments))
                          (authorization-handle
-                          (che-approval-authorize-async
+                          (che-tool-caller--authorize-prepared-async
                            tool call actual-session observer
-                           (lambda (consent reason receipt)
+                           (lambda (consent reason receipt &optional prepared)
                         ;; Re-established here: with a guard this callback runs
                         ;; from an HTTP response, by which time the bindings
                         ;; above are gone.  A cancelled call ignores a late
@@ -1820,7 +1906,12 @@ the call from authorization into asynchronous execution."
                         ;; has already ended.
                         (if cancelled
                             (che-authorization-discard-receipt receipt)
-                          (let ((che-tool-caller-current-execution-context
+                          (let ((tool (or (plist-get prepared :tool) tool))
+                                (call (or (plist-get prepared :call) call))
+                                (arguments
+                                 (plist-get (or (plist-get prepared :call) call)
+                                            :arguments))
+                                (che-tool-caller-current-execution-context
                                  execution-context)
                                 (che-tool-caller-current-state-session
                                  (or state-session actual-session)))
@@ -1854,7 +1945,8 @@ the call from authorization into asynchronous execution."
                                  success
                                  (che-tool-caller--execute-authorized
                                   tool call actual-session observer
-                                  consent receipt)))))))))))
+                                  consent receipt))))))))
+                           error-callback)))
                     ;; Fast-path approval may invoke the callback synchronously.
                     ;; Preserve the actual tool handle installed by that callback;
                     ;; otherwise track the still-pending authorization request.
@@ -1979,6 +2071,8 @@ a silent downgrade of the mode."
                      :tool name
                      :result-summary result))
               result))
+           ((che-forged-tool-async-prepare-function tool)
+            (error "Tool requires asynchronous preparation: %s" name))
            (t
             (let ((consent (che-approval-authorize
                             tool call actual-session observer)))

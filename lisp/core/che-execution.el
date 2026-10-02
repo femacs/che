@@ -206,7 +206,9 @@ outside that closed set instead of interning or substituting a default."
   (let* ((policy (che-execution-request-policy request))
          (facts (che-execution-backend-capabilities backend)))
     (if (eq policy 'local)
-        (eq (che-execution-backend-id backend) 'local)
+        (and (eq (che-execution-backend-id backend) 'local)
+             (or (not (che-execution-request-require-process-tree-cleanup request))
+                 (che-execution-capabilities-process-tree-cleanup facts)))
       (and (che-execution-capabilities-p facts)
            (eq (che-execution-capabilities-filesystem facts) 'scoped)
            (eq (che-execution-capabilities-network facts) 'controlled)
@@ -214,6 +216,16 @@ outside that closed set instead of interning or substituting a default."
            (che-execution-capabilities-timeout facts)
            (or (not (che-execution-request-require-process-tree-cleanup request))
                (che-execution-capabilities-process-tree-cleanup facts))))))
+
+(defun che-execution--network-effect-digest (request)
+  "Freeze REQUEST's backend, policy, argv and declared network intent."
+  (secure-hash
+   'sha256
+   (prin1-to-string
+    (list (che-execution-request-backend request)
+          (che-execution-request-policy request)
+          (che-execution-request-command request)
+          (and (che-execution-request-network request) t)))))
 
 (defun che-execution--consume-network-authorization (request)
   "Consume and validate REQUEST's one-use network approval."
@@ -224,6 +236,8 @@ outside that closed set instead of interning or substituting a default."
     (when id
       (remhash id che-execution--network-authorizations))
     (unless (and record
+                 (equal (plist-get record :effect-digest)
+                        (che-execution--network-effect-digest request))
                  (equal (plist-get record :request-id)
                         (che-execution-request-id request))
                  (equal (plist-get record :session-id)
@@ -272,8 +286,9 @@ outside that closed set instead of interning or substituting a default."
     (when (and (memq policy '(inspect network-inspect)) write-roots)
       (signal 'che-execution-invalid-request
               (list "inspection policy cannot write" policy write-roots)))
-    (unless (eq network
-                (and (memq policy '(network-inspect networked-build)) t))
+    (unless (or (eq policy 'local)
+                (eq network
+                    (and (memq policy '(network-inspect networked-build)) t)))
       (signal 'che-execution-invalid-request
               (list "network does not match policy" policy network)))
     (when (not (eq policy 'local))
@@ -299,7 +314,7 @@ outside that closed set instead of interning or substituting a default."
            (copy-sequence
             (or (che-execution-request-environment-keys request)
                 che-execution-restricted-environment-keys))))
-    (when network
+    (when (or network (che-execution-request-network-authorization-id request))
       (che-execution--consume-network-authorization request))
     request))
 
@@ -388,7 +403,7 @@ typed operation, and mints one opaque request token.  `che-execution-start'
 consumes that token before any process starts; retries need a new outer call."
   (che-authorization-consume-receipt receipt)
   (unless (and (memq (che-execution-request-policy request)
-                     '(network-inspect networked-build))
+                     '(local network-inspect networked-build))
                (che-execution-request-network request))
     (signal 'che-execution-invalid-request
             (list "request is not a network policy")))
@@ -434,6 +449,7 @@ consumes that token before any process starts; retries need a new outer call."
       (puthash
        id
        (list :request-id (che-execution-request-id request)
+             :effect-digest (che-execution--network-effect-digest request)
              :session-id session-id
              :task-id task-id
              :operation operation
@@ -724,6 +740,28 @@ consumes that token before any process starts; retries need a new outer call."
       (che-execution--event record 'execution-ended attempt reason)))
   record)
 
+(defun che-execution--own-process-group (process)
+  "Capture the private pipe PROCESS group created by this backend."
+  (let ((pid (process-id process)))
+    (unless (and (eq system-type 'darwin) (integerp pid) (> pid 0))
+      (signal 'che-execution-capability-unavailable
+              '("owned process group is unavailable")))
+    (process-put process 'che-execution-owned-process-group pid)))
+
+(defun che-execution--terminate-owned-group (process)
+  "Terminate only PROCESS's captured private group without waiting."
+  (when (processp process)
+    (when-let* ((pid (process-get process 'che-execution-owned-process-group)))
+      (process-put process 'che-execution-owned-process-group nil)
+      (ignore-errors (signal-process (- pid) 'SIGKILL)))
+    (when (process-live-p process) (delete-process process))))
+
+(defun che-execution--local-clear-timer (process)
+  "Clear only the deadline owned by local PROCESS."
+  (when-let* ((timer (process-get process 'che-execution-timeout-timer)))
+    (when (timerp timer) (cancel-timer timer))
+    (process-put process 'che-execution-timeout-timer nil)))
+
 (defun che-execution--local-start (request options sentinel)
   "Start local REQUEST with process OPTIONS and wrapped SENTINEL."
   (let ((default-directory
@@ -732,25 +770,54 @@ consumes that token before any process starts; retries need a new outer call."
               default-directory)))
         (process-environment
          (or (che-execution-request-environment request)
-             process-environment)))
-    (make-process
-     :name (or (plist-get options :name)
-               (che-execution-request-id request))
-     :buffer (plist-get options :buffer)
-     :command (che-execution-request-command request)
-     :stderr (plist-get options :stderr)
-     :noquery (if (plist-member options :noquery)
-                  (plist-get options :noquery)
-                t)
-     :connection-type (or (plist-get options :connection-type) 'pipe)
-     :coding (plist-get options :coding)
-     :filter (plist-get options :filter)
-     :sentinel sentinel)))
+             process-environment))
+        process)
+    (when (and (che-execution-request-require-process-tree-cleanup request)
+               (not (and (eq system-type 'darwin)
+                         (eq (or (plist-get options :connection-type) 'pipe) 'pipe))))
+      (signal 'che-execution-capability-unavailable
+              '("host group cleanup requires a Darwin pipe subprocess")))
+    (setq process
+          (make-process
+           :name (or (plist-get options :name)
+                     (che-execution-request-id request))
+           :buffer (plist-get options :buffer)
+           :command (che-execution-request-command request)
+           :stderr (plist-get options :stderr)
+           :noquery (if (plist-member options :noquery)
+                        (plist-get options :noquery)
+                      t)
+           :connection-type (or (plist-get options :connection-type) 'pipe)
+           :coding (plist-get options :coding)
+           :filter (plist-get options :filter)
+           :sentinel (lambda (native event)
+                       (unless (process-live-p native)
+                         (if (che-execution-request-require-process-tree-cleanup request)
+                             (che-execution--terminate-owned-group native)
+                           (process-put native 'che-execution-owned-process-group nil))
+                         (che-execution--local-clear-timer native))
+                       (funcall sentinel native event))))
+    (when (and (eq system-type 'darwin)
+               (eq (or (plist-get options :connection-type) 'pipe) 'pipe))
+      (che-execution--own-process-group process))
+    (when-let* ((timeout (che-execution-request-timeout request)))
+      (process-put
+       process 'che-execution-timeout-timer
+       (run-at-time timeout nil
+                    (lambda ()
+                      (when (process-live-p process)
+                        (process-put process 'che-execution-terminal-status
+                                     'timed-out)
+                        (process-put process 'che-execution-terminal-reason
+                                     "backend timeout")
+                        (che-execution--local-cancel process))))))
+    process))
 
 (defun che-execution--local-cancel (native)
-  "Cancel local NATIVE process."
-  (when (and (processp native) (process-live-p native))
-    (delete-process native)))
+  "Cancel local NATIVE process and its owned deadline."
+  (when (processp native)
+    (che-execution--local-clear-timer native)
+    (che-execution--terminate-owned-group native)))
 
 (defun che-execution--local-live-p (native)
   "Return non-nil when local NATIVE process is alive."
@@ -764,7 +831,8 @@ consumes that token before any process starts; retries need a new outer call."
     :capabilities
     (che-execution-capabilities-create
      :filesystem 'unrestricted :network 'unrestricted
-     :environment 'inherited :timeout nil :process-tree-cleanup nil
+     :environment 'inherited :timeout t
+     :process-tree-cleanup (eq system-type 'darwin)
      :platform system-type :availability "explicit-local")
     :start-function #'che-execution--local-start
     :cancel-function #'che-execution--local-cancel

@@ -1605,6 +1605,226 @@ approach on the first one."
                   '(:name "demo") '(error "missing argument"))))
       (should-not (string-match-p "boundary" plain)))))
 
+(ert-deftest che-tool-caller-async-preparation-precedes-exact-approval ()
+  "Approval and execution receive final observations only after preparation."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+        ready approved ran)
+    (che-test-register-tool
+     (make-che-forged-tool
+      :id 'observed-tool :name "Observed Tool" :language 'elisp :is-active t
+      :parameters '((:name "observation" :type "string" :required nil))
+      :async-prepare-function
+      (lambda (_tool call success _error)
+        (setq ready (lambda ()
+                      (funcall success
+                               (plist-put (copy-sequence call) :arguments
+                                          '(("observation" . "final"))))))
+        (list :cancel #'ignore))
+      :async-function
+      (lambda (args success _error)
+        (setq ran args)
+        (funcall success "ok")
+        (list :cancel #'ignore))))
+    (cl-letf (((symbol-function 'che-approval-authorize-async)
+               (lambda (_tool call _session _observer callback)
+                 (setq approved (plist-get call :arguments))
+                 (funcall callback 'human "exact" nil)
+                 (list :cancel #'ignore))))
+      (che-tool-caller-execute-async
+       '(:id "observe-1" :name "observed-tool" :arguments nil)
+       nil #'ignore #'ignore #'ert-fail)
+      (should-not approved)
+      (should-not ran)
+      (should (functionp ready))
+      (funcall ready)
+      (should (equal approved '(("observation" . "final"))))
+      (should (equal ran '("final"))))))
+
+(ert-deftest che-tool-caller-async-preparation-cancellation-fences-late-result ()
+  "Cancelling preparation prevents a late observation from requesting approval."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+        ready stopped approved errors)
+    (che-test-register-tool
+     (make-che-forged-tool
+      :id 'cancel-observation :name "Cancel Observation" :language 'elisp
+      :is-active t
+      :async-prepare-function
+      (lambda (_tool call success _error)
+        (setq ready (lambda () (funcall success call)))
+        (list :cancel (lambda () (setq stopped t))))
+      :async-function (lambda (&rest _) (ert-fail "late execution"))))
+    (cl-letf (((symbol-function 'che-approval-authorize-async)
+               (lambda (&rest _) (setq approved t))))
+      (let ((handle
+             (che-tool-caller-execute-async
+              '(:id "observe-cancel" :name "cancel-observation" :arguments nil)
+              nil #'ignore #'ignore (lambda (error) (push error errors)))))
+        (che-tool-caller-cancel-handle handle)
+        (should stopped)
+        (funcall ready)
+        (funcall ready)
+        (should-not approved)
+        (should-not errors)))))
+
+(ert-deftest che-tool-caller-async-preparation-refuses-resource-drift ()
+  "Observation cannot enlarge the scheduler scope captured before preparation."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+        ready approved errors)
+    (che-test-register-tool
+     (make-che-forged-tool
+      :id 'drift-observation :name "Drift Observation" :language 'elisp
+      :is-active t
+      :resource-function
+      (lambda (call)
+        (list (list :resource
+                    (or (cdr (assoc "scope" (plist-get call :arguments)))
+                        "scope:initial")
+                    :mode 'read)))
+      :async-prepare-function
+      (lambda (_tool call success _error)
+        (setq ready (lambda ()
+                      (funcall success
+                               (plist-put (copy-sequence call) :arguments
+                                          '(("scope" . "scope:foreign"))))))
+        (list :cancel #'ignore))
+      :async-function (lambda (&rest _) (ert-fail "drift execution"))))
+    (cl-letf (((symbol-function 'che-approval-authorize-async)
+               (lambda (&rest _) (setq approved t))))
+      (che-tool-caller-execute-async
+       '(:id "observe-drift" :name "drift-observation" :arguments nil)
+       nil #'ignore #'ignore (lambda (error) (push error errors)))
+      (should-not approved)
+      (funcall ready)
+      (should (= 1 (length errors)))
+      (should (string-match-p "preparation.*drift" (car errors)))
+      (funcall ready)
+      (should (= 1 (length errors)))
+      (should-not approved))))
+
+(ert-deftest che-tool-caller-async-preparation-native-wait-keeps-timers-responsive ()
+  "A real preparation subprocess leaves the parent event loop responsive."
+  (che-test-with-temp-dir
+   (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution-auto-save nil)
+         record tick timer approved result)
+     (che-test-register-tool
+      (make-che-forged-tool
+       :id 'native-observation :name "Native Observation" :language 'elisp
+       :is-active t
+       :async-prepare-function
+       (lambda (_tool call success _error)
+         (setq record
+               (che-execution-start
+                (che-execution-request-create
+                 :command '("/bin/sleep" "0.1") :directory temp-dir :timeout 2)
+                :sentinel
+                (lambda (process _event)
+                  (unless (process-live-p process) (funcall success call)))))
+         (list :record record
+               :cancel (lambda () (che-execution-cancel record))))
+       :async-function
+       (lambda (_args success _error)
+         (funcall success "observed")
+         (list :cancel #'ignore))))
+     (cl-letf (((symbol-function 'che-approval-authorize-async)
+                (lambda (_tool _call _session _observer callback)
+                  (setq approved t)
+                  (funcall callback 'human "exact" nil)
+                  (list :cancel #'ignore))))
+       (unwind-protect
+           (progn
+             (che-tool-caller-execute-async
+              '(:id "native-prepare" :name "native-observation" :arguments nil)
+              nil #'ignore (lambda (value) (setq result value)) #'ert-fail)
+             (should-not approved)
+             (setq timer
+                   (run-at-time 0.01 nil
+                                (lambda ()
+                                  (setq tick (and (not approved)
+                                                  (che-execution-live-p record))))))
+             (let ((deadline (+ (float-time) 2)))
+               (while (and (not result) (< (float-time) deadline))
+                 (accept-process-output nil 0.01)))
+             (should tick)
+             (should approved)
+             (should (equal "observed" result)))
+         (when (timerp timer) (cancel-timer timer))
+         (when (and record (che-execution-live-p record))
+           (che-execution-cancel record)))))))
+
+(ert-deftest che-tool-caller-async-preparation-refuses-synchronous-entry ()
+  "The prototype synchronous path cannot omit mandatory observations."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq)) approved)
+    (che-test-register-tool
+     (make-che-forged-tool
+      :id 'async-only-observation :name "Async Only Observation" :language 'elisp
+      :is-active t :async-prepare-function #'ignore :async-function #'ignore))
+    (cl-letf (((symbol-function 'che-approval-authorize)
+               (lambda (&rest _) (setq approved t) 'human)))
+      (should (string-match-p
+               "requires asynchronous preparation"
+               (che-tool-caller-execute
+                '(:name "async-only-observation" :arguments nil)))))
+    (should-not approved)))
+
+(ert-deftest che-tool-caller-async-preparation-rechecks-capability-after-observation ()
+  "A changed frozen capability cannot reach approval after delayed preparation."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+        ready drift approved errors)
+    (che-test-register-tool
+     (make-che-forged-tool
+      :id 'snapshot-observation :name "Snapshot Observation" :language 'elisp
+      :is-active t
+      :async-prepare-function
+      (lambda (_tool call success _error)
+        (setq ready (lambda () (funcall success call)))
+        (list :cancel #'ignore))
+      :async-function #'ignore))
+    (cl-letf (((symbol-function 'che-tool-caller--capability-drift)
+               (lambda (&rest _) (and drift '(workspace))))
+              ((symbol-function 'che-approval-authorize-async)
+               (lambda (&rest _) (setq approved t))))
+      (che-tool-caller-execute-async
+       '(:id "snapshot-prepare" :name "snapshot-observation" :arguments nil)
+       nil #'ignore #'ignore (lambda (error) (push error errors)))
+      (setq drift t)
+      (funcall ready)
+      (should (= 1 (length errors)))
+      (should (string-match-p "capability-snapshot-stale" (car errors)))
+      (should-not approved))))
+
+(ert-deftest che-tool-caller-async-preparation-fences-late-error-and-approval ()
+  "The active handle advances to approval; old preparation callbacks are inert."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+        ready failed decide preparation-cancelled approval-cancelled ran errors)
+    (che-test-register-tool
+     (make-che-forged-tool
+      :id 'stage-observation :name "Stage Observation" :language 'elisp
+      :is-active t
+      :async-prepare-function
+      (lambda (_tool call success error)
+        (setq ready (lambda () (funcall success call)) failed error)
+        (list :cancel (lambda () (setq preparation-cancelled t))))
+      :async-function (lambda (&rest _) (setq ran t))))
+    (cl-letf (((symbol-function 'che-approval-authorize-async)
+               (lambda (_tool _call _session _observer callback)
+                 (setq decide callback)
+                 (list :cancel (lambda () (setq approval-cancelled t))))))
+      (let ((handle
+             (che-tool-caller-execute-async
+              '(:id "stage-prepare" :name "stage-observation" :arguments nil)
+              nil #'ignore #'ignore (lambda (error) (push error errors)))))
+        (funcall ready)
+        (funcall failed "late preparation failure")
+        (should-not errors)
+        (che-tool-caller-cancel-handle handle)
+        (should approval-cancelled)
+        (should-not preparation-cancelled)
+        (funcall decide 'human "late" nil)
+        (should-not ran)
+        (should-not errors)))))
+
 (provide 'test-che-tool-caller)
 ;;; test-che-tool-caller.el ends here
 

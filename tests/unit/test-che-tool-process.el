@@ -64,6 +64,37 @@
                               (equal (plist-get param :name) "grammarVersion"))
                             params)))))
 
+(ert-deftest che-tool-process-outside-read-requires-exact-approval ()
+  "A declared external read must not bypass the exact approval entrypoint."
+  (che-test-with-temp-dir
+   (let* ((root (expand-file-name "workspace/" temp-dir))
+          (outside (expand-file-name "metadata/" temp-dir))
+          (che-files-allowed-directories (list root)))
+     (make-directory root t)
+     (make-directory outside t)
+     (let* ((operation (copy-tree (che-tool-process-test--run-operation
+                                   root "/usr/bin/printf" '("ok"))))
+            (_ (setcdr (assq 'reads operation) (list outside)))
+            (_ (setcdr (assq 'writes operation) nil))
+            (prepared (che-tool-caller--prepare-call
+                       (che-tool-forge-get 'process_run)
+                       (list :name "process_run" :arguments operation))))
+       (should (che-approval-tool-required-p
+                (plist-get prepared :tool) (plist-get prepared :call)))))))
+
+(ert-deftest che-tool-process-contained-read-keeps-automatic-isolation ()
+  "A contained read still needs no additional approval."
+  (che-test-with-temp-dir
+   (let* ((che-files-allowed-directories (list temp-dir))
+          (operation (copy-tree (che-tool-process-test--run-operation
+                                 temp-dir "/usr/bin/printf" '("ok"))))
+          (_ (setcdr (assq 'writes operation) nil))
+          (prepared (che-tool-caller--prepare-call
+                     (che-tool-forge-get 'process_run)
+                     (list :name "process_run" :arguments operation))))
+     (should-not (che-approval-tool-required-p
+                  (plist-get prepared :tool) (plist-get prepared :call))))))
+
 (ert-deftest che-tool-process-prepares-dynamic-effects-before-approval ()
   "Approval receives canonical arguments and effects derived from writes."
   (che-test-with-temp-dir

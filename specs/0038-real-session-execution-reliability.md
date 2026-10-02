@@ -288,6 +288,30 @@ correlation. Credentials, the real user HOME, interactive prompting and Git
 credential helpers remain unavailable, so a credential-dependent remote fails
 explicitly rather than silently widening execution authority.
 
+#### Asynchronous native preparation before approval
+
+A native tool may declare `async-prepare-function` in addition to its synchronous
+normalizer and asynchronous runner. Initial normalization fixes tool/call identity,
+effects, sensitivity, restart class and scheduler resources without waiting for
+Git or another subprocess. The async preparer receives tool, call, success and
+error callbacks and returns its owned cancellable handle. Its success supplies a
+call enriched with bounded observations, never execution authority.
+
+Before approval, the caller re-establishes the original execution/state Session
+context, rechecks the frozen capability snapshot and routes/normalizes the final
+call. Tool/call identity, permission/effect classification and exact scheduler
+resources must match the initial inspection. Drift fails closed; the prepared
+arguments, not preliminary arguments, reach the one canonical outer approval.
+Preparation may perform only fixed native read observations under its existing
+ownership contract, never writes, network, credential disclosure or arbitrary
+model commands. Side effects begin only after approval. A tool with this hook
+cannot execute through the synchronous prototype entry.
+
+One cancellation handle follows preparation, approval and execution. Cancellation
+and duplicate/late callbacks cannot start approval or effects, or spend a receipt
+for another call. Callback errors settle once. Native execution lifecycle events
+provide progress; no blocking wait or duplicate journal is introduced.
+
 ### 4. Failure Fingerprints And Recovery
 
 Normalize failures as:
@@ -756,3 +780,17 @@ directories and workspaces must be empty after every gate.
 | Work targets and control | session core, project detection, context scopes, workspace return, public API | multi-target routing, root/cwd independence, prompt recovery, concurrent buffers |
 | Connectivity | provider registry, model capabilities, transport, managed local runtime | direct/proxy/TLS, exact settings, ownership, readiness, cleanup |
 | Accessible UI and artifacts | transcript renderer, i18n, input prompt, content and attachment stores | stable history, role faces, prompt invariant, mixed output, restart preview |
+
+## Native Delivery Surface
+
+Spec061 vcs_publish is an on-demand programming workspace tool, not a review
+profile tool. Its commit/push schema, exact normalized operation, exclusive source
+repository/workspace resources, non-idempotent restart classification, async
+observation/preparation and runner are one contract. Both programming prompt
+languages carry the technical instruction to use this tool with expectedHead and
+literal fields. Query/lifecycle tools retain their contracts. Existing execution
+events report phases; no new wire/UI event vocabulary is introduced.
+
+Native scheduler inspection binds the supplied frozen execution context before
+deterministic preparation, so Run/snapshot identity is the same during execution
+and approval. A prepared plan must not be silently rebuilt under another Run.

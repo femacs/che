@@ -63,6 +63,7 @@
   capability-fields     ; Snapshot fields this tool may deliberately revise
   approval-predicate    ; Optional function called with tool call data
   prepare-function      ; Optional (TOOL CALL) normalization before approval
+  async-prepare-function ; Optional (TOOL CALL SUCCESS ERROR) native observation
   async-function        ; Optional (ARGS SUCCESS ERROR) asynchronous runner
   resource-function     ; Optional function mapping a call to resource accesses
   ;; Counted from zero here rather than at each construction site.  Twenty

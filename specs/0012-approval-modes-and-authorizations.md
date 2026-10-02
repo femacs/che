@@ -155,6 +155,16 @@ directory-wide or similarity matching.
 The limits are explicit configuration, not hints. Raising them changes the
 amount of authority and therefore must remain visible in review.
 
+### Native asynchronous preparation
+
+A declared native asynchronous preparer may collect fixed read-only observations
+before the outer decision, within that tool's validated ownership contract. It
+never mutates or performs outbound access. The caller revalidates frozen capability
+and identity, effects and scheduler resources before requesting approval of the
+final enriched call. No preparer may manufacture consent or reuse another call's
+receipt. Cancellation or late completion cannot start approval. Synchronous
+prototype execution refuses tools requiring asynchronous preparation.
+
 ### Transient Outbound Receipt
 
 An approved call whose prepared effects include `outbound` receives one
@@ -176,6 +186,13 @@ removed before validation, so a mismatch spends it. Request validation and
 backend preparation consume the token before process creation; cancellation,
 tool-start failure and request-preparation failure explicitly discard any
 unconsumed receipt or token. Expired receipts are pruned on issuance.
+
+The same receipt contract applies to explicit host outbound execution:
+`local` with `network=true` consumes one receipt and one token, without a second
+approval store or nested decision. The token freezes backend, policy, argv and
+network intent alongside the exact identities and approved digests. `local` with
+`network=false` retains its existing unrestricted host contract; the field does
+not assert OS network isolation.
 
 Durable execution metadata may retain the approval receipt id, exact digests
 and permission evidence id for correlation. It never retains the receipt object
@@ -204,6 +221,14 @@ non-empty unique subset of `read`, `write`, `state`, `execute`, `outbound`, and
 unknown idempotency classes, and malformed capability-field declarations.
 Approval entry points require the complete registered tool and reject bare IDs
 or invalid permission metadata.
+
+Typed process tools use their call-specific predicate to require exact approval
+when any normalized stage directory or declared resource is outside the current
+Session file boundary. Read-only effects do not suppress this requirement. A
+contained read-only plan remains automatic; an unresolvable boundary enters
+approval rather than acquiring authority. The never-allow floor and normal
+manual/Guard decision flow still apply. This predicate neither executes the plan
+nor grants filesystem resources.
 
 One prepared call follows this order:
 
@@ -343,3 +368,15 @@ therefore observable capability drift at a continuation boundary.
 Live model qualification is required only for the guard's structured verdict
 contract. Exact identity, storage, expiry, use count and safety-floor behavior
 are deterministic and must not spend model tokens.
+
+## Native Workspace Publication
+
+The closed vcs_publish operations require exact real outer consent even though
+native queries and ownership validation succeed. Restricted sensitivity and
+non-idempotent classification prevent the automatic read path. A deterministic
+rule decision cannot publish. The push runner claims the exact outbound receipt
+at entry into its one request token before the caller discards the outer receipt;
+subsequent asynchronous local prechecks cannot reuse or mint that authority.
+Failure or cancellation revokes an unconsumed token. Native resources are the
+exclusive owned workspace and source-repository identities, not a general shared
+metadata write root. Spec061 defines the complete mutation/postcondition contract.

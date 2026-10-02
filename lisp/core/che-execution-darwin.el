@@ -27,11 +27,6 @@
   :type 'number
   :group 'che-execution-darwin)
 
-(defcustom che-execution-darwin-termination-grace 0.2
-  "Seconds allowed between process-group TERM and KILL."
-  :type 'number
-  :group 'che-execution-darwin)
-
 (defconst che-execution-darwin--standard-read-roots
   '("/System" "/Library/Apple" "/Library/Developer"
     "/Library/Java/JavaVirtualMachines" "/Applications/Xcode.app"
@@ -287,6 +282,7 @@ no authority.  The returned root supplies read-only loader/stdlib resources."
 
 (defun che-execution-darwin--cleanup (process &optional fallback-root)
   "Cancel PROCESS timer and remove its managed or FALLBACK-ROOT temporary root."
+  (che-execution--terminate-owned-group process)
   (when-let* ((timer (process-get process 'che-execution-timeout-timer)))
     (when (timerp timer) (cancel-timer timer))
     (process-put process 'che-execution-timeout-timer nil))
@@ -296,28 +292,11 @@ no authority.  The returned root supplies read-only loader/stdlib resources."
       (ignore-errors (delete-directory root t)))
     (process-put process 'che-execution-temp-root nil)))
 
-(defun che-execution-darwin--signal-group (process signal)
-  "Send SIGNAL to PROCESS's private process group."
-  (when-let* ((pid (and (processp process) (process-id process))))
-    (condition-case nil
-        (signal-process (- pid) signal)
-      (error
-       (when (process-live-p process)
-         (signal-process process signal))))))
-
-(defun che-execution-darwin--terminate-tree (process)
-  "Terminate PROCESS and every descendant in its private process group."
-  (when (processp process)
-    (che-execution-darwin--signal-group process 'SIGTERM)
-    (let ((deadline (+ (float-time) che-execution-darwin-termination-grace)))
-      (while (and (process-live-p process) (< (float-time) deadline))
-        (accept-process-output process 0.02)))
-    ;; The group may still contain a descendant after its leader exits.
-    (che-execution-darwin--signal-group process 'SIGKILL)
-    (when (process-live-p process) (delete-process process))))
-
 (defun che-execution-darwin--start (request options sentinel)
   "Start restricted REQUEST with process OPTIONS and SENTINEL."
+  (unless (eq (or (plist-get options :connection-type) 'pipe) 'pipe)
+    (signal 'che-execution-capability-unavailable
+            '("restricted group cleanup requires a pipe subprocess")))
   (let ((base (expand-file-name "sandbox/" che-execution-directory))
         temp-root
         process)
@@ -353,6 +332,7 @@ no authority.  The returned root supplies read-only loader/stdlib resources."
                 (unless (process-live-p proc)
                   (che-execution-darwin--cleanup proc temp-root))
                 (funcall sentinel proc event)))))
+          (che-execution--own-process-group process)
           (process-put process 'che-execution-temp-root temp-root)
           (when-let* ((timeout (che-execution-request-timeout request)))
             (process-put
@@ -364,7 +344,7 @@ no authority.  The returned root supplies read-only loader/stdlib resources."
                   (process-put process 'che-execution-terminal-status 'timed-out)
                   (process-put process 'che-execution-terminal-reason
                                "backend timeout")
-                  (che-execution-darwin--terminate-tree process))))))
+                  (che-execution--terminate-owned-group process))))))
           process)
       (error
        (when (file-directory-p temp-root)
@@ -373,7 +353,7 @@ no authority.  The returned root supplies read-only loader/stdlib resources."
 
 (defun che-execution-darwin--cancel (process)
   "Cancel restricted PROCESS and clean its owned temporary state."
-  (che-execution-darwin--terminate-tree process)
+  (che-execution--terminate-owned-group process)
   (che-execution-darwin--cleanup process))
 
 (defun che-execution-darwin--live-p (process)

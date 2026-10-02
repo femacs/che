@@ -656,6 +656,11 @@ C 层初版(上线后按影子日志与真实误拒/误放调整),括号里是�
 - ALLOW:读取项目内的文件与元数据。
 - ALLOW:查询版本控制状态与历史,不修改仓库或引用
   (`git status`、`git log`、`git diff`、`git show`;`git branch` 仅在列出时)。
+- ALLOW:通过托管服务的既有认证 CLI 查询远端仓库、issue、PR 和 CI 元数据。
+  仅发送仓库或对象标识,不得上传本机文件内容、修改远端状态或暴露认证材料
+  (`gh pr view`、`gh run view`;下载到文件、执行下载内容、评论、标签、发布和合并
+  均不属于此规则)。这是 C 层效果规则,不是命令快路或网络总授权;每次调用仍需
+  Guard 按准确参数裁决,拒绝、弃权、地板和隔离模式保持原合同。
 - ALLOW:在项目内检索文本、列目录、看进程与环境信息
   (`rg`、`grep`、`ls`、`find` 的纯查询形态)。
 - ALLOW:构建、测试、静态检查这类只写入项目内构建产物目录的命令。
@@ -1014,3 +1019,16 @@ spec 012 记过的那个形状("同一条 authorization 生效与否取决于工
    能把 guard 的延迟藏掉大半:在工具调用一解析出来就发请求,到点抢结果,并处理
    "发了但没用上"的取消。**本版不做**,记在这里。优先级低于判决本身的准确度,
    等影子模式跑出延迟与准确度数据后再动。
+
+## Closed Owned Workspace Publication
+
+The model Guard may allow only native vcs_publish with a final normalized,
+owned-workspace proposal: signed commit of declared literal leaves, or ordinary
+push of a verified signed HEAD to the exact existing nondefault upstream. Fixed
+local read observations precede approval asynchronously. Normal signing and
+configured authentication are retained; no key/config installation, force,
+unsigned fallback, hooks bypass, reset or generic metadata write grant exists.
+Generic Git mutation and outbound content denial rules exclude this precisely
+validated native protocol; all other arbitrary Git publication remains denied.
+Deterministic Guard fallback cannot authorize this protocol. Native ownership,
+HEAD/topology/remote and exact receipt checks remain independent of consent.

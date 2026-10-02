@@ -31,6 +31,166 @@
           (should (eq (che-execution-record-status record) 'completed)))
       (when (timerp timer) (cancel-timer timer)))))
 
+(ert-deftest che-execution-local-honors-request-timeout ()
+  "Exact host permission does not discard the declared process deadline."
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq)))
+     (che-execution-install-local-backend)
+     (let* ((record (che-execution-start
+                     (che-execution-request-create
+                      :command '("sleep" "10") :directory temp-dir
+                      :timeout 0.05)))
+            (native (che-execution-native-handle record)))
+       (unwind-protect
+           (progn
+             (che-execution-test--wait record)
+             (should (eq (che-execution-record-status record) 'timed-out))
+             (should (equal (plist-get (che-execution--last-attempt record) :reason)
+                            "backend timeout"))
+             (should-not (process-live-p native))
+             (should-not (process-get native 'che-execution-timeout-timer)))
+         (when (che-execution-live-p record) (che-execution-cancel record)))))))
+
+(ert-deftest che-execution-local-cleans-deadline-after-completion ()
+  "A completed host command retains no callback that can affect a later call."
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq)))
+     (che-execution-install-local-backend)
+     (let* ((record (che-execution-start
+                     (che-execution-request-create
+                      :command '("true") :directory temp-dir :timeout 1)))
+            (native (che-execution-native-handle record)))
+       (che-execution-test--wait record)
+       (should (eq (che-execution-record-status record) 'completed))
+       (should-not (process-get native 'che-execution-timeout-timer))))))
+
+(ert-deftest che-execution-local-cancel-clears-only-owned-deadline ()
+  "Cancellation clears one deadline while the event loop keeps another alive."
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         tick timer)
+     (che-execution-install-local-backend)
+     (let* ((record (che-execution-start
+                     (che-execution-request-create
+                      :command '("sleep" "10") :directory temp-dir :timeout 1)))
+            (native (che-execution-native-handle record)))
+       (unwind-protect
+           (progn
+             (should (timerp (process-get native 'che-execution-timeout-timer)))
+             (setq timer (run-at-time 0.01 nil (lambda () (setq tick t))))
+             (let ((deadline (+ (float-time) 1)))
+               (while (and (not tick) (< (float-time) deadline))
+                 (accept-process-output nil 0.01)))
+             (should tick)
+             (should (che-execution-live-p record))
+             (che-execution-cancel record "owned cancellation")
+             (should (eq (che-execution-record-status record) 'canceled))
+             (should-not (process-get native 'che-execution-timeout-timer))
+             (should-not (process-live-p native)))
+         (when (timerp timer) (cancel-timer timer))
+         (when (che-execution-live-p record) (che-execution-cancel record)))))))
+
+(ert-deftest che-execution-local-owned-group-capability-and-cancellation ()
+  "Host cancellation cleans its private children while leaving a sibling alive."
+  (skip-unless (eq system-type 'darwin))
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         record native child sibling)
+     (che-execution-install-local-backend)
+     (unwind-protect
+         (progn
+           (should (che-execution-capabilities-process-tree-cleanup
+                    (che-execution-backend-capabilities
+                     (che-execution-get-backend 'local))))
+           (setq sibling (make-process :name "owned-sibling-fixture"
+                                       :command '("sleep" "30")
+                                       :connection-type 'pipe :noquery t)
+                 record (che-execution-start
+                         (che-execution-request-create
+                          :command '("/bin/sh" "-c" "sleep 30 & echo $! > child.pid; wait")
+                          :directory temp-dir :timeout 5
+                          :require-process-tree-cleanup t))
+                 native (che-execution-native-handle record))
+           (let ((deadline (+ (float-time) 1))
+                 (path (expand-file-name "child.pid" temp-dir)))
+             (while (and (not (file-exists-p path)) (< (float-time) deadline))
+               (accept-process-output nil 0.01))
+             (should (file-exists-p path))
+             (setq child (string-to-number
+                          (with-temp-buffer (insert-file-contents path)
+                                            (buffer-string)))))
+           (cl-letf (((symbol-function 'accept-process-output)
+                      (lambda (&rest _) (ert-fail "host cancellation waited"))))
+             (che-execution-cancel record "owned group cancellation"))
+           (let ((deadline (+ (float-time) 1)))
+             (while (and (process-attributes child) (< (float-time) deadline))
+               (accept-process-output nil 0.01)))
+           (should-not (process-attributes child))
+           (should (process-live-p sibling))
+           (should (eq (che-execution-record-status record) 'canceled)))
+       (when (and native (process-live-p native)) (delete-process native))
+       (when (and child (process-attributes child))
+         (ignore-errors (signal-process child 'SIGKILL)))
+       (when (and sibling (process-live-p sibling)) (delete-process sibling))))))
+
+(ert-deftest che-execution-local-required-cleanup-refuses-nonpipe-before-spawn ()
+  "An unmeasured process topology cannot acquire a cleanup guarantee."
+  (skip-unless (eq system-type 'darwin))
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq)))
+     (che-execution-install-local-backend)
+     (cl-letf (((symbol-function 'make-process)
+                (lambda (&rest _) (ert-fail "spawned before topology check"))))
+       (should-error
+        (che-execution-start
+         (che-execution-request-create :command '("sleep" "30")
+                                       :directory temp-dir
+                                       :require-process-tree-cleanup t)
+         :connection-type 'pty)
+        :type 'che-execution-capability-unavailable)))))
+
+(ert-deftest che-execution-local-terminal-cleanup-closes-owned-children ()
+  "A normally exited leader cannot leave its required-cleanup children running."
+  (skip-unless (eq system-type 'darwin))
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         record native child)
+     (che-execution-install-local-backend)
+     (unwind-protect
+         (progn
+           (setq record (che-execution-start
+                         (che-execution-request-create
+                          :command '("/bin/sh" "-c" "sleep 30 & echo $! > child.pid; exit 0")
+                          :directory temp-dir :timeout 5
+                          :require-process-tree-cleanup t))
+                 native (che-execution-native-handle record))
+           (che-execution-test--wait record)
+           (should (eq (che-execution-record-status record) 'completed))
+           (setq child (string-to-number
+                        (with-temp-buffer
+                          (insert-file-contents (expand-file-name "child.pid" temp-dir))
+                          (buffer-string))))
+           (let ((deadline (+ (float-time) 1)))
+             (while (and (process-attributes child) (< (float-time) deadline))
+               (accept-process-output nil 0.01)))
+           (should-not (process-attributes child))
+           (should-not (process-get native 'che-execution-owned-process-group)))
+       (when (and native (process-live-p native)) (delete-process native))
+       (when (and child (process-attributes child))
+         (ignore-errors (signal-process child 'SIGKILL)))))))
+
 (ert-deftest che-execution-local-attempt-is-durable-and-correlated ()
   "A local attempt records identity without persisting environment values."
   (che-test-with-temp-dir

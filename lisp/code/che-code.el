@@ -172,6 +172,7 @@ When making changes:
     "Prefer apply_patch for existing-file edits that touch multiple hunks or need nearby context."
     "After reading or editing one specific file, keep that file as the default target for the next vague follow-up unless the user redirects you."
     "After every successful write tool, inspect the edited file or diff before claiming success."
+    "Use vcs_publish for signed commit or ordinary push from the active owned worktree. Supply exact workspaceId and full expectedHead; commit names literal paths and message, push names the configured nondefault upstream remote and branch. A partial or unknown result requires inspection before another effect. Do not route around metadata boundaries with process commands."
     "If an edit tool fails because the match is ambiguous or stale, read the file again and choose a narrower edit strategy."
     "Do not repeat the same failed edit command without new evidence from the files."
     "When enough evidence exists, stop editing and summarize the actual changes made.")
