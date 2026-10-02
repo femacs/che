@@ -918,7 +918,13 @@
            (che-forged-tool-description
             (che-tool-forge-get 'programming_plan_transition))))
       (should (string-match-p "Transitions are serial" description))
-      (should (string-match-p "returned revision" description)))))
+      (should (string-match-p "returned revision" description))
+      (should (string-match-p "atomically starts" description))
+      (should-not (string-match-p "then start the next pending" description))
+      (let ((guidance (che-tool-caller--plan-usage-guidance
+                       (list (che-tool-forge-get 'programming_plan_transition)))))
+        (should (string-match-p "Completion atomically starts" guidance))
+        (should-not (string-match-p "Then start the next" guidance))))))
 
 (ert-deftest che-capability-plan-tools-front-load-minimal-planning ()
   "Initial and staged contracts avoid a rejected probe and narrative TODOs."

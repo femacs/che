@@ -121,5 +121,15 @@
   "Assert that STRING contains SUBSTRING."
   (should (string-match-p (regexp-quote substring) string)))
 
+(defun che-test-plan-mutate (operation session &rest arguments)
+  "Await a native Plan mutation in the fixture, then read committed authority."
+  (let ((handle (apply operation session arguments)))
+    (when handle
+      (should (che-session-store-handle-p handle))
+      (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+      (should (che-session-store-handle-committed-p handle))
+      (should-not (che-session-store-handle-reason handle)))
+    (che-work-plan-current session)))
+
 (provide 'test-helper)
 ;;; test-helper.el ends here

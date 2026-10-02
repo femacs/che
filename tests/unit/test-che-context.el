@@ -201,7 +201,8 @@
 
 (ert-deftest che-context-auto-compaction-persists-and-reuses-summary ()
   "Test over-budget preparation stores and applies a durable summary."
-  (let* ((che-session-auto-save nil)
+  (che-test-with-temp-dir
+   (let* ((che-session-auto-save nil)
          (session (make-che-session :id "compact" :model-id 'kimi))
          (messages
           (cl-loop for index from 1 to 8
@@ -213,6 +214,9 @@
                                      index (make-string 180 ?x))))))
     (setf (che-session-messages session) messages)
     (let ((prepared (che-context-prepare-messages messages 100 session)))
+      (should-not (che-session-summaries session))
+      (che-test-store-wait (lambda () (che-session-summaries session)))
+      (setq prepared (che-context-prepare-messages messages 100 session))
       (should (che-session-summaries session))
       (should
        (seq-find
@@ -222,11 +226,12 @@
                                (che-message-content message))))
         prepared))
       (should (equal (che-message-id (car (last prepared))) "m8"))
-      (should (< (length prepared) (length messages))))))
+      (should (< (length prepared) (length messages)))))))
 
 (ert-deftest che-context-llm-compaction-persists-provider-summary ()
   "Test manual asynchronous compaction stores model-produced text."
-  (let* ((che-session-auto-save nil)
+  (che-test-with-temp-dir
+   (let* ((che-session-auto-save nil)
          (session (make-che-session :id "llm-compact" :model-id 'kimi))
          (messages
           (cl-loop for index from 1 to 6
@@ -248,13 +253,14 @@
        session
        (lambda (entry) (setq stored entry))
        (lambda (message) (ert-fail message))
-       80))
+       80)
+      (che-test-store-wait (lambda () stored)))
     (should stored)
     (should (equal (cdr (assoc 'summary stored))
                    "Durable model summary"))
     (should (equal (cdr (assoc 'kind
                                (cdr (assoc 'metadata stored))))
-                   "llm"))))
+                   "llm")))))
 
 (ert-deftest che-context-pre-compact-policy-can-refuse-with-an-audit-record ()
   "A refused compaction leaves history unchanged and records why."

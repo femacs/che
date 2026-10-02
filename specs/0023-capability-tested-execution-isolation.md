@@ -58,6 +58,17 @@ bundle's runtime resources. This includes symlinked CLI wrappers. The backend
 uses the resolved executable, not arbitrary argument paths; it never adds all
 of `/Applications`, a user-directory bundle, write access or network access.
 
+An approved Python entrypoint may resolve through a project virtual environment
+to a CPython installation under the user's default `~/.local/share/uv/python/`
+store. The backend recognizes only a canonical `cpython-*` installation's
+`bin/python` or numbered Python binary, with an existing `lib` directory, and
+grants read access to that one installation. A link escaping the managed store,
+an arbitrary user executable, argument paths and sibling installations grant no
+runtime access. This derives loader/standard-library access from the selected
+executable, not additional project file authority; it grants neither writes nor
+network and preserves the backend-owned HOME/TMPDIR. Custom installation roots
+require their existing explicit resource authority, not a guessed wider root.
+
 Terminal exit, timeout, explicit cancellation and start-preparation errors all
 remove backend temporary state. Timeout and cancellation send TERM and then KILL
 to the process group, covering descendants as well as the leader.

@@ -196,31 +196,78 @@ tasks deliberately leave their requirement pending for later reconciliation."
            (not (eq (che-closeout-condition-status condition) 'satisfied))))
     (che-closeout-conditions closeout))))
 
+(defun che-agent--closeout-plans (task session)
+  "Return every Plan that must close for TASK in SESSION.
+Validate the immutable admission binding before collecting later owned Plans."
+  (when session
+    (let* ((declared (che-agent--closeout-plan task session))
+           (current (che-work-plan-current session))
+           (owned (seq-filter
+                   (lambda (plan)
+                     (and (equal (che-task-id task) (che-work-plan-task-id plan))
+                          (equal (che-session-id session)
+                                 (che-work-plan-session-id plan))))
+                   (che-work-plan-list session)))
+           (plans (cl-remove-duplicates
+                   (append (and declared (list declared))
+                           (and (che-agent--plan-applies-to-task-p
+                                 current session (che-task-id task))
+                                (list current))
+                           owned)
+                   :key #'che-work-plan-id :test #'equal)))
+      (sort plans (lambda (left right)
+                    (string-lessp (che-work-plan-id left)
+                                  (che-work-plan-id right)))))))
+
 (defun che-agent--record-plan-closeout (task session outcome)
-  "Record TASK's plan postcondition for OUTCOME in SESSION."
+  "Record TASK's complete Plan set postcondition for OUTCOME in SESSION."
   (when (che-agent--closeout task)
-    (let ((plan (che-agent--closeout-plan task session)))
+    (let* ((plans (che-agent--closeout-plans task session))
+           (unfinished
+            (seq-remove
+             (lambda (plan)
+               (or (eq (che-work-plan-status plan) 'completed)
+                   (and (eq outcome 'cancelled)
+                        (eq (che-work-plan-status plan) 'cancelled))))
+             plans)))
       (cond
-       ((null plan)
+       ((null plans)
         (che-agent--closeout-record
          task "plan-terminal" 'satisfied
          :evidence-id (format "%s:no-plan" (che-agent--closeout-id task))
          :summary "No work plan is bound to this task."))
-       ((or (eq (che-work-plan-status plan) 'completed)
-            (and (eq outcome 'cancelled)
-                 (eq (che-work-plan-status plan) 'cancelled)))
+       ((null unfinished)
         (che-agent--closeout-record
          task "plan-terminal" 'satisfied
          :evidence-id
-         (format "%s:%d" (che-work-plan-id plan)
-                 (che-work-plan-revision plan))
-         :summary (format "Work plan ended %s."
-                          (che-work-plan-status plan))))
+         (concat
+          "work-plan-set:"
+          (secure-hash
+           'sha256
+           (json-encode
+            `((sessionId . ,(che-task-session-id task))
+              (taskId . ,(che-task-id task))
+              (plans . ,(vconcat
+                         (mapcar (lambda (plan)
+                                   `((id . ,(che-work-plan-id plan))
+                                     (revision . ,(che-work-plan-revision plan))))
+                                 plans)))))))
+         :summary
+         (format "Work plans ended: %s."
+                 (mapconcat (lambda (plan)
+                              (format "%s:%d %s" (che-work-plan-id plan)
+                                      (che-work-plan-revision plan)
+                                      (che-work-plan-status plan)))
+                            plans ", "))))
        (t
         (che-agent--closeout-record
          task "plan-terminal" 'failed
-         :error (format "Work plan remains %s."
-                        (che-work-plan-status plan))))))))
+         :error
+         (format "Work plans remain unfinished: %s."
+                 (mapconcat (lambda (plan)
+                              (format "%s %s" (che-work-plan-id plan)
+                                      (che-work-plan-status plan)))
+                            unfinished ", "))))))))
 
 (defun che-agent--record-requirement-closeout (task outcome reason)
   "Settle and record TASK requirements when closeout prerequisites permit."

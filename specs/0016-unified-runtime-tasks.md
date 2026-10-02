@@ -136,6 +136,16 @@ workspace release or local cleanup. Required conditions all satisfied produce
 `active`. A successful Agent result is downgraded to a partial task while any
 required closeout condition remains unresolved.
 
+The optional declared Plan ID remains immutable across later Plan creation.
+The built-in terminal-plan condition validates that declaration and observes
+every retained Plan owned by the Task, not only the admission snapshot. Each
+applicable Plan must be completed, or cancelled for a cancellation outcome.
+An older completed Plan cannot cover newer unfinished work. The condition records
+one bounded namespaced digest of Task scope and the sorted Plan IDs/revisions,
+with bounded summary details; foreign Tasks' Plans are excluded. This
+does not mutate Plan ownership, grant effects, execute Plan transitions or relax
+the rejection of a missing or foreign declared binding.
+
 Closeout snapshots are append-only per session under the session state root.
 Mutations hold the stream file lock and compare the expected revision before
 append. Exact retries are idempotent; identity reuse with another declaration,

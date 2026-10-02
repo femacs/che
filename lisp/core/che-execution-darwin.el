@@ -114,6 +114,29 @@ Only canonical entrypoints under /Applications grant bundle runtime reads."
         (let ((bundle (match-string 1 canonical)))
           (when (file-directory-p bundle) bundle))))))
 
+(defun che-execution-darwin--uv-python-store ()
+  "Return the canonical default uv interpreter store."
+  (file-name-as-directory
+   (file-truename (expand-file-name "~/.local/share/uv/python/"))))
+
+(defun che-execution-darwin--uv-python-runtime (executable)
+  "Return the exact managed CPython installation containing EXECUTABLE.
+Recognize only the default uv store and its canonical binary layout.  A project
+virtualenv may link to that binary; arguments and links escaping the store grant
+no authority.  The returned root supplies read-only loader/stdlib resources."
+  (when (stringp executable)
+    (let* ((canonical (file-truename executable))
+           (store (che-execution-darwin--uv-python-store)))
+      (when (string-match
+             (concat "\\`" (regexp-quote store)
+                     "\\(cpython-[[:alnum:]._-]+\\)/bin/python"
+                     "\\(?:[0-9]+\\(?:\\.[0-9]+\\)?\\)?\\'")
+             canonical)
+        (let ((root (expand-file-name (match-string 1 canonical) store)))
+          (when (and (file-directory-p root)
+                     (file-directory-p (expand-file-name "lib/" root)))
+            root))))))
+
 (defun che-execution-darwin--profile (request temp-root &optional executable)
   "Build a deny-default profile for REQUEST, TEMP-ROOT and resolved EXECUTABLE."
   (let* ((standard
@@ -127,6 +150,9 @@ Only canonical entrypoints under /Applications grant bundle runtime reads."
                                     request)
                                    (che-execution-darwin--rustup-home request)
                                    (che-execution-darwin--application-bundle
+                                    (or executable
+                                        (car (che-execution-darwin--program request))))
+                                   (che-execution-darwin--uv-python-runtime
                                     (or executable
                                         (car (che-execution-darwin--program request))))
                                    temp-root)))))

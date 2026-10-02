@@ -1287,6 +1287,21 @@ being a thing the reader could do when the two surfaces merged."
       (should (string-match-p "Do not enter Plan Mode" guidance))
       (should (string-match-p "explicitly asks" guidance)))))
 
+(ert-deftest che-tool-caller-prompts-for-current-run-file-observations ()
+  "Resumed transcript reads cannot imply fresh edit authority in a new Run."
+  (che-test-with-temp-dir
+   (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+         (che-tool-shell-enabled nil))
+     (che-files-register-built-in-tools)
+     (dolist (native '(t nil))
+       (let* ((che-agent-native-tools native)
+              (prompt (che-tool-caller-build-system-prompt "Base")))
+         (should (string-match-p "current Run" prompt))
+         (should (string-match-p "Previous transcript" prompt))
+         (should (string-match-p "process output" prompt))
+         (should (string-match-p "file-not-read" prompt))
+         (should (string-match-p "before another dependent edit" prompt)))))))
+
 (ert-deftest che-tool-caller-describes-the-typed-verification-id-chain ()
   "Verification guidance distinguishes profiles from completed run results."
   (let ((guidance (che-tool-caller--tool-usage-guidance)))

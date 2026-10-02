@@ -549,24 +549,25 @@
             (list :content "" :finish-reason "tool_calls"
                   :tool-calls calls)))
           batch)
-     (che-run-intervention-open session "run-batch")
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "run-batch")
      (setq batch
-           (che-run-intervention-plan-tool-batch
+           (che-run-intervention-test--mutate #'che-run-intervention-plan-tool-batch
             session "run-batch" "batch-1" response-ref 1
             (list (list :call (nth 0 calls) :idempotency 'read-only)
                   (list :call (nth 1 calls) :idempotency 'non-idempotent))))
+     (setq batch (che-run-intervention-current-tool-batch session "run-batch"))
      (should (equal "batch-1" (alist-get 'batchId batch)))
      (should
       (equal '("read-1" "write-1")
              (mapcar (lambda (entry) (alist-get 'callId entry))
                      (append (alist-get 'calls batch) nil))))
-     (che-run-intervention-start-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-start-tool-call
       session "run-batch" "batch-1" "read-1" 'read-only)
-     (che-run-intervention-finish-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-finish-tool-call
       session "run-batch" "batch-1" "read-1" 'succeeded
       (propertize "contents" 'face 'bold)
       :execution-id "execution-read")
-     (che-run-intervention-finish-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-finish-tool-call
       session "run-batch" "batch-1" "write-1" 'failed "permission denied")
      (setq batch
            (che-run-intervention-current-tool-batch session "run-batch"))
@@ -612,11 +613,11 @@
             "artifact body" "report.txt" "text/plain"
             (che-content-artifact-provenance-create
              'tool session-id run-id call-id))))
-     (che-run-intervention-open session run-id)
-     (che-run-intervention-plan-tool-batch
+     (che-run-intervention-test--mutate #'che-run-intervention-open session run-id)
+     (che-run-intervention-test--mutate #'che-run-intervention-plan-tool-batch
       session run-id "batch-artifact" response-ref 1
       (list (list :call call :idempotency 'read-only)))
-     (che-run-intervention-finish-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-finish-tool-call
       session run-id "batch-artifact" call-id 'succeeded "saved"
       :content-parts (list part))
      (setq session (che-session-load session-id))
@@ -653,16 +654,16 @@
             "request-restart" 'kimi-code "k3-256k"
             (list :content "" :finish-reason "tool_calls"
                   :tool-calls calls))))
-     (che-run-intervention-open session "run-restart-batch")
-     (che-run-intervention-plan-tool-batch
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "run-restart-batch")
+     (che-run-intervention-test--mutate #'che-run-intervention-plan-tool-batch
       session "run-restart-batch" "batch-restart" response-ref 2
       (list (list :call (nth 0 calls) :idempotency 'read-only)
             (list :call (nth 1 calls) :idempotency 'non-idempotent)
             (list :call (nth 2 calls) :idempotency 'read-only)))
-     (che-run-intervention-start-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-start-tool-call
       session "run-restart-batch" "batch-restart"
       "read-running" 'read-only)
-     (che-run-intervention-start-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-start-tool-call
       session "run-restart-batch" "batch-restart"
       "write-running" 'non-idempotent)
      (let ((same-runtime (che-session-load (che-session-id session))))
@@ -678,7 +679,12 @@
                  nil)))))
      (let ((che-run-intervention-runtime-instance-id
             "runtime-after-restart"))
-       (setq session (che-session-load (che-session-id session))))
+       (setq session (che-session-load (che-session-id session)))
+       (che-test-store-wait
+        (lambda ()
+          (equal che-run-intervention-runtime-instance-id
+                 (che-run-intervention-runtime-instance-id
+                  (che-run-intervention-current session "run-restart-batch"))))))
      (let* ((record
              (che-run-intervention-current session "run-restart-batch"))
             (batch (che-run-intervention-current-tool-batch
@@ -724,29 +730,31 @@
             'kimi-code "k3-256k"
             (list :content "" :finish-reason "tool_calls"
                   :tool-calls calls))))
-     (che-run-intervention-open session "run-reconcile")
-     (che-run-intervention-plan-tool-batch
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "run-reconcile")
+     (che-run-intervention-test--mutate #'che-run-intervention-plan-tool-batch
       session "run-reconcile" "batch-reconcile" response-ref 1
       (list (list :call (nth 0 calls) :idempotency 'read-only)
             (list :call (nth 1 calls) :idempotency 'non-idempotent)))
-     (che-run-intervention-start-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-start-tool-call
       session "run-reconcile" "batch-reconcile" "read" 'read-only)
-     (che-run-intervention-start-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-start-tool-call
       session "run-reconcile" "batch-reconcile" "write" 'non-idempotent)
      (let ((che-run-intervention-runtime-instance-id
             "runtime-after-restart"))
-       (che-run-intervention-recover-after-restart session))
+       (che-run-intervention-test--settle
+        session "run-reconcile"
+        (che-run-intervention-recover-after-restart session)))
      (should-error
-      (che-run-intervention-reconcile-tool-call
+      (che-run-intervention-test--mutate #'che-run-intervention-reconcile-tool-call
        session "run-reconcile" "batch-reconcile" "read" 'retry))
-     (che-run-intervention-reconcile-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-reconcile-tool-call
       session "run-reconcile" "batch-reconcile" "read" 'retry
       :postcondition 'absent)
      (should-error
-      (che-run-intervention-reconcile-tool-call
+      (che-run-intervention-test--mutate #'che-run-intervention-reconcile-tool-call
        session "run-reconcile" "batch-reconcile" "write" 'retry
        :postcondition 'absent))
-     (che-run-intervention-reconcile-tool-call
+     (che-run-intervention-test--mutate #'che-run-intervention-reconcile-tool-call
       session "run-reconcile" "batch-reconcile" "write" 'retry
       :postcondition 'absent :renewed-authorization t)
      (let ((continuation
@@ -769,8 +777,8 @@
             'kimi-code "k3-256k"
             (list :content "" :finish-reason "tool_calls"
                   :tool-calls (list call)))))
-     (che-run-intervention-open session "run-tamper")
-     (che-run-intervention-plan-tool-batch
+     (che-run-intervention-test--mutate #'che-run-intervention-open session "run-tamper")
+     (che-run-intervention-test--mutate #'che-run-intervention-plan-tool-batch
       session "run-tamper" "batch-tamper" response-ref 1
       (list (list :call call :idempotency 'read-only)))
      (let* ((raw (che-session-metadata-get session 'runInterventions))
@@ -806,6 +814,99 @@
                       (alist-get 'kind recovery-error)))
        (should-error (che-run-intervention-list loaded)
                      :type 'che-run-intervention-invalid)))))
+
+(ert-deftest che-run-intervention-async-callback-dispatches-continuation-once ()
+  "Async boundary callback invokes continuation exactly once after observer."
+  (che-test-with-temp-dir
+   (let* ((session (che-run-intervention-test--session))
+          (record (che-run-intervention-test--mutate #'che-run-intervention-open session "run-async"))
+          continuation-count
+          continuation-state)
+     (che-run-intervention-test--mutate #'che-run-intervention-reach-boundary
+      session "run-async" 1 'response-ready 'response-persisted-before-parse
+      "boundary-async" :response-ref "response-1" :next-action 'parse-response
+      :agent-continuation
+      (lambda (committed-record)
+        (setq continuation-count (if continuation-count
+                                      (1+ continuation-count)
+                                    1))
+        (setq continuation-state (che-run-intervention-state committed-record))))
+     (should (= 1 continuation-count))
+     (should (eq 'running continuation-state))
+     (setq record (che-run-intervention-current session "run-async"))
+     (should (eq 'running (che-run-intervention-state record)))
+     (should (= 2 (che-run-intervention-revision record))))))
+
+(ert-deftest che-run-intervention-pause-before-callback-retains-continuation ()
+  "Paused publication reports state; resume has its own committed continuation."
+  (che-test-with-temp-dir
+   (let* ((session (che-run-intervention-test--session))
+          (record (che-run-intervention-test--mutate #'che-run-intervention-open session "run-pause-async"))
+          continuation-count
+          continuation-state
+          (resume-count 0))
+     (setq record
+           (che-run-intervention-test--mutate #'che-run-intervention-request
+            session "run-pause-async" 1 'pause "operation-pause"))
+     (should (eq 'pause-pending (che-run-intervention-state record)))
+     (che-run-intervention-test--mutate #'che-run-intervention-reach-boundary
+      session "run-pause-async" 2 'response-ready
+      'response-persisted-before-parse "boundary-async"
+      :response-ref "response-2" :next-action 'parse-response
+      :agent-continuation
+      (lambda (committed-record)
+        (setq continuation-count (if continuation-count
+                                      (1+ continuation-count)
+                                    1))
+        (setq continuation-state (che-run-intervention-state committed-record))))
+     ;; Publication reports the paused fact without granting execution authority.
+     (should (= 1 continuation-count))
+     (should (eq 'paused continuation-state))
+     (should (zerop resume-count))
+     (setq record (che-run-intervention-current session "run-pause-async"))
+     (should (eq 'paused (che-run-intervention-state record)))
+     (should (eq 'resume-or-stop (che-run-intervention-next-action record)))
+     ;; Resume reports only its own committed running revision.
+     (setq record
+           (che-run-intervention-test--mutate #'che-run-intervention-request
+            session "run-pause-async" 3 'resume "operation-resume"
+            :committed-continuation
+            (lambda (committed-record)
+              (cl-incf resume-count)
+              (should (eq 'running (che-run-intervention-state committed-record))))))
+     (should (= 1 continuation-count))
+     (should (= 1 resume-count))
+     (should (eq 'paused continuation-state))
+     (setq record (che-run-intervention-current session "run-pause-async"))
+     (should (eq 'running (che-run-intervention-state record)))
+     (should (= 4 (che-run-intervention-revision record))))))
+
+(ert-deftest che-run-intervention-duplicate-boundary-no-duplicate-continuation ()
+  "Duplicate boundary call does not invoke continuation twice."
+  (che-test-with-temp-dir
+   (let* ((session (che-run-intervention-test--session))
+          (record (che-run-intervention-test--mutate #'che-run-intervention-open session "run-dup"))
+          continuation-count)
+     (che-run-intervention-test--mutate #'che-run-intervention-reach-boundary
+      session "run-dup" 1 'tool-batch 'tool-wave-complete "boundary-1"
+      :tool-batch-id "batch-1" :next-action 'prepare-next-request
+      :agent-continuation
+      (lambda (_committed-record)
+        (setq continuation-count (if continuation-count
+                                      (1+ continuation-count)
+                                    1))))
+     (should (= 1 continuation-count))
+     ;; Duplicate call with same revision
+     (should-not (che-run-intervention-reach-boundary
+      session "run-dup" 1 'tool-batch 'tool-wave-complete "boundary-1"
+      :tool-batch-id "batch-1" :next-action 'prepare-next-request
+      :agent-continuation
+      (lambda (_committed-record)
+        (setq continuation-count (1+ continuation-count)))))
+     ;; Still only one continuation invocation
+     (should (= 1 continuation-count))
+     (setq record (che-run-intervention-current session "run-dup"))
+     (should (= 2 (che-run-intervention-revision record))))))
 
 (provide 'test-che-run-intervention)
 ;;; test-che-run-intervention.el ends here

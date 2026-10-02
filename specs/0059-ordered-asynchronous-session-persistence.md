@@ -136,6 +136,10 @@ exact Task/Run/profile context, CAS and observer boundary. Current mutation-befo
 save callers must jointly become detached commit candidates; no existing mutable
 Session is presumed committed because storage retirement succeeded.
 
+Messages receive a fixed timestamp at construction. Serialization refuses an
+explicitly missing timestamp and never substitutes the current clock: crossing
+a clock tick cannot change the bytes of an unchanged message or its candidate.
+
 ## Worker And Credit Protocol
 
 The owned worker is a separate batch Emacs process with no tool, model, UI,

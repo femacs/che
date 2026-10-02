@@ -311,6 +311,7 @@ The vector is empty when tool calling is disabled."
      "- `files_grep` searches one known file path. Do not use it on directories."
      "- `files_read` reads a file body. Prefer `files_read_lines` when you already know the line range."
      "- `files_read_lines` reads a specific line range and is better for large files."
+     "- Before editing an existing file, use `files_read` or `files_read_lines` in the current Run. Previous transcript reads and process output do not establish the current Run's file observation. After a `file-not-read` refusal, read the file before another dependent edit; do not repeat edits or switch to a process-based rewrite."
      "- `files_write` writes a full file body and is best for new files or deliberate whole-file rewrites."
      "- `files_replace` is for exact or regex search/replace when you can identify the current text precisely."
      "- `files_replace` should usually include `expected_count` or `line_hint` when the target may be ambiguous."
@@ -334,7 +335,7 @@ The vector is empty when tool calling is disabled."
          "- Answer-only and read-only work needs no plan. For substantial coding or more than one bounded mutation, call the directly available `programming_plan_create` before the first action; ordinary coding creates the durable TODO list and starts its first dependency-ready item atomically."
          "- TODO items are control points, not narration. Use the fewest items that preserve real dependencies, approvals, and distinct acceptance outcomes; combine related edits and their verification when one observable result closes both."
          "- Successful tools return an exact Evidence ID. Pass that ID in `evidence` when completing a plan item or recording Goal evidence; never invent one."
-         "- The first item is already active after ordinary creation. Complete only the active item; then start the next pending item. Never batch dependent transitions: use each returned revision."
+         "- The first item is already active after ordinary creation. Complete only the active item; completion atomically starts the earliest dependency-ready pending item. Never batch dependent transitions: use each returned revision."
          "- Do not enter Plan Mode merely to create or use that TODO list."
          "- Call `programming_plan_mode_enter` only when the user explicitly asks for read-only planning before implementation.")
        "\n"))
@@ -344,7 +345,7 @@ The vector is empty when tool calling is disabled."
        '("Active programming plan:"
          "- A durable plan already exists. Do not call `programming_plan_create` again; use `programming_plan_read` if its current item or revision is uncertain."
          "- Successful tools return an exact Evidence ID. Pass those IDs in `evidence`; never invent evidence."
-         "- After the active item's acceptance check passes, call `programming_plan_transition` to complete that item. Then start the next dependency-ready item using the returned revision."
+         "- After the active item's acceptance check passes, call `programming_plan_transition` to complete that item. Completion atomically starts the earliest dependency-ready pending item; use its returned revision and active item on the next turn."
          "- Never batch dependent transitions or continue inspecting after the final acceptance evidence is sufficient; close the plan and answer.")
        "\n")))))
 

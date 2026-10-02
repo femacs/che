@@ -34,6 +34,27 @@ car collects the messages of every request."
   (should-not (che-session-store-handle-reason handle))
   handle)
 
+(defun che-agent-test--load-settled-session (session-id)
+  "Read SESSION-ID and await any admitted recovery only inside the fixture."
+  (let* ((session (che-session-load session-id))
+         (store (che-session-store-get che-session-directory session-id))
+         (head (and store (che-session--owned-predecessor store))))
+    (when head
+      (che-agent-test--settle-storage
+       (che-session-store-candidate-handle head)))
+    session))
+
+(defun che-agent-test--persist-response
+    (session run-id step response-ref request-id provider model result)
+  "Await the native response producer in the batch fixture and return its ref."
+  (let (confirmed)
+    (che-run-intervention-persist-response-async
+     session run-id step response-ref request-id provider model result
+     (lambda (&rest _args) (setq confirmed t)))
+    (che-test-store-wait (lambda () confirmed))
+    (should (che-run-intervention-response-result session response-ref))
+    response-ref))
+
 (defun che-agent-test--open-terminal-fixture (run)
   "Give the terminal-only fixture RUN a real owned durable lifecycle."
   (let* ((session (che-agent-run-state-session run))
@@ -373,26 +394,31 @@ car collects the messages of every request."
           (che-task--loaded-p nil)
           (che-agent-model-transport-retry-delays '(120))
           (session (che-session-create "Deadline retry" 'kimi-code))
+          (native-run-at-time (symbol-function 'run-at-time))
           callbacks scheduled events run)
      (cl-letf (((symbol-function 'che-model-request-events)
                 (lambda (_provider _messages callback _options)
                   (push callback callbacks)
                   (intern (format "model-handle-%d" (length callbacks)))))
                ((symbol-function 'run-at-time)
-                (lambda (_delay _repeat function &rest arguments)
-                  (setq scheduled (cons function arguments))
-                  'retry-timer)))
+                (lambda (delay repeat function &rest arguments)
+                  (if (and (numberp delay) (= delay 120))
+                      (progn (setq scheduled (cons function arguments))
+                             'retry-timer)
+                    (apply native-run-at-time delay repeat function arguments)))))
        (setq run
              (che-agent-start
               (list :provider 'kimi-code :transport 'stream :session session
                     :track-task t
                     :messages (list (che-agent-test--user-message))
                     :on-event (lambda (event) (push event events)))))
+       (che-test-store-wait (lambda () callbacks))
        (funcall
         (car callbacks)
         (che-model-event-create
          :type 'error
          :payload '(:message "exited abnormally with code 16")))
+       (che-test-store-wait (lambda () scheduled))
        (let* ((deadline
                (format-time-string
                 "%Y-%m-%dT%H:%M:%SZ"
@@ -412,6 +438,7 @@ car collects the messages of every request."
          (should (equal (che-agent-run-state-task-id run)
                         (che-requirement-intake-preempted-task-id intake))))
        (apply (car scheduled) (cdr scheduled))
+       (che-test-store-wait (lambda () (che-agent-run-state-done run)))
        (should (= 1 (length callbacks)))
        (should (che-agent-run-state-done run))
        (should (eq 'stopped (che-agent-run-state-status run)))
@@ -896,7 +923,8 @@ car collects the messages of every request."
                     :task-metadata
                     `((requirementIntakeId .
                                            ,(che-requirement-intake-id intake)))
-                    :messages (list (che-agent-test--user-message))))))
+                    :messages (list (che-agent-test--user-message)))))
+     (che-test-store-wait (lambda () completions))
      (should (= starts 1))
      (let* ((task-id (che-agent-run-state-task-id run))
             (linked (che-requirement-get
@@ -907,12 +935,13 @@ car collects the messages of every request."
         'blocking-correction "The acceptance condition is invalid."
         :risk-category 'acceptance-condition :conflict-ids (list task-id)))
      (funcall (car completions) "first completed")
+     (che-test-store-wait (lambda () (che-agent-run-state-done run)))
      (should (= starts 1))
      (should (che-agent-run-state-done run))
      (should (eq (che-agent-run-state-status run) 'stopped))
      (should (eq (che-task-status
                   (che-task-get (che-agent-run-state-task-id run)))
-                 'blocked)))))
+                 'blocked))))))
 
 (ert-deftest che-agent-closeout-failure-downgrades-task-and-event ()
   "A requirement persistence conflict is visible as a partial task outcome."
@@ -2215,7 +2244,8 @@ steps spent on the question left the correction two."
          (setq run
                (che-agent-start
                 (list :provider 'kimi-code :session session
-                      :messages (list (che-agent-test--user-message)))))))
+                      :messages (list (che-agent-test--user-message)))))
+         (che-test-store-wait (lambda () (che-agent-run-state-done run)))))
      (should (che-agent-run-state-done run))
      (should (equal (che-agent-run-state-content run) "continued"))
      (should (= (length (car transport-calls)) 2)))))
@@ -2377,6 +2407,7 @@ steps spent on the question left the correction two."
         (list :provider 'kimi-code :model "k3-256k" :session session
               :messages (list (che-agent-test--user-message))
               :request-options (list :tools tools)))
+       (che-test-store-wait (lambda () callback))
        (let ((estimated (che-context-budget-current-snapshot session)))
          (should estimated)
          (should (= (+ (che-context-total-tokens sent-messages) tool-cost)
@@ -2390,6 +2421,11 @@ steps spent on the question left the correction two."
                             :result (:content "done"
                                      :usage (:input-tokens 510
                                              :output-tokens 30)))))
+       (che-test-store-wait
+        (lambda ()
+          (when-let ((snapshot (che-context-budget-current-snapshot session)))
+            (eq 'provider-reported
+                (che-context-budget-snapshot-measurement snapshot)))))
        (let ((reported (che-context-budget-current-snapshot session)))
          (should (= 510
                     (che-context-budget-snapshot-provider-input reported)))
@@ -3003,6 +3039,7 @@ steps spent on the question left the correction two."
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list user-message)
                     :track-task t)))
+       (che-test-store-wait (lambda () (= 1 (length receivers))))
        (let ((run-id (che-agent-run-state-run-id run))
              (task-id (che-agent-run-state-task-id run)))
          (should (= 1 (length receivers)))
@@ -3020,7 +3057,7 @@ steps spent on the question left the correction two."
                      (che-task-status (che-task-get task-id))))
          (let* ((che-run-intervention-runtime-instance-id
                  "runtime-restart-model")
-                (loaded (che-session-load (che-session-id session)))
+                (loaded (che-agent-test--load-settled-session (che-session-id session)))
                 (record (che-run-intervention-current loaded run-id))
                 (attached (che-agent-attach
                            (list :session loaded :run-id run-id))))
@@ -3034,11 +3071,13 @@ steps spent on the question left the correction two."
            (should (eq attached
                        (che-run-intervention-runtime-run loaded run-id)))
            (che-agent-resume attached)
+           (che-test-store-wait (lambda () (= 2 (length receivers))))
            (should (= 2 (length receivers)))
            (funcall
             (cadr receivers)
             (che-model-event-create
              :type 'completed :payload '(:result (:content "resumed"))))
+           (che-test-store-wait (lambda () (che-agent-run-state-done attached)))
            (should (che-agent-run-state-done attached))
            (should (equal "resumed" (che-agent-run-state-content attached)))
            (should-not
@@ -3091,7 +3130,9 @@ steps spent on the question left the correction two."
                 (lambda (&rest _args) "model-handle")))
        (setq run (che-agent-start
                   (list :provider 'kimi-code :model "k3-256k" :session session
-                        :messages (list message) :track-task t))))
+                        :messages (list message) :track-task t)))
+       (che-test-store-wait
+        (lambda () (equal "model-handle" (che-agent-run-state-handle run)))))
      (unwind-protect
          (let* ((run-id (che-agent-run-state-run-id run))
                 (previous (che-run-intervention-current session run-id))
@@ -3101,8 +3142,12 @@ steps spent on the question left the correction two."
            (setcdr (assoc "toolResults" input) (vector "fresh result"))
            (setq input (che-run-intervention-seal-execution-context input))
            (let* ((revision (che-run-intervention-revision previous))
-                  (updated (che-run-intervention-set-execution-context
-                            session run-id revision input)))
+                  (updated
+                   (progn
+                     (che-agent-test--settle-storage
+                      (che-run-intervention-set-execution-context
+                       session run-id revision input))
+                     (che-run-intervention-current session run-id))))
              (should (= (1+ revision) (che-run-intervention-revision updated)))
              (should (equal (json-encode old-copy) (json-encode old-context)))
              ;; Neither a caller's input nor the returned payload owns storage.
@@ -3146,7 +3191,9 @@ steps spent on the question left the correction two."
                 (lambda (&rest _args) "model-handle")))
        (setq run (che-agent-start
                   (list :provider 'kimi-code :model "k3-256k" :session session
-                        :messages (list message) :track-task t))))
+                        :messages (list message) :track-task t)))
+       (che-test-store-wait
+        (lambda () (equal "model-handle" (che-agent-run-state-handle run)))))
      (unwind-protect
          (let* ((run-id (che-agent-run-state-run-id run))
                 (record (che-run-intervention-current session run-id))
@@ -3213,11 +3260,13 @@ steps spent on the question left the correction two."
                 (lambda (&rest _args) "model-handle")))
        (setq run (che-agent-start
                   (list :provider 'kimi-code :model "k3-256k" :session session
-                        :messages (list message) :track-task t))))
+                        :messages (list message) :track-task t)))
+       (che-test-store-wait
+        (lambda () (equal "model-handle" (che-agent-run-state-handle run)))))
      (unwind-protect
          (let* ((run-id (che-agent-run-state-run-id run))
                 (response-ref
-                 (che-run-intervention-persist-response
+                 (che-agent-test--persist-response
                   session run-id 1 "clone-response" "clone-request"
                   'kimi-code "k3-256k"
                   (list :content "" :finish-reason "tool_calls"
@@ -3225,9 +3274,9 @@ steps spent on the question left the correction two."
                 record context batch copy
                 (original (symbol-function 'che-run-intervention--deep-copy))
                 (context-copies 0) (batch-copies 0))
-           (che-run-intervention-plan-tool-batch
+           (che-agent-test--settle-storage (che-run-intervention-plan-tool-batch
             session run-id "clone-batch" response-ref 1
-            (list (list :call call :idempotency 'read-only)))
+            (list (list :call call :idempotency 'read-only))))
            (setq record (che-run-intervention-current session run-id)
                  context (che-run-intervention-execution-context record)
                  batch (che-run-intervention-tool-batch record))
@@ -3288,7 +3337,9 @@ steps spent on the question left the correction two."
        (setq run
              (che-agent-start
               (list :provider 'kimi-code :model "k3-256k" :session session
-                    :messages (list message) :track-task t))))
+                    :messages (list message) :track-task t)))
+       (che-test-store-wait
+        (lambda () (equal "model-handle" (che-agent-run-state-handle run)))))
      (setq record
            (che-run-intervention-current
             session (che-agent-run-state-run-id run))
@@ -3330,16 +3381,20 @@ steps spent on the question left the correction two."
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (che-agent-test--user-message))
                     :track-task t)))
+       (che-test-store-wait (lambda () receiver))
        (let* ((run-id (che-agent-run-state-run-id run))
               (task-id (che-agent-run-state-task-id run))
               (record (che-run-intervention-current session run-id)))
-         (che-run-intervention-request
+         (che-agent-test--settle-storage (che-run-intervention-request
           session run-id (che-run-intervention-revision record)
-          'pause "pause-before-parse")
+          'pause "pause-before-parse"))
          (funcall receiver
                   (che-model-event-create
                    :type 'completed
                    :payload '(:result (:content "persisted answer"))))
+         (che-test-store-wait
+          (lambda () (eq 'paused (che-run-intervention-state
+                                  (che-run-intervention-current session run-id)))))
          (should (= 1 request-count))
          (che-run-intervention-unregister-runtime session run-id run)
          (che-agent-test--reload-durable-tasks)
@@ -3347,12 +3402,13 @@ steps spent on the question left the correction two."
                      (che-task-status (che-task-get task-id))))
          (let* ((che-run-intervention-runtime-instance-id
                  "runtime-restart-response")
-                (loaded (che-session-load (che-session-id session)))
+                (loaded (che-agent-test--load-settled-session (che-session-id session)))
                 (attached (che-agent-attach
                            (list :session loaded :run-id run-id))))
            (should (equal task-id (che-agent-run-state-task-id attached)))
            (che-agent-resume attached)
            (should (= 1 request-count))
+           (che-test-store-wait (lambda () (che-agent-run-state-done attached)))
            (should (che-agent-run-state-done attached))
            (should (equal "persisted answer"
                           (che-agent-run-state-content attached)))
@@ -3374,14 +3430,15 @@ steps spent on the question left the correction two."
              (che-agent-start
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (che-agent-test--user-message))
-                    :track-task t))))
+                    :track-task t)))
+     (che-test-store-wait (lambda () (= 1 request-count)))
      (let ((run-id (che-agent-run-state-run-id run))
            (task-id (che-agent-run-state-task-id run)))
        (che-run-intervention-unregister-runtime session run-id run)
        (che-agent-test--reload-durable-tasks)
        (let* ((che-run-intervention-runtime-instance-id
                "runtime-restart-attach-failure")
-              (loaded (che-session-load (che-session-id session))))
+              (loaded (che-agent-test--load-settled-session (che-session-id session))))
          (cl-letf (((symbol-function 'che-run-intervention-attach-runtime)
                     (lambda (&rest _args) (error "attach unavailable"))))
            (should-error
@@ -3391,7 +3448,7 @@ steps spent on the question left the correction two."
            (should (equal "attach unavailable" (che-task-error task))))
          (should (= 1 request-count))
          (should-not
-          (che-run-intervention-runtime-run loaded run-id)))))))
+          (che-run-intervention-runtime-run loaded run-id))))))))
 
 (ert-deftest che-agent-restart-refuses-exact-model-profile-drift ()
   "Restart refuses changed exact-model facts before another request or effect."
@@ -3409,7 +3466,8 @@ steps spent on the question left the correction two."
              (che-agent-start
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (che-agent-test--user-message))
-                    :track-task t))))
+                    :track-task t)))
+     (che-test-store-wait (lambda () (= 1 request-count)))
      (let ((run-id (che-agent-run-state-run-id run))
            (task-id (che-agent-run-state-task-id run)))
        (che-run-intervention-unregister-runtime session run-id run)
@@ -3418,7 +3476,7 @@ steps spent on the question left the correction two."
         'kimi-code "k3-256k" '(:max-output-tokens 123) 'user 1 nil)
        (let* ((che-run-intervention-runtime-instance-id
                "runtime-restart-model-drift")
-              (loaded (che-session-load (che-session-id session))))
+              (loaded (che-agent-test--load-settled-session (che-session-id session))))
          (should-error
           (che-agent-attach (list :session loaded :run-id run-id))
           :type 'error)
@@ -3430,7 +3488,7 @@ steps spent on the question left the correction two."
            (should
             (string-match-p
              "Exact model profile changed"
-             (or (che-task-error task) "")))))))))
+             (or (che-task-error task) ""))))))))))
 
 (ert-deftest che-agent-restart-tool-batch-runs-only-planned-remainder ()
   "A completed tool effect is retained and never replayed after restart."
@@ -3467,12 +3525,13 @@ steps spent on the question left the correction two."
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :messages (list (che-agent-test--user-message))
                     :track-task t)))
+     (che-test-store-wait (lambda () callbacks))
      (let* ((run-id (che-agent-run-state-run-id run))
             (record (che-run-intervention-current session run-id)))
        (should (equal '("one") (mapcar #'car callbacks)))
-       (che-run-intervention-request
+       (che-agent-test--settle-storage (che-run-intervention-request
         session run-id (che-run-intervention-revision record)
-        'pause "pause-restart-tools")
+        'pause "pause-restart-tools"))
        (let ((artifact
               (che-content-attach-artifact
                "first bytes" "first.txt" "text/plain"
@@ -3482,6 +3541,9 @@ steps spent on the question left the correction two."
           (cdar callbacks)
           (che-content-tool-output-create
            :text "first" :parts (list artifact))))
+       (che-test-store-wait
+        (lambda () (eq 'paused (che-run-intervention-state
+                                (che-run-intervention-current session run-id)))))
        (should (equal '("one") (mapcar #'car callbacks)))
        (che-run-intervention-unregister-runtime session run-id run)
        (let ((task-id (che-agent-run-state-task-id run)))
@@ -3490,7 +3552,7 @@ steps spent on the question left the correction two."
                      (che-task-status (che-task-get task-id)))))
        (let* ((che-run-intervention-runtime-instance-id
                "runtime-restart-tools")
-              (loaded (che-session-load (che-session-id session)))
+              (loaded (che-agent-test--load-settled-session (che-session-id session)))
               (attached (che-agent-attach
                          (list :session loaded :run-id run-id))))
          (should (che-agent-run-state-connection-profile attached))
@@ -3514,9 +3576,11 @@ steps spent on the question left the correction two."
             (che-run-capability-snapshot-facts
              (che-agent-run-state-capability-snapshot attached)))))
          (che-agent-resume attached)
+         (che-test-store-wait (lambda () (= 2 (length callbacks))))
          (should (equal '("one" "two") (mapcar #'car callbacks)))
          (funcall (cdr (cadr callbacks)) "second")
-         (should (che-agent-run-state-done attached))
+         (che-test-store-wait (lambda () (che-agent-run-state-done attached)))
+           (should (che-agent-run-state-done attached))
          (let ((results (che-agent-run-state-tool-results attached)))
            (should (= 2 (length results)))
            (should (string-suffix-p "\nfirst" (nth 0 results)))

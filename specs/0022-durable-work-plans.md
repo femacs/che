@@ -27,6 +27,17 @@ Session and satisfy the same ownership rule; a missing or foreign binding fails
 closeout instead of substituting another Plan. Same-Task continuation and an
 unassigned pre-admission Plan retain the usual completion barrier.
 
+The optional Plan ID captured in a Task closeout declaration is immutable
+admission evidence, not a mutable alias for the Session's selected Plan. Creating
+a later Plan for that Task does not rewrite the declaration. Terminal closeout
+must validate the declared binding first and then inspect every retained Plan
+explicitly owned by that Task, including Plans created after admission and Plans
+that are no longer selected. The applicable unassigned admission/current Plan
+also retains its barrier. A completed older Plan cannot satisfy the condition
+while another owned Plan remains unfinished. Other Tasks' Plans neither satisfy
+nor block this Task's condition. Successful closure records evidence for the
+whole inspected set; missing or foreign declared bindings still fail closed.
+
 ## Plan Contract
 
 The sole unversioned `che-work-plan` record contains:
@@ -55,6 +66,10 @@ Invariants:
 - dependencies must exist and form a DAG;
 - an item cannot start before every non-skipped dependency completes;
 - completed requires at least one resolvable evidence ID;
+- completing the active item of an active Plan atomically starts the earliest
+  dependency-ready pending item, if any, under the same new Plan revision;
+- a blocked Plan stays blocked; completion never resumes a blocker or grants
+  effects beyond the existing Session, Task or approved Plan authority;
 - blocked requires a reason;
 - terminal plan status cannot return to active without an explicit new
   revision/resume operation;
@@ -107,6 +122,24 @@ run progress and is not a durable Plan evidence reference. Session persistence
 and the existing Session/Task evidence resolver remain the authority; a result
 without a Session does not advertise a persistent evidence ID.
 
+### Atomic Completion And Advancement
+
+This replaces the former complete-then-start lifecycle sequence. A completion
+request supplies the current revision, active item and known evidence. The
+runtime clones the Plan, validates evidence, completes the item and selects the
+earliest pending item whose dependencies are satisfied in that candidate. If the
+Plan is active and such an item exists, it starts that item before publishing.
+Both changes use one optimistic revision and one persistence operation. Unknown
+evidence, stale revision or candidate validation failure publishes neither change.
+The existing completion and start events share that revision; observers see the
+whole committed candidate, never a transient Plan between those item changes.
+If all items are terminal-success, the Plan completes without starting another
+item. If no item is ready, it remains without a new active item. A blocked Plan
+is never implicitly resumed. Explicit start remains for an idle Plan after other
+lifecycle operations; it is not the ordinary completion path. Snapshot refresh
+still occurs only at the next model boundary, and dependent tool calls must not
+share a batch. No new execution, approval or restart authority is introduced.
+
 ## Agent Projection
 
 Each turn receives only the active slice:
@@ -128,7 +161,9 @@ The provider prompt keeps lifecycle guidance for as long as plan transition
 tools are exposed. Before creation it explains the one atomic create step.
 After creation it states that the existing plan is authoritative, forbids a
 second create call, and tells the Agent to complete the active item with exact
-evidence before advancing with the returned revision. Removing the create tool
+evidence; completion advances to the earliest ready item in the same transaction.
+The returned revision and active item are authoritative for the next model turn.
+Do not issue a separate start for that automatically activated item. Removing the create tool
 must not also remove the instructions needed to close the active plan.
 Creation therefore changes the current turn menu atomically: it removes
 `programming_plan_create`, exposes every authorized Plan lifecycle operation,
@@ -268,6 +303,10 @@ maintaining a second plan store.
 ## Acceptance
 
 - every non-simple fixture has an active plan before its first governed action;
+- completion preserves known evidence, activates the earliest ready next item
+  in one revision and one persisted state, and emits both events after publication;
+- unknown evidence and stale completion cannot activate a successor, while
+  final completion and blocked Plans preserve their existing barriers;
 - illegal transitions, cycles, dual active items, stale revisions and
   evidence-free completion are refused without durable mutation;
 - cancel, restart, compaction, repair and child tasks preserve plan identity,

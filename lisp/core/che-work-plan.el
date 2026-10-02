@@ -597,7 +597,8 @@ projection must never change the plan revision as a side effect."
       (signal 'che-work-plan-invalid '("terminal plan cannot change")))
     (let* ((item (che-work-plan--item plan item-id))
            (old (che-work-plan-item-status item))
-           (now (che-work-plan--now)))
+           (now (che-work-plan--now))
+           next)
       (unless (memq status che-work-plan-item-statuses)
         (signal 'che-work-plan-invalid '("invalid item status")))
       (pcase status
@@ -653,6 +654,18 @@ projection must never change the plan revision as a side effect."
       (setf (che-work-plan-item-status item) status
             (che-work-plan-revision plan) (1+ expected-revision)
             (che-work-plan-updated-at plan) now)
+      (when (and (eq status 'completed)
+                 (eq (che-work-plan-status plan) 'active))
+        (setq next
+              (seq-find
+               (lambda (candidate)
+                 (and (eq (che-work-plan-item-status candidate) 'pending)
+                      (che-work-plan--dependencies-ready-p plan candidate)))
+               (che-work-plan-items plan)))
+        (when next
+          (setf (che-work-plan-item-status next) 'in-progress
+                (che-work-plan-item-started-at next) now
+                (che-work-plan-item-blocker-reason next) nil)))
       (che-work-plan--finalize-if-done plan)
       (che-work-plan-validate plan)
       (che-work-plan--replace session plan)
@@ -664,6 +677,8 @@ projection must never change the plan revision as a side effect."
          ('skipped 'plan-item-skipped))
        plan item
        (when blocker-reason '((hasReason . t))))
+      (when next
+        (che-work-plan--emit 'plan-item-started plan next))
       (when (eq (che-work-plan-status plan) 'completed)
         (che-work-plan--emit 'plan-completed plan))
       (che-work-plan--notify-goal session plan status)

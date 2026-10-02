@@ -30,6 +30,25 @@
             (expand-file-name "missing-global-agents" temp-dir)))
        ,@body)))
 
+(defun che-work-target-test--mutate (operation session argument)
+  "Await OPERATION's real owned ACK while its fixture bindings remain active."
+  (let (target)
+    (let ((handle (funcall operation session argument
+                           (lambda (committed) (setq target committed)))))
+      (if handle
+          (progn
+            (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+            (should (che-session-store-handle-committed-p handle))
+            (should-not (che-session-store-handle-reason handle))
+            (should target)
+            target)
+        (pcase operation
+          ('che-work-target-register
+           (che-work-target-resolve session
+             (che-work-target-id (che-work-target-detect-directory argument))))
+          ('che-work-target-select (che-work-target-resolve session argument))
+          (_ nil))))))
+
 (defun che-work-target-test--project (parent name marker)
   "Create and return a project NAME under PARENT with MARKER."
   (let ((root (expand-file-name name parent)))
@@ -71,21 +90,128 @@
               (che-run-capability-snapshot-facts snapshot))))
 
 (ert-deftest che-work-target-capability-capture-establishes-missing-active-target ()
-  "An explicit Session root cannot freeze as an unusable target topology."
+  "The explicit root publishes once, only after native commit acknowledgement."
   (che-work-target-test--with-session
     (let* ((root (che-work-target-test--project temp-dir "root" "go.mod"))
-           (session (che-session-create "Target repair" 'kimi-code)))
+           (session (che-session-create "Target repair" 'kimi-code))
+           (callbacks 0) target)
       (che-session-set-root-directory session root)
       (che-session-set-working-directory session root)
-      (let ((target (che-work-target-ensure-active session)))
+      (let ((handle (che-work-target-ensure-active
+                     session (lambda (committed)
+                               (cl-incf callbacks) (setq target committed)))))
+        (should (che-session-store-handle-p handle))
+        (should-not (che-session-store-handle-done-p handle))
+        (should-not (che-work-target-active session))
+        (should (= 0 (che-work-target-registry-revision session)))
+        (should-not (che-work-target-ensure-active
+                     session (lambda (_target) (ert-fail "Duplicate callback"))))
+        (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+        (should (che-session-store-handle-committed-p handle))
+        (should-not (che-session-store-handle-reason handle))
+        (should (= 1 callbacks))
         (should (equal (che-work-target-id target)
-                       (che-session-metadata-get session
-                                                  'activeWorkTargetId)))
+                       (che-session-metadata-get session 'activeWorkTargetId)))
         (should (= 1 (length (che-work-target-list session))))
         (should (equal (file-name-as-directory (file-truename root))
                        (che-work-target-root target)))
-        (should (equal target (che-work-target-ensure-active session)))
+        (should-not (che-work-target-ensure-active session))
         (should (= 1 (che-work-target-registry-revision session)))))))
+
+(ert-deftest che-work-target-initialization-failure-publishes-no-target ()
+  "An actual worker write failure leaves target authority and callback closed."
+  (che-work-target-test--with-session
+    (let* ((che-session-writer--worker-file
+            (che-test-writer-wrapper
+             temp-dir
+             '(advice-add 'che-session-writer-worker--atomic :before
+                          (lambda (file _bytes)
+                            (when (string-suffix-p ".jsonl" file)
+                              (error "Injected target write failure"))))))
+           (session (make-che-session
+                     :id "target-write-failure" :created-at (current-time)
+                     :updated-at (current-time) :model-id 'kimi-code
+                     :metadata `((root-directory . ,temp-dir))))
+           (store (che-session-storage session))
+           called
+           (handle (che-work-target-ensure-active
+                    session (lambda (_target) (setq called t)))))
+      (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+      (should-not (che-session-store-handle-committed-p handle))
+      (should-not called)
+      (should-not (che-work-target-active session))
+      (should (= 0 (che-work-target-registry-revision session)))
+      (should (che-session-store-frozen-p store)))))
+
+(ert-deftest che-work-target-pending-registry-chain-keeps-parent-responsive ()
+  "Register/select compose on the owned head without publishing pending targets."
+  (che-work-target-test--with-session
+    (let* ((che-session-writer--worker-file
+            (che-test-writer-wrapper
+             temp-dir
+             '(advice-add 'che-session-writer-worker--atomic :before
+                          (lambda (file _bytes)
+                            (when (string-suffix-p ".jsonl" file) (sleep-for 0.25))))))
+           (session (make-che-session
+                     :id "registry-chain" :created-at (current-time)
+                     :updated-at (current-time) :model-id 'kimi-code))
+           (target (che-work-target-detect-directory temp-dir))
+           (id (che-work-target-id target))
+           (ticks 0) notifications timer)
+      (unwind-protect
+          (let* ((registered (che-work-target-register
+                              session temp-dir
+                              (lambda (_target) (push 'registered notifications))))
+                 (selected (che-work-target-select
+                            session id (lambda (_target) (push 'selected notifications)))))
+            (setq timer (run-at-time 0.005 0.005 (lambda () (cl-incf ticks))))
+            (should (che-session-store-handle-p registered))
+            (should (che-session-store-handle-p selected))
+            (should-not (che-work-target-register session temp-dir))
+            (should-not (che-work-target-select session id))
+            (should-not (che-work-target-list session))
+            (should-not notifications)
+            (che-test-store-wait (lambda () (che-session-store-handle-done-p selected)))
+            (dolist (handle (list registered selected))
+              (should (che-session-store-handle-committed-p handle))
+              (should-not (che-session-store-handle-reason handle)))
+            (should (> ticks 10))
+            (should (equal '(registered selected) (reverse notifications)))
+            (should (= 2 (che-work-target-registry-revision session)))
+            (should (= 1 (length (che-work-target-list session))))
+            (should (equal id (che-work-target-id (che-work-target-active session)))))
+        (when timer (cancel-timer timer))))))
+
+(ert-deftest che-work-target-removal-write-failure-retains-registration ()
+  "A refused native removal commit leaves the registered target intact."
+  (che-work-target-test--with-session
+    (let* ((alpha (che-work-target-detect-directory temp-dir))
+           (beta-root (che-work-target-test--project temp-dir "beta" "go.mod"))
+           (beta (che-work-target-detect-directory beta-root))
+           (che-session-writer--worker-file
+            (che-test-writer-wrapper
+             temp-dir
+             '(advice-add 'che-session-writer-worker--atomic :before
+                          (lambda (file _bytes)
+                            (when (string-suffix-p ".jsonl" file)
+                              (error "Injected registry removal failure"))))))
+           (session (make-che-session
+                     :id "registry-removal-failure" :created-at (current-time)
+                     :updated-at (current-time) :model-id 'kimi-code
+                     :metadata `((workTargets . ,(vector (che-work-target-to-alist alpha)
+                                                        (che-work-target-to-alist beta)))
+                                 (activeWorkTargetId . ,(che-work-target-id beta))
+                                 (workTargetRegistryRevision . 2))))
+           called
+           (handle (che-work-target-remove
+                    session (che-work-target-id alpha)
+                    (lambda (_target) (setq called t)))))
+      (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+      (should-not (che-session-store-handle-committed-p handle))
+      (should-not called)
+      (should (= 2 (che-work-target-registry-revision session)))
+      (should (= 2 (length (che-work-target-list session))))
+      (should (che-work-target-resolve session (che-work-target-id alpha))))))
 
 (ert-deftest che-work-target-does-not-infer-target-from-working-directory ()
   "A working directory alone never repairs a missing Session root."
@@ -133,25 +259,25 @@
     (let* ((alpha-root (che-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (che-work-target-test--project temp-dir "beta" "build.zig"))
            (session (che-session-create "Targets" 'kimi-code))
-           (alpha (che-work-target-register session alpha-root)))
+           (alpha (che-work-target-test--mutate #'che-work-target-register session alpha-root)))
       (should (= 1 (che-work-target-registry-revision session)))
       (should (equal (che-work-target-id alpha)
                      (che-work-target-id
-                      (che-work-target-register session alpha-root))))
+                      (che-work-target-test--mutate #'che-work-target-register session alpha-root))))
       (should (= 1 (che-work-target-registry-revision session)))
-      (let ((beta (che-work-target-register session beta-root)))
+      (let ((beta (che-work-target-test--mutate #'che-work-target-register session beta-root)))
         (should (= 2 (che-work-target-registry-revision session)))
-        (che-work-target-select session "alpha")
+        (che-work-target-test--mutate #'che-work-target-select session "alpha")
         (should (= 3 (che-work-target-registry-revision session)))
-        (che-work-target-select session (che-work-target-id alpha))
+        (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id alpha))
         (should (= 3 (che-work-target-registry-revision session)))
-        (should-error (che-work-target-remove session
+        (should-error (che-work-target-test--mutate #'che-work-target-remove session
                                                (che-work-target-id alpha))
                       :type 'che-work-target-in-use)
-        (should-error (che-work-target-remove session "alpha")
+        (should-error (che-work-target-test--mutate #'che-work-target-remove session "alpha")
                       :type 'che-work-target-not-found)
-        (che-work-target-select session (che-work-target-id beta))
-        (che-work-target-remove session (che-work-target-id alpha))
+        (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id beta))
+        (che-work-target-test--mutate #'che-work-target-remove session (che-work-target-id alpha))
         (should (= 5 (che-work-target-registry-revision session)))
         (let ((loaded (che-session-load (che-session-id session))))
           (should (= 1 (length (che-work-target-list loaded))))
@@ -174,13 +300,13 @@
                             event
                             (alist-get 'targetId payload)
                             (che-work-target-registry-revision session)))))))
-        (let ((alpha (che-work-target-register session alpha-root)))
+        (let ((alpha (che-work-target-test--mutate #'che-work-target-register session alpha-root)))
           (should (equal (list t 'work-target-registered
                                (che-work-target-id alpha) 0)
                          observed))))
       (let ((che-work-target-before-change-functions
              (list (lambda (&rest _args) (error "runtime fence failed")))))
-        (should-error (che-work-target-register session beta-root)
+        (should-error (che-work-target-test--mutate #'che-work-target-register session beta-root)
                       :type 'error))
       (should (= 1 (che-work-target-registry-revision session)))
       (should (= 1 (length (che-work-target-list session)))))))
@@ -191,20 +317,20 @@
     (let* ((alpha-root (che-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (che-work-target-test--project temp-dir "beta" "build.zig"))
            (session (che-session-create "Live target switch" 'kimi-code))
-           (alpha (che-work-target-register session alpha-root))
-           (beta (che-work-target-register session beta-root)))
-      (che-work-target-select session (che-work-target-id alpha))
+           (alpha (che-work-target-test--mutate #'che-work-target-register session alpha-root))
+           (beta (che-work-target-test--mutate #'che-work-target-register session beta-root)))
+      (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id alpha))
       (let* ((run (che-work-target-test--run session "live-target-run" alpha-root))
              (first (che-agent-run-state-capability-snapshot run))
              (context (che-agent--execution-context run)))
-        (che-run-intervention-open
+        (che-agent-test--settle-storage (che-run-intervention-open
          session "live-target-run" :task-id "target-task"
-         :phase 'model-request :execution-context context)
+         :phase 'model-request :execution-context context))
         (che-run-intervention-register-runtime
          session "live-target-run" run)
         (unwind-protect
             (progn
-              (che-work-target-select session (che-work-target-id beta))
+              (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id beta))
               (should (equal (che-work-target-id alpha)
                              (che-work-target-test--snapshot-active-id first)))
               (should (eq first
@@ -245,17 +371,17 @@
     (let* ((alpha-root (che-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (che-work-target-test--project temp-dir "beta" "build.zig"))
            (session (che-session-create "Detached target switch" 'kimi-code))
-           (alpha (che-work-target-register session alpha-root))
-           (beta (che-work-target-register session beta-root)))
-      (che-work-target-select session (che-work-target-id alpha))
+           (alpha (che-work-target-test--mutate #'che-work-target-register session alpha-root))
+           (beta (che-work-target-test--mutate #'che-work-target-register session beta-root)))
+      (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id alpha))
       (let* ((original
               (che-work-target-test--run
                session "detached-target-run" alpha-root))
              (context (che-agent--execution-context original)))
-        (che-run-intervention-open
+        (che-agent-test--settle-storage (che-run-intervention-open
          session "detached-target-run" :task-id "target-task"
-         :phase 'model-request :execution-context context)
-        (che-work-target-select session (che-work-target-id beta))
+         :phase 'model-request :execution-context context))
+        (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id beta))
         (let* ((record
                 (che-run-intervention-current session "detached-target-run"))
                (stored (che-run-intervention-execution-context record))
@@ -290,9 +416,9 @@
     (let* ((alpha-root (che-work-target-test--project temp-dir "alpha" "go.mod"))
            (beta-root (che-work-target-test--project temp-dir "beta" "build.zig"))
            (session (che-session-create "Target dependencies" 'kimi-code))
-           (alpha (che-work-target-register session alpha-root))
-           (beta (che-work-target-register session beta-root)))
-      (che-work-target-select session (che-work-target-id alpha))
+           (alpha (che-work-target-test--mutate #'che-work-target-register session alpha-root))
+           (beta (che-work-target-test--mutate #'che-work-target-register session beta-root)))
+      (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id alpha))
       (let ((task
              (che-agent--create-task
               (list :session session :provider 'kimi-code :model "k3-256k"
@@ -301,13 +427,13 @@
         (should (equal (che-work-target-id alpha)
                        (che-work-target--metadata-value
                         (che-task-metadata task) 'workTargetId)))
-        (che-work-target-select session (che-work-target-id beta))
+        (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id beta))
         (should-error
-         (che-work-target-remove session (che-work-target-id alpha))
+         (che-work-target-test--mutate #'che-work-target-remove session (che-work-target-id alpha))
          :type 'che-work-target-in-use)
         (che-task-transition task 'cancelled)
         (let ((plan
-               (che-work-plan-create
+               (che-test-plan-mutate #'che-work-plan-create
                 session "Retain alpha"
                 '(((title . "Inspect alpha") (acceptance . "checked")))
                 :work-target-id (che-work-target-id alpha))))
@@ -317,11 +443,11 @@
           (setq session (che-session-load (che-session-id session))
                 plan (che-work-plan-current session))
           (should-error
-           (che-work-target-remove session (che-work-target-id alpha))
+           (che-work-target-test--mutate #'che-work-target-remove session (che-work-target-id alpha))
            :type 'che-work-target-in-use)
-          (che-work-plan-cancel
+          (che-test-plan-mutate #'che-work-plan-cancel
            session (che-work-plan-id plan) (che-work-plan-revision plan)))
-        (che-work-target-remove session (che-work-target-id alpha))
+        (che-work-target-test--mutate #'che-work-target-remove session (che-work-target-id alpha))
         (should-not
          (seq-find
           (lambda (target)
@@ -363,10 +489,10 @@
   (che-work-target-test--with-session
     (let* ((root (che-work-target-test--project temp-dir "alpha" "Cargo.toml"))
            (session (che-session-create "Runtime target" 'kimi-code "k3-256k"))
-           (target (che-work-target-register session root)))
-      (che-session-set-root-directory session temp-dir)
-      (che-session-set-working-directory session temp-dir)
-      (che-work-target-select session (che-work-target-id target))
+           (_root (che-session-set-root-directory session temp-dir))
+           (_working (che-session-set-working-directory session temp-dir))
+           (target (che-work-target-test--mutate #'che-work-target-register session root)))
+      (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id target))
       (let* ((run (che-work-target-test--run session "target-run" root))
              (snapshot (che-agent-run-state-capability-snapshot run))
              (facts (che-run-capability-snapshot-facts snapshot))
@@ -387,8 +513,8 @@
   (che-work-target-test--with-session
     (let* ((root (che-work-target-test--project temp-dir "gone" "go.mod"))
            (session (che-session-create "Gone target" 'kimi-code))
-           (target (che-work-target-register session root)))
-      (che-work-target-select session (che-work-target-id target))
+           (target (che-work-target-test--mutate #'che-work-target-register session root)))
+      (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id target))
       (delete-directory root t)
       (should-error
        (che-run-capability-capture
@@ -403,7 +529,7 @@
   (che-work-target-test--with-session
     (let* ((root (che-work-target-test--project temp-dir "valid" "go.mod"))
            (session (che-session-create "Corrupt registry" 'kimi-code))
-           (target (che-work-target-register session root))
+           (target (che-work-target-test--mutate #'che-work-target-register session root))
            (record (che-work-target-to-alist target)))
       (che-session-metadata-set session 'workTargets
                                  (vector record (copy-tree record)))
@@ -423,11 +549,11 @@
         (let ((root
                (che-work-target-test--project
                 temp-dir (format "project-%02d" index) "package.json")))
-          (push (che-work-target-register session root) targets)))
+          (push (che-work-target-test--mutate #'che-work-target-register session root) targets)))
       (setq targets (che-work-target-list session))
       (let* ((active (car (last targets)))
              (_selected
-              (che-work-target-select session (che-work-target-id active)))
+              (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id active)))
              (run (che-work-target-test--run session "bounded-run" temp-dir))
              (data (che-session-runtime-data run))
              (runtime-targets (alist-get 'workTargets data))

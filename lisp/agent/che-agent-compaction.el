@@ -126,6 +126,8 @@ could not read what it had just been told to read.  Least privilege and
 reachability are one requirement here, not two."
   (make-che-session
    :id (format "%s-compaction" (che-session-id session))
+   :created-at (current-time)
+   :updated-at (current-time)
    :name "context compaction"
    :model-id (che-session-model-id session)
    :model-name (che-session-model-name session)

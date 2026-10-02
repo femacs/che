@@ -430,7 +430,7 @@
           (session (che-session-create "Target guard" 'test-model))
           (workspace (che-workspace-enable-worktree session temp-dir))
           (path (che-workspace-path workspace)))
-     (che-work-target-register session path)
+     (che-work-target-test--mutate #'che-work-target-register session path)
      (should-error (che-workspace-release session)
                    :type 'che-workspace-return-invalid)
      (should (file-directory-p path))

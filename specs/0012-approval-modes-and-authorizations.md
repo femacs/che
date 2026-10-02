@@ -79,6 +79,13 @@ permission:
   class of Spec 029 and are unchanged by the mode. Disabled tools likewise stay
   disabled: that is session configuration, not containment.
 
+Provider tool guidance states this observation boundary explicitly: existing
+files require a native read in the current Run. Previous transcript reads and
+process output cannot establish that observation. A file-not-read refusal calls
+for a fresh native read before another dependent edit, not repeated edits or a
+process-based rewrite. This describes the existing run-local contract; it does
+not change restart adoption, evidence resolution or refusal thresholds.
+
 Containment the operator has explicitly configured elsewhere — a remote or
 isolated execution backend, a registered work target used as an entry point, a
 Guard scope — keeps its own contract. `dangerous` widens the local filesystem

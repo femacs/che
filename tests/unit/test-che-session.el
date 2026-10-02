@@ -18,6 +18,42 @@
 (require 'cl-lib)
 (require 'che-session-tree)
 
+(ert-deftest che-message-serialization-retains-construction-timestamp ()
+  "Serialization cannot manufacture drift when a commit spans clock ticks."
+  (let* ((message (make-che-message :id "fixed-clock" :role :user :content "hello"))
+         (timestamp (che-message-timestamp message))
+         (encoded (json-encode (che-message--serialize message)))
+         (later (time-add timestamp 60)))
+    (should timestamp)
+    (cl-letf (((symbol-function 'current-time) (lambda () later)))
+      (should (equal encoded (json-encode (che-message--serialize message)))))
+  (should-error
+   (che-message--serialize
+    (make-che-message :id "missing-clock" :role :user :timestamp nil)))))
+
+(ert-deftest che-session-summary-preserves-committed-storage-context ()
+  "A summary cannot erase the Run/Task/profile recorded beside its revision."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "summary context" 'kimi-code))
+          (message (make-che-message :id "summary-history" :role :user :content "keep"))
+          (context '(:run-id "summary-run" :task-id "summary-task" :profile "summary-profile"))
+          (seed (che-session-append-messages-async session (list message) nil context))
+          called)
+     (che-test-store-wait (lambda () (che-session-store-handle-done-p seed)))
+     (should (che-session-store-handle-committed-p seed))
+     (let ((handle (che-session-add-summary session "summary" nil (lambda (entry) (setq called entry)))))
+       (should-not called)
+       (should-not (che-session-summaries session))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle))
+       (should called)
+       (let* ((view (che-session-committed-view session))
+              (recorded (alist-get 'sessionStoreContext (alist-get 'metadata (plist-get view :state)))))
+         (should (equal "summary-run" (alist-get 'runId recorded)))
+         (should (equal "summary-task" (alist-get 'taskId recorded)))
+         (should (equal "summary-profile" (alist-get 'profileId recorded))))
+       (should (equal "keep" (che-message-content (car (che-session-messages session)))))))))
+
 ;; Test session structure
 (ert-deftest che-session-structure-test ()
   "Test that che-session struct is defined correctly."
@@ -419,8 +455,9 @@ rebuilt per request, so the writer omits it."
        :content "hello"
        :parent-id "root"
        :branch-ids '("m2")))
-     (che-session-add-summary session "Earlier context" '((kind . "manual")))
-     (che-session-save session)
+     (let ((handle (che-session-add-summary session "Earlier context" '((kind . "manual")))))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle)))
      (let* ((loaded (che-session-load session-id))
             (message (car (che-session-messages loaded)))
             (summary (car (che-session-summaries loaded))))
@@ -683,11 +720,13 @@ rebuilt per request, so the writer omits it."
   (che-test-with-temp-dir
    (let* ((che-session-directory temp-dir)
           (session (che-session-create "Summary Session" 'kimi)))
-     (che-session-add-message
-      session
-      (make-che-message :id "m1" :role :user
-                         :content (make-string 4096 ?x)
-                         :timestamp (current-time)))
+     (let ((seed (che-session-append-messages-async
+                  session
+                  (list (make-che-message :id "m1" :role :user
+                                          :content (make-string 4096 ?x)
+                                          :timestamp (current-time))))))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p seed)))
+       (should (che-session-store-handle-committed-p seed)))
      (let* ((file (expand-file-name
                    (format "%s.jsonl" (che-session-id session))
                    temp-dir))
@@ -697,8 +736,9 @@ rebuilt per request, so the writer omits it."
                         (insert-file-contents file)
                         (buffer-string))
                       "\n" t))))
-       (che-session-add-summary session "Earlier context"
-                                 '((kind . "automatic")))
+       (let ((handle (che-session-add-summary session "Earlier context" '((kind . "automatic")))))
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-committed-p handle)))
        (let* ((loaded (che-session-load (che-session-id session)))
               (after-lines
                (length (split-string

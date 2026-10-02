@@ -80,7 +80,7 @@
   role                  ; :user :assistant :system :tool
   content               ; Message content string
   content-parts         ; Optional typed che-content-part list
-  timestamp             ; Message timestamp
+  (timestamp (current-time)) ; Message timestamp
   parent-id             ; Parent message ID for branching
   branch-ids            ; List of branch message IDs
   metadata              ; Additional metadata
@@ -926,6 +926,8 @@ the next run could not see the tools that narrowing hid."
 
 (defun che-message--serialize (message)
   "Convert MESSAGE struct to JSON-serializable alist."
+  (unless (che-message-timestamp message)
+    (error "Message timestamp is missing"))
   `((id . ,(che-message-id message))
     (role . ,(symbol-name (che-message-role message)))
     (content . ,(che-message-text message))
@@ -933,8 +935,7 @@ the next run could not see the tools that narrowing hid."
                              (che-message-parts message)))
     (timestamp . ,(format-time-string
                    "%Y-%m-%dT%H:%M:%S"
-                   (or (che-message-timestamp message)
-                       (current-time))))
+                   (che-message-timestamp message)))
     (parentId . ,(che-message-parent-id message))
     (branchIds . ,(or (che-message-branch-ids message) nil))
     (metadata . ,(che-session--message-metadata-to-json

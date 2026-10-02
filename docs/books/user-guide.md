@@ -217,6 +217,12 @@ Goal and Plan are also distinct. A Goal is a long-lived completion contract. A
 Plan is a revisable route through work. A Task says what independently managed
 work exists and whether its evidence satisfies completion.
 
+Completing a proven Plan item also activates the earliest pending item whose
+dependencies are satisfied, in one persisted revision. The Agent uses the returned
+revision and active item on its next turn; it does not need a separate start call.
+Unknown evidence still prevents completion, and a blocked Plan requires explicit
+resume. The last completed item closes the Plan.
+
 Typical examples:
 
 - A request to fix one defect creates Task A. Inspection, editing, and testing

@@ -255,6 +255,91 @@
          (should-not (string-match-p "Other.app" profile))
          (should-not (string-match-p "(subpath \"/Applications/\")" profile)))))))
 
+(ert-deftest che-execution-isolation-uv-runtime-is-exact-and-read-only ()
+  "A virtualenv entrypoint grants only its managed interpreter installation."
+  (che-test-with-temp-dir
+   (let* ((managed (expand-file-name "managed/" temp-dir))
+          (root (expand-file-name "cpython-3.14-test/" managed))
+          (entry (expand-file-name "bin/python3.14" root))
+          (wrapper (expand-file-name "project/bin/python" temp-dir)))
+     (make-directory (file-name-directory entry) t)
+     (make-directory (expand-file-name "lib/" root))
+     (make-directory (file-name-directory wrapper) t)
+     (write-region "#!/bin/sh\nexit 0\n" nil entry nil 'silent)
+     (set-file-modes entry #o755)
+     (make-symbolic-link entry wrapper)
+     (cl-letf (((symbol-function 'che-execution-darwin--uv-python-store)
+                (lambda () (file-name-as-directory (file-truename managed)))))
+       (should (equal (directory-file-name (file-truename root))
+                      (che-execution-darwin--uv-python-runtime wrapper)))
+       (let* ((request (che-execution-isolation-test--request
+                        (file-name-directory wrapper)
+                        (list wrapper "/arbitrary/argument") 'build))
+              (profile (che-execution-darwin--profile request temp-dir wrapper))
+              (writes (substring profile (string-match "(allow file-write" profile))))
+         (should (string-match-p (regexp-quote (file-truename root)) profile))
+         (should-not (string-match-p (regexp-quote (file-truename root)) writes))
+         (should-not (string-match-p (regexp-quote managed) writes))
+         (should-not (string-match-p "/arbitrary/argument" profile))
+         (should-not (string-match-p
+                      (regexp-quote
+                       (format "(subpath %S)" (file-truename managed)))
+                      profile)))
+       (delete-directory (expand-file-name "lib/" root))
+       (should-not (che-execution-darwin--uv-python-runtime wrapper))))))
+
+(ert-deftest che-execution-isolation-uv-runtime-refuses-unrecognized-layout ()
+  "Neither an executable argument nor a managed-store escape grants access."
+  (che-test-with-temp-dir
+   (let* ((managed (expand-file-name "managed/" temp-dir))
+          (outside (expand-file-name "outside/python3" temp-dir))
+          (link (expand-file-name "cpython-test/bin/python3" managed)))
+     (make-directory (file-name-directory outside) t)
+     (make-directory (file-name-directory link) t)
+     (write-region "#!/bin/sh\nexit 0\n" nil outside nil 'silent)
+     (set-file-modes outside #o755)
+     (make-symbolic-link outside link)
+     (cl-letf (((symbol-function 'che-execution-darwin--uv-python-store)
+                (lambda () (file-name-as-directory (file-truename managed)))))
+       (should-not (che-execution-darwin--uv-python-runtime link))
+       (should-not (che-execution-darwin--uv-python-runtime outside))
+       (should-not (che-execution-darwin--uv-python-runtime "/bin/true"))))))
+
+(ert-deftest che-execution-isolation-build-runs-managed-python ()
+  "Real loader and standard-library reads work without exposing user HOME."
+  (skip-unless (eq system-type 'darwin))
+  (let* ((store (expand-file-name "~/.local/share/uv/python/"))
+         (installations (and (file-directory-p store)
+                             (directory-files store t "\\`cpython-")))
+         (entry (seq-find #'file-executable-p
+                          (mapcar (lambda (dir) (expand-file-name "bin/python3" dir))
+                                  installations))))
+    (skip-unless entry)
+    (che-test-with-temp-dir
+     (che-execution-isolation-test--with-runtime
+       (let* ((project (expand-file-name "project/" temp-dir))
+              (wrapper (expand-file-name "bin/python" project))
+              (output (generate-new-buffer " *managed-python-output*"))
+              (errors (generate-new-buffer " *managed-python-errors*")))
+         (make-directory (file-name-directory wrapper) t)
+         (make-symbolic-link entry wrapper)
+         (unwind-protect
+             (let ((run (che-execution-start
+                         (che-execution-isolation-test--request
+                          project (list wrapper "-B" "-c"
+                                        "import json, os; print(json.dumps({'ok': True, 'home': os.environ['HOME']}))")
+                          'build)
+                         :buffer output :stderr errors)))
+               (che-execution-isolation-test--wait run)
+               (ert-info ((with-current-buffer errors (buffer-string)))
+                 (should (eq 'completed (che-execution-record-status run))))
+               (let ((text (with-current-buffer output (buffer-string))))
+                 (should (string-match-p "\"ok\": true" text))
+                 (should-not (string-match-p
+                              (regexp-quote (expand-file-name "~/")) text))))
+           (when (buffer-live-p output) (kill-buffer output))
+           (when (buffer-live-p errors) (kill-buffer errors))))))))
+
 (ert-deftest che-execution-isolation-build-runs-emacs-with-managed-home ()
   "A sandboxed Emacs must not consult the developer's AppKit state."
   (skip-unless (and (eq system-type 'darwin)

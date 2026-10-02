@@ -3962,7 +3962,12 @@ stays where the person left it; it is never moved to the response edge."
        (cl-letf (((symbol-function 'che-ui--insert-system-message)
                   (lambda (text) (push text output))))
          (che-ui--command-target (concat "add " root))
+         (should-not (che-work-target-list session))
+         (should-not output)
          (che-ui--command-target "use target with spaces")
+         (che-test-store-wait (lambda () (che-work-target-active session)))
+         (should (seq-find (lambda (text) (string-match-p "Registered work target" text)) output))
+         (should (seq-find (lambda (text) (string-match-p "Active work target" text)) output))
          (che-ui--command-target "list"))
        (should (= 1 (length (che-work-target-list session))))
        (should (equal "target with spaces"
@@ -3970,6 +3975,56 @@ stays where the person left it; it is never moved to the response edge."
                        (che-work-target-active session))))
        (should (string-match-p "Registered work targets"
                                (car output)))))))
+
+(ert-deftest che-ui-command-target-write-failure-reports-without-success ()
+  "The original buffer reports a native write failure without an eager success."
+  (che-test-with-temp-dir
+   (let* ((che-session-writer--worker-file
+           (che-test-writer-wrapper
+            temp-dir
+            '(advice-add 'che-session-writer-worker--atomic :before
+                         (lambda (file _bytes)
+                           (when (string-suffix-p ".jsonl" file)
+                             (error "Injected UI target failure"))))))
+          (session (make-che-session
+                    :id "ui-target-failure" :created-at (current-time)
+                    :updated-at (current-time) :model-id 'kimi-code))
+          output)
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (cl-letf (((symbol-function 'che-ui--insert-system-message)
+                  (lambda (text) (push text output))))
+         (che-ui--command-target (concat "add " temp-dir))
+         (should-not output)
+         (che-test-store-wait (lambda () output))
+         (should (= 1 (length output)))
+         (should (string-match-p "Work-target update failed" (car output)))
+         (should-not (che-work-target-list session)))))))
+
+(ert-deftest che-ui-command-target-late-report-stays-with-original-session ()
+  "A switched or killed buffer never receives another Session's late success."
+  (dolist (abandon '(switch kill))
+    (che-test-with-temp-dir
+     (let* ((session (make-che-session
+                      :id "ui-target-origin" :created-at (current-time)
+                      :updated-at (current-time) :model-id 'kimi-code))
+            (other (make-che-session :id "other-session" :model-id 'kimi-code))
+            (buffer (generate-new-buffer " *target-origin*"))
+            output)
+       (unwind-protect
+           (cl-letf (((symbol-function 'che-ui--insert-system-message)
+                      (lambda (text) (push text output))))
+             (with-current-buffer buffer
+               (setq-local che--current-session session)
+               (che-ui--command-target (concat "add " temp-dir))
+               (should-not output)
+               (when (eq abandon 'switch)
+                 (setq-local che--current-session other)))
+             (when (eq abandon 'kill) (kill-buffer buffer))
+             (che-test-store-wait (lambda () (che-work-target-list session)))
+             (should-not output)
+             (should-not (che-work-target-list other)))
+         (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
 (ert-deftest che-ui-project-context-names-root-and-current-directory ()
   "The directories fragment names both directories and the AGENTS.md rule."

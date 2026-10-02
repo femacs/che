@@ -1883,7 +1883,6 @@ will not come is a hung turn."
                     model nil)))))
              (append
               (list :stream nil
-                    :temperature 0
                     :timeout che-approval-guard-timeout
                     :connection-session session
                     :tools che-approval-guard--verdict-tool

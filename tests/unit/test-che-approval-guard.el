@@ -669,13 +669,53 @@ code matches against."
        #'ignore)
       (should (plist-get options :tools))
       (should (equal (plist-get options :tool-choice) "auto"))
-      ;; Useful to providers that honor it.  Thinking providers may ignore
-      ;; temperature, so correctness comes from validation and fail-closed.
-      (should (equal (plist-get options :temperature) 0))
+      (should-not (plist-member options :temperature))
       (should (equal (plist-get options :timeout)
                      che-approval-guard-timeout))
       (should (eq (plist-get options :connection-session)
                   session)))))
+
+(ert-deftest che-approval-guard-request-uses-canonical-sampling-policy ()
+  "Unsupported and fixed sampling use canonical preparation, not Guard tuning."
+  (dolist (sampling '((nil nil nil)
+                      ((:temperature) (:temperature 1) 1)
+                      ((:temperature) nil nil)))
+    (let ((che-model-capabilities--registry nil)
+          (che-model-discovery--loaded t)
+          (che-model-discovery--cache (make-hash-table :test 'eq))
+          (che-model-discovery-cache-file nil)
+          (che-model-default-context-window 8192)
+          (che-approval-guard-provider 'guard-sampling)
+          (che-approval-guard-model "exact")
+          prepared verdict
+          (calls 0))
+      (che-model-capabilities-register
+       'guard-sampling "exact"
+       (list :context-window 8192 :tools t :tool-choice '(auto)
+             :supported-options (car sampling) :fixed-options (cadr sampling)))
+      (cl-letf (((symbol-function 'che-model-request-events)
+                 (lambda (provider _messages callback &optional options)
+                   (setq prepared
+                         (che-model-capabilities-prepare-options
+                          provider (plist-get options :model) options))
+                   (test-che-guard-complete
+                    callback
+                    (list :content
+                          "{\"decision\":\"deny\",\"confidence\":\"high\",\"reason\":\"policy refusal\"}")))))
+        (che-approval-guard-request
+         (test-che-guard-tool 'shell_execute)
+         (test-che-guard-shell-call "ls") nil
+         (lambda (result) (cl-incf calls) (setq verdict result)))
+        (ert-info ((and verdict (che-approval-guard-verdict-reason verdict)))
+          (should prepared))
+        (should (= calls 1))
+        (should (equal (plist-get prepared :temperature) (caddr sampling)))
+        (unless (caddr sampling)
+          (should-not (plist-member prepared :temperature)))
+        (should (eq (che-approval-guard-verdict-decision verdict) 'deny))
+        (should (equal (che-approval-guard-verdict-reason verdict)
+                       "policy refusal"))
+        (should-not (che-approval-guard-verdict-allows-p verdict))))))
 
 (ert-deftest che-approval-guard-exact-allow-entry-spends-no-model-request ()
   "A known exact command is the deterministic half of the hybrid policy."

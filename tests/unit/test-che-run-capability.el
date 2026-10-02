@@ -359,6 +359,7 @@
           (session
            (make-che-session
             :id "snapshot-session"
+            :created-at (current-time) :updated-at (current-time)
             :model-id 'snapshot-provider
             :model-name "snapshot-model"
             :metadata `((root-directory . ,temp-dir)
@@ -410,7 +411,7 @@
              :id "workspace-1" :session-id (che-session-id session)
              :source-root temp-dir :path other :base-revision "base-1")
             che-workspace--registry)
-           (che-work-plan-create
+           (che-test-plan-mutate #'che-work-plan-create
             session "test"
             '(((title . "Test item")
                (acceptance . "It passes")))
@@ -535,13 +536,14 @@
           (che-tool-forge--registry (make-hash-table :test 'eq))
           (session
            (make-che-session
-            :id "restart-plan-session" :model-id 'kimi-code
+            :id "restart-plan-session" :created-at (current-time)
+            :updated-at (current-time) :model-id 'kimi-code
             :model-name "k3-256k"
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir)
                         (activeTaskId . "old-task"))))
           (plan
-           (che-work-plan-create
+           (che-test-plan-mutate #'che-work-plan-create
             session "Continue after restart"
             '(((id . "change") (title . "Change")))))
           (requests 0)
@@ -549,7 +551,7 @@
           events
           run)
      (setq plan
-           (che-work-plan-transition-item
+           (che-test-plan-mutate #'che-work-plan-transition-item
             session (che-work-plan-id plan) 1 "change" 'in-progress))
      (let ((che-work-plan--runtime-id "runtime-after-restart"))
        (che-test-register-tool
@@ -579,7 +581,8 @@
                        (make-che-message
                         :id "user-1" :role :user :content "continue"
                         :timestamp (current-time)))
-                      :on-event (lambda (event) (push event events))))))
+                      :on-event (lambda (event) (push event events)))))
+         (che-test-store-wait (lambda () (che-agent-run-state-done run))))
        (should (= 2 requests))
        (should (= 1 executions))
        (should-not
@@ -593,6 +596,118 @@
          (should (= 3 (alist-get 'revision plan-facts)))
          (should (equal "blocked" (alist-get 'status plan-facts))))))))
 
+(defun che-test-capability--initialization-observer-control (stage operation)
+  "Assert native STAGE publication settles OPERATION before capability dispatch."
+  (che-test-with-temp-dir
+   (let* ((che-tool-forge--registry (make-hash-table :test 'eq))
+          (session (make-che-session
+                    :id "observer-recovery-session" :created-at (current-time)
+                    :updated-at (current-time) :model-id 'kimi-code
+                    :model-name "k3-256k"
+                    :metadata `((root-directory . ,temp-dir)
+                                (working-directory . ,temp-dir)
+                                (activeTaskId . "old-task"))))
+          (che-work-plan--runtime-id "observer-old-runtime")
+          (requests 0) (controls 0) events run)
+     (when (eq stage 'plan)
+       (let ((plan (che-test-plan-mutate
+                    #'che-work-plan-create session "Recover safely"
+                    '(((id . "change") (title . "Change"))))))
+         (che-test-plan-mutate #'che-work-plan-transition-item
+                              session (che-work-plan-id plan) 1 "change" 'in-progress)))
+     (let* ((che-work-plan--runtime-id "observer-new-runtime")
+            (control
+             (lambda ()
+               (when (= 0 controls)
+                 (cl-incf controls)
+                 (pcase operation
+                   ('pause (che-agent-pause run "initialization-pause"))
+                   ('hold (che-agent-hold run "initialization-hold"))
+                   ('cancel (che-agent-cancel run))))))
+            (che-event-observer-functions
+             (cons (lambda (event)
+                     (when (and (eq stage 'plan)
+                                (eq (che-event-type event) 'plan-item-blocked)
+                                (equal (che-event-session-id event) (che-session-id session)))
+                       (funcall control)))
+                   che-event-observer-functions))
+            (che-session-after-save-functions
+             (cons (lambda (saved)
+                     (when (and (eq stage 'target)
+                                (equal (che-session-id saved) (che-session-id session))
+                                (che-work-target-active saved))
+                       (funcall control)))
+                   che-session-after-save-functions)))
+       (cl-letf (((symbol-function 'che-llm-request-async)
+                  (lambda (_provider _messages success _error _options)
+                    (cl-incf requests)
+                    (funcall success '(:content "done"))
+                    'observer-model-handle)))
+         (setq run (che-agent-start
+                    (list :provider 'kimi-code :model "k3-256k"
+                          :session session :task-id "old-task" :max-steps 3
+                          :on-event (lambda (event) (push event events))
+                          :messages (list (make-che-message
+                                           :id "observer-input" :role :user
+                                           :content "continue" :timestamp (current-time))))))
+         (if (eq operation 'cancel)
+             (progn
+               (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+               (should (eq 'cancelled (che-agent-run-state-status run)))
+               (should (= 0 requests))
+               (should-not (che-agent-run-state-capability-snapshot run)))
+           (let ((expected (if (eq operation 'pause) 'paused 'held)))
+             (che-test-store-wait
+              (lambda ()
+                (when-let* ((record (che-run-intervention-current
+                                    session (che-agent-run-state-run-id run))))
+                  (eq expected (che-run-intervention-state record)))))
+             (should (= 0 requests))
+             (should-not (che-agent-run-state-capability-snapshot run))
+             (should (functionp (che-agent-run-state-intervention-continuation run)))
+             (should (che-agent-resume run "initialization-resume"))
+             (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+             (should (= 1 requests))
+             (if (eq stage 'plan)
+                 (progn
+                   (should (eq 'stopped (che-agent-run-state-status run)))
+                   (should (seq-find
+                            (lambda (event)
+                              (and (eq 'agent-end (plist-get event :type))
+                                   (eq 'work-plan-blocked (plist-get event :reason))))
+                            events)))
+               (should (eq 'completed (che-agent-run-state-status run))))
+             (should (che-work-target-active session))
+             (when (eq stage 'plan)
+               (let ((facts (che-run-capability-snapshot-facts
+                             (che-agent-run-state-capability-snapshot run))))
+                 (should (= 3 (alist-get 'revision (alist-get 'plan facts))))))))
+         (should (= 1 controls)))))))
+
+(ert-deftest che-agent-plan-initialization-observer-pause-before-freeze ()
+  "Native plan acknowledgement preserves observer pause authority."
+  (che-test-capability--initialization-observer-control 'plan 'pause))
+
+(ert-deftest che-agent-plan-initialization-observer-hold-before-freeze ()
+  "Native plan acknowledgement preserves observer hold authority."
+  (che-test-capability--initialization-observer-control 'plan 'hold))
+
+(ert-deftest che-agent-plan-initialization-observer-cancel-before-freeze ()
+  "Native plan acknowledgement preserves observer cancel authority."
+  (che-test-capability--initialization-observer-control 'plan 'cancel))
+
+(ert-deftest che-agent-target-initialization-observer-pause-before-freeze ()
+  "Native target acknowledgement preserves observer pause authority."
+  (che-test-capability--initialization-observer-control 'target 'pause))
+
+(ert-deftest che-agent-target-initialization-observer-hold-before-freeze ()
+  "Native target acknowledgement preserves observer hold authority."
+  (che-test-capability--initialization-observer-control 'target 'hold))
+
+(ert-deftest che-agent-target-initialization-observer-cancel-before-freeze ()
+  "Native target acknowledgement preserves observer cancel authority."
+  (che-test-capability--initialization-observer-control 'target 'cancel))
+
 (ert-deftest che-agent-stops-external-drift-before-the-next-request ()
   "A successful undeclared tool cannot absorb unrelated runtime drift."
   (che-test-with-temp-dir
@@ -600,7 +715,8 @@
           (che-tool-forge--registry (make-hash-table :test 'eq))
           (session
            (make-che-session
-            :id "drift-session" :model-id 'kimi-code :model-name "k3-256k"
+            :id "drift-session" :created-at (current-time)
+            :updated-at (current-time) :model-id 'kimi-code :model-name "k3-256k"
             :metadata `((root-directory . ,temp-dir)
                         (working-directory . ,temp-dir))))
           (requests 0)
@@ -636,7 +752,8 @@
                            (make-che-message
                             :id "user-1" :role :user :content "test"
                             :timestamp (current-time)))
-                          :on-event (lambda (event) (push event events))))))
+                          :on-event (lambda (event) (push event events)))))
+             (che-test-store-wait (lambda () (che-agent-run-state-done run))))
            (should (= requests 1))
            (should (che-agent-run-state-done run))
            (should (eq (che-agent-run-state-status run) 'stopped))
