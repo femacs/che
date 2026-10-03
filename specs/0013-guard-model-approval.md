@@ -914,6 +914,9 @@ spec 012 记过的那个形状("同一条 authorization 生效与否取决于工
 13. `decision: allow` + `confidence: high` + 非空 `matched-rule` → 放行,
     consent 为 `guard`,且工具不再用自己的闸门拒它。
 14. `confidence: medium` 或 `low` → 拒绝。
+    若模型 decision 为 allow 但执行条件不满足，拒绝说明必须指出置信度不足或
+    缺少非空 matched rule，并保留原模型理由。回调、observer 与记忆拒绝使用同一
+    执行原因；原始 verdict 的 decision/confidence/reason 不得改写，审批门槛不变。
 15. `matched-rule` 缺失的 allow → 拒绝。
 16. 响应不是合法结构化输出(散文、坏 JSON、空)→ 拒绝。
 17. provider 未配置、请求报错、超过 `che-approval-guard-timeout` → 拒绝,且理由文本

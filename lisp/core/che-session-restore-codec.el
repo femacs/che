@@ -13,6 +13,7 @@
   (chain (make-string 32 0)) (packets 0) (bytes 0) (records 0)
   (wire-limit (* 256 1024 1024)) (string-limit (* 1024 1024))
   (member-limit 65536) (depth-limit 128) (record-limit 100003)
+  (object-entries (make-hash-table :test #'eq))
   stack record-index root root-ready closed)
 
 (defun che-session-restore-codec--uint64 (value)
@@ -46,7 +47,8 @@
 
 (defun che-session-restore-codec-close (codec)
   "Revoke CODEC and discard its private unfinished construction."
-  (setf (che-session-restore-codec-closed codec) t
+  (setf (che-session-restore-codec-object-entries codec) (make-hash-table :test #'eq)
+        (che-session-restore-codec-closed codec) t
         (che-session-restore-codec-stack codec) nil
         (che-session-restore-codec-root codec) nil
         (che-session-restore-codec-root-ready codec) nil
@@ -70,6 +72,10 @@
          (if (aref frame 4)
              (progn
                (puthash (aref frame 4) value (aref frame 2))
+               (let ((cell (list (cons (aref frame 4) value))))
+                 (if (aref frame 9) (setcdr (aref frame 9) cell)
+                   (aset frame 8 cell))
+                 (aset frame 9 cell))
                (aset frame 4 nil)
                (cl-incf (aref frame 3)))
            (unless (and (stringp value) (< (aref frame 3) (aref frame 1))
@@ -132,7 +138,7 @@
                  count argument
                  value (if (eq kind 'object) (make-hash-table :test #'equal)
                          (make-vector count nil))))
-         (push (vector kind count value 0 nil bytes 0 nil)
+         (push (vector kind count value 0 nil bytes 0 nil nil nil)
                (che-session-restore-codec-stack codec)))
        nil)
       ("string-part"
@@ -155,6 +161,9 @@
                       (= (aref frame 3) (aref frame 1)) (null (aref frame 4))
                       (or (not (eq kind 'string)) (= (aref frame 6) (aref frame 5))))
            (error "Invalid restoration node end"))
+         (when (eq kind 'object)
+           (puthash (aref frame 2) (cons (aref frame 1) (aref frame 8))
+                    (che-session-restore-codec-object-entries codec)))
          (pop (che-session-restore-codec-stack codec))
          (che-session-restore-codec--deliver
           codec (if (eq kind 'string) (apply #'concat (aref frame 2))
@@ -166,6 +175,16 @@
        (che-session-restore-codec--deliver codec argument)
        nil)
       (_ (error "Unknown restoration node")))))
+
+(defun che-session-restore-codec-members (codec object)
+  "Return CODEC's counted wire-order OBJECT members without scanning it.
+This private index is revoked when the codec closes; it grants no authority."
+  (let ((entry (and (hash-table-p object)
+                    (gethash object (che-session-restore-codec-object-entries codec)))))
+    (unless (and (not (che-session-restore-codec-closed codec)) entry
+                 (= (car entry) (hash-table-count object)))
+      (error "Unowned restoration object"))
+    entry))
 
 (defun che-session-restore-codec-feed (codec packet)
   "Consume one bounded PACKET and return completed private JSON records.
@@ -290,6 +309,71 @@ Return private packets and accounting, never journal or Session authority."
     (list :packets (nreverse packets) :bytes bytes :packet-count count
           :records record-count
           :chain (mapconcat (lambda (byte) (format "%02x" byte)) chain ""))))
+
+(defun che-session-restore-codec--raw-string-end (text start)
+  "Locate the quote ending TEXT's validated string starting at START."
+  (let ((search (1+ start)) end)
+    (while (not end)
+      (unless (string-match "\"" text search) (error "Unclosed raw restoration string"))
+      (let ((quote (match-beginning 0)))
+        (cond
+         ((/= (aref text (1- quote)) ?\\) (setq end (1+ quote)))
+         ((/= (aref text (- quote 2)) ?\\) (setq search (1+ quote)))
+         ((/= (aref text (- quote 3)) ?\\) (setq end (1+ quote)))
+         ((/= (aref text (- quote 4)) ?\\) (setq search (1+ quote)))
+         (t
+          (let ((cursor quote) (slashes 0))
+            ;; Long runs use bounded native fragments, not a Lisp step per byte.
+            (while (and (> cursor start) (= (aref text (1- cursor)) ?\\))
+              (let* ((begin (max (1+ start) (- cursor 1024)))
+                     (fragment (substring text begin cursor)))
+                (if (string-match "[^\\\\]\\(\\\\*\\)\\'" fragment)
+                    (progn (cl-incf slashes (- (match-end 1) (match-beginning 1)))
+                           (setq cursor (+ begin (match-beginning 1))))
+                  (cl-incf slashes (length fragment)) (setq cursor begin))))
+            (if (zerop (% slashes 2)) (setq end (1+ quote)) (setq search (1+ quote))))))))
+    end))
+
+(defun che-session-restore-codec-check-json-keys (text)
+  "Reject duplicate object keys in syntactically validated JSON TEXT.
+Check before trusting a parsed hash table that can erase duplicate fields.
+Native JSON parsing remains the syntax/value authority; this scan only
+observes object membership.
+Blocking scans are worker-only, never a parent event-loop callback."
+  (unless (and (stringp text) (<= (string-bytes text) (* 8 1024 1024)))
+    (error "Invalid raw restoration record"))
+  (let ((position 0) stack (depth 0) (events 0))
+    ;; Native searches skip scalar values and whole unescaped string runs.
+    (while (string-match "[][{},\"]" text position)
+      (when (> (cl-incf events) 2000000) (error "Raw restoration event quota"))
+      (let* ((start (match-beginning 0)) (character (aref text start)))
+        (setq position (1+ start))
+        (pcase character
+          ((or ?\{ ?\[)
+           (when (> (cl-incf depth) 128) (error "Raw restoration depth quota"))
+           (push (if (= character ?\{) (vector 'object t (make-hash-table :test #'equal) 0)
+                   (vector 'array)) stack))
+          ((or ?\} ?\])
+           (unless (and stack (eq (aref (car stack) 0) (if (= character ?\}) 'object 'array)))
+             (error "Invalid raw restoration structure"))
+           (pop stack) (cl-decf depth))
+          (?, (when (and stack (eq (aref (car stack) 0) 'object)) (aset (car stack) 1 t)))
+          (?\"
+           (let ((end (che-session-restore-codec--raw-string-end text start)))
+             (when (and stack (eq (aref (car stack) 0) 'object) (aref (car stack) 1))
+               (let ((frame (car stack)))
+                 (when (or (> (cl-incf (aref frame 3)) 65536)
+                           (> (- end start) (+ (* 6 1024 1024) 2)))
+                   (error "Raw restoration key quota"))
+                 (let ((key (json-parse-string (substring text start end))))
+                   (unless (and (stringp key) (<= (string-bytes key) (* 1024 1024)))
+                     (error "Invalid raw restoration key"))
+                   (when (gethash key (aref frame 2)) (error "Duplicate raw restoration key"))
+                   (puthash key t (aref frame 2)))
+                 (aset frame 1 nil)))
+             (setq position end))))))
+    (when stack (error "Unclosed raw restoration structure"))
+    t))
 
 (provide 'che-session-restore-codec)
 ;;; che-session-restore-codec.el ends here

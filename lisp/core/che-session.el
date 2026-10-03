@@ -945,6 +945,12 @@ the next run could not see the tools that narrowing hid."
     (rawRequest . ,(che-message-raw-request message))
     (rawResponse . ,(che-message-raw-response message))))
 
+(defun che-session--message-metadata-value-to-json (value)
+  "Preserve JSON primitives in VALUE; stringify symbolic enumeration values."
+  (if (and (symbolp value) (not (memq value '(nil t :json-false))))
+      (symbol-name value)
+    value))
+
 (defun che-session--message-metadata-to-json (metadata)
   "Convert message METADATA to a JSON object."
   (cond
@@ -955,7 +961,7 @@ the next run could not see the tools that narrowing hid."
         (let ((key (pop metadata))
               (value (pop metadata)))
           (push (cons (substring (symbol-name key) 1)
-                      (if (symbolp value) (symbol-name value) value))
+                      (che-session--message-metadata-value-to-json value))
                 entries)))
       (nreverse entries)))
    (t metadata)))

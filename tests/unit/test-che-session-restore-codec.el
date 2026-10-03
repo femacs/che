@@ -159,5 +159,39 @@
       (che-session-restore-codec-chain-hex original)))
     (should (che-session-restore-codec-closed reordered))))
 
+(ert-deftest che-restore-codec-raw-json-key-scan-preserves-values-and-object-scopes ()
+  (dolist (value (list nil t :json-false 123 "quoted { [ , ] } \" tail" [] (make-hash-table :test #'equal)
+                      '((a . nil) (b . :json-false) (c . t) (nested . [((a . 1)) ((a . 2))]))
+                      (list (cons "a\\\"" "braces {}, arrays[] and quoted \"keys\""))
+                      (list (cons "\\u0061" 1) (cons "a" 2))))
+    (let ((text (json-encode value)))
+      (ignore (json-parse-string text :object-type 'hash-table))
+      (should (che-session-restore-codec-check-json-keys text)))))
+
+(ert-deftest che-restore-codec-raw-json-key-scan-refuses-decoded-duplicates ()
+  (dolist (text '("{\"a\":null,\"a\":false}" "{\"a\":1,\"\\u0061\":2}"
+                  "{\"outer\":[{\"x\":1,\"x\":2}]}"
+                  "{\"😀\":null,\"\\ud83d\\ude00\":true}"
+                  "{\"\\u0000\":1,\"\\u0000\":2}" "{\"\":1,\"\":2}"
+                  "{\"a\\\"\":1,\"a\\\"\":2}"))
+    ;; Native parsing accepts and collapses the duplicates, which is the defect.
+    (should (hash-table-p (json-parse-string text :object-type 'hash-table)))
+    (should-error (che-session-restore-codec-check-json-keys text))))
+
+(ert-deftest che-restore-codec-raw-json-key-scan-honors-backslash-run-parity ()
+  (dolist (count '(0 1 2 3 4 9 64 1000 1023 1024 1025 8192))
+    (let* ((key (concat "key" (make-string count ?\\) "\""))
+           (one (json-encode (list (cons key "quoted \"\" and } ["))))
+           (duplicate (json-encode (list (cons key nil) (cons key t)))))
+      (should (che-session-restore-codec-check-json-keys one))
+      (should-error (che-session-restore-codec-check-json-keys duplicate)))))
+
+(ert-deftest che-restore-codec-raw-json-key-scan-bounds-depth-members-and-source ()
+  (should-error (che-session-restore-codec-check-json-keys (make-string (+ (* 8 1024 1024) 1) ?x)))
+  (should-error (che-session-restore-codec-check-json-keys (concat (make-string 129 ?\[) "0" (make-string 129 ?\]))))
+  (let (members)
+    (dotimes (i 65537) (push (cons (format "key-%d" i) nil) members))
+    (should-error (che-session-restore-codec-check-json-keys (json-encode members)))))
+
 (provide 'test-che-session-restore-codec)
 ;;; test-che-session-restore-codec.el ends here

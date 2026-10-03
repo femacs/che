@@ -1188,6 +1188,27 @@ certain answer less certain."
   (when (fboundp 'che-approval-guard-remembered-refusal)
     (che-approval-guard-remembered-refusal session tool-id arguments)))
 
+(defun che-approval--guard-refusal-reason (verdict)
+  "Explain why VERDICT cannot authorize execution without changing it."
+  (let ((reason (che-approval-guard-verdict-reason verdict)))
+    (if (not (eq (che-approval-guard-verdict-decision verdict) 'allow))
+        reason
+      (let ((confidence (che-approval-guard-verdict-confidence verdict))
+            (rule (che-approval-guard-verdict-matched-rule verdict)))
+        (concat
+         "Guard decision allow did not authorize execution: "
+         (string-join
+          (delq nil
+                (list
+                 (unless (eq confidence 'high)
+                   (format "confidence %s; high confidence is required"
+                           (or confidence 'unspecified)))
+                 (unless (and (stringp rule)
+                              (not (string-empty-p (string-trim rule))))
+                   "a nonempty matched rule is required")))
+          "; ")
+         ". Model reason: " (or reason "No model reason supplied."))))))
+
 (defun che-approval--request-verdict
     (tool tool-id arguments session observer callback)
   "Ask the guard about TOOL-ID with ARGUMENTS and report to CALLBACK."
@@ -1203,15 +1224,16 @@ certain answer less certain."
   (che-approval-guard-request
    tool (list :arguments arguments) session
    (lambda (verdict)
-     (let ((allowed (che-approval-guard-verdict-allows-p verdict)))
+     (let* ((allowed (che-approval-guard-verdict-allows-p verdict))
+            (refusal-reason
+             (unless allowed (che-approval--guard-refusal-reason verdict))))
        ;; Remembered so the same call does not buy the same answer twice,
        ;; and only the refusal is: an allow that outlived its request would
        ;; mint reusable authority; remembered authorizations are human decisions.
        (unless allowed
          (when (fboundp 'che-approval-guard-remember-refusal)
            (che-approval-guard-remember-refusal
-            session tool-id arguments
-            (che-approval-guard-verdict-reason verdict))))
+            session tool-id arguments refusal-reason)))
        (che-approval--notify
         observer
         (append (list :type 'approval
@@ -1221,7 +1243,9 @@ certain answer less certain."
                       :verdict (che-approval-guard-verdict-decision verdict)
                       :matched-rule
                       (che-approval-guard-verdict-matched-rule verdict)
-                      :reason (che-approval-guard-verdict-reason verdict)
+                      :reason (if allowed
+                                  (che-approval-guard-verdict-reason verdict)
+                                refusal-reason)
                       :confidence
                       (che-approval-guard-verdict-confidence verdict)
                       :model (che-approval-guard-verdict-model verdict)
@@ -1233,8 +1257,7 @@ certain answer less certain."
        ;; objection was already handed to it as evidence.
        (funcall callback
                 (and allowed 'guard)
-                (unless allowed
-                  (che-approval-guard-verdict-reason verdict))
+                refusal-reason
                 verdict)))))
 
 ;;; Shadow running

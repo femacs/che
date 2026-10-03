@@ -2095,5 +2095,34 @@ read the spec, so the three consequences have to be on the variable."
     (should (string-match-p "sends tool arguments" docstring))
     (should (string-match-p "changes no outcome" docstring))))
 
+(ert-deftest che-approval-guard-refusal-explains-unmet-allow-conditions ()
+  "Report the effective gate, preserving the model verdict and sticky refusal."
+  (dolist (case '((medium "ALLOW: scoped operation" "medium")
+                  (low "ALLOW: scoped operation" "low")
+                  (nil "ALLOW: scoped operation" "unspecified")
+                  (high "   " "matched rule")))
+    (che-test-with-authorizations
+     (test-che-guard-with-log
+       (let ((verdict (che-approval-guard-verdict-create
+                       :decision 'allow :confidence (nth 0 case)
+                       :matched-rule (nth 1 case)
+                       :reason "The operation matches the scoped protocol.")))
+         (test-che-guard-with-verdict verdict
+           (let* ((tool (test-che-guard-tool 'publish_thing))
+                  (call '(:name "publish_thing" :arguments nil))
+                  (answer (test-che-guard-authorize 'guarded tool call)))
+             (should-not (car answer))
+             (should (string-match-p (nth 2 case) (cadr answer)))
+             (should (string-match-p "scoped protocol" (cadr answer)))
+             (should (eq (che-approval-guard-verdict-decision verdict) 'allow))
+             (should (eq (che-approval-guard-verdict-confidence verdict)
+                         (nth 0 case)))
+             (should (equal (che-approval-guard-verdict-reason verdict)
+                            "The operation matches the scoped protocol."))
+             (let ((again (test-che-guard-authorize 'guarded tool call)))
+               (should-not (car again))
+               (should (string-match-p (nth 2 case) (cadr again))))
+             (should (= requests 1)))))))))
+
 (provide 'test-che-approval-guard)
 ;;; test-che-approval-guard.el ends here

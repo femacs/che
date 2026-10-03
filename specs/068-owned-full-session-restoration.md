@@ -54,6 +54,17 @@ own proof of identical hashed/validated bytes. The private spool/external digest
 experiment is not an accepted production dependency or an automatic fallback.
 Memory exhaustion is a refused/indeterminate read, never partial successful restore.
 
+Native object parsing into hash tables must not erase duplicate source keys before
+validation. The sole reader checks raw object membership on every historical record,
+including objects inside arrays and superseded states. Decode key spellings with
+the native scalar JSON parser so escaped and literal spellings of the same key
+conflict; scope uniqueness per object. Native full parsing remains the syntax/value
+authority, and empty object/array/null distinctions remain unchanged. This worker-only
+scan must not run on the parent event loop, create a second journal reader, intern
+an instruction vocabulary or reparse all values into an auxiliary object graph.
+Record/depth/key/member/work quotas bound this validation; end-to-end read deadline,
+worker memory and representative throughput still require actual acceptance.
+
 ## Resource Policy And Visible Progress
 
 Read resources are distinct from mutation input/queue quotas. Controller defaults:
@@ -66,6 +77,24 @@ no text truncation, omitted metadata or silently dropped message counts as recov
 Quotas are configurable controller policy, not claims that every allowed allocation
 meets an interactive deadline. Production acceptance measures their worst permitted
 allocation/finalization behavior and tightens policy explicitly if necessary.
+
+
+The native worker memory policy defaults to a4GiB resident budget, frozen at owner
+creation independently of source and mutation limits. Obtain RSS in KiB through
+local `process-attributes` for the worker's own PID; missing, zero or invalid RSS
+refuses the read before source allocation. `memory-info` and virtual address size
+are not substitutes for resident usage. Before the full source buffer, require
+current RSS plus source bytes plus256MiB reserve to fit that budget. Check RSS
+after source allocation, every64historical records, before result resolution and
+before/after projection encoding. No whole-source byte copy is added for monitoring.
+
+This is cooperative admission and observation, not an OS-enforced hard limit:
+one native read, parse or encoding allocation may overshoot between observations.
+Memory failure/refusal yields no successful projection; the existing total deadline
+and owned process-exit fences still apply. Worst-case bursts, actual peak RSS and
+shared host pressure require separate acceptance. Neither raising source quota nor
+repeated progress messages may raise the captured memory budget. No shell resource
+wrapper, optional external sampler or silently unmonitored read is introduced.
 
 The owned worker performs disk reading, full-source hashing, historical JSON parsing,
 projection validation and referenced-result resolution. Parent filters perform no
@@ -82,11 +111,25 @@ health decide the next observation, without starting a duplicate reader.
 The projection contains the one immutable header, last committed state and every
 message in original order with complete metadata/content parts/raw request/raw
 response/tool-call fields. Empty object, empty array, null, false, true, Unicode,
-NUL and trailing spaces retain their JSON types and values. Recovery derives from
+NUL and trailing spaces retain their JSON types and values. Message metadata
+conversion preserves nil, :json-false and t as JSON primitives before formatting
+ordinary symbolic enumeration values. Literal strings named nil, t or :json-false
+remain strings; restoration must not infer primitive types from their spelling. Recovery derives from
 all messages, preserving pending calls and completed result order. Full referenced
 results are resolved in the same owned job against content-addressed size/hash/
 encoding/owner descriptors; missing, foreign or tampered references refuse admission.
 Resolution does not write a payload, replay a tool or mutate the source journal.
+Runtime attachment preserves durable descriptor vectors and sealed context
+bytes. Build a private occurrence mapping from each converted toolResults vector
+to a same-length vector of verified strings/nil, preserving nil slots and duplicate
+references. Bind each non-null occurrence to its inherited Run and Session and to
+the next resolved result record's four descriptor fields; refuse missing, extra,
+misordered or foreign results. Construct and verify one occurrence per advance.
+The map is a data lookup, never a cached integrity/publication/permission proof;
+consumers receive it only through complete owned reconstruction. Do not re-read
+files, replay completed tools, rewrite context digests or mutate durable metadata
+just to materialize a result for runtime use.
+
 Viewer/export may stream verified immutable references from this operation, but
 cannot substitute truncated text for an absent result or authorize execution.
 
@@ -154,6 +197,24 @@ be sliced rather than hidden in one finish callback. Strings/members exceeding
 accepted allocation limits refuse; changing timers alone does not fix blocking.
 Private reconstruction state is unavailable to Session registries and observers.
 
+Native object members may retain a counted wire-order private index as each field
+completes. Runtime value conversion advances one node/member at a time without
+whole hash-key scans or collection reversal at finish. Closing the codec revokes
+its index and unfinished converters. Preserve empty objects/arrays, null, false
+and exact strings. Index and converted-value allocation costs require measurement;
+this data structure is not Session publication or a cached validity proof.
+
+The private typed builder consumes each verified raw record before returning
+its packet credit. Slice message content-part, branch, metadata, tool-argument,
+tool-config and summary collections, then scan recovery one message/call per
+advance. Preserve repeated pending call IDs and their order; a later assistant
+without calls does not reset recovery. Retain resolved result occurrences in wire
+order. Completion carries raw projection and private construction separately;
+neither is attached to cached admission authority or notifies load observers.
+Verify constructed Session identity and message/result counts against the owned
+manifest before exposing the complete private read result. Taking a private
+construction is not registry publication, live-state CAS or permission to resume.
+
 A projection fingerprint is computed by the owned worker; parent integrity follows
 strict reconstruction of the verified packet chain and counts. Do not reserialize
 an entire reconstructed Session in the UI solely to compare that fingerprint.
@@ -193,6 +254,61 @@ and earlier committed data remain unchanged. Ordinary cleanup is separately test
 from process-crash, lost-completion and ownership-retirement behavior.
 
 ## Implementation And Acceptance
+
+`che-session-publication-json.el` compares private JSON-ready values or JSONL
+records against independently owned unibyte UTF8 baseline bytes. It classifies
+lists one member per advance and encodes at most1024string characters per fragment;
+short strings use one bounded quoted fragment. Exact comparison preserves key
+order, escaping and final record newlines and refuses missing/extra bytes. It
+uses the fixed compact Emacs JSON profile, including canonical null/false,
+unsorted object order, standard escaping and default numeric formatting. Depth,
+node/member/string/numeric and byte quotas precede the relevant encoding work.
+Nonempty raw hashes remain unsupported; producer normalization is not assumed.
+
+Its scheduled entry retains exactly one owned one-shot timer, scheduled after
+the previous bounded slice, and rotates its callback generation each time.
+Repeating timer catch-up is not an accepted publication comparison scheduler.
+Cancellation, timeout, scheduling failure and stale duplicate callbacks release
+private data and deliver at most one terminal data outcome. Foreign timers survive.
+Private inputs must remain immutable for comparison; equality itself does not
+prove schema, independently committed provenance, live source stability or owner/
+control authority. The private typed-to-wire mapper below supplies data conversion;
+independent baseline production without whole-view parent encoding and the full
+atomic publication composition remain owning-caller work. This component is not
+live Session CAS or restoration activation.
+
+`che-session-publication-view.el` converts a ready immutable private typed capture
+into the actual header/state/message wire ordering. Variable message, part,
+metadata, config-symbol and tool-call collections advance one member at a time;
+no full message serializer or graph copy is admitted. Content parts accept the
+same typed/list/vector/raw-object forms; fixed closed fields and provenance are
+checked before canonical helpers. Attachment display strings validate at most
+1024characters per advance. Ordinary text projection excludes nontext parts,
+retains segment order, and admits only a quota-bounded1MiB native final concat.
+Config vectors allocate only after a counted65536member bound and fill per member.
+Collections append with head/tail cursors, never a final whole-history reversal.
+The64advance/soft2ms budget is not a hard latency guarantee; native atom allocation,
+GC, worst-case memory and actual GUI behavior require workload acceptance.
+
+Capture revocation, malformed fields, work/collection quotas and timestamp
+formatting environment drift revoke all private work. Take transfers a completed
+private view once; no registry, observer, file/process I/O or publication occurs.
+Captured graphs remain immutable through conversion and subsequent comparison.
+This converter is data only, not source stability, predecessor association,
+schema/provenance admission, runtime ownership or effect permission. The complete
+live-source/control/owner-fenced atomic publication and actual consumers remain
+required; no synchronous logical-view caller is replaced by this component alone.
+
+`che-session-publication-capture.el` implements bounded private data capture of
+canonical typed Sessions, with independent string bytes and structural copies.
+It excludes only transient Session fields and advertised tool menus. Unknown
+nonempty hash-table representations refuse instead of being silently normalized.
+Array and string-occurrence quotas precede copying/reference-vector allocation.
+Its synchronous source diagnostic supplements structural comparison with captured
+string bytes and empty-object content; it is not exact serialized CAS, ownership,
+permission or publication authority. Independently captured serialized predecessor
+association, supported producer representations, owner fences and actual graphical
+allocation/GC latency remain required before any runtime caller can adopt it.
 
 `che-session-restore-codec.el` implements the native data grammar, bounded packet
 hash/ordered chain, declared member/string/depth/wire limits, private reconstruction
