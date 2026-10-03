@@ -22,6 +22,7 @@
 (require 'subr-x)
 (require 'che-content)
 (require 'che-log)
+(require 'che-token-log)
 (require 'che-request-diagnostics)
 (require 'che-model-capabilities)
 (require 'che-model-event)
@@ -580,7 +581,10 @@ request field."
   (list :request-id (plist-get options :request-id)
         :session-id (plist-get options :session-id)
         :project-id (plist-get options :project-id)
-        :project-root (plist-get options :project-root)))
+        :project-root (plist-get options :project-root)
+        :purpose (plist-get options :purpose)
+        :task-id (plist-get options :task-id)
+        :run-id (plist-get options :run-id)))
 
 (defun che-llm--prepare-request (provider messages options)
   "Prepare one canonical request envelope for PROVIDER."
@@ -916,6 +920,7 @@ Returns a cons cell of raw response body and status code."
 
 (defun che-llm--post-sync-dispatch (envelope)
   "Send one synchronous request using ENVELOPE transport policy."
+  (che-token-log-dispatch envelope)
   (let ((config (che-llm-request-envelope-transport-policy envelope))
         (url (che-llm-request-envelope-url envelope)))
     (if (che-llm--curl-required-p config url)
@@ -1122,6 +1127,7 @@ make the mistake at all."
 
 (defun che-llm--post-async-dispatch (envelope success error)
   "Send one async request using ENVELOPE transport policy."
+  (che-token-log-dispatch envelope)
   (let ((config (che-llm-request-envelope-transport-policy envelope))
         (url (che-llm-request-envelope-url envelope)))
     (if (or (eq (plist-get config :async-transport) 'curl)

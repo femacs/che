@@ -105,6 +105,18 @@
           (created-observation (alist-get 'observation created))
           (workspace-id (alist-get 'workspaceId created-observation)))
      (should (equal (alist-get 'state created-observation) "owned-active"))
+     (let ((refused
+            (che-tool-workspace-run
+             `((action . "create")
+               (sourceRoot . ,temp-dir)
+               (observationRevision
+                . ,(alist-get 'revision created-observation))))))
+       (should (equal (alist-get 'status refused) "refused"))
+       (should (equal (alist-get 'errorType refused) "che-workspace-occupied"))
+       (dolist (field '(workspaceId revision state sourceRoot path))
+         (should (equal (alist-get field (alist-get 'observation refused))
+                        (alist-get field created-observation))))
+       (should (equal (che-workspace-id (che-workspace-get session)) workspace-id)))
      (let ((released
             (che-tool-workspace-run
              `((action . "release")

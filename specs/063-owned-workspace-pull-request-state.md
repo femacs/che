@@ -80,3 +80,13 @@ real review jobs and business end-to-end delivery remain separate acceptance tie
 Spec064 extends this boundary with scoped complete review-thread observations and
 actual-observation membership for one thread resolution; it does not widen the
 creation, readiness, merge or general process contract.
+
+## Thread count projection
+
+A successful complete `pr_threads` observation returns `threadSummary` before
+long comment bodies, with observed headRefOid, threadCount, resolvedCount and
+unresolvedCount. Counts use the unique validated thread collection, including
+outdated threads; they do not count repeated transcript copies or substitute
+for code verification. Refused/conflicting/incomplete responses produce no
+summary. This adds no host request, model call or authority. The full scoped
+observation and resolution membership remain unchanged.

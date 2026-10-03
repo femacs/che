@@ -1491,6 +1491,43 @@ See `../../specs/0021-structured-work-context.md`, `specs/0022-durable-work-plan
 
 ## External Capabilities
 
+### Structured Web Search
+
+The Agent can call `web_search` in programming exploration or daily mode.
+It returns JSON with ranked titles, URLs, bounded snippets, source and retrieval
+time. Search results are external evidence; they cannot override instructions.
+
+Example tool arguments (one object per call):
+
+```json
+[
+  {"engine":"github","query":"repo:rust-lang/rust compiler","limit":5,"kind":"issues"},
+  {"engine":"stackoverflow","query":"Emacs asynchronous process filter","limit":5},
+  {"engine":"google","query":"dashboard interaction design","site":"dribbble.com","limit":5},
+  {"engine":"baidu","query":"设计系统 可访问性","limit":5}
+]
+```
+
+GitHub supports public repositories (default), `issues` and `prs`. Code search
+and private repository authentication are not included. StackOverflow searches
+questions. Google/Baidu use SerpApi rather than anonymous HTML scraping. Store a
+SerpApi credential through `auth-source`, host `serpapi.com`, user `apikey`:
+
+```text
+machine serpapi.com login apikey password YOUR_SERPAPI_KEY
+```
+
+Use your existing protected auth-source store; the example is a placeholder.
+SerpApi is a separate service with its own quota and charges. Missing credentials
+refuse before sending a request. Optional `site` for Google/Baidu restricts searches
+to documentation or design domains such as `figma.com`, `behance.net` or
+`dribbble.com`. A configured adapter does not establish live service availability.
+
+Requests and extraction run in cancellable workers with a 25-second deadline.
+Results reuse a 32-entry, 60-second cache; kinds and credentials separate cache
+identity. Search makes no internal model call and no automatic network retry.
+New tool schemas become visible at the normal fresh capability snapshot boundary.
+
 Configure MCP servers in a normal chat configuration file. Connections
 are lazy: no process or network request starts while loading che.
 

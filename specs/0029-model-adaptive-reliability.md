@@ -173,13 +173,24 @@ failed executions and bookkeeping are not evidence of task advancement by
 themselves. Execution failures remain separate from refusal counting; they count
 as inspection activity but cannot supply successful evidence for a report.
 
+Generic command tools (`work_task_start`, `process_run`, `process_pipeline`)
+default to inspection even when their scheduler access includes writes. A
+declared possible effect, accepted process start or successful exit alone does
+not prove a task mutation. An explicit observed `changed` outcome can establish
+progress; typed verification retains its separate contract. Command research
+can supply successful observation evidence and bounded repeat intent, without
+silently resetting stagnation counters on every process launch.
+
 Due task-review guidance is projected from its own counters on every request,
 alongside any refusal or unchanged-retry recovery hint. Another recovery hint
 must not hide the report required before the task-review stop. An accepted report
 clears the due-review projection without clearing refusal authority.
 
 The model receives stable guidance about this policy and the kernel-owned JSON
-control `progress_report`, sent alone as a Model Response tool call. It requires
+control `progress_report`, sent alone as a Model Response tool call. Ordinary
+turns must perform work rather than periodic reporting. The model is asked for
+a report only after a local anomaly reminder or to declare necessary repetition;
+there is no separate model-based stagnation judge. It requires
 exactly `objective`, `finding`, `evidence` (up to eight successful tool-call IDs),
 `next_action`, `repeat_calls` (0..24) and `stop_condition`. Successful tool results
 show a `Progress call ID` naming the exact tool-call ID accepted here. Lifecycle
@@ -436,3 +447,25 @@ their transport validation. Such settings are frozen capabilities, not adaptive
 prompt rules. This spec may evaluate a declarative model-specific strategy only
 after the common runtime has already rejected unsupported values, preserved exact
 identity and produced repeatable evidence under the frozen profile.
+
+The default model-turn budget is `unlimited`. Explicit operator caps remain
+available; ordinary execution relies on local progress anomalies, cancellation,
+provider errors and natural completion rather than a default round ceiling.
+
+Persisted execution-context `stepBudget` and `maxSteps` encode an unlimited
+budget as integer zero. In-memory `unlimited` must never enter the integer-only
+wire contract; restoring zero retains unlimited execution.
+
+Completed aggregate tool-result history uses the same bounded display projection
+as canonical tool transcript messages. Raw results remain available to progress
+observation and the current tool execution/response protocol before completion.
+A completed oversized inspection must not inflate every subsequent restart
+checkpoint; trimming the aggregate projection does not rewrite effect receipts.
+
+Whole-file grep and line reads enforce `che-files-max-size` before loading.
+Grep caps match collection at `che-files-search-max-matches` (default 200),
+marks incomplete scans and caps context at 20 lines. Recursive content search
+skips configured generated directories unless `include_ignored=true`, reads
+literal bytes rather than expanding archives, skips binary/oversized/unreadable
+files and reports the skipped count. Match counts describe returned matches,
+not all excluded files. These are resource bounds, independent of approval mode.

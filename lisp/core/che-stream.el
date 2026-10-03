@@ -505,6 +505,7 @@ Both paths return structured terminal state on the process."
                        (let ((process-buffer (process-buffer proc)))
                          (when (buffer-live-p process-buffer)
                            (kill-buffer process-buffer))))))))
+            (che-token-log-dispatch envelope)
             (setq process
                   (if use-curl
                       (che-stream--curl-post

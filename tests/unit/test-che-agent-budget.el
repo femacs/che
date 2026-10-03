@@ -22,9 +22,9 @@
 ;; Reading the ceiling
 ;; ------------------------------------------------------------------
 
-(ert-deftest che-agent-budget-default-is-three-hundred-steps ()
+(ert-deftest che-agent-budget-default-is-unlimited ()
   "The shipped ceiling is large enough for real multi-step work."
-  (should (equal che-agent-max-steps 300)))
+  (should (eq che-agent-max-steps 'unlimited)))
 
 (ert-deftest che-agent-budget-accepts-every-spelling-of-unlimited ()
   "The parameter stays in place when the ceiling is lifted.

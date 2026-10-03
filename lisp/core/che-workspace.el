@@ -44,6 +44,7 @@
   :group 'che-workspace)
 
 (define-error 'che-workspace-invalid "Invalid workspace ownership record")
+(define-error 'che-workspace-occupied "Session already owns a workspace")
 (define-error 'che-workspace-dirty "Owned worktree contains changes")
 (define-error 'che-workspace-ownership-mismatch
   "Worktree ownership could not be verified")
@@ -634,8 +635,8 @@ the latest `absent' or `released' observation."
   (let ((before (che-workspace-inspect session)))
     (che-workspace--assert-revision before expected-revision)
     (unless (memq (che-workspace-observation-state before) '(absent released))
-      (error "Session workspace is %s"
-             (che-workspace-observation-state before))))
+      (signal 'che-workspace-occupied
+              (list (che-workspace-observation-state before)))))
   (let* ((source (che-workspace-resolve-source source-root revision))
          (source-root (plist-get source :source-root))
          (base (plist-get source :base-revision))

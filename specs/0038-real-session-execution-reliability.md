@@ -15,6 +15,16 @@ Validation policy: `.agents/30-records/lessons/model-validation-evidence-policy.
 
 ## Goal
 
+The Run's `tool-calls` and `tool-results` convenience projection retains the
+last8completed calls in matching order, including after executable context
+restoration. It is a recent display window, not an audit log or execution
+authority. Full assistant/tool messages, message references, execution receipts
+and per-call events remain complete in their authoritative records. Provider
+context and pending effect reconciliation never use this window as history.
+Restart snapshots carry only this recent projection rather than rewriting all
+past result text at each boundary. This replaces unbounded convenience history;
+there is no alternate full-cache mode or model-controlled window size.
+
 Make long, real coding work complete with the same reliability as a short unit
 fixture. An authorized task must be able to create and own its workspace,
 execute supported commands, wait without polling or freezing Emacs, survive

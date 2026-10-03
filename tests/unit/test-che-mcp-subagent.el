@@ -4,6 +4,7 @@
 (require 'test-helper)
 (require 'che-mcp)
 (require 'che-subagent)
+(require 'che-checkpoint)
 
 (ert-deftest che-mcp-records-json-rpc-responses-by-id ()
   "Test JSON-RPC response handling stores responses by id."
@@ -246,6 +247,33 @@
          (equal (che-subagent-id subagent) (alist-get 'task_id record)))
        records)))))
 
+(ert-deftest che-subagent-completion-retains-parent-live-session ()
+  "The real terminal Task event must not reload its parent's journal."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-task--registry (make-hash-table :test 'equal))
+          (che-event-observer-functions (list #'che-checkpoint-observe-event))
+          (parent (make-che-session :id "parent-live-completion" :model-id 'kimi))
+          loaded terminal-owner)
+     (cl-letf (((symbol-function 'che-session-get)
+                (lambda (_id) (setq loaded t) parent))
+               ((symbol-function 'che-checkpoint-for-turn)
+                (lambda (session _turn) (setq terminal-owner session) nil)))
+       (let ((child (che-subagent-start-in-process
+                     "Owned child" nil (lambda (_) "done") parent 1)))
+         (should (eq (che-subagent-status child) 'completed))
+         (should (eq terminal-owner parent))
+         (should-not loaded)
+         (setq terminal-owner nil)
+         (che-subagent--finish child 'completed "duplicate")
+         (should-not terminal-owner)
+         (should-not loaded))
+       (let ((child (che-subagent-start-in-process
+                     "Failed child" nil (lambda (_) (error "fixture failure")) parent 1)))
+         (should (eq (che-subagent-status child) 'failed))
+         (should (eq terminal-owner parent))
+         (should-not loaded))))))
+
 (ert-deftest che-subagent-external-captures-output ()
   "Test external sub-agent backend captures subprocess output."
   (che-test-with-temp-dir
@@ -361,6 +389,64 @@
     (should (string-match-p "done" result))
     (should (memq 'tool-call events))
     (should (memq 'tool-result events))))
+
+(ert-deftest che-subagent-durable-summary-survives-transport-registry-loss ()
+  "Reload the Task receipt without recreating a child or reading its journal."
+  (che-test-with-temp-dir
+   (let* ((che-task-directory temp-dir)
+          (che-task--registry (make-hash-table :test 'equal))
+          (che-task--loaded-p t)
+          (che-task-auto-save nil)
+          (che-subagent--registry (make-hash-table :test 'equal))
+          (parent (make-che-session :id "durable-parent"))
+          (che-tool-caller-current-session parent)
+          (che-tool-caller-current-state-session parent))
+     (che-task-adopt :id "durable-child" :kind 'subagent :title "Child"
+                     :status 'completed :session-id "durable-parent" :source 'subagent
+                     :payload '((kind . "in-process") (depth . 1) (budget . 10))
+                     :result "Stored child result")
+     (che-task-save)
+     (setq che-task--registry (make-hash-table :test 'equal) che-task--loaded-p nil)
+     (che-task-load)
+     (cl-letf (((symbol-function 'che-session-load) (lambda (&rest _) (ert-fail "Child journal read")))
+               ((symbol-function 'che-agent-start) (lambda (&rest _) (ert-fail "Child replay"))))
+       (let ((result (che-subagent-describe "durable-child")))
+         (should (equal "completed" (alist-get 'status result)))
+         (should (equal "Stored child result" (alist-get 'summary result)))
+         (should (eq :json-false (alist-get 'live result)))
+         (should (= 1 (length (che-subagent-list)))))))))
+
+(ert-deftest che-subagent-durable-status-is-parent-scoped ()
+  "A persisted identity cannot expose another Session's child result."
+  (let* ((che-task--registry (make-hash-table :test 'equal))
+         (che-task--loaded-p t) (che-task-auto-save nil)
+         (che-subagent--registry (make-hash-table :test 'equal))
+         (owner (make-che-session :id "caller"))
+         (che-tool-caller-current-session owner)
+         (che-tool-caller-current-state-session owner))
+    (che-task-adopt :id "foreign-child" :kind 'subagent :status 'completed
+                    :session-id "foreign" :result "Private result")
+    (che-task-adopt :id "ordinary-task" :kind 'agent :status 'completed
+                    :session-id "caller" :result "Ordinary result")
+    (should-error (che-subagent-describe "foreign-child"))
+    (should-error (che-subagent-describe "ordinary-task"))
+    (should-not (che-subagent-list))))
+
+(ert-deftest che-subagent-durable-running-status-does-not-invent-a-live-child ()
+  "A durable running record and stale volatile summary grant no live authority."
+  (let* ((che-task--registry (make-hash-table :test 'equal))
+         (che-task--loaded-p t) (che-task-auto-save nil)
+         (che-subagent--registry (make-hash-table :test 'equal))
+         (che-tool-caller-current-session nil)
+         (che-tool-caller-current-state-session nil))
+    (che-task-adopt :id "lost-transport" :kind 'subagent :status 'running)
+    (puthash "lost-transport" (make-che-subagent :id "lost-transport"
+                                               :status 'completed :summary "Stale result")
+             che-subagent--registry)
+    (let ((result (che-subagent-describe "lost-transport")))
+      (should (equal "running" (alist-get 'status result)))
+      (should (eq :json-false (alist-get 'live result)))
+      (should-not (alist-get 'summary result)))))
 
 (provide 'test-che-mcp-subagent)
 ;;; test-che-mcp-subagent.el ends here

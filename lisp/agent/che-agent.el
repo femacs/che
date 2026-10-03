@@ -481,9 +481,9 @@ function never executes remote, integration, workspace or local cleanup."
            :id closeout-id :plan-id plan-id
            :workspace-id (and workspace (che-workspace-id workspace)))
         (error
-         (che-task-transition task 'failed :error (error-message-string err))
+         (che-task-transition task 'failed :error (error-message-string err) :session session)
          (signal (car err) (cdr err)))))
-    (che-task-transition task 'running)
+    (che-task-transition task 'running :session session)
     (when-let* ((intake-id
                  (che-agent--task-metadata-id task 'requirementIntakeId)))
       (condition-case err
@@ -493,7 +493,7 @@ function never executes remote, integration, workspace or local cleanup."
              (che-requirement-intake-revision intake) (che-task-id task)))
         (error
          (che-task-transition task 'failed
-                               :error (error-message-string err))
+                               :error (error-message-string err) :session session)
          (signal (car err) (cdr err)))))
     (when (and session
                (che-session-tool-enabled-p
@@ -641,7 +641,7 @@ Events are delivered synchronously through :on-event.  The final
                     (error
                      (unless (che-task-terminal-p task)
                        (che-task-transition
-                        task 'partial
+                        task 'partial :session session
                         :result (che-agent--task-result
                                  (plist-get event :content))
                         :error (format "Task closeout failed: %s"
@@ -713,7 +713,7 @@ Events are delivered synchronously through :on-event.  The final
           (if attach-record
               (progn
                 (when (eq (che-task-status task) 'needs-attention)
-                  (che-task-transition task 'running :error nil))
+                  (che-task-transition task 'running :error nil :session session))
                 (che-run-intervention-attach-runtime
                  session run-id (che-run-intervention-revision attach-record)
                  run)
@@ -739,9 +739,9 @@ Events are delivered synchronously through :on-event.  The final
        (when (and task (not (che-task-terminal-p task)))
          (if attach-record
              (che-task-transition task 'needs-attention
-                                   :error (error-message-string err))
+                                   :error (error-message-string err) :session session)
            (che-task-transition task 'failed
-                                 :error (error-message-string err))))
+                                 :error (error-message-string err) :session session)))
        (che-agent--set-active-task-id session previous-active-id)
        (signal (car err) (cdr err)))))))
 

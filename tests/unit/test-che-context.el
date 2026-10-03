@@ -375,5 +375,31 @@ a whole file to keep 120 characters of it."
     (should (string-prefix-p "head of it" snippet))
     (should-not (string-match-p "tail nobody sees" snippet))))
 
+(ert-deftest che-context-window-retains-current-user-after-long-tool-work ()
+  (let* ((user (make-che-message :id "current-objective" :role :user
+                                 :content "Complete the real end-to-end goal"))
+         (tools (cl-loop for n below 60 collect
+                         (make-che-message :id (format "tool-%s" n) :role :tool
+                                           :content (make-string 200 ?x))))
+         (messages (cons user tools))
+         (prepared (che-context-prepare-messages messages 500)))
+    (should (memq user prepared))
+    (should (= 1 (seq-count (lambda (message) (eq message user)) prepared)))
+    (should (eq (car (last prepared)) (car (last tools))))
+    (should (< (length prepared) (length messages)))))
+
+(ert-deftest che-context-durable-summary-cannot-replace-current-user ()
+  (let* ((user (make-che-message :id "current-user" :role :user :content "Actual goal"))
+         (covered (make-che-message :id "covered-tool" :role :tool :content "Earlier tool result"))
+         (latest (make-che-message :id "latest-tool" :role :tool :content "Latest result"))
+         (entry '((id . "fixture") (summary . "Older narrow task")
+                  (metadata (through-message-id . "covered-tool")))))
+    (cl-letf (((symbol-function 'che-context--latest-session-summary) (lambda (_) entry))
+              ((symbol-function 'che-context--summary-through-id) (lambda (_) "covered-tool"))
+              ((symbol-function 'che-context--synchronize-summary-identities) #'ignore))
+      (let ((prepared (che-context--apply-session-summary (list user covered latest) 'fixture)))
+        (should (equal (cdr prepared) (list user latest)))
+        (should (= 1 (seq-count (lambda (message) (eq message user)) prepared)))))))
+
 (provide 'test-che-context)
 ;;; test-che-context.el ends here

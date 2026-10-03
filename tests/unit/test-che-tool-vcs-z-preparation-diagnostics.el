@@ -37,5 +37,44 @@
                      (format "PR state preparation identity refused [%s]" (cdr case))))
       (should-not (string-match-p "fixture-secret" refused)))))
 
+(ert-deftest che-publication-upstream-exit-one-is-local-absence ()
+  (dolist (case '(("observe-upstream-remote" . "local-upstream-remote-absent")
+                  ("observe-upstream-ref" . "local-upstream-ref-absent")
+                  ("push" . "failed")))
+    (should (equal (cdr case)
+                   (che-tool-vcs-publish--failure-cause
+                    (car case) (che-execution-record-create
+                                :status 'failed :attempts '((:exit-code 1)))))))
+  (should (equal "failed"
+                 (che-tool-vcs-publish--failure-cause
+                  "observe-upstream-remote"
+                  (che-execution-record-create :status 'failed :attempts '((:exit-code 128))))))
+  (should (equal "cancelled"
+                 (che-tool-vcs-publish--failure-cause
+                  "observe-upstream-remote"
+                  (che-execution-record-create :status 'cancelled :attempts '((:exit-code 1)))))))
+
+(ert-deftest che-pr-state-native-missing-upstream-keeps-cause ()
+  "A real local config exit must reach the caller without hosting requests."
+  (che-publish-test--fixture
+    (che-publish-test--git source "config" "--unset-all" "branch.feat/fixture.remote")
+    (let (prepared refused handle)
+      (unwind-protect
+          (progn
+            (setq handle
+                  (che-tool-pr-state--prepare-async
+                   (che-tool-forge-get 'pr_inspect)
+                   (che-pr-state-test--call "pr_inspect" seed)
+                   (lambda (value) (setq prepared value))
+                   (lambda (value) (setq refused value))))
+            (let ((deadline (+ (float-time) 5)))
+              (while (and (not prepared) (not refused) (< (float-time) deadline))
+                (accept-process-output nil 0.01)))
+            (should-not prepared)
+            (should (equal refused
+                           "PR state preparation refused at observe-upstream-remote: local-upstream-remote-absent"))
+            (should (= 4 (hash-table-count che-execution--records))))
+        (when handle (che-tool-caller-cancel-handle handle))))))
+
 (provide 'test-che-tool-vcs-z-preparation-diagnostics)
 ;;; test-che-tool-vcs-z-preparation-diagnostics.el ends here

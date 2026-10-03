@@ -51,6 +51,14 @@ to provider messages only after scope filtering, authority ordering, budget
 selection and diagnostics have completed. A serializer must preserve source
 labels and cannot merge an Agent note into an instruction message.
 
+Request serialization keeps standing instructions after the leading system
+messages and before transcript history. Runtime-authority fragments (including
+current step, intervention, Goal and Plan state) go after the complete history,
+before request reminders. Their authority and source labels remain unchanged.
+Changing runtime facts must not rewrite or precede the reusable history prefix.
+Context budgeting includes both placements; compaction and genuine standing
+instruction or tool-menu changes may still invalidate that prefix.
+
 ## Scope Contract
 
 Supported scopes are:
@@ -217,6 +225,10 @@ compaction continues to own conversation summaries. The following cannot be
 lost merely because history was compacted:
 
 - current objective and user constraints;
+  request preparation retains the exact latest user message even after a long
+  tool sequence or a durable summary covering it. Summary text never replaces
+  this authority. It appears once, in conversation order. If mandatory context
+  cannot fit, the final request budget refuses dispatch instead of dropping it;
 - active project instructions and resident spans;
 - unresolved blockers;
 - accepted decisions and next step;

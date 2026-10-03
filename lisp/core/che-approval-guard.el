@@ -2022,6 +2022,23 @@ model that answered in prose did not answer the question that was asked."
               (and (listp parsed) parsed))
           (error nil))))))
 
+(defcustom che-approval-guard-max-input-bytes 32768
+  "Maximum UTF-8 policy and argument bytes sent to an optional model guard."
+  :type 'integer :group 'che-approval)
+
+(defun che-approval-guard--bounded-messages (tool call env refusal)
+  "Build exact guard messages or refuse oversized review before a model call."
+  (let ((policy (che-approval-guard--system-prompt))
+        (payload (che-approval-guard--payload tool call env refusal)))
+    (unless (and (integerp che-approval-guard-max-input-bytes)
+                 (> che-approval-guard-max-input-bytes 0)
+                 (<= (+ (string-bytes (encode-coding-string policy 'utf-8))
+                        (string-bytes (encode-coding-string payload 'utf-8)))
+                     che-approval-guard-max-input-bytes))
+      (error "Guard review exceeds its input byte limit; no model request sent"))
+    (list (make-che-message :id "guard-system" :role :system :content policy :timestamp (current-time))
+          (make-che-message :id "guard-call" :role :user :content payload :timestamp (current-time)))))
+
 (defun che-approval-guard--request-budget (provider model)
   "Return only declared purpose-specific tuning for PROVIDER and MODEL."
   (let* ((facts (che-model-capabilities-resolve provider model))
@@ -2091,17 +2108,7 @@ will not come is a hung turn."
             (setq request-handle
              (che-model-request-events
              provider
-             (list (make-che-message
-                    :id "guard-system"
-                    :role :system
-                    :content (che-approval-guard--system-prompt)
-                    :timestamp (current-time))
-                   (make-che-message
-                    :id "guard-call"
-                    :role :user
-                    :content (che-approval-guard--payload
-                              tool call env refusal)
-                    :timestamp (current-time)))
+             (che-approval-guard--bounded-messages tool call env refusal)
              (lambda (model-event)
                (pcase (che-model-event-type model-event)
                  ('completed
@@ -2119,7 +2126,10 @@ will not come is a hung turn."
                                        :message))
                     model nil)))))
              (append
-              (list :stream nil
+              (list :purpose "approval-guard"
+                    :session-id (and session (che-session-id session))
+                    :task-id (plist-get env :task-id)
+                    :run-id (plist-get env :run-id) :stream nil
                     :timeout che-approval-guard-timeout
                     :connection-session session
                     :tools che-approval-guard--verdict-tool

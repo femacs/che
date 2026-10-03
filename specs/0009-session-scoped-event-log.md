@@ -40,6 +40,23 @@ Status: implemented
 
 ## Current Status
 
+`session_log` performs transcript-only queries in an owned asynchronous child.
+It scans a captured file-size boundary in bounded chunks, skips state/header
+payloads and decodes only message records through the canonical message codec.
+It never restores Tasks, Runs or recovery state and never writes the Session.
+Filters and chronological last-N grouping retain their existing semantics;
+plain provider role names such as `assistant` map to message-role keywords.
+Partial final records are ignored as uncommitted input. A record exceeding the
+query decoder bound fails explicitly rather than returning fabricated matches.
+Changed file identity, size or modification time during the scan causes refusal;
+the query never combines records from concurrently replaced file generations.
+The parent remains responsive and owns cancellation/timeout/result-size limits.
+This query projection is not the full owned restoration reader in Spec068.
+Records missing producer turn/category/step classification appear in a separate
+explicitly unclassified diagnostic section. No turn is inferred and grouped
+transcript rendering continues to reject incomplete records. Historical files
+are not rewritten to conceal producer defects.
+
 已经存在,并且是对的:
 
 - **分会话的 context 存储。** `~/.che/sessions/<id>.jsonl`,记录分

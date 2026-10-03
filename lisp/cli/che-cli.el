@@ -18,8 +18,8 @@
 (require 'che-agent-transcript)
 (require 'che-ui)
 
-(defconst che-cli--turn-timeout 600
-  "Maximum seconds the standalone CLI waiter owns one Agent turn.")
+(defvar che-cli--turn-timeout nil
+  "Optional positive seconds for one CLI turn; nil means no whole-turn limit.")
 
 (defconst che-cli--help
   "che -- one turn of che, then exit
@@ -154,7 +154,15 @@ flag means the latest session; :continue is then set as well."
 
 (defun che-cli--resolve-session (parsed)
   "Return the session selected by PARSED, creating one when needed."
-  (if (or (plist-get parsed :continue) (plist-get parsed :resume))
+  (let* ((selector (plist-get parsed :resume))
+         (exact (and (stringp selector)
+                     (string-match-p "\\`[A-Za-z0-9_-]+\\'" selector)
+                     (file-exists-p (che-session--file-name selector)))))
+  (if exact
+      (let ((loaded (che-session--load-with-reason selector)))
+        (or (car loaded)
+            (error "Cannot restore Session %s: %s" selector (cdr loaded))))
+  (if (or (plist-get parsed :continue) selector)
       (let ((sessions (che-session-list)))
         (unless sessions
           (error "No session to resume"))
@@ -163,7 +171,7 @@ flag means the latest session; :continue is then set as well."
           (car sessions)))
     (che-session-create (plist-get parsed :name)
                          (and (plist-get parsed :provider)
-                              (intern (plist-get parsed :provider))))))
+                              (intern (plist-get parsed :provider))))))))
 
 (defun che-cli--apply-model (session parsed)
   "Apply the model flags in PARSED onto SESSION."
@@ -197,6 +205,10 @@ flag means the latest session; :continue is then set as well."
                   :role :user
                   :content prompt
                   :timestamp (current-time))))
+    (che-transcript-stamp
+     message :category 'user
+     :turn (1+ (seq-count (lambda (entry) (eq :user (che-message-role entry)))
+                         (che-session-messages session))))
     (che-session-add-message session message)
     message))
 
@@ -214,7 +226,8 @@ onto SESSION, which is what makes --resume see them next time."
          (run nil)
          (stopping nil)
          (shutdown-hook nil)
-         (deadline (+ (float-time) che-cli--turn-timeout))
+         (deadline (and che-cli--turn-timeout
+                        (+ (float-time) che-cli--turn-timeout)))
          (stop-owned
           (lambda (reason)
             (when (and (che-agent-active-p run) (not stopping))
@@ -255,7 +268,8 @@ onto SESSION, which is what makes --resume see them next time."
           ;; The model request returns before its reply.  Batch Emacs exits
           ;; with the script, so this loop has to keep the process alive
           ;; until agent-end arrives.
-          (while (and (null ended) (< (float-time) deadline))
+          (while (and (null ended)
+                      (or (null deadline) (< (float-time) deadline)))
             (accept-process-output nil 0.2))
           (unless ended
             (funcall stop-owned "CLI turn deadline exceeded"))

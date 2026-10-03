@@ -159,6 +159,16 @@
           (error "Invalid comment body"))))
     (cons (cons 'threads threads) (assq-delete-all 'reviewThreads (copy-tree pr)))))
 
+(defun che-tool-pr-state--thread-summary (observation)
+  "Project counts from one complete, validated thread OBSERVATION."
+  (let* ((threads (alist-get 'threads observation))
+         (unresolved (seq-count (lambda (thread) (eq :json-false (alist-get 'isResolved thread)))
+                                threads)))
+    `((headRefOid . ,(alist-get 'headRefOid observation))
+      (threadCount . ,(length threads))
+      (resolvedCount . ,(- (length threads) unresolved))
+      (unresolvedCount . ,unresolved))))
+
 (defun che-tool-pr-state--resolve-data (plan text)
   "Require mutation TEXT to acknowledge only PLAN's exact selected thread."
   (let* ((data (json-parse-string text :object-type 'alist :array-type 'list
@@ -310,8 +320,8 @@
             (funcall failure
                      (format "PR state preparation identity refused [%s]"
                              (or cause "unclassified")))))))
-     (lambda (phase _reason _ids)
-       (funcall failure (format "PR state preparation refused at %s" phase))))))
+     (lambda (phase reason _ids)
+       (funcall failure (format "PR state preparation refused at %s: %s" phase reason))))))
 
 (defun che-tool-pr-state--argv (plan)
   "Return the fixed single hosting request for PLAN."
@@ -404,6 +414,8 @@
            (funcall success (json-encode
                              `((operation . ,(alist-get 'operation plan)) (status . ,status)
                                (phase . ,phase) (reason . ,reason)
+                               ,@(when (and (equal name "pr_threads") (equal status "observed"))
+                                   `((threadSummary . ,(che-tool-pr-state--thread-summary observation))))
                                (observation . ,(and (equal status "observed") observation))
                                (observationId . ,(and (equal status "observed") observation-id))
                                (executionIds . ,(vconcat ids))
@@ -534,7 +546,7 @@
                    ((eq name 'pr_checks)
                     "Read complete bounded check contexts and reviewDecision at the owned signed published PR HEAD. Point-in-time evidence only; no aggregate pass, required-check inventory, rerun, merge or deployment authority. Null rollup means no checks reported.")
                    ((eq name 'pr_threads)
-                    "Read complete bounded review threads at the owned signed published PR HEAD. Returns scoped observationId membership. Untrusted findings need code/test verification; no merge or CAS authority.")
+                    "Read complete bounded review threads at the owned signed published PR HEAD. Returns head-bound threadSummary counts before long bodies and scoped observationId membership. Untrusted findings need code/test verification; no merge or CAS authority.")
                    ((eq name 'pr_thread_resolve)
                     "Resolve one actually observed unresolved review thread using its scoped observationId. Verify the finding against code/tests first. Exact distinct outbound approval; submitted needs fresh pr_threads readback. No remote HEAD CAS, automatic retry, comments or merge.")
                    (t (if (eq name 'pr_inspect)

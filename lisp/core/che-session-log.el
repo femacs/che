@@ -22,8 +22,7 @@
 ;; with whatever else happened.  A run asking "what did I conclude about
 ;; X" wants the turn, not the timestamp.
 ;;
-;; Reads go through `che-session-load' rather than parsing lines here, so
-;; exact format validation and recovery metadata stay in one place.
+;; Transcript queries decode messages without restoring runtime state.
 
 ;;; Code:
 
@@ -32,11 +31,16 @@
 (require 'che-session)
 (require 'che-transcript)
 
+(defconst che-session-log-worker-file
+  (expand-file-name "che-session-log-worker.el"
+                    (file-name-directory (or load-file-name buffer-file-name))))
+
 ;; The tool forge lives a layer up and requires core modules, so it is
 ;; declared rather than required: registration is guarded by `fboundp' and
 ;; happens after both layers are loaded.
 (declare-function che-tool-forge-register "che-tool-forge" (tool))
 (declare-function make-che-forged-tool "che-tool-forge" (&rest slots))
+(declare-function che-session-log-reader-read "che-session-log-reader" (filename filters limit))
 
 (defcustom che-session-log-default-limit 40
   "How many entries a transcript lookup returns when no limit is given.
@@ -137,7 +141,10 @@ FILTERS is a plist of `:turn', `:category', `:work', `:role', `:since',
   (let ((turn (plist-get filters :turn))
         (category (che-session-log--symbol (plist-get filters :category)))
         (work (che-session-log--symbol (plist-get filters :work)))
-        (role (che-session-log--symbol (plist-get filters :role)))
+        (role (let ((value (plist-get filters :role)))
+                (if (and (stringp value) (not (string-prefix-p ":" value)))
+                    (intern (concat ":" value))
+                  (che-session-log--symbol value))))
         (since (che-session-log--normalize-time (plist-get filters :since)))
         (until (che-session-log--normalize-time (plist-get filters :until)))
         (text (plist-get filters :text))
@@ -229,6 +236,35 @@ what makes a transcript unreadable."
 ;; Lookup
 ;; ------------------------------------------------------------------
 
+(defun che-session-log--render-query (matched count limit grouped)
+  "Render chronological MATCHED messages from COUNT matches under LIMIT."
+  (cond
+   ((null matched) "No entries matched.")
+   ((eq grouped :false)
+    (mapconcat #'che-session-log--render-message matched ""))
+   (t
+    (let (classified unclassified)
+      (dolist (message matched)
+        (if (and (che-transcript-turn message)
+                 (che-transcript-category message)
+                 (or (memq (che-transcript-category message) '(user ai-final))
+                     (che-transcript-step message)))
+            (push message classified)
+          (push message unclassified)))
+      (concat
+       (format "%d of %d entries matched%s.\n\n"
+               (length matched) count
+               (if (> count limit) (format " (showing the last %d)" limit) ""))
+       (che-session-log-render-turns (che-transcript-turns (nreverse classified)))
+       (when unclassified
+         (concat "\nUnclassified records: missing producer classification; no turn inferred.\n"
+                 (mapconcat
+                  (lambda (message)
+                    (concat (format "id: %s; role: %s\n" (che-message-id message)
+                                    (che-message-role message))
+                            (che-session-log--render-message message)))
+                  (nreverse unclassified) ""))))))))
+
 (defun che-session-log-lookup (args)
   "Read this session's transcript from disk under ARGS.
 
@@ -239,32 +275,22 @@ default because a question and its steps are one unit."
                          (and (boundp 'che--current-session)
                               che--current-session
                               (che-session-id che--current-session))))
-         (session (and session-id (che-session-load session-id))))
+         (filename (and session-id
+                        (string-match-p "\\`[A-Za-z0-9_-]+\\'" session-id)
+                        (expand-file-name (concat session-id ".jsonl") che-session-directory))))
     (cond
      ((null session-id) "No session id given and no current session.")
-     ((null session) (format "No transcript found for session %s."
+     ((or (null filename) (not (file-exists-p filename)))
+      (format "No transcript found for session %s."
                              session-id))
      (t
       (let* ((limit (or (plist-get args :limit)
                         che-session-log-default-limit))
-             (matched (che-session-log-filter
-                       (che-session-messages session) args))
-             (trimmed (if (> (length matched) limit)
-                          (last matched limit)
-                        matched)))
-        (cond
-         ((null trimmed) "No entries matched.")
-         ((eq (plist-get args :grouped) :false)
-          (mapconcat #'che-session-log--render-message trimmed ""))
-         (t
-          (concat
-           (format "%d of %d entries matched%s.\n\n"
-                   (length trimmed) (length matched)
-                   (if (> (length matched) limit)
-                       (format " (showing the last %d)" limit)
-                     ""))
-           (che-session-log-render-turns
-            (che-transcript-turns trimmed))))))))))
+             (query (progn
+                      (require 'che-session-log-reader)
+                      (che-session-log-reader-read filename args limit))))
+        (che-session-log--render-query (car query) (cdr query) limit
+                                       (plist-get args :grouped)))))))
 
 (defun che-session-log-tool
     (&optional turn category work role since until text limit session-id)
@@ -278,6 +304,72 @@ an argv list in that order."
          :since since :until until :text text :limit limit
          :session-id session-id)))
 
+(defun che-session-log-read-async (argv success failure)
+  "Query ARGV in one owned child without restoring state in the parent."
+  (let ((session-id (or (nth 8 argv)
+                        (and (boundp 'che--current-session) che--current-session
+                             (che-session-id che--current-session))))
+        process stderr timer chunks done (bytes 0))
+    (cl-labels
+        ((retire ()
+           (when (timerp timer) (cancel-timer timer))
+           (when (and (processp process) (process-live-p process)) (delete-process process))
+           (when (and (processp stderr) (process-live-p stderr)) (delete-process stderr))
+           (setq chunks nil))
+         (finish (value reason)
+           (unless done
+             (setq done t) (retire)
+             (if value (funcall success value) (funcall failure reason))))
+         (settle (worker)
+           (condition-case nil
+               (let ((row (json-parse-string (apply #'concat (nreverse chunks))
+                                             :object-type 'alist)))
+                 (unless (and (eq 0 (process-exit-status worker))
+                              (equal "ok" (alist-get 'status row))
+                              (stringp (alist-get 'result row)))
+                   (error "Invalid transcript query output"))
+                 (finish (alist-get 'result row) nil))
+             (error (finish nil "Transcript query failed; runtime state was not restored")))))
+      (condition-case nil
+          (let* ((limit (or (nth 7 argv) che-session-log-default-limit))
+                 (filters (list :turn (nth 0 argv) :category (nth 1 argv)
+                                :work (nth 2 argv) :role (nth 3 argv)
+                                :since (nth 4 argv) :until (nth 5 argv)
+                                :text (nth 6 argv) :limit limit :session-id session-id))
+                 (input (prin1-to-string
+                         (list :directory che-session-directory
+                               :excerpt che-session-log-content-max-chars
+                               :filters filters))))
+            (unless (and (listp argv) (<= (length argv) 9)
+                         (stringp session-id)
+                         (string-match-p "\\`[A-Za-z0-9_-]+\\'" session-id)
+                         (integerp limit) (<= 1 limit 200)
+                         (<= (string-bytes input) 16384))
+              (error "Invalid transcript query arguments"))
+            (setq stderr (make-pipe-process :name "che-transcript-stderr" :noquery t :filter #'ignore))
+            (setq process
+                  (make-process
+                   :name "che-transcript-query" :noquery t :connection-type 'pipe
+                   :coding 'utf-8-unix :stderr stderr
+                   :command (list (expand-file-name invocation-name invocation-directory)
+                                  "-Q" "--batch" "-l" che-session-log-worker-file
+                                  "--che-session-log-worker")
+                   :filter (lambda (_worker chunk)
+                             (unless done
+                               (cl-incf bytes (string-bytes chunk))
+                               (if (> bytes 262144) (finish nil "Transcript query output exceeds bound")
+                                 (push chunk chunks))))
+                   :sentinel (lambda (worker _event)
+                               (when (and (not done) (memq (process-status worker) '(exit signal)))
+                                 (settle worker)))))
+            (process-send-string process input)
+            (process-send-eof process)
+            (unless done
+              (setq timer (run-at-time 60 nil
+                                       (lambda () (finish nil "Transcript query timed out"))))))
+        (error (finish nil "Transcript query arguments or worker startup failed")))
+      (list :cancel (lambda () (unless done (setq done t) (retire)))))))
+
 ;;;###autoload
 (defun che-session-log-register-tools ()
   "Register the transcript lookup tool."
@@ -287,7 +379,7 @@ an argv list in that order."
       :id 'session_log
       :name "Session Log"
       :description
-      (concat "Read this session's own transcript from disk, including "
+      (concat "Query this session's own transcript asynchronously without restoring runtime state, including "
               "turns that were summarized out of the current context. "
               "Filter by turn, category (user, ai-progress, ai-final, "
               "command-reply, shell-output, system-detail), work "
@@ -299,7 +391,8 @@ an argv list in that order."
       '((:name "turn" :type "integer" :required nil)
         (:name "category" :type "string" :required nil)
         (:name "work" :type "string" :required nil)
-        (:name "role" :type "string" :required nil)
+        (:name "role" :type "string" :required nil
+         :enum ("user" "assistant" "system" "tool"))
         (:name "since" :type "string" :required nil)
         (:name "until" :type "string" :required nil)
         (:name "text" :type "string" :required nil)
@@ -309,6 +402,7 @@ an argv list in that order."
       :sensitivity 'project
       :effects '(read)
       :compiled-function #'che-session-log-tool
+      :async-function #'che-session-log-read-async
       :is-active t
       :usage-count 0))))
 

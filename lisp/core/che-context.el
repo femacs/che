@@ -523,7 +523,13 @@ durable record and defaults to \"automatic\"."
              :timestamp (current-time)
              :metadata (list :durable-summary t
                              :through-message-id through-id)))
-           (nthcdr (1+ index) conversation)))))))
+           (let* ((current-user (car (last (seq-filter
+                                          (lambda (message) (eq :user (che-message-role message)))
+                                          conversation))))
+                  (tail (nthcdr (1+ index) conversation)))
+             (if (and current-user (not (memq current-user tail)))
+                 (cons current-user tail)
+               tail))))))))
 
 (defun che-context-compact-session-with-llm
     (session callback error-callback &optional max-tokens)
@@ -928,32 +934,24 @@ carrying code capability, so it is in the same variable as any other."
     result))
 
 (defun che-context--recent-window-with-summary (msgs max-tokens)
-  "Keep leading system messages plus a recent window under MAX-TOKENS."
-  (pcase-let* ((`(,system-messages ,conversation)
-                (che-context--partition-system-messages msgs))
-               (system-tokens (che-context-total-tokens system-messages))
-               (summary-template (che-context--summary-message conversation))
-               (summary-tokens (che-context-message-tokens summary-template))
-               (latest-message (car (last conversation)))
-               (latest-tokens (if latest-message
-                                  (che-context-message-tokens latest-message)
-                                0))
-               (older-messages (if latest-message
-                                   (butlast conversation)
-                                 nil))
-               (budget-with-summary (max 0 (- max-tokens system-tokens summary-tokens latest-tokens)))
-               (recent-older (che-context-sliding-window older-messages budget-with-summary))
-               (recent (append recent-older
-                               (if latest-message
-                                   (list latest-message)
-                                 nil)))
-               (omitted-count (- (length conversation) (length recent))))
-    (if (<= omitted-count 0)
-        (append system-messages recent)
-      (append system-messages
-              (list (che-context--summary-message
-                     (cl-subseq conversation 0 omitted-count)))
-              recent))))
+  "Keep systems, the exact current user request and a recent bounded window."
+  (pcase-let* ((`(,systems ,conversation) (che-context--partition-system-messages msgs))
+               (current-user (car (last (seq-filter
+                                        (lambda (message) (eq :user (che-message-role message)))
+                                        conversation))))
+               (latest (car (last conversation)))
+               (mandatory (delete-dups (delq nil (list current-user latest))))
+               (optional (seq-remove (lambda (message) (memq message mandatory)) conversation))
+               (summary (che-context--summary-message conversation))
+               (budget (max 0 (- max-tokens (che-context-total-tokens systems)
+                                 (che-context-message-tokens summary)
+                                 (che-context-total-tokens mandatory))))
+               (selected (append mandatory (che-context-sliding-window optional budget)))
+               (recent (seq-filter (lambda (message) (memq message selected)) conversation))
+               (omitted (seq-remove (lambda (message) (memq message selected)) conversation)))
+    (append systems
+            (and omitted (list (che-context--summary-message omitted)))
+            recent)))
 
 ;;;###autoload
 (defun che-context-prepare-messages

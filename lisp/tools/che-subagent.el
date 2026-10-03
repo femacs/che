@@ -158,7 +158,7 @@
            :cancel-function
            (lambda (_task reason)
              (che-subagent--cancel-live subagent reason)))))
-    (che-task-transition task 'running)
+    (che-task-transition task 'running :session parent)
     task))
 
 (defun che-subagent--sync-runtime-task (subagent)
@@ -167,7 +167,7 @@
     (let ((status (che-subagent--task-status
                    (che-subagent-status subagent))))
       (che-task-transition
-       task status
+       task status :session (che-subagent-parent-session subagent)
        :result (and (eq status 'completed)
                     (che-subagent-summary subagent))
        :error (and (eq status 'failed)
@@ -498,20 +498,34 @@ captured in LOG-FILE."
     subagent))
 
 (defun che-subagent-describe (id)
-  "Return a parent-safe summary for sub-agent ID."
-  (let ((subagent (gethash id che-subagent--registry)))
-    (unless subagent
-      (error "Sub-agent not found: %s" id))
-    `((id . ,(che-subagent-id subagent))
-      (name . ,(che-subagent-name subagent))
-      (kind . ,(symbol-name (che-subagent-kind subagent)))
-      (status . ,(symbol-name (che-subagent-status subagent)))
-      (summary . ,(che-subagent-summary subagent))
-      (logFile . ,(che-subagent-log-file subagent))
-      (depth . ,(che-subagent-depth subagent))
-      (budget . ,(che-subagent-budget subagent))
-      (startedAt . ,(che-subagent-started-at subagent))
-      (endedAt . ,(che-subagent-ended-at subagent)))))
+  "Return the canonical Task outcome and current transport observation for ID."
+  (let* ((task (che-task-get id))
+         (owner (or (and (boundp 'che-tool-caller-current-state-session)
+                         che-tool-caller-current-state-session)
+                    (and (boundp 'che-tool-caller-current-session)
+                         che-tool-caller-current-session)))
+         (subagent (gethash id che-subagent--registry)))
+    (unless (and task (eq (che-task-kind task) 'subagent))
+      (error "Sub-agent Task not found: %s" id))
+    (when (and owner (not (equal (che-session-id owner) (che-task-session-id task))))
+      (error "Sub-agent Task belongs to another Session: %s" id))
+    (let* ((payload (che-task-payload task))
+           (live (and subagent (not (che-task-terminal-p task))
+                      (or (and (che-subagent-run subagent)
+                               (che-agent-active-p (che-subagent-run subagent)))
+                          (and (processp (che-subagent-process subagent))
+                               (process-live-p (che-subagent-process subagent)))))))
+      `((id . ,(che-task-id task))
+        (name . ,(che-task-title task))
+        (kind . ,(alist-get 'kind payload))
+        (status . ,(symbol-name (che-task-status task)))
+        (live . ,(if live t :json-false))
+        (summary . ,(or (che-task-result task) (che-task-error task)))
+        (logFile . ,(and subagent (che-subagent-log-file subagent)))
+        (depth . ,(alist-get 'depth payload))
+        (budget . ,(alist-get 'budget payload))
+        (startedAt . ,(che-task-started-at task))
+        (endedAt . ,(che-task-ended-at task))))))
 
 (defun che-subagent-external-output (id)
   "Return captured external sub-agent output for ID."
@@ -526,12 +540,14 @@ captured in LOG-FILE."
       "")))
 
 (defun che-subagent-list ()
-  "Return parent-safe summaries for all known sub-agents."
-  (let (items)
-    (maphash (lambda (id _subagent)
-               (push (che-subagent-describe id) items))
-             che-subagent--registry)
-    (nreverse items)))
+  "Return canonical sub-agent Task summaries belonging to the caller."
+  (let ((owner (or (and (boundp 'che-tool-caller-current-state-session)
+                        che-tool-caller-current-state-session)
+                   (and (boundp 'che-tool-caller-current-session)
+                        che-tool-caller-current-session))))
+    (mapcar (lambda (task) (che-subagent-describe (che-task-id task)))
+            (seq-filter (lambda (task) (eq (che-task-kind task) 'subagent))
+                        (che-task-list (and owner (che-session-id owner)))))))
 
 (defun che-subagent-run-tool-async (argv success error-callback)
   "Run nested agent from tool ARGV."
@@ -570,11 +586,11 @@ captured in LOG-FILE."
    #'che-subagent-run-tool-async)
   (che-subagent--register-tool
    'subagent_list "Sub-agent List"
-   "List parent-safe status summaries for known sub-agents."
+   "List parent-scoped durable sub-agent outcomes; live is a separate transport observation."
    nil #'che-subagent-list '(read))
   (che-subagent--register-tool
    'subagent_status "Sub-agent Status"
-   "Read one sub-agent status without exposing its child transcript."
+   "Read a parent-scoped durable sub-agent result, including after restart. Stored status does not imply a live process; no child transcript or replay."
    '((:name "id" :type "string" :required t))
    #'che-subagent-describe '(read))
   (che-subagent--register-tool

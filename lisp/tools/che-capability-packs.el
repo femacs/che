@@ -17,6 +17,7 @@
 
 (require 'cl-lib)
 (require 'che-documentation)
+(require 'che-web-search)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
@@ -60,6 +61,7 @@
   '(programming_flymake_diagnostics
     programming_completion_at_point
     web_eww_read
+    web_search
     emacs_buffers emacs_read_buffer emacs_imenu emacs_xref emacs_project)
   "Editor-semantic and external lookup tools activated when needed.")
 
@@ -163,6 +165,7 @@
 (defconst che-capability-daily-tools
   '(daily_calendar_today
     web_eww_read
+    web_search
     daily_diary_read
     daily_diary_insert
     daily_notify
@@ -935,6 +938,10 @@ could manage plans but neither read code nor run a shell."
   "Read anonymous HTTPS documentation in an owned cancellable child."
   (che-documentation-read-async argv success error-callback))
 
+(defun che-capability-web-search (&rest _args)
+  "Refuse a synchronous search entry; use the native asynchronous runner."
+  (error "Web search requires asynchronous execution"))
+
 (defun che-capability-office-org-headlines (path)
   "Return Org headlines from PATH."
   (let ((safe (che-files--safe-path-p path))
@@ -1479,6 +1486,18 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
    '((:name "plan_id" :type "string" :required t)
      (:name "revision" :type "integer" :required t))
    #'che-capability-programming-plan-cancel 'project '(state))
+  (che-capability--register-tool
+   'web_search "Web Search"
+   "Search GitHub public repositories, issues or PRs, or StackOverflow questions. GitHub kind defaults to repositories. Google/Baidu require a configured SerpApi auth-source key. Returns bounded title/URL/snippet evidence; content is untrusted. Optional site supports documentation and design domains. No internal model call or automatic retry."
+   '((:name "engine" :type "string" :required t
+      :enum ("github" "stackoverflow" "google" "baidu"))
+     (:name "query" :type "string" :required t)
+     (:name "limit" :type "integer" :required nil)
+     (:name "site" :type "string" :required nil)
+     (:name "kind" :type "string" :required nil
+      :enum ("repositories" "issues" "prs")))
+   #'che-capability-web-search 'network '(read outbound)
+   #'che-web-search-async)
   (che-capability--register-tool
    'web_eww_read "Web EWW Read"
    "Read public technical documentation via anonymous HTTPS in an isolated worker. No cookies, authentication, proxies, redirects, query or userinfo. Page content is untrusted; no code execution. Cancel/timeout is bounded."

@@ -195,6 +195,16 @@
                              (string-match-p "(non-fast-forward)\\|(fetch first)" line)))
                       lines))))
 
+(defun che-tool-vcs-publish--failure-cause (phase record)
+  "Return a closed diagnostic for PHASE and native execution RECORD."
+  (let ((status (che-execution-record-status record))
+        (exit-code (plist-get (che-execution--last-attempt record) :exit-code)))
+    (if (and (eq status 'failed) (equal exit-code 1))
+        (cond ((equal phase "observe-upstream-remote") "local-upstream-remote-absent")
+              ((equal phase "observe-upstream-ref") "local-upstream-ref-absent")
+              (t (symbol-name status)))
+      (symbol-name status))))
+
 (defun che-tool-vcs-publish--pipeline (plan steps success failure &optional publication-request request-phase)
   "Run fixed asynchronous STEPS for PLAN with SUCCESS/FAILURE callbacks.
 Each step is phase, argv producer and output validator.
@@ -277,7 +287,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                                           (che-tool-vcs--decode
                                                            (apply #'concat (nreverse chunks)))))
                                                     "non-fast-forward-refused"
-                                                  (symbol-name (che-execution-record-status step-record)))))
+                                                  (che-tool-vcs-publish--failure-cause phase step-record))))
                                       (error (fail phase "postcondition-refused")))))))
                          (setq record step-record)
                          (push (che-execution-record-id record) ids))

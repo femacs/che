@@ -2,6 +2,13 @@
 
 Status: active; native node codec implemented; owned reader integration pending
 
+The unintegrated source loader is being corrected to scan bounded byte chunks
+and retain only the current record and logical Session projection. That memory
+fix is a staging implementation change, not owned `read-journal` admission or
+a synchronous fallback. It grants no production acceptance of this contract;
+captured integrity, worker ownership, asynchronous transfer and effect gating
+below remain required before integration.
+
 ## Replacement Boundary
 
 This replaces Spec059's closed job inventory and journal-read result/transfer

@@ -2789,3 +2789,50 @@ truncated read leaves behind."
 
 (provide 'test-che-files)
 ;;; test-che-files.el ends here
+
+(ert-deftest che-files-large-search-refuses-before-reading ()
+  "Grep and line reads enforce the same size bound as ordinary reads."
+  (che-test-with-temp-dir
+   (let* ((che-files-allowed-directories (list temp-dir))
+          (che-files-max-size 8)
+          (file (expand-file-name "large.log" temp-dir))
+          (reads 0))
+     (with-temp-file file (insert "0123456789"))
+     (cl-letf (((symbol-function 'insert-file-contents)
+                (lambda (&rest _) (cl-incf reads) (error "Unexpected whole-file read"))))
+       (should-error (che-files-grep "0" file))
+       (should-error (che-files-read-lines file 1 1)))
+     (should (= reads 0)))))
+
+(ert-deftest che-files-grep-marks-bounded-scan ()
+  (che-test-with-temp-dir
+   (let* ((che-files-allowed-directories (list temp-dir))
+          (che-files-search-max-matches 2)
+          (file (expand-file-name "sample.txt" temp-dir)))
+     (with-temp-file file (insert "needle\nneedle\nneedle\nneedle\n"))
+     (let ((result (che-files-grep "needle" file 20000)))
+       (should (= (plist-get result :match-count) 2))
+       (should (plist-get result :truncated))
+       (should (= (plist-get result :context-lines) 20))))))
+
+(ert-deftest che-files-find-skips-generated-and-binary-by-default ()
+  (che-test-with-temp-dir
+   (let ((che-files-allowed-directories (list temp-dir)))
+     (make-directory (expand-file-name ".venv" temp-dir))
+     (dolist (file '("source.txt" ".venv/dependency.txt"))
+       (with-temp-file (expand-file-name file temp-dir) (insert "needle")))
+     (with-temp-file (expand-file-name "binary.bin" temp-dir) (insert "\0needle"))
+     (should (= (plist-get (che-files-find temp-dir "needle") :match-count) 1))
+     (should (= (plist-get (che-files-find temp-dir "needle" nil t) :match-count) 2)))))
+
+(ert-deftest che-files-grep-context-preserves-adjacent-lines ()
+  (che-test-with-temp-dir
+   (let* ((che-files-allowed-directories (list temp-dir))
+          (file (expand-file-name "context.txt" temp-dir)))
+     (with-temp-file file (insert "before\nneedle\nafter\nend\n"))
+     (let* ((result (che-files-grep "needle" file 1))
+            (match (car (plist-get result :matches))))
+       (should-not (plist-get result :truncated))
+       (should (= (plist-get match :line-num) 2))
+       (should (equal (plist-get match :context-before) "before\n"))
+       (should (equal (plist-get match :context-after) "after\n"))))))

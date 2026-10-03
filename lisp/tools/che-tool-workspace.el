@@ -190,7 +190,7 @@
                 (signal 'che-workspace-ownership-mismatch
                         (list workspace-id)))
               (che-workspace-reconcile workspace session revision)))))
-      ((che-workspace-dirty che-workspace-ownership-mismatch
+      ((che-workspace-occupied che-workspace-dirty che-workspace-ownership-mismatch
         che-workspace-stale-observation che-workspace-return-invalid)
        `((status . "refused")
          (errorType . ,(symbol-name (car err)))

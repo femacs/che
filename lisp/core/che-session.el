@@ -530,65 +530,109 @@ repair below prevents it from being joined to the next valid record."
     (vconcat (mapcar #'che-session--decoded-json-value (append value nil))))
    (t value)))
 
-(defun che-session--load-jsonl (filename)
-  "Load a session from the JSONL file FILENAME.
-Later state entries override earlier ones.  Corrupt lines are
-skipped."
-  (with-temp-buffer
-    (insert-file-contents filename)
-    (goto-char (point-min))
-    (let (header state message-datas)
-      (while (not (eobp))
-        (let ((line (string-trim
-                     (buffer-substring-no-properties
-                      (line-beginning-position)
-                      (line-end-position)))))
-          (unless (string-empty-p line)
-            (let ((entry (condition-case nil
-                             (che-session--decoded-json-value
-                              (json-parse-string line
-                                                 :object-type 'hash-table
-                                                 :array-type 'array
-                                                 :null-object nil
-                                                 :false-object :json-false))
-                           (error nil))))
-              (when (and entry (listp entry))
-                (pcase (cdr (assoc 'type entry))
-                  ("header"
-                   (che-session--assert-json-keys
-                    entry che-session--header-json-keys "Session header")
-                   (when header
-                     (error "Duplicate Session header"))
-                   (setq header entry))
-                  ("state"
-                   (che-session--assert-json-keys
-                    entry che-session--state-json-keys "Session state")
-                   (setq state entry))
-                  ("message"
-                   (che-session--assert-json-keys
-                    entry che-session--message-json-keys "Session message")
-                   (push entry message-datas)))))))
-        (forward-line 1))
-      (unless header
-        (error "Session header is required"))
-      (unless state
-        (error "Session state is required"))
-      (che-session--deserialize
-       (list (cons 'id (cdr (assoc 'id header)))
-             (cons 'name (cdr (assoc 'name state)))
-             (cons 'createdAt (cdr (assoc 'createdAt header)))
-             (cons 'updatedAt (cdr (assoc 'updatedAt state)))
-             (cons 'modelId (cdr (assoc 'modelId state)))
-             (cons 'modelName (cdr (assoc 'modelName state)))
-             (cons 'messages (nreverse message-datas))
-             (cons 'approvalMode (cdr (assoc 'approvalMode state)))
-             (cons 'toolConfig (cdr (assoc 'toolConfig state)))
-             (cons 'parentSessionId (cdr (assoc 'parentSessionId state)))
-             (cons 'branchId (cdr (assoc 'branchId state)))
-             (cons 'leafMessageId (cdr (assoc 'leafMessageId state)))
-             (cons 'summaries (cdr (assoc 'summaries state)))
-             (cons 'metadata (cdr (assoc 'metadata state))))))))
+(defconst che-session--read-chunk-bytes (* 1024 1024))
+(defconst che-session--read-record-max-bytes (* 64 1024 1024))
 
+(defun che-session--map-jsonl-lines (filename callback)
+  "Visit UTF-8 records in FILENAME with bounded byte reads.
+Memory holds one bounded record, not the entire journal."
+  (let* ((before (file-attributes filename))
+         (size (file-attribute-size before))
+         (offset 0) (bytes 0) parts)
+    (cl-labels ((part (text final)
+                  (cl-incf bytes (length text))
+                  (when (> bytes che-session--read-record-max-bytes)
+                    (error "Session record exceeds decoder bound"))
+                  (push text parts)
+                  (when final
+                    (funcall callback (string-trim
+                                       (decode-coding-string
+					(apply #'concat (nreverse parts)) 'utf-8)))
+                    (setq parts nil bytes 0))))
+	       (with-temp-buffer
+		 (set-buffer-multibyte nil)
+		 (while (< offset size)
+		   (erase-buffer)
+		   (let ((end (min size (+ offset che-session--read-chunk-bytes))))
+		     (insert-file-contents-literally filename nil offset end)
+		     (setq offset end))
+		   (goto-char (point-min))
+		   (let ((start (point)))
+		     (while (search-forward "\n" nil t)
+		       (part (buffer-substring-no-properties start (1- (point))) t)
+		       (setq start (point)))
+		     (when (< start (point-max))
+		       (part (buffer-substring-no-properties start (point-max)) nil)))))
+	       (when parts (part "" t)))
+    (let ((after (file-attributes filename)))
+      (unless (and (equal (file-attribute-inode-number before)
+                          (file-attribute-inode-number after))
+                   (equal (file-attribute-device-number before)
+                          (file-attribute-device-number after))
+                   (equal size (file-attribute-size after))
+                   (equal (file-attribute-modification-time before)
+                          (file-attribute-modification-time after)))
+        (error "Session journal changed during restoration")))))
+
+(defun che-session--load-jsonl (filename)
+  "Load FILENAME without retaining the complete journal in memory.
+Later state entries override earlier ones. Corrupt lines are skipped."
+  (let (header state message-datas)
+    (che-session--map-jsonl-lines
+     filename
+     (lambda (line)
+       (unless (string-empty-p line)
+         (let ((entry (condition-case nil
+                          (json-parse-string line
+                                             :object-type 'hash-table
+                                             :array-type 'array
+                                             :null-object nil
+                                             :false-object :json-false)
+                        (error nil))))
+           (when (hash-table-p entry)
+             ;; Every state's top-level schema is checked, but only the
+             ;; final state needs recursive value conversion. Old states
+             ;; can contain large historical run snapshots.
+             (let ((kind (gethash "type" entry)))
+               (unless (equal kind "state")
+                 (setq entry (che-session--decoded-json-value entry)))
+               (pcase kind
+                 ("header"
+                  (che-session--assert-json-keys
+                   entry che-session--header-json-keys "Session header")
+                  (when header
+                    (error "Duplicate Session header"))
+                  (setq header entry))
+                 ("state"
+                  (let (keys)
+                    (maphash (lambda (key _value) (push (cons (intern key) nil) keys)) entry)
+                    (che-session--assert-json-keys
+                     keys che-session--state-json-keys "Session state"))
+                  (setq state entry))
+                 ("message"
+                  (che-session--assert-json-keys
+                   entry che-session--message-json-keys "Session message")
+                  (push entry message-datas)))))))))
+    (unless header
+      (error "Session header is required"))
+    (unless state
+      (error "Session state is required"))
+    (setq state (che-session--decoded-json-value state))
+    (che-session--deserialize
+     (list (cons 'id (cdr (assoc 'id header)))
+           (cons 'name (cdr (assoc 'name state)))
+           (cons 'createdAt (cdr (assoc 'createdAt header)))
+           (cons 'updatedAt (cdr (assoc 'updatedAt state)))
+           (cons 'modelId (cdr (assoc 'modelId state)))
+           (cons 'modelName (cdr (assoc 'modelName state)))
+           (cons 'messages (nreverse message-datas))
+           (cons 'approvalMode (cdr (assoc 'approvalMode state)))
+           (cons 'toolConfig (cdr (assoc 'toolConfig state)))
+           (cons 'parentSessionId (cdr (assoc 'parentSessionId state)))
+           (cons 'branchId (cdr (assoc 'branchId state)))
+           (cons 'leafMessageId (cdr (assoc 'leafMessageId state)))
+           (cons 'summaries (cdr (assoc 'summaries state)))
+           (cons 'metadata (cdr (assoc 'metadata state)))))))
 (defvar che-session--unreadable-files nil
   "Session files the last listing refused, as (ID . REASON).
 

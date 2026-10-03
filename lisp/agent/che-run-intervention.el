@@ -1038,8 +1038,10 @@ Callers must normalize their input before calling this internal helper."
          (and (zerop (% (length items) 2))
               (cl-loop for (key _value) on items by #'cddr
                        always (member key
-                                      '("temperature" "max-tokens"
-                                        "timeout")))))))
+                                      '("temperature" "top-p" "presence-penalty"
+                                        "frequency-penalty" "reasoning" "reasoning-effort"
+                                        "thinking" "context-window" "max-tokens"
+                                        "timeout" "connection-profile-id")))))))
 
 (defun che-run-intervention--execution-tool-call-valid-p (call)
   "Return non-nil when CALL has the canonical durable tool-call shape."

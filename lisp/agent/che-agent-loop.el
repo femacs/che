@@ -249,7 +249,8 @@
 (defconst che-agent--progress-system-note
   (concat
    "che reviews task progress, not just command repetition. Call progress_report"
-   " alone before prolonged research reaches 12 inspections, or when reminded."
+   " alone only when reminded by an anomaly or to declare necessary repeats."
+   " Do actual work on ordinary turns; do not schedule periodic reporting turns."
    " Explain objective, new finding, evidence (copy successful Progress call ID"
    " from tool results, never lifecycle Evidence ID, task ID or execution ID),"
    " next_action and stop_condition; use repeat_calls=0 for evidence-backed"
@@ -291,6 +292,20 @@
   "Return non-nil when POINT is an implemented exact point value."
   (member point '((:kind next-step) (:kind successor-run))))
 
+(defconst che-agent-tool-history-limit 8
+  "Completed calls retained in the Run's non-authoritative display window.")
+
+(defun che-agent--remember-tool-history (run calls results)
+  "Retain recent completed CALLS and RESULTS without changing RUN messages."
+  (setf (che-agent-run-state-tool-calls run)
+        (last (append (che-agent-run-state-tool-calls run) calls)
+              che-agent-tool-history-limit)
+        (che-agent-run-state-tool-results run)
+        (mapcar (lambda (text)
+                  (and text (che-tool-caller-truncate-result text)))
+                (last (append (che-agent-run-state-tool-results run) results)
+                      che-agent-tool-history-limit))))
+
 (defun che-agent--execution-context (run)
   "Return RUN's sealed, non-secret executable restart context."
   (che-run-intervention-seal-execution-context
@@ -306,8 +321,8 @@
                        (symbol-name (che-agent-run-state-send-mode run))))
      (runStage . ,(symbol-name (che-agent-run-state-run-stage run)))
      (step . ,(che-agent-run-state-step run))
-     (stepBudget . ,(che-agent-run-state-step-budget run))
-     (maxSteps . ,(che-agent-run-state-max-steps run))
+     (stepBudget . ,(or (che-agent-budget-limit (che-agent-run-state-step-budget run)) 0))
+     (maxSteps . ,(or (che-agent-budget-limit (che-agent-run-state-max-steps run)) 0))
      (turn . ,(che-agent-run-state-turn run))
      (phase . ,(and (che-agent-run-state-phase run)
                     (symbol-name (che-agent-run-state-phase run))))
@@ -331,8 +346,10 @@
      (content . ,(or (che-agent-run-state-content run) ""))
      (toolCalls . ,(vconcat
                     (mapcar #'che-session--serialize-tool-call
-                            (or (che-agent-run-state-tool-calls run) nil))))
-     (toolResults . ,(vconcat (or (che-agent-run-state-tool-results run) nil)))
+                            (last (che-agent-run-state-tool-calls run)
+                                  che-agent-tool-history-limit))))
+     (toolResults . ,(vconcat (last (che-agent-run-state-tool-results run)
+                                   che-agent-tool-history-limit)))
      (pendingResponseRef . ,(che-agent-run-state-pending-response-ref run))
      (goalProjectionRevision . ,(che-agent-run-state-goal-projection-revision
                                   run))
@@ -1118,6 +1135,9 @@ direction can overwrite a Plan or Goal that the tool just committed."
     (setq base
           (plist-put base :connection-session
                      (che-agent-run-state-session run)))
+    (setq base (plist-put base :purpose "agent")
+          base (plist-put base :task-id (che-agent-run-state-task-id run))
+          base (plist-put base :run-id (che-agent-run-state-run-id run)))
     ;; Provider profiles and follow-up options may change budgets, never model
     ;; identity.  Pin last so no secondary option source can override the run.
     (plist-put base :model (che-agent-run-state-model run))))
@@ -1227,10 +1247,16 @@ direction can overwrite a Plan or Goal that the tool just committed."
          (alist-get 'revision (che-context-fragment-metadata fragment)))))
 
 (defun che-agent--insert-context-messages (messages context-messages)
-  "Insert request-only CONTEXT-MESSAGES after the leading system MESSAGES."
+  "Place standing context before MESSAGES history and runtime facts after it."
   (pcase-let ((`(,systems ,rest)
                (che-context--partition-system-messages messages)))
-    (append systems context-messages rest)))
+    (let (standing runtime)
+      (dolist (message context-messages)
+        (if (eq 'runtime
+                (plist-get (che-message-metadata message) :context-authority))
+            (push message runtime)
+          (push message standing)))
+      (append systems (nreverse standing) rest (nreverse runtime)))))
 
 (defun che-agent--refresh-tool-system-messages (run messages)
   "Rebuild request-only tool prompts in MESSAGES for the current RUN turn.
@@ -2359,6 +2385,8 @@ refused tool be retried with a new directory until the run looped."
       'progress)
      ((eq change-status 'unchanged)
       'inspection)
+     ((member name '("work_task_start" "process_run" "process_pipeline"))
+      'inspection)
      ((seq-some (lambda (access)
                   (eq (plist-get access :mode) 'write))
                 (che-tool-caller-call-resource-accesses call))
@@ -2592,13 +2620,9 @@ TRUNCATED is non-nil when tool calls were refused for length."
       (setq calls (cdr calls)
             results (cdr results)
             content-parts (cdr content-parts))))
+  (che-agent--remember-tool-history
+   run (plist-get processed :tool-calls) (plist-get processed :tool-results))
   (setf (che-agent-run-state-content run) (plist-get processed :content)
-        (che-agent-run-state-tool-calls run)
-        (append (che-agent-run-state-tool-calls run)
-                (plist-get processed :tool-calls))
-        (che-agent-run-state-tool-results run)
-        (append (che-agent-run-state-tool-results run)
-                (plist-get processed :tool-results))
         (che-agent-run-state-tool-events run)
         (append (che-agent-run-state-tool-events run)
                 (plist-get processed :tool-events)))
@@ -2904,6 +2928,26 @@ TRUNCATED is non-nil when tool calls were refused for length."
     (unless (equal expected actual)
       (error "Exact model profile changed since the run snapshot"))))
 
+(defun che-agent--restore-context-tool-call (call)
+  "Decode one sealed context CALL using its canonical string-key shape."
+  (unless (and (che-run-intervention--execution-tool-call-valid-p call)
+               (che-run-intervention-execution-context-get call 'id))
+    (error "Invalid sealed context tool call"))
+  (let ((arguments (che-run-intervention-execution-context-get call 'arguments)))
+    (unless (or (hash-table-p arguments)
+                (and (listp arguments)
+                     (seq-every-p (lambda (x) (and (consp x) (stringp (car x)))) arguments)))
+      (error "Invalid sealed context tool arguments"))
+    (list :id (che-run-intervention-execution-context-get call 'id)
+          :name (che-run-intervention-execution-context-get call 'name)
+          :arguments (if (hash-table-p arguments)
+                         (let (pairs)
+                           (maphash (lambda (key value)
+                                      (unless (stringp key) (error "Invalid context argument key"))
+                                      (push (cons key value) pairs)) arguments)
+                           (nreverse pairs))
+                       (copy-tree arguments t)))))
+
 (defun che-agent--restore-execution-context (run context)
   "Restore RUN's executable fields from validated durable CONTEXT."
   (let ((get (lambda (key)
@@ -2945,10 +2989,11 @@ TRUNCATED is non-nil when tool calls were refused for length."
      (che-agent--restore-request-options (funcall get 'followupRequestOptions))
      (che-agent-run-state-content run) (funcall get 'content)
      (che-agent-run-state-tool-calls run)
-     (mapcar #'che-session--normalize-tool-call
-             (append (funcall get 'toolCalls) nil))
+     (last (mapcar #'che-agent--restore-context-tool-call
+                   (append (funcall get 'toolCalls) nil))
+           che-agent-tool-history-limit)
      (che-agent-run-state-tool-results run)
-     (append (funcall get 'toolResults) nil)
+     (last (append (funcall get 'toolResults) nil) che-agent-tool-history-limit)
      (che-agent-run-state-pending-response-ref run)
      (funcall get 'pendingResponseRef)
      (che-agent-run-state-goal-projection-revision run)

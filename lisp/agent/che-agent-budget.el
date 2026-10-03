@@ -36,7 +36,7 @@
   "How many steps an agent run may take, and what it is told about that."
   :group 'chat)
 
-(defcustom che-agent-max-steps 300
+(defcustom che-agent-max-steps 'unlimited
   "How many steps one agent run may take.
 
 A step is one model turn, which may call tools.  `unlimited' removes the

@@ -166,6 +166,7 @@ car collects the messages of every request."
   "Caller metadata cannot duplicate or replace runtime-owned identities."
   (che-test-with-temp-dir
    (let* ((che-task-directory temp-dir)
+          (che-agent-max-steps 'unlimited)
           (che-task--registry (make-hash-table :test 'equal))
           (che-task--loaded-p nil)
           (session (che-session-create "Owned metadata" 'kimi-code "k3-256k"))
@@ -177,6 +178,7 @@ car collects the messages of every request."
              (che-agent-start
               (list :provider 'kimi-code :model "k3-256k" :session session
                     :track-task t
+                    :request-options '(:context-window 65536)
                     :task-metadata
                     '((runId . "caller-run")
                       ("restartPolicy" . "never")
@@ -2434,6 +2436,53 @@ steps spent on the question left the correction two."
          (should (eq 'provider-reported
                      (che-context-budget-snapshot-measurement reported))))))))
 
+(ert-deftest che-agent-runtime-context-preserves-wire-history-prefix ()
+  "Changing runtime state leaves the serialized growing history intact."
+  (let* ((system (make-che-message :role :system :content "Standing contract"))
+         (user (make-che-message :role :user :content (make-string 4096 ?u)))
+         (assistant (make-che-message :role :assistant :content "Working"))
+         (standing (make-che-message
+                    :role :system :content "Project instructions"
+                    :metadata '(:context-authority project)))
+         (runtime-a (make-che-message
+                     :role :system :content "Current step: 1"
+                     :metadata '(:context-authority runtime)))
+         (runtime-b (make-che-message
+                     :role :system :content "Current step: 2"
+                     :metadata '(:context-authority runtime)))
+         (history (list system user))
+         (first (che-agent--insert-context-messages
+                 history (list runtime-a standing)))
+         (second (che-agent--insert-context-messages
+                  (append history (list assistant))
+                  (list runtime-b standing)))
+         (prefix (che-llm--format-messages (butlast first))))
+    (should (equal (list system standing user runtime-a) first))
+    (should (equal (list system standing user assistant runtime-b) second))
+    (should (equal (json-encode prefix)
+                   (json-encode
+                    (seq-take (che-llm--format-messages second)
+                              (length prefix)))))
+    (should (equal (list system user) history))))
+
+(ert-deftest che-agent-runtime-context-follows-complete-tool-exchange ()
+  "Runtime projection neither splits tool exchanges nor changes their data."
+  (let* ((call (make-che-message
+                :role :assistant :content "" :tool-calls
+                '((:id "call-1" :name "inspect" :arguments "{}"))))
+         (result (make-che-message :role :tool :content "Evidence"
+                                   :metadata '(:tool-call-id "call-1")))
+         (facts (make-che-message :role :system :content "Runtime facts"
+                                  :metadata '(:context-authority runtime)))
+         (plan (make-che-message :role :system :content "Current Plan"
+                                 :metadata '(:context-authority runtime)))
+         (request (che-agent--insert-context-messages
+                   (list call result) (list facts plan))))
+    (should (equal (list call result facts plan) request))
+    (should (equal '("assistant" "tool" "system" "system")
+                   (mapcar (lambda (message) (alist-get 'role message))
+                           (che-llm--format-messages request))))))
+
 (ert-deftest che-agent-compacts-after-request-context-is-selected ()
   "Dynamic context and native schemas reduce the history budget together."
   (let ((calls (list nil))
@@ -3119,6 +3168,64 @@ steps spent on the question left the correction two."
                  (mapcar #'che-message-id
                          (che-agent--restore-message-sequence
                           restored sequence)))))))))
+
+(ert-deftest che-agent-tool-history-window-keeps-transcript-and-restart-context ()
+  "Long tool payloads cannot grow the convenience snapshot without bound."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Recent tools" 'kimi-code "k3-256k"))
+          (message (che-agent-test--user-message)) run)
+     (che-session-add-message session message)
+     (cl-letf (((symbol-function 'che-model-request-events)
+                (lambda (&rest _) "no-model")))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :messages (list message)))))
+     (unwind-protect
+         (progn
+           (dotimes (i 20)
+             (let* ((call (list :id (format "call-%d" i) :name "lookup"
+                                :arguments `(("query" . ,(make-string 1024 ?q)))))
+                    (result (concat (format "result-%d " i) (make-string 4000 ?r)))
+                    (assistant (make-che-message :id (format "assistant-%d" i)
+                                                 :role :assistant :content ""
+                                                 :tool-calls (list call)))
+                    (tool (che-agent--make-tool-message run call result)))
+               (dolist (m (list assistant tool))
+                 (che-session-add-message session m)
+                 (setf (che-agent-run-state-messages run)
+                       (append (che-agent-run-state-messages run) (list m))))
+               (che-agent--remember-tool-history run (list call) (list result))))
+           (should (= 8 (length (che-agent-run-state-tool-calls run))))
+           (should (equal "call-12" (plist-get (car (che-agent-run-state-tool-calls run)) :id)))
+           (should (= 41 (length (che-agent-run-state-messages run))))
+           (should (= 41 (length (che-session-messages session))))
+           (let* ((context (che-agent--execution-context run))
+                  (restored (che-agent--run-create
+                             :session session :provider 'kimi-code :model "k3-256k"
+                             :run-id (che-agent-run-state-run-id run) :transport 'stream)))
+             (should (< (string-bytes
+                         (json-encode
+                          (list (cons 'calls (che-run-intervention-execution-context-get context 'toolCalls))
+                                (cons 'results (che-run-intervention-execution-context-get context 'toolResults)))))
+                        45000))
+             (che-agent--restore-execution-context restored context)
+             (should (equal (che-agent-run-state-tool-calls restored)
+                            (che-agent-run-state-tool-calls run)))
+             (should (equal (che-agent-run-state-tool-results restored)
+                            (che-agent-run-state-tool-results run)))
+             (should (= 41 (length (che-agent-run-state-messages restored))))))
+       (che-agent-cancel run)))))
+
+(ert-deftest che-agent-context-tool-call-codec-retains-empty-object-and-rejects-invalid-id ()
+  "Context string keys belong to its codec rather than Session interned keys."
+  (let ((call (che-run-intervention--json-value
+               `((id . "call-empty") (name . "lookup")
+                 (arguments . ,(make-hash-table :test 'equal))))))
+    (should (equal (che-agent--restore-context-tool-call call)
+                   '(:id "call-empty" :name "lookup" :arguments nil)))
+    (should-error
+     (che-agent--restore-context-tool-call
+      '(("id") ("name" . "lookup") ("arguments"))))))
 
 (ert-deftest che-agent-context-refresh-identical-state-skips-journal-publication ()
   "An exact validated duplicate is inert; stale and tampered input still refuse."
@@ -4656,3 +4763,76 @@ per piece for that to stop being true."
         (should (= 2 (length (car calls))))
         (funcall saved-success '(:content "done"))
         (should (che-agent-run-state-done run))))))
+
+(ert-deftest che-agent-completed-tool-history-bounds-large-results ()
+  "A large inspection cannot inflate every later restart checkpoint."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+        (che-agent-max-steps 'unlimited)
+        (che-tool-caller-result-max-chars 8000)
+        (large (concat "HEAD" (make-string (* 1024 1024) ?x) "TAIL"))
+        run)
+    (che-test-register-tool
+     (make-che-forged-tool
+      :id 'large-history-probe :name "Large History Probe"
+      :language 'elisp :parameters nil :effects '(read)
+      :async-function (lambda (_argv success _error) (funcall success large) #'ignore)
+      :is-active t :usage-count 0))
+    (cl-letf (((symbol-function 'che-llm-request-async)
+               (che-agent-test--stub-transport
+                '((:content "" :tool-calls
+                   ((:id "large-1" :name "large-history-probe" :arguments nil)))
+                  (:content "done")) (list nil))))
+      (setq run (che-agent-start
+                 (list :provider 'kimi-code :model "k3-256k"
+                       :messages (list (che-agent-test--user-message))))))
+    (let ((result (car (che-agent-run-state-tool-results run))))
+      (should (che-agent-run-state-done run))
+      (should (<= (length result) (+ che-tool-caller-result-max-chars 128)))
+      (should (string-match-p "HEAD" (substring result 0 (min 100 (length result)))))
+      (should (string-suffix-p "TAIL" result)))))
+
+(ert-deftest che-agent-task-admission-retains-live-session-on-start-and-failure ()
+  "Native Task start and admission failure publish their captured Session."
+  (dolist (fail '(nil t))
+    (che-test-with-temp-dir
+     (let* ((che-task--registry (make-hash-table :test 'equal))
+            (che-task--loaded-p t) (che-task-auto-save nil)
+            (session (che-session-create "Task admission" 'test-model))
+            (open (symbol-function 'che-closeout-open))
+            (reads 0) owners
+            (che-event-observer-functions
+             (list #'che-checkpoint-observe-event
+                   (lambda (event)
+                     (when (memq (che-event-type event) '(task-started task-ended))
+                       (push (che-event-live-session event) owners))))))
+       (cl-letf (((symbol-function 'che-session-get)
+                  (lambda (&rest _) (cl-incf reads) (error "Unexpected Session read")))
+                 ((symbol-function 'che-closeout-open)
+                  (lambda (&rest args)
+                    (if fail (error "Admission fixture failure") (apply open args)))))
+         (let ((config (list :session session :provider 'test-model :model "test"
+                             :run-id "admission-run" :task-id "admission-task")))
+           (if fail
+               (should-error (che-agent--create-task config))
+             (should (eq 'running (che-task-status (che-agent--create-task config)))))
+           (should (= reads 0))
+           (should (= 1 (length owners)))
+           (should (eq session (car owners)))))))))
+
+(ert-deftest che-agent-start-failure-retains-live-task-owner ()
+  "Failure before model dispatch closes the Task without restoring its Session."
+  (che-test-with-temp-dir
+   (let* ((che-task--registry (make-hash-table :test 'equal))
+          (che-task--loaded-p t) (che-task-auto-save nil)
+          (session (che-session-create "Startup failure" 'test-model))
+          (che-event-observer-functions (list #'che-checkpoint-observe-event))
+          (reads 0))
+     (cl-letf (((symbol-function 'che-session-get)
+                (lambda (&rest _) (cl-incf reads) (error "Unexpected Session read")))
+               ((symbol-function 'che-agent--turn)
+                (lambda (&rest _) (error "Startup fixture failure"))))
+       (should-error
+        (che-agent-start (list :session session :provider 'test-model :model "test"
+                               :track-task t :task-id "startup-failed-task")))
+       (should (= reads 0))
+       (should (eq 'failed (che-task-status (che-task-get "startup-failed-task"))))))))

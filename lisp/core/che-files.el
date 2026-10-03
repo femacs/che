@@ -36,6 +36,15 @@
   :type 'integer
   :group 'che-files)
 
+(defcustom che-files-search-max-matches 200
+  "Maximum matches returned by one in-memory grep; incomplete scans are marked."
+  :type 'integer :group 'che-files)
+
+(defcustom che-files-search-ignored-directory-names
+  '(".git" "node_modules" ".venv" "venv" "__pycache__" ".mypy_cache" ".pytest_cache")
+  "Generated directories skipped by ordinary recursive content search."
+  :type '(repeat string) :group 'che-files)
+
 (defcustom che-files-allowed-directories
   '("./" "/tmp/" "/var/tmp/" "~/.che/scratch/")
   "Directories that AI is allowed to access.
@@ -433,6 +442,7 @@ NUM-LINES is how many lines to read (default nil = to end).
 
 Returns a plist with :lines (list of strings), :start, :end, :total-lines."
   (let* ((safe-path (che-files--safe-path-p path))
+         (_ (che-files--check-size safe-path))
          (requested-start (or start-line 1)))
     (with-temp-buffer
       (insert-file-contents safe-path)
@@ -585,17 +595,22 @@ CONTEXT-LINES specifies lines of context around each match (default 2).
 Returns a list of match plists with :line-num, :content, :context-before, 
 :context-after, :match-start, :match-end."
   (let* ((safe-path (che-files--safe-path-p path))
-         (context (or context-lines 2))
+         (_ (che-files--check-size safe-path))
+         (context (min 20 (max 0 (or context-lines 2))))
+         (limit (max 1 che-files-search-max-matches))
+         (count 0)
+         (truncated nil)
          (matches '()))
     (with-temp-buffer
       (insert-file-contents safe-path)
       (goto-char (point-min))
       (let ((line-num 1))
-        (while (not (eobp))
+        (while (and (not (eobp)) (< count limit))
           (let* ((line-start (line-beginning-position))
                  (line-end (line-end-position))
                  (line-content (buffer-substring line-start line-end)))
             (when (string-match-p pattern line-content)
+              (cl-incf count)
               (let* ((match-start (string-match pattern line-content))
                      (match-end (match-end 0)))
                 (push (list :line-num line-num
@@ -603,48 +618,46 @@ Returns a list of match plists with :line-num, :content, :context-before,
                            :match-start match-start
                            :match-end match-end
                            :context-before
-                           (che-files--get-context
-                            (current-buffer) line-num context 'before)
+                           (che-files--context-at-point context 'before)
                            :context-after
-                           (che-files--get-context
-                            (current-buffer) line-num context 'after))
+                           (che-files--context-at-point context 'after))
                       matches))))
           (forward-line 1)
-          (cl-incf line-num))))
+          (cl-incf line-num))
+        (setq truncated (not (eobp)))))
     (list :pattern pattern
           :path safe-path
           :match-count (length matches)
+          :truncated truncated :context-lines context
           :matches (nreverse matches))))
 
-(defun che-files--get-context (buffer line-num num-lines direction)
-  "Get NUM-LINES lines of context from BUFFER around LINE-NUM.
-DIRECTION is 'before or 'after."
-  (with-current-buffer buffer
-    (save-excursion
-      (goto-char (point-min))
-      (forward-line (1- line-num))
-      (if (eq direction 'before)
-          (progn
-            (forward-line (- num-lines))
-            (buffer-substring (line-beginning-position)
-                             (save-excursion
-                               (forward-line num-lines)
-                               (point))))
-        (forward-line 1)
-        (buffer-substring (point)
-                         (save-excursion
-                           (forward-line num-lines)
-                           (point)))))))
+(defun che-files--context-at-point (num-lines direction)
+  "Read context around the current line without rescanning the file prefix."
+  (save-excursion
+    (beginning-of-line)
+    (if (eq direction 'before)
+        (let ((end (point)))
+          (forward-line (- num-lines))
+          (buffer-substring (point) end))
+      (forward-line 1)
+      (let ((start (point)))
+        (forward-line num-lines)
+        (buffer-substring start (point))))))
 
 ;;;###autoload
-(defun che-files-find (directory pattern &optional file-pattern)
+(defun che-files-find (directory pattern &optional file-pattern include-ignored)
   "Recursively search for files containing PATTERN in DIRECTORY.
 
 FILE-PATTERN optionally filters by filename regex.
 Returns a list of file paths with matches."
   (let* ((safe-dir (che-files--safe-path-p directory))
          (files (directory-files-recursively
-                 safe-dir (or file-pattern ".*")))
+                 safe-dir (or file-pattern ".*") nil
+                 (lambda (dir)
+                   (or (eq include-ignored t)
+                       (not (member (file-name-nondirectory (directory-file-name dir))
+                                    che-files-search-ignored-directory-names))))))
+         (skipped 0)
          (results '()))
     (dolist (file files)
       (when (and (file-regular-p file)
@@ -652,15 +665,24 @@ Returns a list of file paths with matches."
         (with-temp-buffer
           (condition-case nil
               (progn
-                (insert-file-contents file)
-                (when (re-search-forward pattern nil t)
-                  (push file results)))
-            (error nil)))))
+                (che-files--check-size file)
+                ;; Recursive search must not expand compressed data or invoke
+                ;; heavyweight file handlers in the UI process.
+                (insert-file-contents-literally file)
+                (if (search-forward "\0" (min (point-max) 4097) t)
+                    (cl-incf skipped)
+                  (goto-char (point-min))
+                  (when (re-search-forward pattern nil t)
+                    (push file results))))
+            (error (cl-incf skipped))))))
     (list :directory safe-dir
           :pattern pattern
           :file-pattern file-pattern
-          :matches (nreverse results)
-          :match-count (length results))))
+          :match-count (length results)
+          :skipped-files skipped
+          :ignored-directory-names (unless (eq include-ignored t)
+                                     che-files-search-ignored-directory-names)
+          :matches (nreverse results))))
 
 ;; ------------------------------------------------------------------
 ;; Content Extraction and Slicing
@@ -1986,7 +2008,7 @@ Returns total size, line count, and file type distribution."
   (che-files--register-built-in-tool
    'files_grep
    "Search File"
-   "Search for a pattern inside one known file"
+   "Search one known file within the file-size limit; capped scans are marked. Use a bounded streaming process search for large logs."
    '((:name "pattern" :type "string" :required t)
      (:name "path" :type "string" :required t)
      (:name "context_lines" :type "integer"))
@@ -1999,10 +2021,11 @@ Returns total size, line count, and file type distribution."
    "Recursively find files containing a pattern in a directory"
    '((:name "directory" :type "string" :required t)
      (:name "pattern" :type "string" :required t)
-     (:name "file_pattern" :type "string"))
+     (:name "file_pattern" :type "string")
+     (:name "include_ignored" :type "boolean"))
    '(read)
-   (lambda (directory pattern &optional file-pattern)
-     (che-files-find directory pattern file-pattern)))
+   (lambda (directory pattern &optional file-pattern include-ignored)
+     (che-files-find directory pattern file-pattern include-ignored)))
   (che-files--register-built-in-tool
    'files_write
    "Write File"
@@ -2071,7 +2094,8 @@ This describes available file operations to the AI."
          :description "Find files containing pattern"
          :parameters '((:name "directory" :type "string" :required t)
                        (:name "pattern" :type "string" :required t)
-                       (:name "file_pattern" :type "string")))
+                       (:name "file_pattern" :type "string")
+                       (:name "include_ignored" :type "boolean")))
    (list :name "files_list"
          :description "List files in a directory"
          :parameters '((:name "directory" :type "string" :required t)

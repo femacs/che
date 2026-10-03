@@ -752,6 +752,35 @@ rebuilt per request, so the writer omits it."
                                 (che-session-messages loaded))))
          (should (= 1 (length (che-session-summaries loaded)))))))))
 
+(ert-deftest che-session-jsonl-chunked-load-preserves-unicode-and-state ()
+  "Byte boundaries cannot split decoded text or replace restoration checks."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session--read-chunk-bytes 13)
+          (session (che-session-create "分块恢复" 'kimi)))
+     (che-session-add-message session
+      (make-che-message :id "utf8" :role :user :content "完整的中文🙂内容"
+                        :timestamp (current-time)))
+     (setf (che-session-name session) "最新状态")
+     (che-session-save-state session)
+     (let ((loaded (che-session--load-jsonl (che-session-history-file session))))
+       (should (equal (che-session-name loaded) "最新状态"))
+       (should (equal (che-message-content (car (che-session-messages loaded)))
+                      "完整的中文🙂内容"))))))
+
+(ert-deftest che-session-jsonl-chunked-reader-refuses-record-overflow-and-drift ()
+  "A bounded scan must not silently accept overflow or a changing source."
+  (che-test-with-temp-dir
+   (let ((file (expand-file-name "scan.jsonl" temp-dir))
+         (che-session--read-chunk-bytes 3)
+         (che-session--read-record-max-bytes 8))
+     (with-temp-file file (insert "123456789\n"))
+     (should-error (che-session--map-jsonl-lines file #'ignore))
+     (with-temp-file file (insert "one\n"))
+     (should-error
+      (che-session--map-jsonl-lines
+       file (lambda (_) (write-region "two\n" nil file 'append 'silent)))))))
+
 (ert-deftest che-session-jsonl-tolerates-corrupt-lines ()
   "Test JSONL loading skips unreadable lines."
   (che-test-with-temp-dir

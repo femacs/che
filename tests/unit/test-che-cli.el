@@ -122,6 +122,20 @@
             (should (string-match-p "late reply" printed))))
       (delete-directory che-session-directory t))))
 
+(ert-deftest che-cli-record-user-persists-explicit-transcript-turn ()
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "CLI classified" 'kimi-code))
+          (first (che-cli--record-user session "First"))
+          (second (che-cli--record-user session "Second")))
+     (should (eq 'user (che-transcript-category first)))
+     (should (= 1 (che-transcript-turn first)))
+     (should (= 2 (che-transcript-turn second)))
+     (che-session-save session)
+     (should (string-match-p "Second"
+                             (che-session-log-lookup
+                              (list :session-id (che-session-id session) :turn 2)))))))
+
 (ert-deftest che-cli-tool-evidence-survives-session-resume ()
   "Untracked CLI tool results expose durable, Session-scoped Plan evidence."
   (che-test-with-temp-dir
@@ -260,6 +274,31 @@
     (should (equal content (alist-get 'content record)))
     (should-not (alist-get 'reason record))
     (should (string-empty-p (plist-get captured :stderr)))))
+
+(ert-deftest che-cli-default-waiter-has-no-whole-turn-deadline ()
+  "Advancing wall time cannot stop useful work under the default policy."
+  (should-not (default-value 'che-cli--turn-timeout))
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "CLI unlimited" 'kimi-code))
+          (owned (che-agent--run-create :session session))
+          (che-cli--turn-timeout nil)
+          (clock 0) (waits 0) callback)
+     (cl-letf (((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
+               ((symbol-function 'float-time)
+                (lambda (&rest _) (cl-incf clock 10000)))
+               ((symbol-function 'che-agent-start)
+                (lambda (config)
+                  (setq callback (plist-get config :on-event)) owned))
+               ((symbol-function 'accept-process-output)
+                (lambda (&rest _)
+                  (cl-incf waits)
+                  (when (= waits 2)
+                    (setf (che-agent-run-state-done owned) t)
+                    (funcall callback '(:type agent-end :status completed)))))
+               ((symbol-function 'che-agent-stop)
+                (lambda (&rest _) (ert-fail "Default waiter stopped work"))))
+       (should (eq 'completed (plist-get (che-cli--run-agent session) :status))))
+     (should (= waits 2)))))
 
 (ert-deftest che-cli-deadline-stops-only-its-owned-run ()
   (che-test-with-temp-dir

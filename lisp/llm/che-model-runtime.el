@@ -219,6 +219,7 @@ failure."
          (emit
           (lambda (type &optional payload)
             (unless finished
+              (che-token-log-event type request-id payload)
               (setq sequence (1+ sequence))
               (che-model-runtime--deliver-event
                event-observer callback
@@ -234,6 +235,7 @@ failure."
                   (cl-remf result :raw-request)
                   (cl-remf result :raw-response)
                   (setq payload (plist-put (copy-sequence payload) :result result))))
+              (che-token-log-event type request-id payload)
               (setq finished t
                     sequence (1+ sequence))
               (che-model-runtime--deliver-event

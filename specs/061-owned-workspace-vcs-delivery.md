@@ -123,7 +123,10 @@ existing Task/Execution/Session records; no parallel journal or inferred receipt
 
 Results are bounded JSON with operation, workspaceId, execution IDs, status,
 verified object ID or precise failure/unknown phase. They never contain raw
-remote URLs, environment values, credential paths or full signer output. Existing
+remote URLs, environment values, credential paths or full signer output. Local
+upstream config reads exiting1 identify the absent remote/ref field; other
+execution states remain distinct. Preparation wrappers retain these closed
+causes instead of discarding them or inferring a network failure. Existing
 execution lifecycle events provide stage/progress evidence; added events require
 wire/UI completeness coverage. No whole-buffer redraw or synchronous Git process
 belongs in preparation, callbacks or the production UI path.

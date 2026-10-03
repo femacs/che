@@ -65,6 +65,9 @@
       (let* ((read (che-publish-test--execute (che-pr-threads-test--call "pr_threads" seed) session))
              (id (alist-get 'observationId read)))
         (should (equal "observed" (alist-get 'status read)))
+        (should (equal `((headRefOid . ,seed) (threadCount . 1)
+                         (resolvedCount . 0) (unresolvedCount . 1))
+                       (alist-get 'threadSummary read)))
         (should (gethash id che-tool-pr-state--thread-observations))
         (should (equal "Untrusted fixture finding"
                        (alist-get 'body (car (alist-get 'nodes
@@ -158,6 +161,7 @@
       (che-pr-threads-test--host source temp-dir (che-pr-threads-test--data (make-string 40 ?a)))
       (let ((result (che-publish-test--execute (che-pr-threads-test--call "pr_threads" seed) session)))
         (should (equal "conflict" (alist-get 'status result)))
+        (should-not (alist-get 'threadSummary result))
         (should-not (alist-get 'observationId result))
         (should (zerop (hash-table-count che-tool-pr-state--thread-observations)))))))
 
@@ -303,5 +307,18 @@
                       (remhash observation che-tool-pr-state--thread-observations)
                       (should-error (che-approval-guard--adjudication-arguments name prepared)))))
               (when handle (che-tool-caller-cancel-handle handle)))))))))
+
+(ert-deftest che-tool-pr-threads-summary-counts-outdated-and-empty-observations ()
+  (let* ((head (make-string 40 ?a))
+         (observation `((headRefOid . ,head)
+                        (threads . (((isResolved . t) (isOutdated . :json-false))
+                                    ((isResolved . :json-false) (isOutdated . t))
+                                    ((isResolved . :json-false) (isOutdated . :json-false)))))))
+    (should (equal `((headRefOid . ,head) (threadCount . 3)
+                     (resolvedCount . 1) (unresolvedCount . 2))
+                   (che-tool-pr-state--thread-summary observation)))
+    (should (equal `((headRefOid . ,head) (threadCount . 0)
+                     (resolvedCount . 0) (unresolvedCount . 0))
+                   (che-tool-pr-state--thread-summary `((headRefOid . ,head) (threads)))))))
 
 (provide 'test-che-tool-pr-threads)

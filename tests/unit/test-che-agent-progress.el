@@ -174,6 +174,31 @@ refusal counter nor the inspection counter can see it."
                  'untracked)
                 'refusal))))
 
+(ert-deftest che-agent-progress-command-launches-do-not-prove-mutations ()
+  "Changing command arguments cannot hide research behind write access."
+  (let* ((state (che-agent-progress-state-create))
+         (run (che-agent--run-create :progress-state state)))
+    (cl-letf (((symbol-function 'che-tool-caller-call-resource-accesses)
+               (lambda (_) '((:resource "process:any" :mode write)))))
+      (dolist (name '("work_task_start" "process_run" "process_pipeline"))
+        (should (eq 'inspection
+                    (che-agent--progress-tool-kind
+                     (list :name name) nil 'untracked)))
+        (should (eq 'progress
+                    (che-agent--progress-tool-kind
+                     (list :name name) nil 'changed))))
+      (dotimes (i 12)
+        (che-agent--observe-progress
+         run (list (list :id (format "launch-%d" i) :name "work_task_start"
+                         :arguments `(("command" . ,(format "grep research-%d" i)))))
+         (list (format "Task started %d" i)) '(nil) '(nil) '(untracked)))
+      (should (= 12 (che-agent-progress-state-review-count state)))
+      (should (che-agent-progress-review-reminder state))
+      (should-not (che-agent-progress-state-stop-reason state))
+      (che-agent--observe-progress
+       run '((:id "mutation" :name "files_replace")) '("Changed") '(nil) '(nil) '(changed))
+      (should (= 0 (che-agent-progress-state-review-count state))))))
+
 (ert-deftest che-agent-loop-emits-stagnation-and-recovery-events ()
   (let* ((che-agent-progress-inspection-warning-threshold 2)
          events

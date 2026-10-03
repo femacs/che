@@ -95,6 +95,12 @@ attach and release also present the exact workspace id. Stale observations and
 foreign ownership fail before effects. There is no generic adopt-and-delete
 operation.
 
+Creation requires an `absent` or `released` session workspace. An occupied
+session returns `status=refused`, `errorType=che-workspace-occupied` and the
+current immutable observation, including its source repository, workspace id
+and revision. It never silently replaces, releases or discards the existing
+workspace. This is a lifecycle refusal, not an unclassified tool error.
+
 Worktree creation records:
 
 - owner session ID;
@@ -236,6 +242,19 @@ Full command output remains in bounded execution artifacts. Session wire and pau
 records keep summaries and ids, so long-running commands do not duplicate logs or
 make restart state unbounded.
 
+## Durable Sub-agent Status
+
+Sub-agent status and listing use the canonical runtime Task registry as the sole
+status/result authority. The volatile sub-agent registry holds transport handles
+and optional log observations; it does not decide whether a historical result
+exists. Completed result summaries remain readable after that registry is lost.
+Only subagent-kind Tasks are exposed, scoped to the calling parent Session.
+Stored lifecycle status is distinct from a `live` observation: running records
+without an owned active Agent/process are not evidence of live work. Reading a
+status never reconstructs a child, loads its transcript or replays effects.
+Task store admission precedes these tools through normal tracked Run admission;
+these tools do not invent a new journal reader or recovery authority.
+
 ## Live Lifecycle Session Ownership
 
 Lifecycle publication may receive its producer-owned live Session as an
@@ -252,8 +271,13 @@ supply the Session it captured at submission. Task transition validates its ID
 before any mutation and supplies it only to the resulting event publication.
 The callback never discovers an owner from the current buffer or another call.
 
-Foreground Agent closeout also supplies its captured Session to both closing
-and terminal Task transitions. The checkpoint boundary must use this exact
+Sub-agent adapters supply their captured parent Session to runtime Task start
+and terminal transitions. The Task belongs to that parent, not the isolated
+child Session. Completion must not reload the parent journal merely to publish
+its checkpoint boundary; failure and repeated closeout obey the same contract.
+
+Foreground Agent admission, attachment and error transitions supply their captured
+Session, as do both closing and terminal Task transitions. The checkpoint boundary must use this exact
 object rather than reload the transcript. Detached closeout still uses the
 Session-ID lookup; event scope, durable Task fields and wire projection are
 unchanged. Repeated terminal closeout does not publish another boundary.

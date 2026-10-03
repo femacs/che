@@ -282,5 +282,67 @@ function expecting a plist silently receives values in the wrong slots."
                                         nil nil "log-test")))
        (should (string-match-p "first answer" text))))))
 
+(ert-deftest che-session-log-unclassified-record-is-visible-without-inferred-turn ()
+  (let* ((message (make-che-message :id "unstamped" :role :user :content "Original objective"))
+         (text (che-session-log--render-query (list message) 1 1 nil)))
+    (should (string-match-p "Unclassified records" text))
+    (should (string-match-p "Original objective" text))
+    (should-not (string-match-p "=== turn" text))
+    (should-not (che-transcript-turn message))))
+
+(ert-deftest che-session-log-provider-role-name-matches-keyword-role ()
+  (should (che-session-log-match-p
+           (make-che-message :role :assistant :content "answer")
+           '(:role "assistant")))
+  (should-not (che-session-log-match-p
+               (make-che-message :role :user :content "question")
+               '(:role "assistant"))))
+
+(ert-deftest che-session-log-query-never-restores-runtime-state ()
+  (che-test-with-temp-dir
+   (let ((che-session-directory temp-dir)
+         (session (test-session-log--session)))
+     (che-session-save session)
+     (cl-letf (((symbol-function 'che-session-load)
+                (lambda (&rest _) (ert-fail "Query restored runtime state"))))
+       (should (string-match-p "first answer"
+                               (che-session-log-lookup '(:session-id "log-test" :role "assistant"))))))))
+
+(ert-deftest che-session-log-reader-skips-large-state-and-torn-tail ()
+  (che-test-with-temp-dir
+   (let ((che-session-directory temp-dir)
+         (session (test-session-log--session)))
+     (che-session-save session)
+     (let ((file (che-session-log-path session)))
+       (with-temp-buffer
+         (insert "{\"type\":\"state\",\"large\":\"")
+         (insert (make-string (* 17 1024 1024) ?s))
+         (insert "\"}\n{\"type\":\"message\",\"content\":\"torn")
+         (write-region (point-min) (point-max) file 'append 'silent))
+       (should (string-match-p "first answer"
+                               (che-session-log-lookup '(:session-id "log-test" :text "first answer" :limit 1))))))))
+
+(ert-deftest che-session-log-native-async-query-keeps-parent-responsive ()
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (test-session-log--session))
+          (che--current-session session) result reason (beats 0))
+     (che-session-save session)
+     (let* ((timer (run-at-time 0.001 0.001 (lambda () (cl-incf beats))))
+            (handle (che-session-log-read-async
+                     '(nil "ai-final" nil "assistant" nil nil nil 2 "log-test")
+                     (lambda (r) (setq result r)) (lambda (r) (setq reason r))))
+            (deadline (+ (float-time) 5)))
+       (unwind-protect
+           (progn
+             (should-not result)
+             (while (and (null result) (null reason) (< (float-time) deadline))
+               (accept-process-output nil 0.005))
+             (should-not reason)
+             (should (string-match-p "first answer" result))
+             (should (> beats 0)))
+         (cancel-timer timer)
+         (funcall (plist-get handle :cancel)))))))
+
 (provide 'test-che-session-log)
 ;;; test-che-session-log.el ends here
