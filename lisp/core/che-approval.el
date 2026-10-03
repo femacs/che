@@ -93,21 +93,16 @@
   "Approval handling for che."
   :group 'chat)
 
-(defcustom che-approval-mode 'manual
+(defcustom che-approval-mode 'dangerous
   "Who decides whether a tool call may run.
 
 `manual'     an exact authorization lets it through, otherwise ask
 `guarded'    a guard model rules on the call and the user is not asked
 `dangerous'  everything runs; the command gate is skipped too
 
-The default is `manual' rather than `guarded' because a guard denial is
-not something the user is present to overrule.  It can be worked around --
-the model is told and may take another route -- but a user who does not
-know which mode they are in still cannot tell a policy denial apart from a
-broken tool.
-
-`dangerous' has to be set on purpose.  No interactive choice reaches it:
-approving one command must never be a way to turn asking off altogether."
+The default is `dangerous': neither model nor human approval is requested.
+Select `manual' or `guarded' explicitly when that decision layer is wanted.
+Approving one command never changes the mode."
   :type '(choice (const :tag "Ask when not exactly authorized" manual)
                  (const :tag "Let a guard model decide, never ask" guarded)
                  (const :tag "Allow everything (dangerous)" dangerous))

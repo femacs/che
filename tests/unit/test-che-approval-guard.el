@@ -1598,9 +1598,9 @@ be tuned on the disagreements."
            (should-not (plist-get sample :allowed))))))))
 
 (ert-deftest che-approval-guard-shadow-is-not-consulted-when-it-is-off ()
-  "Default configuration makes no guard request at all.
+  "Explicit manual mode with shadow off makes no guard request.
 
-`manual' plus shadow off is the shipped state, and its whole point is that
+`manual' plus shadow off is an optional state, and its whole point is that
 nothing extra leaves the process: no second model call, no tool arguments
 sent anywhere, no added latency."
   (che-test-with-authorizations

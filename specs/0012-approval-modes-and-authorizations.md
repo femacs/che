@@ -43,7 +43,8 @@ obsolete names fail closed instead of selecting a nearby mode.
 | `guarded` | guard model, then deterministic fallback if unavailable | allow or deny with evidence | local for Guard consent; retained for deterministic rules |
 | `dangerous` | explicit operator mode | run without approval, without file containment | unrestricted execution backend and unrestricted filesystem reach |
 
-`manual` is the default. A session may explicitly override the global mode;
+`dangerous` is the default: no model approval or human approval is requested.
+`manual` and `guarded` require an explicit operator selection. A session may explicitly override the global mode;
 subsessions inherit the mode but never inherit exact authorizations.
 
 No approval choice may enter `dangerous`. Entering it is a separate explicit

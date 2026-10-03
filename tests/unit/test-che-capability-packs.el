@@ -302,46 +302,26 @@
            (plist-get (che-agent-profile--effective-tool-config session profile)
                       :advertised-tools)))))
 
-(ert-deftest che-capability-web-reader-renders-html-with-shr ()
-  "Test the shared web tool returns rendered page text."
-  (cl-letf (((symbol-function 'url-retrieve-synchronously)
-             (lambda (&rest _args)
-               (let ((buffer (generate-new-buffer " *capability-web*")))
-                 (with-current-buffer buffer
-                   (insert "HTTP/1.1 200 OK\r\n\r\n")
-                   (insert "<html><body><h1>Hello</h1><p>World</p></body></html>"))
-                 buffer))))
-    (let ((result
-           (che-capability-web-eww-read
-            "https://example.invalid/page")))
-      (should (string-match-p "Hello"
-                              (cdr (assoc 'content result))))
-      (should (string-match-p "World"
-                              (cdr (assoc 'content result)))))))
+(ert-deftest che-capability-web-reader-refuses-synchronous-parent-io ()
+  "The replaced transport cannot retrieve or render in the parent."
+  (let (requested)
+    (cl-letf (((symbol-function 'url-retrieve-synchronously)
+               (lambda (&rest _) (setq requested t) nil)))
+      (should-error (che-capability-web-eww-read "https://docs.example.org/manual")))
+    (should-not requested)))
 
 (ert-deftest che-capability-web-reader-has-nonblocking-tool-path ()
-  "Test web reads expose an asynchronous cancellable execution path."
-  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
-        result)
+  "The canonical tool exposes only its owned cancellable document worker."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq)) called)
     (che-capability-register-tools)
-    (cl-letf (((symbol-function 'url-retrieve)
-               (lambda (_url callback &rest _args)
-                 (let ((buffer (generate-new-buffer
-                                " *capability-web-async*")))
-                   (with-current-buffer buffer
-                     (insert "HTTP/1.1 200 OK\r\n\r\n")
-                     (insert "<html><body>Async page</body></html>")
-                     (funcall callback nil))
-                   buffer))))
-      (funcall
-       (che-forged-tool-async-function
-        (che-tool-forge-get 'web_eww_read))
-       '("https://example.invalid/async" 1000)
-       (lambda (value) (setq result value))
-       #'ert-fail))
-    (should (string-match-p
-             "Async[[:space:]]+page"
-             (cdr (assoc 'content result))))))
+    (cl-letf (((symbol-function 'che-documentation-read-async)
+               (lambda (argv _success _failure)
+                 (setq called argv) (list :cancel #'ignore))))
+      (let ((handle (funcall
+                     (che-forged-tool-async-function (che-tool-forge-get 'web_eww_read))
+                     '("https://docs.example.org/manual" 1000) #'ignore #'ert-fail)))
+        (should (functionp (plist-get handle :cancel)))))
+    (should (equal called '("https://docs.example.org/manual" 1000)))))
 
 (ert-deftest che-capability-office-org-workflow-captures-and-updates ()
   "Test Org agenda, capture, TODO update, and scheduling."

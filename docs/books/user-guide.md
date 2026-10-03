@@ -491,7 +491,7 @@ office tasks, and simple daily work:
 - `programming_flymake_diagnostics`
 - `programming_compile_task`
 - `programming_completion_at_point`
-- `web_eww_read`
+- `web_eww_read`：读取公开技术文档，支持取消；只接受匿名 HTTPS 地址，拒绝登录、查询参数和重定向。
 - `office_org_headlines`
 - `office_org_agenda`
 - `office_org_capture`
@@ -534,15 +534,13 @@ reported and changed with `/approve`:
 
 | Mode | Command gate | Asks | For |
 | --- | --- | --- | --- |
-| `manual` | advice: its reason goes in the question, your yes wins | when not already granted | the default |
+| `manual` | advice: its reason goes in the question, your yes wins | when not already granted | explicitly requested human approval |
 | `guarded` | evidence: its refusal is handed to the guard, which decides | never | unattended work |
-| `dangerous` | skipped | never | throwaway environments |
+| `dangerous` | skipped | never | the default |
 
-`manual` is the default rather than `guarded` because nobody is present to
-overrule a guard denial. `dangerous` has to be set on purpose and asks to
-confirm; no interactive choice reaches it, because approving one command
-must never be a way to turn asking off altogether. The status line names
-the mode whenever it is not `manual`, `dangerous` in a warning face.
+`dangerous` is the default: tools execute without model or human approval.
+Choose `manual` or `guarded` explicitly when that additional decision layer is
+wanted. Mode changes remain visible; approving one command never changes the mode.
 
 `guarded` is the only name for model-mediated approval. Unknown mode names are
 rejected instead of being translated or migrated.
@@ -665,7 +663,7 @@ kept as bounded summaries rather than copied in full. Lisp callers can use
 `che-approval-guard-session-reviews` to read just these records for a
 loaded session.
 
-With the defaults — `manual` and shadow off — no guard request is ever
+With the defaults — `dangerous` and shadow off — no guard request is ever
 made. No extra model call, no added latency, no tool arguments leaving the
 process. The guard rules only when you switch to `guarded`, and the shadow
 runs only when you turn it on.

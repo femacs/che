@@ -75,10 +75,23 @@ reachable."
 
 ;;; The three modes
 
-(ert-deftest che-approval-mode-defaults-to-manual ()
-  "The default has to be the mode where a refusal can be appealed."
-  (should (eq che-approval-mode 'manual))
-  (should (eq (che-approval-effective-mode nil) 'manual)))
+(ert-deftest che-approval-mode-defaults-to-dangerous ()
+  "The default makes no model or human approval request."
+  (should (eq che-approval-mode 'dangerous))
+  (should (eq (che-approval-effective-mode nil) 'dangerous)))
+
+(ert-deftest che-approval-default-skips-model-and-human ()
+  "The shipped default authorizes without either additional decision layer."
+  (let ((che-approval-guard-shadow nil)
+        (che-approval-decision-function (lambda (&rest _) (error "Human approval reached")))
+        consent)
+    (cl-letf (((symbol-function 'che-approval-guard-request)
+               (lambda (&rest _) (error "Model guard reached"))))
+      (che-approval-authorize-async
+       (test-che-approval-tool 'default-write)
+       '(:name "default-write" :arguments nil) nil nil
+       (lambda (value &rest _) (setq consent value)))
+      (should (eq consent 'dangerous)))))
 
 (ert-deftest che-approval-mode-normalization-does-not-intern-unknown-input ()
   "Configuration text maps only to the three declared approval modes."

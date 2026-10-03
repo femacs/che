@@ -957,7 +957,8 @@ digest to the next request."
     (che-agent--clear-overflow-recovery run)
     ;; Between turns, with no request in flight, is where a summary can be
     ;; written without racing the turn it describes.
-    (che-agent--maybe-auto-compact run)
+    (when (eq status 'completed)
+      (che-agent--maybe-auto-compact run))
 
     (when-let* ((session (che-agent-run-state-session run)))
       (che-run-intervention-unregister-runtime
@@ -2460,16 +2461,20 @@ that refuses; the Agent loop only names a refusal it made itself."
   "Update RUN progress from ordered tool observations.
 
 REFUSALS carries one structured refusal record per call, or nil when the runtime
-did not refuse it; only that advances the refusal threshold.  FAILURES
+did not refuse it.  Each refused tool/class advances the threshold at most once
+per batch, before the model can receive feedback and choose again.  FAILURES
 carries whether the call succeeded at all, which is what the failure ledger
 records: an execution outcome never advances refusal counts, cannot prove
 progress, and remains subject to inspection review and unchanged-retry policy."
-  (let ((state (che-agent-run-state-progress-state run)))
+  (let ((state (che-agent-run-state-progress-state run))
+        (observed-refusals (make-hash-table :test 'equal)))
     (while calls
       (let* ((call (car calls))
              (refusal (car refusals))
              (kind (che-agent--progress-tool-kind
                     call refusal (car progresses)))
+             (refusal-key (and refusal
+                               (che-agent--progress-refusal-key call refusal)))
              (digest (che-agent--progress-result-digest (car results) call))
              (observation-kind
               (cond
@@ -2479,13 +2484,18 @@ progress, and remains subject to inspection review and unchanged-retry policy."
                ((and (car failures) (not refusal) (not (eq kind 'neutral))) 'inspection)
                (t kind)))
              (event
-              (che-agent-progress-observe
-               state observation-kind
-               (pcase observation-kind
-                 ('refusal (che-agent--progress-refusal-key call refusal))
-                 ('inspection (concat (che-agent--progress-inspection-key call) ":" digest))
-                 (_ nil))
-               refusal)))
+              (unless (and refusal-key (gethash refusal-key observed-refusals))
+                (when refusal-key (puthash refusal-key t observed-refusals))
+                (che-agent-progress-observe
+                 state observation-kind
+                 (pcase observation-kind
+                   ('refusal refusal-key)
+                   ('inspection (concat (che-agent--progress-inspection-key call) ":" digest))
+                   (_ nil))
+                 (and refusal
+                      (plist-put (copy-sequence refusal) :tool
+                                 (or (plist-get refusal :tool)
+                                     (plist-get call :name) "tool")))))))
         (unless (or refusal (car failures) (eq kind 'neutral))
           (che-agent-progress-record-evidence
            state (che-agent-tool-call-id call) digest))

@@ -11,6 +11,12 @@ from untrusted proposal values. Historical discussion below describes the genera
 policy; this explicit scoped revision governs that operation. Missing or corrupt
 provenance remains refused; conversation history and Agent reasoning remain absent.
 
+Spec061 also defines the system-validated native publication preparation view.
+Only reconstructed local observations enter that facts section. The proposed
+operation and literal content remain untrusted; signature verification and exact
+receipt/effect authority are explicitly pending. This changes evidence display,
+not the Guard verdict, confidence threshold or execution permission.
+
 liuchong
 
 ## 核心问题
@@ -753,7 +759,7 @@ guard 会看到的分布。** 依据在 `che-approval-authorize` 的那个 `cond
 恰好是那套不可用的查表规则,用户发现照旧被拒,下一步就是去开 `dangerous`,安全上更差)。
 第六节那条"先影子直到过线"的业界建议在这里不适用,因为那条建议假设兜底策略本身可用。
 
-**出厂默认状态,一次说清(这是最容易被时间冲掉的部分)。** 默认模式是 `manual`
+**出厂默认状态,一次说清(这是最容易被时间冲掉的部分)。** 默认模式是 `dangerous`
 (spec 012),`che-approval-guard-shadow` 默认 nil。两者相乘的结果是:**默认配置下
 一次 guard 请求都不会发生**——没有额外的模型调用、没有额外延迟、没有额外花费、
 工具参数不会离开本进程。guard 只在用户主动切到 `guarded` 时才裁决,影子只在用户
@@ -867,7 +873,7 @@ spec 012 记过的那个形状("同一条 authorization 生效与否取决于工
 
 ### 模式与改名
 
-1. `che-approval-modes` 为 `(manual guarded dangerous)`,默认 `manual`。
+1. `che-approval-modes` 为 `(manual guarded dangerous)`,默认 `dangerous`。
 2. 持久化只写 `approvalMode: "guarded"`，不写独立的自动审批布尔字段。
 3. `/approve guarded` 生效；未知模式直接报错，不作为别名处理。
 4. `manual` 与 `dangerous` 的既有验收(spec 012 第 1–15 条)全部仍然通过。
@@ -961,7 +967,7 @@ spec 012 记过的那个形状("同一条 authorization 生效与否取决于工
 ### 影子运行
 
 27. `che-approval-guard-shadow` 默认为 nil:`guarded` 下 guard 的裁决直接生效。
-27a. **出厂默认零请求。** 不动任何配置(模式为 `manual`、影子为 nil),跑一轮包含
+27a. **出厂默认零请求。** 不动任何配置(模式为 `dangerous`、影子为 nil),跑一轮包含
      需要审批的工具调用的会话,断言 guard 的请求函数**一次都没有被调用**。这条守的是
      "做出来但默认不启动":桩掉 `che-approval-guard-request` 并断言调用计数为 0。
 27b. 影子开关的 docstring 含花钱、发送参数、不影响执行三项说明(第 12 条)。
@@ -1088,3 +1094,13 @@ Guard adjudication precedes issuance of a distinct exact one-use receipt, and na
 execution rechecks membership and consumes its observation before an effect can
 start. A fresh read verifies submitted or unknown outcomes. No arbitrary thread
 IDs, comments, reviews, merge, credential changes or protection bypass are allowed.
+
+## Anonymous Public Documentation
+
+Spec070 replaces the web_eww_read transport with one bounded anonymous HTTPS
+worker. A scoped model rule allows recognizable public technical documentation
+through that implementation, without permitting generic PR pages or arbitrary
+outbound fetches. The declared child disables cookies, auth sources, redirects
+and proxy environment; TLS verification and ordinary confidence requirements
+remain. Literal URL/path and returned page content are untrusted. There is no
+local automatic allow, downloaded execution, credential or project-content upload.

@@ -590,5 +590,32 @@
         (should (equal "verified" (alist-get 'status result)))
         (che-publish-test--git owned "verify-commit" (alist-get 'verifiedHead result))))))
 
+(ert-deftest che-tool-vcs-publish-guard-separates-validated-prechecks ()
+  "Guard receives native preparation facts without premature effect authority."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let* ((raw (che-publish-test--call "push" seed '("remote" . "origin")
+                                         '("branch" . "feat/fixture")))
+           (prepared (car (che-publish-test--prepare raw)))
+           (tool (che-tool-forge-get 'vcs_publish))
+           (view (cdr (assoc "validated_native_publication_view"
+                             (che-approval-guard--adjudication-arguments
+                              'vcs_publish prepared))))
+           (payload (che-approval-guard--payload tool prepared nil nil)))
+      (should view)
+      (should (equal "vcs.publish.push" (alist-get 'operation view)))
+      (should (equal seed (alist-get 'head (alist-get 'facts view))))
+      (should (string-match-p "SYSTEM-VALIDATED NATIVE FACTS" payload))
+      (should (equal "pending after consent" (alist-get 'signatureVerification view)))
+      (should (equal raw (list :id (plist-get raw :id) :name "vcs_publish"
+                              :arguments (che-approval-guard--adjudication-arguments
+                                          'vcs_publish raw))))
+      (let* ((bad (copy-tree prepared))
+             (plan (cdr (assoc "__normalized_plan" (plist-get bad :arguments)))))
+        (setcdr (assq 'digest plan) "forged")
+        (should-error (che-approval-guard--adjudication-arguments 'vcs_publish bad)))
+      (should (zerop (hash-table-count che-authorization--receipts)))
+      (should (zerop (hash-table-count che-execution--network-authorizations))))))
+
 (provide 'test-che-tool-vcs-publish)
 ;;; test-che-tool-vcs-publish.el ends here

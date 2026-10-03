@@ -25,6 +25,14 @@ GitHub push URL are observed locally before consent. No model repository, URL,
 argv, executable, token, environment, reviewer, merge or deployment field exists.
 A normalized plan binds operation, complete proposal, native facts and repository.
 Changing operation, number, facts, ownership or digest refuses.
+Preparation refusals retain a closed diagnostic cause for recognized structural
+validation failures: identity-changed, publication-identity-changed,
+repository-changed, head-changed, invalid-observation, invalid-push-observation
+or conversation-observation-invalid. The latter retains the existing refusal
+for absent, stale or foreign conversation membership.
+Unrecognized exception text becomes unclassified. Raw exception text, arguments,
+credentials and repository output are never returned through this diagnostic.
+These codes describe failure only; they grant no admission, retry or authority.
 
 After exact consent, repeat local observations and verify commit signature before
 one cancellable authenticated host request. Every request claims its own existing

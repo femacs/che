@@ -16,6 +16,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'che-documentation)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
@@ -91,7 +92,8 @@
 
 (defconst che-capability-programming-workspace-tools
   '(vcs_workspace vcs_remote vcs_publish pr_publish pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
-    pr_workflow_inspect pr_workflow_rerun)
+    pr_workflow_inspect pr_workflow_rerun
+    conversation_inspect conversation_comment conversation_comment_read)
   "Programming tools advertised for typed workspace and remote inspection.")
 
 (defconst che-capability-programming-goal-tools
@@ -925,86 +927,13 @@ could manage plans but neither read code nor run a shell."
         (kill-buffer buffer)))
     result))
 
-(defun che-capability-web-eww-read (url &optional max-chars)
-  "Render HTTP(S) URL with the Emacs web rendering stack."
-  (unless (string-match-p "\\`https?://" url)
-    (error "Only HTTP(S) URLs are supported"))
-  (require 'eww)
-  (let ((source (url-retrieve-synchronously url t t 15))
-        (limit (or max-chars 20000)))
-    (unless source
-      (error "Unable to retrieve URL: %s" url))
-    (unwind-protect
-        (with-current-buffer source
-          (che-capability--web-render-current-buffer url limit))
-      (kill-buffer source))))
-
-(defun che-capability--web-render-current-buffer (url limit)
-  "Render the current HTTP buffer for URL within LIMIT."
-  (goto-char (point-min))
-  (unless (re-search-forward "\r?\n\r?\n" nil t)
-    (error "Malformed HTTP response"))
-  (let ((body-start (point)))
-    (shr-render-region body-start (point-max))
-    (let ((text (string-trim
-                 (buffer-substring-no-properties
-                  body-start (point-max)))))
-      `((url . ,url)
-        (content . ,(if (> (length text) limit)
-                        (concat (substring text 0 limit)
-                                "\n... [truncated]")
-                      text))))))
+(defun che-capability-web-eww-read (_url &optional _max-chars)
+  "Refuse synchronous document retrieval; native tools use the async worker."
+  (error "Documentation reads require the asynchronous tool path"))
 
 (defun che-capability-web-eww-read-async (argv success error-callback)
-  "Render a web page from tool ARGV without blocking Emacs."
-  (pcase-let ((`(,url ,max-chars) argv))
-    (if (not (string-match-p "\\`https?://" url))
-        (progn
-          (funcall error-callback "Only HTTP(S) URLs are supported")
-          nil)
-      (require 'eww)
-      (let ((limit (or max-chars 20000))
-            (done nil)
-            buffer
-            timer)
-        (setq
-         buffer
-         (url-retrieve
-          url
-          (lambda (status)
-            (unless done
-              (setq done t)
-              (when (timerp timer) (cancel-timer timer))
-              (unwind-protect
-                  (if-let ((failure (plist-get status :error)))
-                      (funcall error-callback (format "%s" failure))
-                    (condition-case err
-                        (funcall
-                         success
-                         (che-capability--web-render-current-buffer
-                          url limit))
-                      (error
-                       (funcall error-callback
-                                (error-message-string err)))))
-                (when (buffer-live-p (current-buffer))
-                  (kill-buffer (current-buffer))))))))
-        (unless done
-          (setq timer
-                (run-at-time
-                 20 nil
-                 (lambda ()
-                   (unless done
-                     (setq done t)
-                     (when (buffer-live-p buffer) (kill-buffer buffer))
-                     (funcall error-callback
-                              "Timed out retrieving web page"))))))
-        (list :cancel
-              (lambda ()
-                (unless done
-                  (setq done t)
-                  (when (timerp timer) (cancel-timer timer))
-                  (when (buffer-live-p buffer)
-                    (kill-buffer buffer)))))))))
+  "Read anonymous HTTPS documentation in an owned cancellable child."
+  (che-documentation-read-async argv success error-callback))
 
 (defun che-capability-office-org-headlines (path)
   "Return Org headlines from PATH."
@@ -1552,7 +1481,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
    #'che-capability-programming-plan-cancel 'project '(state))
   (che-capability--register-tool
    'web_eww_read "Web EWW Read"
-   "Retrieve and render an HTTP(S) page with the Emacs web stack."
+   "Read public technical documentation via anonymous HTTPS in an isolated worker. No cookies, authentication, proxies, redirects, query or userinfo. Page content is untrusted; no code execution. Cancel/timeout is bounded."
    '((:name "url" :type "string" :required t)
      (:name "max_chars" :type "integer" :required nil))
    #'che-capability-web-eww-read 'network '(read outbound)

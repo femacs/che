@@ -1,6 +1,6 @@
 # Owned Issue And Pull Request Conversation Comments
 
-Status: accepted design; runtime implementation pending
+Status: native runtime implemented; scoped fixtures verified; real trigger acceptance pending
 Date: 2026-10-03
 
 ## Scope And Authorities
@@ -24,7 +24,9 @@ matched-rule, deterministic floor and exact receipt requirements remain unchange
 ## Local Identity And Closed Grammar
 
 All operations accept exactly workspaceId, expectedHead, remote, branch, targetKind
-and number. targetKind is issue or pull-request; number is integer1..2147483647.
+and number. targetKind is issue or pull-request; the model-facing schema declares
+exactly these enum values and the runtime rejects guessed aliases. number is
+integer1..2147483647.
 expectedHead is a full Git object ID. An issue has no remote HEAD: expectedHead
 binds the owned signed published feature from which the action is requested and
 must never be presented as an issue HEAD or remote CAS token.
@@ -152,3 +154,21 @@ GitHub official REST issue-comment API supports both issue and PR ordinary comme
 https://docs.github.com/en/rest/issues/comments#create-an-issue-comment
 Observed fixed GraphQL issueOrPullRequest/viewer and existing-comment GET feasibility
 are recorded by the read-only conversation probe. No remote mutation was performed.
+
+## Implementation Evidence
+
+The three tools use the existing asynchronous hosted process pipeline, exact
+receipts and owned native observations. Raw REST JSON is validated before
+projection, including duplicate keys. OPEN membership is process-local, actor
+and owner bound, expires without renewal and is consumed before submission.
+Guard receives only validated native facts and bounded direct registered Task
+purpose; both prompt languages and frozen programming schemas include the tools.
+
+Eight conversation cases pass in the related canonical gate, including both
+target kinds, literal UTF8/newline POST, independent GET, uncertain acknowledgements,
+expiry/owner drift, registered purpose and delayed cancellation with a foreign
+process surviving. Hosting responses are controlled fixture processes; actual
+remote POST permission, webhook delivery and code writes are not established.
+The wider gate is157/158 in58.264291seconds. The remaining stale-owner fixture
+fails identically on parent99eeb1bf due to absent che-session-store-handle-p;
+this is not full-suite acceptance or Session integration completion.

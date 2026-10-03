@@ -685,5 +685,26 @@ the same tool are different operations."
       (should (string-match-p "No unused successful Progress call IDs are retained" text))
       (should-not (string-match-p "opaque-" text)))))
 
+(ert-deftest che-agent-progress-batch-refusals-count-decision-opportunities ()
+  "One preplanned batch cannot represent four informed retry decisions."
+  (let* ((state (che-agent-progress-state-create))
+         (run (che-agent--run-create :progress-state state))
+         (calls (cl-loop for index below 4
+                         collect (list :id (format "batch-%d" index)
+                                       :name "files_replace")))
+         (refusal (list :class 'contract :reason 'file-not-read
+                        :text "File must be read before it is modified")))
+    (dotimes (batch 4)
+      (che-agent--observe-progress
+       run calls (make-list 4 "refused") (make-list 4 refusal)
+       (make-list 4 t) (make-list 4 nil))
+      (should (= (1+ batch)
+                 (che-agent-progress-state-same-refusal-count state)))
+      (if (< batch 3)
+          (should-not (che-agent-progress-state-stop-reason state))
+        (should (string-match-p
+                 "files_replace: contract"
+                 (che-agent-progress-state-stop-reason state)))))))
+
 (provide 'test-che-agent-progress)
 ;;; test-che-agent-progress.el ends here

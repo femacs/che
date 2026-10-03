@@ -35,6 +35,15 @@ configured target digest and exact upstream/default-branch facts. The model does
 not supply metadata roots, argv, policy, consent or signing arguments. Prepared
 plans are reconstructed and compared against the closed grammar before use.
 
+Guard receives these reconstructed preparation facts in a separate
+system-validated publication view; literal paths, message and operation proposal
+remain untrusted request data. The view identifies completed read-only ownership,
+registration, topology, HEAD and push configuration checks. It explicitly labels
+signature verification, exact consent/receipt and execution revalidation as still
+pending. No prepared view grants authority or implies a remote effect. Missing
+observations do not yield a validated view; malformed seals or changed ownership
+refuse before the model adjudication request.
+
 ## Authority And Scheduling
 
 Only the active registered workspace owned by this exact Session may mutate.

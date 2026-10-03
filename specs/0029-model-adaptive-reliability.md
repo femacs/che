@@ -43,6 +43,13 @@ structured data, and is never recovered by matching prose in the result text.
 - repeated refusals of the *same operation by class* (tool plus refusal class,
   never the arguments) are counted; a refusal for one path is a refusal for
   every path;
+- the counting unit is an informed model decision opportunity. Within one
+  settled tool batch, each tool/class refusal key advances this counter at most
+  once: the model chose those calls before receiving any of their results.
+  Every refused call still retains its own result and failure-ledger observation;
+  deduplication grants no permission or effect and extends no global budget.
+  The same key in each subsequent model batch advances the retained counter,
+  even after inspections or argument changes. Only actual progress clears it;
 - at `che-agent-progress-refusal-warning-threshold` (2) the request the model is
   about to receive carries a reminder that names the boundary and forbids trying
   another path or argument, and asks it to change approach or state the blocker;
@@ -411,6 +418,8 @@ session migration or a second Agent implementation.
 - A stagnation stop carries the tool, the class and the boundary text in its
   event payload, and the UI draws a terminal row for it with the streamed
   response block closed, exactly as it does for a completed or stopped run.
+  The Agent attaches the canonical call tool name when the structured refusing
+  layer omits it; refusal class and text remain the layer's original data.
 - An `agent-end` with status `error` closes the response block and records the
   same terminal row, so no terminal outcome leaves a tool result as the last
   visible thing in the conversation.
