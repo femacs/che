@@ -79,13 +79,24 @@
      (string-trim (che-message-content message))
      che-session-title-max-source-width nil nil t)))
 
+(defun che-session-title--planning-source (session)
+  "Return the owned preparation head, which never authorizes a request."
+  (let* ((key (che-session--authority-key session))
+         (store (che-session-store-get (car key) (cdr key)))
+         (predecessor (and store (che-session--owned-predecessor store))))
+    (if predecessor
+        (plist-get (che-session-store-candidate-sealed predecessor) :session)
+      session)))
+
 (defun che-session-title-needed-p (session)
-  "Return non-nil when SESSION should make an automatic title request."
-  (and (che-session-anonymous-p session)
-       (che-session-title--first-user-text session)
-       (< (che-session-title--attempts session)
-          che-session-title-max-attempts)
-       (not (che-session-title--request-live-p session))))
+  "Return whether the owned head needs naming, including queued manual intent."
+  (condition-case nil
+      (let ((source (che-session-title--planning-source session)))
+    (and (che-session-anonymous-p source)
+         (che-session-title--first-user-text source)
+         (< (che-session-title--attempts source) che-session-title-max-attempts)
+         (not (che-session-title--request-live-p source))))
+    (error nil)))
 
 (defun che-session-title--normalize (value)
   "Return VALUE as a safe bounded one-line title, or nil."
@@ -114,13 +125,41 @@
                           plain che-session-title-max-width nil nil t))))
       (and bounded (not (string-blank-p bounded)) bounded))))
 
-(defun che-session-title--save-state (session state)
-  "Persist automatic title STATE for SESSION."
-  (che-session-metadata-set session 'auto-title-state state)
-  (unless (eq state 'requesting)
-    (che-session-metadata-set session 'auto-title-requested-at nil))
-  (when che-session-auto-save
-    (che-session-save-state session)))
+(defun che-session-title--current-p (session request-id)
+  "Return whether REQUEST-ID still owns the latest prepared title state."
+  (let ((source (che-session-title--planning-source session)))
+    (and (che-session-anonymous-p source)
+         (eq (che-session-title--state source) 'requesting)
+         (equal request-id
+                (che-session-metadata-get source 'auto-title-request-id)))))
+
+(defun che-session-title--finish (session request-id title callback deadline owner-key)
+  "Publish one owned title result; resume on settlement during publication CAS.
+Never dispatch another model request, and never overwrite a newer intent."
+  (let* ((key (che-session--authority-key session))
+         (store (che-session-store-get (car key) (cdr key))))
+    (cond
+     ((or (not (equal key owner-key)) (null store)
+          (che-session-store-frozen-p store)) nil)
+     ((che-session-store-publication store)
+      (when (< (float-time) deadline)
+        (che-session-store-handle-then
+         (che-session-store-candidate-handle (che-session-store-publication store))
+         (lambda (handle)
+           (when (and (che-session-store-handle-published-p handle)
+                      (< (float-time) deadline))
+             (che-session-title--finish
+              session request-id title callback deadline owner-key))))))
+     (t
+      (condition-case err
+          (when (che-session-title--current-p session request-id)
+            (if title
+                (che-session-set-name session title 'automatic callback)
+              (che-session-update-metadata-async
+               session '((auto-title-state . failed) (auto-title-requested-at))
+               '(auto-title-request-id))))
+        (error (che-log "[Session] Automatic title publication refused: %s"
+                        (error-message-string err))))))))
 
 (defun che-session-title--request-messages (source)
   "Return the isolated title-generation messages for SOURCE."
@@ -140,49 +179,51 @@
     :content source)))
 
 (defun che-session-title-request (session provider model &optional callback)
-  "Request and apply a title for anonymous SESSION.
-
-PROVIDER and MODEL are the exact route used by the completed first run.
-CALLBACK receives the applied title.  The request is isolated from the
-conversation and returns its asynchronous transport handle, or nil when no
-request is needed or dispatch fails synchronously."
+  "Admit a bounded title request through SESSION's ordered writer.
+Return the storage admission handle, or nil when no request is needed.
+PROVIDER and MODEL remain the exact completed-run route.  Dispatch happens
+only after the request marker commits; CALLBACK runs only after name ACK."
+  (unless (or (null callback) (functionp callback))
+    (error "Invalid automatic title callback"))
   (when (che-session-title-needed-p session)
-    (let* ((source (che-session-title--first-user-text session))
-           (attempt (1+ (che-session-title--attempts session))))
-      (che-session-metadata-set session 'auto-title-attempts attempt)
-      (che-session-metadata-set session 'auto-title-requested-at (float-time))
-      (che-session-title--save-state session 'requesting)
-      (condition-case err
-          (che-model-request-events
-           provider
-           (che-session-title--request-messages source)
-           (lambda (model-event)
-             (pcase (che-model-event-type model-event)
-               ('completed
-                (let* ((payload (che-model-event-payload model-event))
-                       (response (plist-get payload :result))
-                       (title (che-session-title--normalize
-                               (plist-get response :content))))
-                  (cond
-                   ((not (che-session-anonymous-p session))
-                    (che-session-title--save-state session 'complete))
-                   (title
-                    (che-session-set-name session title 'automatic)
-                    (when callback (funcall callback title)))
-                   (t
-                    (che-session-title--save-state session 'failed)))))
-               ('error
-                (che-session-title--save-state session 'failed))))
-           (list :model model
-                 :max-tokens 64
-                 :timeout che-session-title-timeout
-                 :stream nil
-                 :connection-session session))
-        (error
-         (che-session-title--save-state session 'failed)
-         (che-log "[Session] Automatic title dispatch failed: %s"
-                   (error-message-string err))
-         nil)))))
+    (let* ((head (che-session-title--planning-source session))
+           (source (copy-sequence (che-session-title--first-user-text head)))
+           (model (copy-sequence model))
+           (owner-key (che-session--authority-key session))
+           (attempt (1+ (che-session-title--attempts head)))
+           (request-id (che-session-new-message-id "title-request"))
+           settled)
+      (che-session-update-metadata-async
+       session (list (cons 'auto-title-attempts attempt)
+                     (cons 'auto-title-requested-at (float-time))
+                     (cons 'auto-title-request-id request-id)
+                     (cons 'auto-title-state 'requesting)) nil
+       (lambda (_value _handle)
+         (when (che-session-title--current-p session request-id)
+           (condition-case err
+               (che-model-request-events
+                provider (che-session-title--request-messages source)
+                (lambda (event)
+                  (when (and (not settled)
+                             (memq (che-model-event-type event) '(completed error)))
+                    (setq settled t)
+                    (che-session-title--finish
+                     session request-id
+                     (and (eq (che-model-event-type event) 'completed)
+                          (che-session-title--normalize
+                           (plist-get (plist-get (che-model-event-payload event) :result)
+                                      :content)))
+                     callback (+ (float-time) che-session-title-timeout) owner-key)))
+                (list :model model :max-tokens 64
+                      :timeout che-session-title-timeout :stream nil
+                      :purpose 'session-title :connection-session session))
+             (error
+              (unless settled
+                (setq settled t)
+                (che-session-title--finish
+                 session request-id nil nil (+ (float-time) che-session-title-timeout) owner-key))
+              (che-log "[Session] Automatic title dispatch failed: %s"
+                       (error-message-string err))))))))))
 
 (provide 'che-session-title)
 ;;; che-session-title.el ends here

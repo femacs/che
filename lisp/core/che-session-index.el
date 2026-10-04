@@ -28,6 +28,8 @@
 (require 'subr-x)
 (require 'che-log)
 
+(defvar che-session-directory)
+(declare-function che-session-storage-root "che-session" (session))
 (declare-function che-session-id "che-session" (session))
 (declare-function che-session-name "che-session" (session))
 (declare-function che-session-model-id "che-session" (session))
@@ -82,7 +84,9 @@ index would be offered to it by the very rebuild that reads it."
 Turn count rather than message count, because a turn is what a reader
   counts when judging how much a session holds: one turn is one thing the
 user asked, however many messages it took to answer."
-  (let ((messages (che-session-messages session)))
+  (let ((messages (che-session-messages session))
+        (che-session-directory (or (che-session-storage-root session)
+                                   che-session-directory)))
     (list (cons 'session_id (che-session-id session))
           (cons 'title (or (che-session-name session) ""))
           (cons 'provider (format "%s" (or (che-session-model-id session) "")))
@@ -176,7 +180,9 @@ rebuilt, which happens often enough that duplicate lines never accumulate
 into a cost."
   (when (and che-session-index-enabled session)
     (condition-case err
-        (let* ((entry (che-session-index-entry session))
+        (let* ((che-session-directory (or (che-session-storage-root session)
+                                         che-session-directory))
+               (entry (che-session-index-entry session))
                (id (alist-get 'session_id entry))
                (key (cons (che-session-index-file) id))
                (summary (che-session-index--summary entry)))

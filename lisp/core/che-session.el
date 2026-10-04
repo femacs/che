@@ -178,25 +178,25 @@ person."
            (suffix (substring id (- (length id) suffix-width))))
       (format "%s %s" che-session-display-name-prefix suffix))))
 
-(defun che-session-set-name (session name &optional origin)
-  "Set SESSION to the validated NAME and persist it.
-
-ORIGIN records who owns the decision and defaults to `manual'.  A manual
-name also closes any pending automatic-title request so a delayed callback
-cannot overwrite it."
+(defun che-session-set-name (session name &optional origin continuation)
+  "Commit NAME and its ownership for SESSION through the ordered writer.
+Return the storage handle.  CONTINUATION receives the name only after ACK.
+A queued manual name also supersedes an automatic-title request."
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid name publication continuation"))
   (let ((normalized
          (replace-regexp-in-string
           "[[:space:]\n\r]+" " " (string-trim (or name "")))))
+    (setq normalized (copy-sequence normalized))
     (when (string-empty-p normalized)
       (user-error "Session name cannot be empty"))
-    (setf (che-session-name session) normalized
-          (che-session-updated-at session) (current-time))
-    (che-session-metadata-set session 'name-origin (or origin 'manual))
-    (che-session-metadata-set session 'auto-title-state 'complete)
-    (che-session-metadata-set session 'auto-title-requested-at nil)
-    (when che-session-auto-save
-      (che-session-save-state session))
-    normalized))
+    (che-session--update-state-async
+     session (list (cons 'name-origin (or origin 'manual))
+                   (cons 'auto-title-state 'complete)
+                   (cons 'auto-title-requested-at nil))
+     '(auto-title-request-id)
+     (and continuation (lambda (_value _handle) (funcall continuation normalized)))
+     normalized)))
 
 (defun che-session-working-directory (session)
   "Return the working directory recorded for SESSION, or nil.
@@ -238,6 +238,22 @@ stored directory."
     (when (and session che-session-auto-save)
       (che-session-save-state session))
     expanded))
+
+(defun che-session-set-directory-async (session key directory &optional continuation)
+  "Commit DIRECTORY under KEY without publishing it before ACK.
+KEY is `working-directory' or `root-directory'.  CONTINUATION receives the
+normalized directory after publication; return the owned storage handle."
+  (unless (memq key '(working-directory root-directory))
+    (error "Invalid Session directory field"))
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid directory publication continuation"))
+  (unless (and (stringp directory) (file-directory-p directory))
+    (user-error "Session directory does not exist"))
+  (let ((canonical (file-name-as-directory (expand-file-name directory))))
+    (che-session-set-metadata-async
+     session key canonical
+     (and continuation
+          (lambda (_value _handle) (funcall continuation canonical))))))
 
 (defun che-session--metadata-key (key)
   "Return KEY as the plain symbol used in stored metadata."
@@ -889,7 +905,13 @@ mutation is not part of it.  CONTINUATION runs at most once, after publication."
   "Commit alist UPDATES and REMOVALS atomically after ACK and publication CAS.
 Keys use canonical Session symbol identity and cannot occur more than once.
 CONTINUATION reports publication after the existing save observers."
+  (che-session--update-state-async session updates removals continuation))
+
+(defun che-session--update-state-async (session updates removals continuation &optional name tool-config-update)
+  "Commit metadata and optional NAME/TOOL-CONFIG-UPDATE as one owned state.
+TOOL-CONFIG-UPDATE is nil or a one-element list, allowing an explicit nil config."
   (require 'che-session-publication-check)
+  (require 'che-session-model-preparation)
   (unless (or (null continuation) (functionp continuation))
     (error "Invalid metadata publication continuation"))
   (unless (and (proper-list-p updates) (proper-list-p removals)
@@ -915,32 +937,49 @@ CONTINUATION reports publication after the existing save observers."
          (context (list :run-id (alist-get 'runId recorded)
                         :task-id (alist-get 'taskId recorded)
                         :profile (alist-get 'profileId recorded)))
-         (baseline (che-session--view-bytes (che-session--logical-view source)))
+         (baseline (che-session--logical-view source))
          (candidate (che-session--detached-session source)))
     (dolist (entry updates)
       (che-session-metadata-set
        candidate (car entry) (che-session-store--copy-detached (cdr entry))))
     (dolist (key removals) (che-session-metadata-remove candidate key))
+    (when name (setf (che-session-name candidate) name))
+    (when tool-config-update
+      (setf (che-session-tool-config candidate)
+            (che-session-store--copy-detached (car tool-config-update))))
     (setf (che-session-updated-at candidate) (current-time))
     (let* ((kind (if (che-session-store-established-p store) 'append-jsonl 'replace-jsonl))
            (seal (che-session--seal-candidate
                   candidate kind (list (che-session--storage-state-entry candidate context))
-                  context)))
+                  context t)))
       (che-session--commit-seal
        store seal continuation
        (lambda (committed _handle)
+         (when name
+           (setf (che-session-name session)
+                 (che-session-store--copy-detached (che-session-name committed))))
+         (when tool-config-update
+           (setf (che-session-tool-config session)
+                 (che-session-store--copy-detached (che-session-tool-config committed))))
          (setf (che-session-metadata session)
                (che-session-store--copy-detached (che-session-metadata committed))
                (che-session-updated-at session)
                (che-session-store--copy-detached (che-session-updated-at committed))))
-       (che-session-publication-check-create
-        session (encode-coding-string baseline 'utf-8-unix))))))
+       nil
+       (lambda (owned _intent complete)
+         (che-session-model-preparation-run
+          owned baseline
+          (lambda (completed payload expected)
+            (funcall complete completed payload
+                     (and completed
+                          (che-session-publication-check-create session expected))))))))))
 
 (defun che-session-append-messages-async (session messages &optional continuation context)
   "Commit ordered MESSAGES from the owned head, adopting live history after ACK.
 Exact duplicates return nil without notifications; conflicting IDs refuse the
 whole batch. CONTINUATION receives the committed handle after publication."
   (require 'che-session-publication-check)
+  (require 'che-session-model-preparation)
   (unless (and (proper-list-p messages) messages
                (or (null continuation) (functionp continuation)))
     (error "Invalid Session message batch"))
@@ -949,7 +988,7 @@ whole batch. CONTINUATION receives the committed handle after publication."
          (source (if predecessor
                      (plist-get (che-session-store-candidate-sealed predecessor) :session)
                    session))
-         (baseline (che-session--view-bytes (che-session--logical-view source)))
+         (baseline (che-session--logical-view source))
          (candidate (che-session--detached-session source))
          entries)
     (dolist (message messages)
@@ -974,7 +1013,7 @@ whole batch. CONTINUATION receives the committed handle after publication."
                     candidate kind
                     (append (nreverse entries)
                             (list (che-session--storage-state-entry candidate context)))
-                    context)))
+                    context t)))
         (che-session--commit-seal
          store seal continuation
          (lambda (committed _handle)
@@ -986,8 +1025,14 @@ whole batch. CONTINUATION receives the committed handle after publication."
                  (che-session-store--copy-detached (che-session-leaf-message-id committed))
                  (che-session-updated-at session)
                  (che-session-store--copy-detached (che-session-updated-at committed))))
-       (che-session-publication-check-create
-        session (encode-coding-string baseline 'utf-8-unix)))))))
+         nil
+         (lambda (owned _intent complete)
+           (che-session-model-preparation-run
+            owned baseline
+            (lambda (completed payload expected)
+              (funcall complete completed payload
+                       (and completed
+                            (che-session-publication-check-create session expected)))))))))))
 
 (defun che-session-adopt-storage (session expectation callback)
   "Admit SESSION's committed journal through its ordered asynchronous reader.
@@ -1213,11 +1258,11 @@ Returns t if deleted, nil if file did not exist."
     deleted))
 
 (defun che-session-rename (session-id new-name)
-  "Rename session with SESSION-ID to NEW-NAME."
+  "Queue NEW-NAME for SESSION-ID and return its storage handle.
+The legacy cold lookup remains synchronous; naming itself publishes after ACK."
   (let ((session (che-session-load session-id)))
     (when session
-      (che-session-set-name session new-name 'manual)
-      t)))
+      (che-session-set-name session new-name 'manual))))
 
 ;; ------------------------------------------------------------------
 ;; Session Listing
@@ -1289,6 +1334,52 @@ Returns a list of che-message structs."
         (current-time))
   (when che-session-auto-save
     (che-session-save session)))
+
+(defun che-session-clear-messages-async (session &optional continuation)
+  "Commit an empty conversation for SESSION, adopting it only after ACK.
+Return the owned handle; CONTINUATION receives the confirmed Session and handle.
+History, leaf and compaction summaries reset together. Identity/configuration and
+Task/Run metadata remain intact; no tool result or effect is replayed."
+  (require 'che-session-publication-check)
+  (require 'che-session-model-preparation)
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid clear publication continuation"))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (baseline (che-session--logical-view source))
+         (candidate (che-session--detached-session source))
+         (recorded (che-session-metadata-get source che-session-storage-context-metadata-key))
+         (context (list :run-id (alist-get 'runId recorded)
+                        :task-id (alist-get 'taskId recorded)
+                        :profile (alist-get 'profileId recorded))))
+    (setf (che-session-messages candidate) nil
+          (che-session-leaf-message-id candidate) nil
+          (che-session-summaries candidate) nil
+          (che-session-updated-at candidate) (current-time))
+    (let ((seal (che-session--seal-candidate candidate 'replace-jsonl nil context t)))
+      (che-session--commit-seal
+       store seal
+       (and continuation
+            (lambda (_value handle) (funcall continuation session handle)))
+       (lambda (committed _handle)
+         (setf (che-session-messages session) nil
+               (che-session-leaf-message-id session) nil
+               (che-session-summaries session) nil
+               (che-session-metadata session)
+               (che-session-store--copy-detached (che-session-metadata committed))
+               (che-session-updated-at session)
+               (che-session-store--copy-detached (che-session-updated-at committed))))
+       nil
+       (lambda (owned _intent complete)
+         (che-session-model-preparation-run
+          owned baseline
+          (lambda (completed payload expected)
+            (funcall complete completed payload
+                     (and completed
+                          (che-session-publication-check-create session expected))))))))))
 
 (defun che-session-find-last-message (session &optional predicate)
   "Return the last message in SESSION matching PREDICATE."
@@ -1662,6 +1753,19 @@ the next run could not see the tools that narrowing hid."
     (che-session-save-state session))
   config)
 
+(defun che-session-set-tool-config-async (session config &optional continuation)
+  "Commit CONFIG from owned Session state; return the actual storage handle.
+CONTINUATION receives the confirmed Session and handle after publication."
+  (unless (and (proper-list-p config) (zerop (% (length config) 2)))
+    (error "Invalid Session tool configuration"))
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid tool configuration continuation"))
+  (che-session--update-state-async
+   session nil nil
+   (and continuation
+        (lambda (_value handle) (funcall continuation session handle)))
+   nil (list (che-session-store--copy-detached config))))
+
 (defun che-session-tool-enabled-p (session tool-id)
   "Return non-nil when TOOL-ID is allowed by SESSION tool config."
   (let* ((config (and session (che-session-tool-config session)))
@@ -1692,6 +1796,7 @@ Recognized keys are `:parent-session-id', `:branch-id', and
 (defun che-session--commit-summary-mutation (session prepare continuation)
   "Prepare a summary change against the owned head and publish it after ACK."
   (require 'che-session-publication-check)
+  (require 'che-session-model-preparation)
   (unless (or (null continuation) (functionp continuation))
     (error "Invalid summary publication continuation"))
   (let* ((store (che-session-storage session))
@@ -1707,7 +1812,7 @@ Recognized keys are `:parent-session-id', `:branch-id', and
          (context (list :run-id (alist-get 'runId recorded)
                         :task-id (alist-get 'taskId recorded)
                         :profile (alist-get 'profileId recorded)))
-         (baseline (che-session--view-bytes (che-session--logical-view source)))
+         (baseline (che-session--logical-view source))
          (candidate (che-session--detached-session source))
          (entry (funcall prepare candidate)))
     (unless (equal (json-encode (che-session-summaries source))
@@ -1715,7 +1820,7 @@ Recognized keys are `:parent-session-id', `:branch-id', and
       (setf (che-session-updated-at candidate) (current-time))
       (let* ((kind (if (che-session-store-established-p store) 'append-jsonl 'replace-jsonl))
              (seal (che-session--seal-candidate
-                    candidate kind (list (che-session--storage-state-entry candidate context)) context))
+                    candidate kind (list (che-session--storage-state-entry candidate context)) context t))
              (record (che-session-store--copy-detached entry)))
         (che-session--commit-seal
          store seal
@@ -1727,8 +1832,14 @@ Recognized keys are `:parent-session-id', `:branch-id', and
                  (che-session-store--copy-detached (che-session-summaries committed))
                  (che-session-updated-at session)
                  (che-session-store--copy-detached (che-session-updated-at committed))))
-       (che-session-publication-check-create
-        session (encode-coding-string baseline 'utf-8-unix)))))))
+         nil
+         (lambda (owned _intent complete)
+           (che-session-model-preparation-run
+            owned baseline
+            (lambda (completed payload expected)
+              (funcall complete completed payload
+                       (and completed
+                            (che-session-publication-check-create session expected)))))))))))
 
 (defun che-session-add-summary (session summary &optional metadata continuation)
   "Commit SUMMARY and METADATA, returning its owned storage handle.

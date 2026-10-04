@@ -144,6 +144,40 @@ references instead of repeated inline strings. Request admission, messages,
 intervention transitions, normalized responses, naming, model state, compaction
 and explicit save must all join the same Session write order.
 
+Naming joins this order: the name and naming ownership publish atomically after
+ACK. An automatic title request persists a unique attempt marker before model
+dispatch; a queued manual name supersedes that marker. Duplicate or obsolete
+responses cannot publish a title, and UI naming callbacks run only after ACK.
+A refused marker never dispatches a model request. Title generation remains
+bounded and separately attributed as `session-title` work.
+
+Explicit root/work-directory switches commit their metadata before presentation
+or shell-state changes. Working-directory ACK precedes directory-stack departure,
+push/pop consumption and success output; refusal retains all of them. Pending
+directory changes do not authorize shell execution using an ambiguous directory.
+Session creation's detached topology and legacy cold producers remain separate
+closure obligations, not an excuse to mutate a live directory before ACK.
+
+Ordinary metadata and name candidates reserve detached logical records, then use
+the existing bounded preparation reservation for predecessor comparison, baseline
+encoding and payload encoding. They must not synchronously encode the entire
+Session at admission. Live-source CAS still compares the original frozen baseline
+before publication. Snapshot copying and final graph checks remain separate costs;
+this encoding change alone does not prove bounded full-graph admission latency.
+
+Tool-target painting stages recent/preferred targets and code focus atomically
+from the owned preparation head. It must never mutate the live Session while a
+candidate verifies. Publication waiting uses settlement events; buffer/Session,
+root/id and a monotonically increasing paint generation fence deferred updates.
+Identical input or identical prepared fields do not create a second write.
+
+Explicit save confirms the latest owned preparation head by a state append; it
+must not rewrite history from an older live Session while messages are queued.
+Explicit clear reserves a full replacement from that same head. Messages, leaf
+and compaction summaries reset only after confirmed publication; refusal preserves
+live history and its UI. The existing user's clear confirmation remains separate
+from write ACK. Identity, configuration and Task/Run metadata stay auditable.
+
 Activation is one coordinated change across writers, readers of committed
 state, event publication, pause/restart, viewer/export and their tests. An unused
 worker component may be developed independently; it is not product activation.
@@ -913,3 +947,29 @@ String fragments in the bounded publication encoder use direct canonical string 
 Live publication comparison batches at most eight 64-node advances within one shared soft 2ms timer slice. Each advance receives only the remaining time budget. Incomplete capture, projection or byte comparison yields to a new owned one-shot timer; slow native primitives may overrun the soft bound and must prevent a second advance. This changes scheduling overhead, never equality, source-stability or ownership requirements.
 
 An execution-context refresh with identical validated digest is a no-op only when its exact idle store has an acknowledged revision and the committed intervention record matches Run, Task and intervention revision. Return nil without a journal write, revision increment or save observer; an optional current-call continuation may use that already committed state. Pending, frozen or unproven predecessor state cannot take this path. Stale revisions and invalid digests are rejected before equality checks. This is a current-state observation, not duplicate tool-effect replay.
+
+Derived Session index updates also resolve journal, wire-size and cache paths
+under the admitted Session root. A later dynamic default-directory binding must
+not move a successful ACK observer into another store. Unowned construction
+continues to use its explicitly bound creation directory; cache confirmation
+remains separate from canonical commit authority.
+
+## Plan and message preparation cost
+
+Internal Plan preparation isolates the complete metadata, including Goal links,
+and borrows unchanged transcript records for reads. No-op detection compares the
+metadata rather than encoding complete Session histories. The owned Session
+writer still captures and checks the full source before publication. Message
+append and summary mutation baseline/payload encoding use the bounded preparation reservation;
+physical ACK cannot bypass live publication. Initial source capture and detached
+candidate copying remain separate cost boundaries and are not yet fully bounded.
+
+## Persistent profile configuration
+
+Persistent profile select/clear derive tool configuration from the owned queued
+Session head and publish it through bounded state preparation. Existing enabled/
+disabled overlays, including explicit empty allowlists, remain intact. Durable
+callers receive the actual storage handle and cannot treat its return as immediate
+policy activation. Nonpersistent private preparation remains an in-memory operation.
+The legacy synchronous tool-config setter and other callers are not default-cutover
+proof; new asynchronous setters confirm live policy only after exact publication.

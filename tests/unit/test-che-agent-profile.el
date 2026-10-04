@@ -428,5 +428,86 @@
      (should (equal (che-session-tool-config session)
                     '(:disabled-tools (inherited)))))))
 
+
+(ert-deftest che-agent-profile-durable-selection-clear-compose-after-ack ()
+  "Pending profile edits extend owned policy without early live mutation."
+  (che-test-with-temp-dir
+   (che-agent-profile-test--isolated
+    (che-agent-profile-test--register 'review :instructions "review")
+    (let* ((che-session-auto-save t)
+           (che-session-directory temp-dir)
+           (session (che-session-create "owned profile" 'kimi))
+           (config '(:enabled-tools (read inspect) :disabled-tools (write)))
+           first select clear)
+      (che-model-storage-test--settle (che-session-save-async session))
+      (setq first (che-session-set-tool-config-async session config)
+            select (che-agent-profile-select 'review session default-directory)
+            clear (che-agent-profile-clear session))
+      (should (che-session-store-handle-p select))
+      (should (che-session-store-handle-p clear))
+      (should-not (che-session-tool-config session))
+      ;; The caller's policy list must not alias the queued candidate.
+      (setcar (plist-get config :enabled-tools) 'caller-mutated)
+      (che-model-storage-test--settle clear)
+      (should (che-session-store-handle-published-p first))
+      (should (che-session-store-handle-published-p select))
+      (should (equal '(:enabled-tools (read inspect) :disabled-tools (write))
+                     (che-session-tool-config session)))
+      (should-not (plist-member (che-session-tool-config session) :profile))
+      (should (equal (che-session-tool-config session)
+                     (che-session-tool-config (che-session-load (che-session-id session)))))))))
+
+(ert-deftest che-agent-profile-durable-selection-write-failure-keeps-policy ()
+  "A failed native append cannot select a profile or replace existing policy."
+  (che-test-with-temp-dir
+   (che-agent-profile-test--isolated
+    (che-agent-profile-test--register 'review :instructions "review")
+    (let* ((che-session-auto-save t)
+           (che-session-directory temp-dir)
+           (che-session-writer--worker-file
+            (che-test-writer-wrapper
+             temp-dir
+             '(advice-add 'write-region :before
+               (lambda (start _end file &rest _)
+                 (when (and (stringp start) (stringp file)
+                            (string-suffix-p ".jsonl" file)
+                            (string-match-p "review" start))
+                   (error "fixture profile append failure"))))))
+           (session (che-session-create "profile failure" 'kimi))
+           (config '(:disabled-tools (write))))
+      (setf (che-session-tool-config session) (copy-tree config))
+      (che-model-storage-test--settle (che-session-save-async session))
+      (let* ((file (che-session--file-name (che-session-id session)))
+             (before (che-test-store-read file))
+             (handle (che-agent-profile-select 'review session default-directory)))
+        (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+        (should-not (che-session-store-handle-published-p handle))
+        (should (equal config (che-session-tool-config session)))
+        (should (equal before (che-test-store-read file))))))))
+
+(ert-deftest che-agent-profile-durable-clear-preserves-explicit-empty-policy ()
+  "Clearing a profile retains explicit empty allowlists and accepts nil config."
+  (che-test-with-temp-dir
+   (che-agent-profile-test--isolated
+    (let* ((che-session-auto-save t)
+           (che-session-directory temp-dir)
+           (session (che-session-create "empty policy" 'kimi)))
+      (setf (che-session-tool-config session) '(:profile review :enabled-tools nil))
+      (che-model-storage-test--settle (che-session-save-async session))
+      (che-model-storage-test--settle (che-agent-profile-clear session))
+      (should (equal '(:enabled-tools nil) (che-session-tool-config session)))
+      (che-model-storage-test--settle (che-session-set-tool-config-async session nil))
+      (should-not (che-session-tool-config session))))))
+
+(ert-deftest che-agent-profile-durable-config-refuses-malformed-before-admission ()
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "malformed config" 'kimi))
+          (store (che-session-storage session))
+          (revision (che-session-store-base-revision store)))
+     (should-error (che-session-set-tool-config-async session '(:profile)))
+     (should (= revision (che-session-store-base-revision store)))
+     (should-not (che-session-tool-config session)))))
+
 (provide 'test-che-agent-profile)
 ;;; test-che-agent-profile.el ends here

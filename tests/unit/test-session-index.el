@@ -155,5 +155,35 @@ copy that mattered."
        (should (= (hash-table-count che-session-index--written) 2)))
      (should (file-exists-p first-index)))))
 
+(ert-deftest che-index-native-ack-observer-retains-admitted-store-root ()
+  "A later default directory cannot redirect the original owner's index ACK."
+  (che-test-with-index
+   (let* ((che-session-auto-save nil)
+          (che-session-store--stores (make-hash-table :test #'equal))
+          (che-session-writer--owners (make-hash-table :test #'equal))
+          (che-session--committed-views (make-hash-table :test #'equal))
+          (che-session-committed-revisions (make-hash-table :test #'equal))
+          (left-root (expand-file-name "left/sessions/" temp-dir))
+          (right-root (expand-file-name "right/sessions/" temp-dir))
+          (che-session-directory left-root)
+          (session (make-che-session :id "index-owned" :name "left owner"))
+          (store (che-session-storage session))
+          (left-index (che-session-index-file))
+          (right-index (let ((che-session-directory right-root)) (che-session-index-file))))
+     (unwind-protect
+         (let ((handle (che-session-save-async session)))
+           (should-not (file-exists-p left-index))
+           (let ((che-session-directory right-root))
+             (che-test-store-wait (lambda () (che-session-store-handle-done-p handle))))
+           (should (che-session-store-handle-published-p handle))
+           (should (file-exists-p left-index))
+           (should-not (file-exists-p right-index))
+           (let* ((entry (car (che-session-index-read)))
+                  (journal (che-session--file-name (che-session-id session))))
+             (should (equal "left owner" (alist-get 'title entry)))
+             (should (= (file-attribute-size (file-attributes journal))
+                        (alist-get 'context_bytes entry)))))
+       (che-test-store-close store)))))
+
 (provide 'test-session-index)
 ;;; test-session-index.el ends here

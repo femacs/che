@@ -165,7 +165,11 @@
   (che-test-with-temp-dir
    (let* ((che-session-directory temp-dir)
           (session (che-test-silently (che-session-create nil 'kimi))))
-     (che-session-set-name session "  Fix   session\ncreation  " 'manual)
+     (let ((handle (che-session-set-name session "  Fix   session\ncreation  " 'manual)))
+       (should (che-session-store-handle-p handle))
+       (should (che-session-anonymous-p session))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle)))
      (should (equal "Fix session creation" (che-session-name session)))
      (should (eq 'manual
                  (che-session-metadata-get session 'name-origin)))
@@ -627,7 +631,10 @@ rebuilt per request, so the writer omits it."
    (let* ((che-session-directory temp-dir)
           (session (che-session-create "Old Name" 'gpt-4o))
           (id (che-session-id session)))
-     (che-session-rename id "New Name")
+     (let ((handle (che-session-rename id "New Name")))
+       (should (che-session-store-handle-p handle))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle)))
      (let ((loaded (che-session-load id)))
        (should (string= (che-session-name loaded) "New Name"))))))
 

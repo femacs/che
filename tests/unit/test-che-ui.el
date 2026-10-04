@@ -160,6 +160,29 @@ The help text has always advertised this command."
          (should (equal title-requests
                         '((deepseek "deepseek-flash")))))))))
 
+(ert-deftest che-ui-title-projection-preserves-live-transcript ()
+  "A committed title changes only its header and keeps live-tail markers."
+  (let ((session (make-che-session :id "title-projection" :name "Committed title")))
+    (with-temp-buffer
+      (setq-local che--current-session session)
+      (insert (propertize "═══ Old ═══\n" 'face 'header-line))
+      (let* ((tail "Assistant: active response\n")
+             (start (copy-marker (point)))
+             (end nil))
+        (insert tail)
+        (setq end (copy-marker (point)))
+        (cl-letf (((symbol-function 'che-ui--redraw-conversation)
+                   (lambda (&rest _) (ert-fail "Naming rebuilt the transcript"))))
+          (che-ui--apply-generated-title session (current-buffer) "Committed title"))
+        (should (equal tail (buffer-substring-no-properties start end)))
+        (should (= (point) (marker-position end)))
+        (should (string-prefix-p "═══ Committed title ═══\n" (buffer-string)))
+        ;; A switched buffer cannot receive a prior Session's projection.
+        (setq-local che--current-session (make-che-session :id "other" :name "Other"))
+        (let ((before (buffer-string)))
+          (che-ui--apply-generated-title session (current-buffer) "Late")
+          (should (equal before (buffer-string))))))))
+
 (ert-deftest che-ui-finalize-response-replaces-live-tool-payload ()
   "Finalization replaces a transient tool payload with its summary."
   (che-test-with-temp-dir
@@ -787,10 +810,13 @@ The help text has always advertised this command."
        (insert "# Spec\n"))
      (with-temp-buffer
        (setq-local che--current-session session)
-       (che-ui--track-tool-targets
-        `((:type tool-call
-           :tool "files_read"
-           :arguments (("path" . ,target-file)))))
+       (let ((handle
+              (che-ui--track-tool-targets
+               `((:type tool-call :tool "files_read"
+                  :arguments (("path" . ,target-file)))))))
+         (should-not (che-ui--session-metadata-get :che-ui-preferred-target-path))
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-published-p handle)))
        (should (equal (che-ui--session-metadata-get :che-ui-preferred-target-path)
                       (file-truename target-file)))
        (should (member (file-truename target-file)
@@ -806,7 +832,8 @@ The help text has always advertised this command."
           (more-events '((:type tool-call :tool "files_read")
                          (:type tool-result :tool "files_read")))
           (scans 0)
-          (saves 0))
+          (saves 0)
+          (commit (symbol-function 'che-session-update-metadata-async)))
      (with-temp-buffer
        (setq-local che--current-session session)
        (cl-letf (((symbol-function 'che-request-surface-tool-targets)
@@ -814,11 +841,14 @@ The help text has always advertised this command."
                     (setq scans (1+ scans))
                     (list :paths '("/tmp/one.el")
                           :latest-single-target "/tmp/one.el")))
-                 ((symbol-function 'che-session-save-state)
-                  (lambda (_session) (setq saves (1+ saves)) t)))
+                 ((symbol-function 'che-session-update-metadata-async)
+                  (lambda (&rest args) (cl-incf saves) (apply commit args))))
          (che-ui--track-tool-targets events)
          (che-ui--track-tool-targets events)
          (che-ui--track-tool-targets more-events)
+         (let ((store (che-session-storage session)))
+           (che-test-store-wait (lambda () (= 0 (che-session-store-pending store))))
+           (should-not (che-session-store-frozen-p store)))
          (should (= scans 2))
          (should (= saves 1)))))))
 
@@ -1114,7 +1144,11 @@ both arrive from the same place."
      (with-temp-buffer
        (setq-local che--current-session session)
        (cl-letf (((symbol-function 'che-ui--insert-system-message) #'ignore))
-         (che-ui--change-directory target)
+         (let ((before default-directory)
+               (handle (che-ui--change-directory target)))
+           (should (equal before default-directory))
+           (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+           (should (che-session-store-handle-committed-p handle)))
          (should (string= default-directory (file-name-as-directory target)))))
      (let ((loaded (che-session-load (che-session-id session))))
        (should (string= (file-name-as-directory target)
@@ -4259,7 +4293,10 @@ The canonical name has to match too, and the completion table has to offer both.
                                      :timestamp (current-time))))
      (with-temp-file path (insert "(message \"hello\")"))
      (che-session-add-message session message)
-     (che-session-save session)
+     ;; This append-prefix fixture establishes an owned journal first.
+     (let ((initial (che-session-save-async session)))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p initial)))
+       (should (che-session-store-handle-published-p initial)))
      (let* ((journal (che-session--file-name (che-session-id session)))
             (before (with-temp-buffer (insert-file-contents journal)
                                       (buffer-string))))
@@ -4267,9 +4304,12 @@ The canonical name has to match too, and the completion table has to offer both.
          (setq-local che--current-session session)
          (cl-letf (((symbol-function 'che-session-save)
                     (lambda (&rest _) (error "History rewrite during live paint"))))
-           (che-ui--track-tool-targets
-            `((:type tool-call :tool "files_read"
-               :arguments (("path" . ,path)))))))
+           (let ((handle
+                  (che-ui--track-tool-targets
+                   `((:type tool-call :tool "files_read"
+                      :arguments (("path" . ,path)))))))
+             (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+             (should (che-session-store-handle-published-p handle)))))
        (let ((after (with-temp-buffer (insert-file-contents journal)
                                      (buffer-string)))
              (restored (che-session-load (che-session-id session))))

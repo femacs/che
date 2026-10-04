@@ -237,9 +237,26 @@ When ALLOW-NIL is non-nil, nil is accepted."
     (sort ids (lambda (left right)
                 (string< (symbol-name left) (symbol-name right))))))
 
+(defun che-agent-profile--configuration-source (session)
+  "Return the owned preparation head for a durable profile mutation."
+  (if (not che-session-auto-save) session
+    (let ((predecessor (che-session--owned-predecessor (che-session-storage session))))
+      (if predecessor
+          (plist-get (che-session-store-candidate-sealed predecessor) :session)
+        session))))
+
+(defun che-agent-profile--commit-config (session config result)
+  "Publish CONFIG, or update an explicitly nonpersistent private Session.
+Durable mutations return their actual storage handle rather than early success."
+  (if che-session-auto-save
+      (che-session-set-tool-config-async session config)
+    (che-session-set-tool-config session config)
+    result))
+
 ;;;###autoload
 (defun che-agent-profile-select (profile &optional session project-root)
-  "Select PROFILE for SESSION, resolving it against PROJECT-ROOT first."
+  "Select PROFILE for SESSION, resolving it against PROJECT-ROOT first.
+Return its storage handle when persistent; the profile changes only after ACK."
   (interactive
    (let* ((session (and (boundp 'che--current-session)
                         che--current-session))
@@ -254,14 +271,16 @@ When ALLOW-NIL is non-nil, nil is accepted."
     (unless session
       (error "No current chat session"))
     (che-agent-profile-resolve profile (or project-root default-directory))
-    (let ((config (copy-tree (che-session-tool-config session))))
-      (che-session-set-tool-config
-       session (plist-put config :profile profile)))
-    profile))
+    (let ((config (che-session-store--copy-detached
+                   (che-session-tool-config
+                    (che-agent-profile--configuration-source session)))))
+      (che-agent-profile--commit-config
+       session (plist-put config :profile profile) profile))))
 
 ;;;###autoload
 (defun che-agent-profile-clear (&optional session)
-  "Clear the selected agent profile from SESSION."
+  "Clear the selected agent profile from SESSION after durable ACK.
+Return its storage handle when persistent, or t for a private Session."
   (interactive)
   (let ((session (or session
                      (and (boundp 'che--current-session)
@@ -269,11 +288,11 @@ When ALLOW-NIL is non-nil, nil is accepted."
     (unless session
       (error "No current chat session"))
     (let (clean)
-      (cl-loop for (key value) on (che-session-tool-config session) by #'cddr
+      (cl-loop for (key value) on (che-session-tool-config
+                                    (che-agent-profile--configuration-source session)) by #'cddr
                unless (eq key :profile)
                do (setq clean (append clean (list key value))))
-      (che-session-set-tool-config session clean))
-    t))
+      (che-agent-profile--commit-config session clean t))))
 
 (defun che-agent-profile--read-file (candidate)
   "Parse and validate profile CANDIDATE."

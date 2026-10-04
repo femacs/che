@@ -560,3 +560,37 @@
      (che-task-adopt :id "task-1" :session-id (che-session-id session) :status 'running)
      (should-error (che-work-plan-create session "Live" (che-work-plan-test--items))
                    :type 'che-work-plan-invalid))))
+
+
+(ert-deftest che-work-plan-metadata-preparation-does-not-walk-transcript ()
+  "Plan preparation neither copies nor serializes unrelated history."
+  (che-test-with-temp-dir
+   (let* ((session (che-work-plan-test--session))
+          (history (list (make-che-message :id "unrelated-history" :role :user
+                                           :content (make-string 65536 ?h)
+                                           :timestamp (current-time))))
+          (_history (setf (che-session-messages session) history))
+          (original (copy-tree (che-session-metadata session)))
+          captured)
+     (cl-letf (((symbol-function 'che-session--detached-session)
+                (lambda (&rest _) (ert-fail "Unexpected transcript copy")))
+               ((symbol-function 'che-session--logical-view)
+                (lambda (&rest _) (ert-fail "Unexpected transcript traversal")))
+               ((symbol-function 'che-session-update-metadata-async)
+                (lambda (_session metadata &rest _)
+                  (setq captured metadata) 'owned-handle)))
+       (should
+        (eq 'owned-handle
+            (che-work-plan--commit-mutation
+             session
+             (lambda (candidate)
+               (should (eq history (che-session-messages candidate)))
+               (che-session-metadata-set candidate 'planPreparationFixture t)
+               nil)
+             nil)))
+       (should (equal original (che-session-metadata session)))
+       (should (alist-get 'planPreparationFixture captured))
+       (setq captured nil)
+       ;; An unchanged retry must not allocate another storage job.
+       (should-not (che-work-plan--commit-mutation session (lambda (_) nil) nil))
+       (should-not captured)))))

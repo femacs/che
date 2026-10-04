@@ -5,9 +5,10 @@
 (require 'che-session-store)
 
 (defun che-test-store-wait (predicate)
-  "Pump only the batch test event loop until PREDICATE holds."
+  "Pump the isolated event loop at the same interval as the batch CLI.
+Keep the30-second deadline; a10ms pump artificially delays1ms preparation ticks."
   (with-timeout (30 (ert-fail "Ordered Session storage timeout"))
-    (while (not (funcall predicate)) (accept-process-output nil 0.01))))
+    (while (not (funcall predicate)) (accept-process-output nil 0.001))))
 
 (defun che-test-store-read (file)
   "Read FILE in this batch harness, never in a storage callback path."

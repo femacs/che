@@ -108,5 +108,54 @@
                    nil 'pending))))
     (should (= 1 calls))))
 
+(ert-deftest che-session-message-admission-defers-whole-journal-encoding ()
+  "Appending a turn returns before byte preparation and publishes only after ACK."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "message preparation" 'kimi))
+          (message (make-che-message :id "queued-turn" :role :user
+                                     :content (make-string 65536 ?x)
+                                     :timestamp (current-time)))
+          handle)
+     (che-model-storage-test--settle (che-session-save-async session))
+     (cl-letf (((symbol-function 'che-session--view-bytes)
+                (lambda (&rest _) (ert-fail "Synchronous whole-journal encoding"))))
+       (setq handle (che-session-append-messages-async session (list message))))
+     (should (che-session-store-handle-p handle))
+     (should-not (che-session-messages session))
+     (che-model-storage-test--settle handle)
+     (should (che-session-store-handle-published-p handle))
+     (should (equal "queued-turn" (che-message-id (car (che-session-messages session)))))
+     (should (equal (che-message-content message)
+                    (che-message-content (car (che-session-messages session))))))))
+
+
+(ert-deftest che-session-summary-admission-defers-whole-journal-encoding ()
+  "Summary bytes prepare asynchronously; retries keep the committed revision."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "summary preparation" 'kimi))
+          handle result)
+     (setf (che-session-messages session)
+           (list (make-che-message :id "long-history" :role :user
+                                   :content (make-string 65536 ?s)
+                                   :timestamp (current-time))))
+     (che-model-storage-test--settle (che-session-save-async session))
+     (cl-letf (((symbol-function 'che-session--view-bytes)
+                (lambda (&rest _) (ert-fail "Synchronous full summary baseline"))))
+       (setq handle (che-session-add-summary
+                     session "Confirmed summary" '((source . "fixture"))
+                     (lambda (entry) (setq result entry)))))
+     (should (che-session-store-handle-p handle))
+     (should-not (che-session-summaries session))
+     (should-not result)
+     (che-model-storage-test--settle handle)
+     (should (equal "Confirmed summary" (alist-get 'summary result)))
+     (should (= 1 (length (che-session-summaries session))))
+     (let ((revision (che-session-committed-revision session)))
+       (should-not (che-session-update-summary-metadata
+                    session (alist-get 'id result) '((source . "fixture"))))
+       (should (= revision (che-session-committed-revision session)))))))
+
 (provide 'test-che-session-producer-publication)
 ;;; test-che-session-producer-publication.el ends here

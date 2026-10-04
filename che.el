@@ -648,12 +648,19 @@ automatic title request already in flight."
                           (unless (che-session-anonymous-p
                                    che--current-session)
                             (che-session-name che--current-session))))))
-    (che-session-set-name che--current-session new-name 'manual)
-    (rename-buffer (che--buffer-name che--current-session) t)
-    (when (fboundp 'che-ui--redraw-conversation)
-      (che-ui--redraw-conversation))
-    (message "Session renamed to %s"
-             (che-session-display-name che--current-session))))
+    (let ((session che--current-session)
+          (buffer (current-buffer)))
+      (che-session-set-name
+       session new-name 'manual
+       (lambda (_title)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (when (eq che--current-session session)
+               (if (fboundp 'che-ui--apply-generated-title)
+                   (che-ui--apply-generated-title session buffer _title)
+                 (rename-buffer (che--buffer-name session) t))
+               (message "Session renamed to %s"
+                        (che-session-display-name session))))))))))
 
 ;;;###autoload
 (defun che-list-sessions ()
@@ -763,8 +770,8 @@ same command registry used by typed input."
   "Set SESSION's stable root to DIRECTORY without moving its working directory."
   (interactive (list (read-directory-name "Session root: " default-directory nil t)))
   (let ((resolved (che-resolve-session session)))
-    (che-session-set-root-directory resolved
-                                     (che-work-target-canonical-directory directory))))
+    (che-session-set-directory-async
+     resolved 'root-directory (che-work-target-canonical-directory directory))))
 
 ;;;###autoload
 (defun che-switch-session-workdir (directory &optional session)
@@ -774,8 +781,7 @@ same command registry used by typed input."
          (canonical (che-work-target-canonical-directory directory))
          (buffer (che--ensure-session-buffer resolved)))
     (with-current-buffer buffer
-      (setq-local default-directory canonical)
-      (che-session-set-working-directory resolved canonical))))
+      (che-ui--change-directory canonical t))))
 
 ;;;###autoload
 (defun che-add-session-target (directory &optional session continuation)

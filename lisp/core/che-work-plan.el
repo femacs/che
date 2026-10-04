@@ -416,17 +416,21 @@
          (source (if predecessor
                      (plist-get (che-session-store-candidate-sealed predecessor) :session)
                    session))
-         (candidate (che-session--detached-session source))
+         ;; Plan preparation mutates metadata only.  Borrow the transcript for
+         ;; reads here; the Session writer still captures and checks its source.
+         (candidate (copy-che-session source))
          (emit (symbol-function 'che-event-emit))
          events plan)
+    (setf (che-session-metadata candidate)
+          (che-session-store--copy-detached (che-session-metadata source)))
     (let ((che-session-auto-save nil)
           (che-work-plan--evidence-session session))
       (cl-letf (((symbol-function 'che-event-emit)
                  (lambda (&rest arguments)
                    (push (che-session-store--copy-detached arguments) events))))
         (setq plan (funcall prepare candidate))))
-    (unless (equal (che-session--view-bytes (che-session--logical-view source))
-                   (che-session--view-bytes (che-session--logical-view candidate)))
+    (unless (equal (che-session-metadata source)
+                   (che-session-metadata candidate))
       (setq plan (and plan (che-work-plan--clone plan))
             events (nreverse events))
       (che-session-update-metadata-async

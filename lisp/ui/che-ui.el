@@ -848,44 +848,71 @@ started on.  A session without code capability has no focus to move."
             (setq changed t))))
       changed)))
 
-(defun che-ui--track-tool-targets (tool-events)
-  "Update recent file target state from new TOOL-EVENTS.
+(defvar-local che-ui--target-projection-generation 0
+  "Generation of the newest tool-target projection in this buffer.")
 
-Rendering may revisit the same accumulated event list many times.  Target
-tracking is derived state, so identical input must neither rescan it nor
-rewrite the complete session file."
-  (let ((event-count (length tool-events)))
-    (unless (equal event-count che-ui--last-tracked-tool-event-count)
-      (setq che-ui--last-tracked-tool-event-count event-count)
-      (when-let ((target-data (che-request-surface-tool-targets tool-events)))
-        (let* ((all-paths (delete-dups (plist-get target-data :paths)))
-               (latest-single-target
-                (plist-get target-data :latest-single-target))
-               (preferred-target
-                (and latest-single-target
-                     (che-files--resolved-path latest-single-target)))
-               (changed nil))
-          (setq che-ui--last-tracked-tool-paths all-paths)
-          (unless (equal all-paths
-                         (che-ui--session-metadata-get
-                          :che-ui-recent-target-paths))
-            (che-session-metadata-set
-             che--current-session :che-ui-recent-target-paths all-paths)
-            (setq changed t))
-          (when (and preferred-target
-                     (not (equal preferred-target
-                                 (che-ui--session-metadata-get
-                                  :che-ui-preferred-target-path))))
-            (che-session-metadata-set
-             che--current-session
-             :che-ui-preferred-target-path
-             preferred-target)
-            (setq changed t))
-          (when (che-ui--promote-code-focus
-                 che--current-session all-paths latest-single-target)
-            (setq changed t))
-          (when (and changed che-session-auto-save)
-            (che-session-save-state che--current-session)))))))
+(defun che-ui--commit-tool-targets (session paths latest buffer owner-key generation count)
+  "Queue derived target fields from the owned head, never mutate a live Session."
+  (when (and (buffer-live-p buffer)
+             (equal owner-key (che-session--authority-key session)))
+    (with-current-buffer buffer
+      (when (and (eq session che--current-session)
+                 (= generation che-ui--target-projection-generation)
+                 (equal count che-ui--last-tracked-tool-event-count))
+        (let ((store (che-session-store-get (car owner-key) (cdr owner-key))))
+          (cond
+           ((and store (che-session-store-frozen-p store)) nil)
+           ((and store (che-session-store-publication store))
+            (che-session-store-handle-then
+             (che-session-store-candidate-handle (che-session-store-publication store))
+             (lambda (handle)
+               (when (che-session-store-handle-published-p handle)
+                 (che-ui--commit-tool-targets
+                  session paths latest buffer owner-key generation count)))))
+           (t
+            (setq store (or store (che-session-storage session)))
+            (let* ((predecessor (che-session--owned-predecessor store))
+                   (source (if predecessor
+                               (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                             session))
+                   ;; Only these metadata fields are changed. Historical
+                   ;; message objects are neither copied nor touched here.
+                   (candidate (copy-che-session source))
+                   (preferred (and latest (che-files--resolved-path latest))) updates)
+              (setf (che-session-metadata candidate)
+                    (che-session-store--copy-detached (che-session-metadata source)))
+              (che-session-metadata-set candidate 'che-ui-recent-target-paths paths)
+              (when preferred
+                (che-session-metadata-set candidate 'che-ui-preferred-target-path preferred))
+              (che-ui--promote-code-focus candidate paths latest)
+              (dolist (key '(che-ui-recent-target-paths che-ui-preferred-target-path
+                            context-files focus-file))
+                (let ((value (che-session-metadata-get candidate key)))
+                  (unless (equal value (che-session-metadata-get source key))
+                    (push (cons key value) updates))))
+              (when updates
+                (let ((handle (che-session-update-metadata-async session updates nil)))
+                  (when che-ui--active-agent-run
+                    (che-agent--observe-storage che-ui--active-agent-run handle 'file-targets))
+                  handle))))))))))
+
+(defun che-ui--track-tool-targets (tool-events)
+  "Stage changed derived file targets without early publication or synchronous save.
+Repeated rendering neither rescans identical events nor creates duplicate writes."
+  (let ((count (length tool-events)))
+    (unless (equal count che-ui--last-tracked-tool-event-count)
+      (setq che-ui--last-tracked-tool-event-count count)
+      (cl-incf che-ui--target-projection-generation)
+      (when-let* ((session che--current-session)
+                  (data (che-request-surface-tool-targets tool-events)))
+        (let ((paths (che-session-store--copy-detached
+                      (delete-dups (plist-get data :paths))))
+              (latest (che-session-store--copy-detached
+                       (plist-get data :latest-single-target))))
+          (setq che-ui--last-tracked-tool-paths paths)
+          (che-ui--commit-tool-targets
+           session paths latest (current-buffer) (che-session--authority-key session)
+           che-ui--target-projection-generation count))))))
 
 (defvar-local che-ui--last-outcome nil
   "Text of the last finished run's terminal state, shown in the status line.
@@ -5815,10 +5842,15 @@ re-rooted the project."
         (if (not (file-directory-p expanded))
             (che-ui--insert-system-message
              (che-i18n 'directory-missing "❌ Directory not found: %s" arg))
-          (che-session-set-root-directory session expanded)
-          (che-ui--insert-system-message
-           (format "🗂 Root directory changed to: %s"
-                   (file-name-as-directory expanded))))))))
+          (let ((buffer (current-buffer)))
+            (che-session-set-directory-async
+             session 'root-directory expanded
+             (lambda (committed)
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (when (eq session che--current-session)
+                     (che-ui--insert-system-message
+                      (format "🗂 Root directory changed to: %s" committed)))))))))))))
 
 (defun che-ui--target-report (session targets heading)
   "Return HEADING and bounded TARGETS belonging to SESSION."
@@ -6124,33 +6156,60 @@ With a prefix argument FORCE, discard changes in that owned worktree."
                (if force " with force" "") default-directory)))
     result))
 
+(defun che-ui--observe-session-edit (session buffer handle operation)
+  "Report failed publication of HANDLE only in its original Session buffer."
+  (che-session-store-handle-then
+   handle
+   (lambda (settled)
+     (when (and (not (che-session-store-handle-published-p settled))
+                (buffer-live-p buffer))
+       (with-current-buffer buffer
+         (when (eq session che--current-session)
+           (che-ui--insert-system-message
+            (format "%s was not confirmed: %s" operation
+                    (or (che-session-store-handle-reason settled)
+                        (che-session-store-handle-status settled)))))))))
+  handle)
+
 (defun che-ui--command-save (_arg)
-  "Write this session to disk now."
+  "Confirm the latest owned Session state without rewriting its history."
   (if (null che--current-session)
       (message "%s" (che-i18n 'no-session "No session here."))
-    (che-session-save che--current-session)
-    (che-ui--insert-system-message
-     (che-i18n 'session-saved "Saved: %s"
-                (che-session-display-name che--current-session)))))
+    (let* ((session che--current-session) (buffer (current-buffer))
+           (handle
+            (che-session-update-metadata-async
+             session nil nil
+             (lambda (_value _handle)
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (when (eq session che--current-session)
+                     (che-ui--insert-system-message
+                      (che-i18n 'session-saved "Saved: %s"
+                                (che-session-display-name session))))))))))
+      (che-ui--observe-session-edit session buffer handle "Save"))))
 
 (defun che-ui--command-clear (_arg)
-  "Drop the conversation from this session, keeping the session itself.
-
-Asks first: the messages are the session, and there is no undo for
-throwing them away."
+  "Discard the conversation only after confirmed ordered replacement.
+The existing explicit confirmation precedes admission; failed publication keeps
+canonical history and its visible buffer intact."
   (cond
    ((null che--current-session)
     (message "%s" (che-i18n 'no-session "No session here.")))
-   ((not (yes-or-no-p (che-i18n 'clear-confirm
-                                 "Discard this conversation? ")))
+   ((not (yes-or-no-p (che-i18n 'clear-confirm "Discard this conversation? ")))
     (message "%s" (che-i18n 'clear-cancelled "Kept the conversation.")))
    (t
-    (che-session-clear-messages che--current-session)
-    (when che-auto-save-sessions
-      (che-session-save che--current-session))
-    (che-ui-setup-buffer che--current-session)
-    (che-ui--insert-system-message
-     (che-i18n 'conversation-cleared "Conversation cleared.")))))
+    (let* ((session che--current-session) (buffer (current-buffer))
+           (handle
+            (che-session-clear-messages-async
+             session
+             (lambda (_confirmed _handle)
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (when (eq session che--current-session)
+                     (che-ui-setup-buffer session)
+                     (che-ui--insert-system-message
+                      (che-i18n 'conversation-cleared "Conversation cleared.")))))))))
+      (che-ui--observe-session-edit session buffer handle "Clear")))))
 
 (defun che-ui--command-help (arg)
   "Show help, filtered to lines matching ARG when it is given.
@@ -7092,15 +7151,22 @@ seven event types reach the clause that reports them."
     (_ (format "Failed: %s" (or error reason "Unknown error")))))
 
 (defun che-ui--apply-generated-title (session ui-buffer _title)
-  "Project SESSION's generated title into UI-BUFFER when it is still open."
+  "Project SESSION's committed name without rebuilding its transcript."
   (when (buffer-live-p ui-buffer)
     (with-current-buffer ui-buffer
       (when (eq che--current-session session)
         (rename-buffer (che--buffer-name session) t)
-        ;; A queued run may already own the live tail.  Renaming the buffer is
-        ;; safe during it; the transcript header catches up at the next redraw.
-        (unless (che-ui--response-active-p)
-          (che-ui--redraw-conversation))))))
+        (save-restriction
+          (widen)
+          (save-excursion
+            (goto-char (point-min))
+            (when (eq (get-text-property (point) 'face) 'header-line)
+              (let ((inhibit-read-only t))
+                (delete-region (point) (line-end-position))
+                (insert (propertize
+                         (format "═══ %s ═══" (che-session-display-name session))
+                         'face 'header-line))))))
+        (force-mode-line-update)))))
 
 (defun che-ui--remove-pending-incorporation (message)
   "Remove MESSAGE's temporary projection by stable identity."
@@ -8364,6 +8430,9 @@ The builtins that change this session are handled here rather than in the
 shell, because a subprocess cannot move its parent's working directory or
 set its parent's environment: run there, they would succeed and change
 nothing that outlives them.  Everything else goes to a real shell."
+  (if (che-ui--directory-pending-p)
+      (che-ui--insert-system-message
+       "Working directory change is awaiting storage confirmation; command was not run.")
   (let* ((trimmed (string-trim command))
          (builtin (che-shell-builtins-parse trimmed)))
     (if builtin
@@ -8387,7 +8456,7 @@ nothing that outlives them.  Everything else goes to a real shell."
         (when (and job (not (che-shell-job-done job)))
           (push job che-ui--shell-jobs)
           (che-ui--insert-system-message
-           (che-i18n 'shell-running "Running shell command; /cancel to cancel.")))))))
+           (che-i18n 'shell-running "Running shell command; /cancel to cancel."))))))))
 
 (defconst che-ui--shell-tab-width 8
   "Tab stop width shell tools assume when they align columns.
@@ -8489,35 +8558,67 @@ means the directory before this one, as they do in a shell."
     (when (eq (plist-get parsed :builtin) 'cd)
       (che-shell-builtins-resolve-directory (plist-get parsed :arg)))))
 
-(defun che-ui--change-directory (directory &optional quiet)
-  "Point this session at DIRECTORY, reporting it unless QUIET.
+(defvar-local che-ui--directory-publication nil
+  "Owned working-directory handle awaiting confirmation in this buffer.")
 
-Records it on the session so it outlives the buffer, and sets the buffer
-default so typed shell commands and the tools the agent runs share one
-working directory.  Returns non-nil when the directory changed.
+(defun che-ui--directory-pending-p ()
+  "Return non-nil while this buffer's directory publication remains queued."
+  (and che-ui--directory-publication
+       (not (che-session-store-handle-done-p che-ui--directory-publication))))
 
-DIRECTORY may be a cons of `error' and a reason, which is how `cd -'
-reports that there is nowhere to go back to yet."
-  (if (eq (car-safe directory) 'error)
-      (progn (che-ui--insert-system-message (cdr directory)) nil)
+(defun che-ui--change-directory (directory &optional quiet continuation)
+  "Commit DIRECTORY, then project it and call CONTINUATION after ACK.
+Return the owned storage handle for a Session, or t for an ephemeral buffer.
+Invalid paths and pending directory changes leave the directory and stack alone."
+  (cond
+   ((che-ui--directory-pending-p)
+    (user-error "Working directory change is awaiting storage confirmation"))
+   ((eq (car-safe directory) 'error)
+    (che-ui--insert-system-message (cdr directory)) nil)
+   (t
     (let* ((requested (che-command-fold-path (string-trim directory)))
            (expanded (expand-file-name requested)))
       (if (not (file-directory-p expanded))
           (progn
             (che-ui--insert-system-message
-             (che-i18n 'directory-missing "❌ Directory not found: %s" requested))
-            nil)
-        ;; Recorded before the move, so `cd -' has somewhere to return to.
-        (che-shell-builtins-record-departure default-directory)
-        (setq default-directory (file-name-as-directory expanded))
-        (when che--current-session
-          (che-session-set-working-directory che--current-session
-                                              default-directory))
-        (unless quiet
-          (che-ui--insert-system-message
-           (che-i18n 'directory-changed "📁 Changed directory to: %s"
-                      default-directory)))
-        t))))
+             (che-i18n 'directory-missing "❌ Directory not found: %s" requested)) nil)
+        (let* ((canonical (file-name-as-directory expanded))
+               (buffer (current-buffer)) (session che--current-session)
+               (owner-key (and session (che-session--authority-key session)))
+               (project
+                (lambda (committed)
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer
+                      (when (and (eq session che--current-session)
+                                 (or (null session)
+                                     (equal owner-key (che-session--authority-key session))))
+                        (if (not (file-directory-p committed))
+                            (che-ui--insert-system-message
+                             "Confirmed directory no longer exists; buffer directory and stack retained.")
+                          (che-shell-builtins-record-departure default-directory)
+                          (setq-local default-directory committed)
+                          (unless quiet
+                            (che-ui--insert-system-message
+                             (che-i18n 'directory-changed "📁 Changed directory to: %s"
+                                        committed)))
+                          (when continuation (funcall continuation committed)))))))))
+          (if (null session)
+              (progn (funcall project canonical) t)
+            (let ((handle (che-session-set-directory-async
+                           session 'working-directory canonical project)))
+              (setq che-ui--directory-publication handle)
+              (che-session-store-handle-then
+               handle
+               (lambda (settled)
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (when (eq che-ui--directory-publication settled)
+                       (setq che-ui--directory-publication nil)
+                       (when (and (eq session che--current-session)
+                                  (not (che-session-store-handle-published-p settled)))
+                         (che-ui--insert-system-message
+                          "Working directory was not confirmed; directory and stack retained.")))))))
+              handle))))))))
 
 (defun che-ui--handle-shell-builtin (parsed)
   "Act on PARSED, a builtin described by `che-shell-builtins-parse'."
@@ -8528,19 +8629,24 @@ reports that there is nowhere to go back to yet."
     ('pushd
      (let ((here default-directory)
            (target (plist-get parsed :arg)))
-       (when (che-ui--change-directory
-              (che-shell-builtins-resolve-directory target) t)
-         (che-shell-builtins-push-directory here)
-         (che-ui--insert-system-message
-          (che-shell-builtins-directory-stack-report default-directory)))))
+       (che-ui--change-directory
+        (che-shell-builtins-resolve-directory target) t
+        (lambda (_committed)
+          (che-shell-builtins-push-directory here)
+          (che-ui--insert-system-message
+           (che-shell-builtins-directory-stack-report default-directory))))))
     ('popd
-     (let ((target (che-shell-builtins-pop-directory)))
+     ;; Peek first: only consume the stack after the directory commits.
+     (let ((target (car che-shell-directory-stack)))
        (if (not target)
            (che-ui--insert-system-message
             (che-i18n 'shell-empty-directory-stack "popd: directory stack empty"))
-         (when (che-ui--change-directory target t)
-           (che-ui--insert-system-message
-            (che-shell-builtins-directory-stack-report default-directory))))))
+         (che-ui--change-directory
+          target t
+          (lambda (_committed)
+            (che-shell-builtins-pop-directory)
+            (che-ui--insert-system-message
+             (che-shell-builtins-directory-stack-report default-directory)))))))
     ('dirs
      (che-ui--insert-system-message
       (che-shell-builtins-directory-stack-report default-directory)))
