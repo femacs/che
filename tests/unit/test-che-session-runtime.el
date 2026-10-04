@@ -14,10 +14,11 @@
                  (parameters . ((type . "object")))))))
 
 (defun che-session-runtime-test--fixture
-    (&optional secret long-name provider model)
+    (&optional secret long-name provider model extra-tools)
   "Return a session, immutable snapshot and run using optional SECRET.
 LONG-NAME, when non-nil, is used as the session display name.
-PROVIDER and MODEL default to the suite's configured Kimi fixture."
+PROVIDER and MODEL default to the suite's configured Kimi fixture.
+EXTRA-TOOLS extends the immutable fixture menu."
   (let* ((provider (or provider 'kimi-code))
          (model (or model "k3-256k"))
          (che-llm-providers
@@ -36,8 +37,9 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
                        (working-directory . ,default-directory))))
          (tools
           (mapcar #'che-session-runtime-test--tool
-                  '("session_log" "files_read" "files_write"
-                    "note_read" "note_search" "note_write")))
+                  (append '("session_log" "files_read" "files_write"
+                            "note_read" "note_search" "note_write")
+                          extra-tools)))
          (connection
           (che-connection-profile-resolve provider model nil session))
          (snapshot
@@ -203,6 +205,102 @@ PROVIDER and MODEL default to the suite's configured Kimi fixture."
                   restored)))
          (should (equal (che-session-runtime-data run)
                         (che-session-runtime-data restored))))))))
+
+
+(ert-deftest che-session-runtime-budget-zero-is-unlimited-not-exhausted ()
+  "Zero/nil/unlimited Runs never project an exhausted remaining counter."
+  (che-test-with-temp-dir
+   (let* ((fixture (che-session-runtime-test--fixture))
+          (run (nth 2 fixture)))
+     (setf (che-agent-run-state-step run) 83)
+     (dolist (limit '(0 -1 nil unlimited))
+       (setf (che-agent-run-state-max-steps run) limit)
+       (let ((budget (alist-get 'stepBudget
+                               (alist-get 'run (che-session-runtime-data run)))))
+         (should (equal "unlimited" (alist-get 'mode budget)))
+         (should-not (alist-get 'limit budget))
+         (should-not (alist-get 'remaining budget))))
+     (setf (che-agent-run-state-max-steps run) 90)
+     (let ((budget (alist-get 'stepBudget
+                             (alist-get 'run (che-session-runtime-data run)))))
+       (should (equal "finite" (alist-get 'mode budget)))
+       (should (= 90 (alist-get 'limit budget)))
+       (should (= 7 (alist-get 'remaining budget))))
+     (setf (che-agent-run-state-step run) 91)
+     (should (= 0 (alist-get 'remaining (che-session-runtime--step-budget run)))))))
+
+(ert-deftest che-session-runtime-empty-registry-does-not-disable-owned-work ()
+  "Old blocker prose cannot replace a current owned workspace and tool menu."
+  (che-test-with-temp-dir
+   (cl-letf (((symbol-function 'che-run-capability--workspace-facts)
+              (lambda (_session)
+                `((id . "owned-fixture") (status . "owned-active")
+                  (path . ,default-directory) (sourceRoot . ,default-directory)))))
+     (let* ((fixture (che-session-runtime-test--fixture
+                      nil nil nil nil '("subagent_run" "process_run" "pr_inspect")))
+            (session (car fixture))
+            (run (nth 2 fixture)))
+       (setf (che-agent-run-state-max-steps run) 0
+             (che-session-messages session)
+             (list (make-che-message :id "old-blocker" :role :assistant
+                                     :content "process_run disabled; child budget 0; targets absent")))
+       (let* ((data (che-session-runtime-data run))
+              (delegation (alist-get 'nativeDelegation (alist-get 'controls data)))
+              (payload (che-context-fragment-payload
+                        (che-session-runtime-context-fragment run))))
+         (should (= 0 (alist-get 'count (alist-get 'workTargets data))))
+         (should (equal "owned-active" (alist-get 'status (alist-get 'workspace data))))
+         (should (equal "subagent_run" (alist-get 'runTool delegation)))
+         (should (equal "unlimited" (alist-get 'defaultStepBudget delegation)))
+         (should (string-match-p "budget of 0 means unlimited" payload))
+         (should (string-match-p "optional registry" payload))
+         (should-not (string-match-p "process_run disabled" payload)))))))
+
+(ert-deftest che-session-runtime-delegation-does-not-invent-a-missing-tool ()
+  "The unlimited policy does not imply that a tool is present or admitted."
+  (che-test-with-temp-dir
+   (let* ((fixture (che-session-runtime-test--fixture))
+          (delegation (alist-get 'nativeDelegation
+                                (alist-get 'controls
+                                           (che-session-runtime-data (nth 2 fixture))))))
+     (should-not (alist-get 'runTool delegation))
+     (should (equal "unlimited" (alist-get 'defaultStepBudget delegation))))))
+
+
+(ert-deftest che-session-runtime-does-not-borrow-a-prior-task-blocked-plan ()
+  "A retained blocked plan cannot masquerade as the new Task's current plan."
+  (che-test-with-temp-dir
+   (let* ((plan (che-work-plan-create-record
+                 :id "prior-plan" :revision 5 :status 'blocked :task-id "prior-task"))
+          (fixture (che-session-runtime-test--fixture))
+          (session (car fixture))
+          (run (nth 2 fixture)))
+     (cl-letf (((symbol-function 'che-work-plan-current) (lambda (_session) plan)))
+       (let ((before (che-work-plan-to-alist plan)))
+         (should-not (alist-get 'workPlan (che-session-runtime-data run)))
+         (should-not (string-match-p "prior-plan"
+                                      (che-context-fragment-payload
+                                       (che-session-runtime-context-fragment run))))
+         (should (equal "prior-plan" (alist-get 'id (che-session-runtime--work-plan session))))
+         (should (equal before (che-work-plan-to-alist plan))))))))
+
+(ert-deftest che-session-runtime-shows-only-matching-or-untracked-plan-owners ()
+  "Current blocked plans stay visible; untracked contexts keep prior behavior."
+  (che-test-with-temp-dir
+   (let* ((plan (che-work-plan-create-record
+                 :id "owned-plan" :revision 5 :status 'blocked :task-id "runtime-task"))
+          (fixture (che-session-runtime-test--fixture))
+          (run (nth 2 fixture)))
+     (cl-letf (((symbol-function 'che-work-plan-current) (lambda (_session) plan)))
+       (let ((data (alist-get 'workPlan (che-session-runtime-data run))))
+         (should (equal "owned-plan" (alist-get 'id data)))
+         (should (equal "blocked" (alist-get 'status data)))
+         (should (equal "runtime-task" (alist-get 'taskId data))))
+       (setf (che-work-plan-task-id plan) nil)
+       (should (alist-get 'workPlan (che-session-runtime-data run)))
+       (setf (che-work-plan-task-id plan) "prior-task"
+             (che-agent-run-state-task-id run) nil)
+       (should (alist-get 'workPlan (che-session-runtime-data run)))))))
 
 (provide 'test-che-session-runtime)
 ;;; test-che-session-runtime.el ends here

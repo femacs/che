@@ -5,6 +5,8 @@
 (require 'che-approval)
 (require 'che-approval-guard)
 
+(define-error 'che-tool-vcs-head-changed "VCS HEAD changed")
+
 (defvar che-tool-caller-current-route)
 (declare-function che-run-capability-snapshot-id "che-run-capability" (snapshot))
 
@@ -291,6 +293,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                                            (apply #'concat (nreverse chunks)))))
                                                     "non-fast-forward-refused"
                                                   (che-tool-vcs-publish--failure-cause phase step-record))))
+                                      (che-tool-vcs-head-changed (fail phase "head-changed"))
                                       (error (fail phase "postcondition-refused")))))))
                          (setq record step-record)
                          (push (che-execution-record-id record) ids))
@@ -322,7 +325,8 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
      (list
       (che-tool-vcs-publish--step "observe-head" '("rev-parse" "--verify" "HEAD")
                                  (lambda (text)
-                                   (unless (equal (string-trim text) head) (error "Stale HEAD"))))
+                                   (unless (equal (string-trim text) head)
+                                     (signal 'che-tool-vcs-head-changed nil))))
       (che-tool-vcs-publish--step "observe-registration" '("worktree" "list" "--porcelain" "-z")
                                  (lambda (text)
                                    (unless (member (concat "worktree " root) (split-string text "\0" t))

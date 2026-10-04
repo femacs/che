@@ -176,6 +176,20 @@ wait. A terminal transition schedules the next eligible queued task.
 - In-process and external subagents use their subagent id as task id and attach
   to the active parent task.
 - Existing subagent domain events remain available beside common task events.
+- Native model-facing `subagent_run` starts the child and immediately returns its
+  durable parent-scoped adapter Task observation. Completion is not implied by
+  successful admission. The parent may continue independent work; it requests
+  `subagent_await(id, timeout_ms)` only when it needs the child's outcome.
+- Native await uses the existing durable timer owner/run/revision contract. It
+  suspends only the requesting Agent Task, never the Emacs event loop or child.
+  Timeout returns the current observation; cancelling a waiter does not cancel
+  the child. Target termination resumes once after its Task outcome is stored.
+- Completed and partial native Task outcomes both retain their summary. Status
+  remains authoritative: a partial summary never certifies completed work.
+  Status/await read the stored outcome, not the child's transcript.
+- Existing trusted callback API callbacks remain end-of-child callbacks; the
+  model-facing tool admission callback is independent and settles exactly once.
+  In-flight tool calls are not released or restarted by a source update.
 
 ## Native Views
 
@@ -281,3 +295,23 @@ missing terminal event into an unconditional retry.
 Acceptance includes a response containing at least two independent reads and two
 conflicting writes, deterministic launch/result ordering, pause between scheduler
 waves and restart after one completed and one ambiguous attempt.
+
+### Evidence-backed Goal unblocking
+
+A model may report a blocked Goal and must also have a native operation to clear
+that blocker after obtaining evidence. `programming_goal_unblock` accepts the
+current goal_id, observed revision, bounded message describing why the recorded
+unblock condition is met, and a nonempty native array of known session Evidence
+IDs. It atomically transitions only blocked -> active, records the explanation
+and evidence, clears the blocker, and advances one revision. The original Goal
+contract, satisfied criteria and prior evidence are preserved. This operation
+records the model's interpretation of known evidence; it does not mechanically
+prove the prose unblock condition or satisfy a success criterion.
+
+Paused Goals remain operator-controlled. Active, paused, terminal, stale, foreign
+or unknown-evidence requests perform no Goal mutation. The model receives no
+pause/resume/replace/clear operation. Unblocking is internal state bookkeeping,
+not tool approval, capability expansion or a request to start work. Normal plan,
+run and external effect admission remains unchanged. Its tool-menu changes must
+be declared in the capability transition owner and installed at a response
+boundary; it does not trigger a model request by itself.

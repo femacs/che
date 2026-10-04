@@ -337,6 +337,16 @@
         #'ert-fail 3))
      (should (equal (cdr (assoc 'summary summary)) "child summary"))
      (should (eq 'kimi (plist-get captured-config :provider)))
+     (should (= 3 (plist-get captured-config :max-steps)))
+     (should (plist-get captured-config :track-task))
+     (should (equal (plist-get captured-config :parent-task-id)
+                    (che-subagent-id
+                     (car (hash-table-values che-subagent--registry)))))
+     (let ((message (car (plist-get captured-config :messages))))
+       (should (equal "delegation" (alist-get 'origin (che-message-metadata message))))
+       (should (equal "agent-task" (alist-get 'instructionAuthority (che-message-metadata message))))
+       (should (string-match-p "not a new human instruction" (che-message-content message)))
+       (should (string-suffix-p "Find the answer" (che-message-content message))))
      (should (equal (plist-get (che-llm-get-provider-config 'kimi) :model)
                     (plist-get captured-config :model)))
      (let ((subagent
@@ -352,6 +362,71 @@
                    (che-session-messages
                     (che-subagent-child-session subagent)))
                   1))))))
+
+(ert-deftest che-subagent-native-run-owns-local-task-for-async-await ()
+  "A native child's real Run can await without borrowing its parent Task."
+  (require 'che-work)
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-task-directory temp-dir)
+          (che-task--registry (make-hash-table :test 'equal))
+          (che-task--loaded-p nil)
+          (che-subagent--registry (make-hash-table :test 'equal))
+          (che-work--tasks (make-hash-table :test 'equal))
+          (che-timer-heartbeat-interval nil)
+          (parent (make-che-session :id "native-parent" :model-id 'kimi-code))
+          handle resumed)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (lambda (&rest _) 'pending-native-model))
+               ((symbol-function 'che-llm--get-api-key)
+                (lambda (&rest _) "offline-fixture")))
+       (setq handle (che-subagent-start-agent
+                     "Await" "Run and await a background check" parent
+                     #'ignore #'ignore 3)))
+     (let* ((child (plist-get handle :subagent))
+            (session (che-subagent-child-session child))
+            (run (che-subagent-run child))
+            (owner-id (che-agent-run-state-task-id run))
+            (owner (che-task-get owner-id))
+            (adapter (che-task-get (che-subagent-id child)))
+            (log (expand-file-name "native-await.log" temp-dir))
+            (target (make-che-work-task
+                     :id "native-check" :session-id (che-session-id session)
+                     :status 'running :log-file log))
+            (che-tool-caller-current-session session)
+            (che-tool-caller-current-execution-context
+             (list :task-id owner-id :run-id (che-agent-run-state-run-id run)
+                   :run-revision 1)))
+       (should owner)
+       (should (equal (che-session-id session) (che-task-session-id owner)))
+       (should (equal (che-subagent-id child) (che-task-parent-id owner)))
+       (should (equal "native-parent" (che-task-session-id adapter)))
+       (should (equal (list (che-task-status owner) (che-task-error owner))
+                      '(running nil)))
+       (with-temp-file log)
+       (puthash "native-check" target che-work--tasks)
+       (let ((waiter (che-work-task-await-async
+                      '("native-check" 600000 nil nil)
+                      (lambda (value) (setq resumed value)) #'ert-fail)))
+         (should (eq 'waiting (che-task-status owner)))
+         (should (eq 'running (che-task-status adapter)))
+         (should-not resumed)
+         (setf (che-work-task-status target) 'succeeded
+               (che-work-task-exit-code target) 0)
+         (che-timer-notify-target "native-check")
+         (should (eq 'running (che-task-status owner)))
+         (should (equal "target-terminal" (alist-get 'awaitStatus resumed)))
+         (funcall (plist-get waiter :cancel)))
+       (che-agent-cancel run)))))
+
+(ert-deftest che-subagent-code-constraints-cover-fixtures-and-delegation ()
+  (require 'che-code)
+  (dolist (language '(en zh-CN))
+    (let ((che-language language) (che-prompt-language 'follow))
+      (let ((prompt (che-code--compose-system-prompt)))
+        (should (string-match-p "not new human authorization" prompt))
+        (should (string-match-p "requirement includes temporary fixture commits" prompt))
+        (should (string-match-p "Missing signing stops the commit" prompt))))))
 
 (ert-deftest che-subagent-selected-directory-precedes-profile-context ()
   "A child selects its own directory without inheriting workspace authority."
@@ -370,8 +445,11 @@
                 (lambda (config) (setq captured config) 'fake-run)))
        (che-subagent-start-agent
         "Independent" "Work in the selected repository" parent #'ignore #'ert-fail
-        3 (list :working-directory child-root)))
+        nil (list :working-directory child-root)))
      (let ((child (plist-get captured :session)))
+       (should (eq 'unlimited (plist-get captured :max-steps)))
+       (should (= 0 (che-subagent-budget
+                     (car (hash-table-values che-subagent--registry)))))
        (should (equal (file-truename child-root)
                       (directory-file-name (che-session-working-directory child))))
        (should (equal (che-session-working-directory child)
@@ -404,35 +482,202 @@
     (let ((run (che-tool-forge-get 'subagent_run))
           (external (che-tool-forge-get 'subagent_external_start)))
       (should (che-forged-tool-async-function run))
+      (should-not (seq-find
+                   (lambda (p) (equal "budget" (plist-get p :name)))
+                   (che-forged-tool-parameters run)))
       (should (memq 'outbound (che-forged-tool-effects run)))
       (should (eq (che-forged-tool-sensitivity external)
                   'restricted)))))
 
-(ert-deftest che-subagent-tool-emits-standard-request-lifecycle-events ()
-  "Test nested runs use the normal tool-call and tool-result event path."
+(ert-deftest che-subagent-tool-refuses-model-step-budget-before-start ()
+  "Removed creator caps fail schema validation without starting paid work."
   (let ((che-tool-forge--registry (make-hash-table :test 'eq))
-        (che-approval-noninteractive-policy 'approve)
-        (session (make-che-session :id "parent" :model-id 'kimi))
-        events
-        result)
+        (session (make-che-session :id "creator-budget-parent" :model-id 'kimi))
+        failure started)
     (che-subagent-register-tools)
     (cl-letf (((symbol-function 'che-subagent-start-agent)
-               (lambda (_name _prompt _session success _error _budget &optional _options)
-                 (funcall success
-                          '((id . "child") (summary . "done")))
-                 '(:cancel ignore))))
+               (lambda (&rest _) (setq started t))))
       (che-tool-caller-execute-async
-       (list :name "subagent_run"
-             :arguments '(("name" . "Child")
-                          ("prompt" . "Do work")
-                          ("budget" . 2)))
-       session
-       (lambda (event) (push (plist-get event :type) events))
-       (lambda (value) (setq result value))
-       #'ert-fail))
-    (should (string-match-p "done" result))
-    (should (memq 'tool-call events))
-    (should (memq 'tool-result events))))
+       '(:name "subagent_run"
+         :arguments (("name" . "Child") ("prompt" . "Finish the task")
+                     ("budget" . 60)))
+       session #'ignore #'ignore (lambda (message) (setq failure message))))
+    (should-not started)
+    (should (string-match-p "Unknown arguments: budget" failure))))
+
+(ert-deftest che-subagent-tool-emits-standard-request-lifecycle-events ()
+  "Admission returns before the child finishes through normal tool events."
+  (che-test-with-temp-dir
+   (let ((che-tool-forge--registry (make-hash-table :test 'eq))
+         (che-approval-noninteractive-policy 'approve)
+         (che-task--registry (make-hash-table :test 'equal))
+         (che-task--loaded-p t) (che-task-auto-save nil)
+         (che-subagent--registry (make-hash-table :test 'equal))
+         (session (make-che-session :id "parent" :model-id 'kimi))
+         events result finish-child)
+     (che-subagent-register-tools)
+     (cl-letf (((symbol-function 'che-subagent-start-agent)
+                (lambda (_name _prompt parent success _error budget &optional _options)
+                  (should-not budget)
+                  (setq finish-child success)
+                  (let ((child (make-che-subagent :id "child" :name "Child"
+                                                  :kind 'in-process :depth 1
+                                                  :status 'running :parent-session parent)))
+                    (puthash "child" child che-subagent--registry)
+                    (che-subagent--register-runtime-task child)
+                    (list :subagent child :cancel #'ignore)))))
+       (che-tool-caller-execute-async
+        (list :name "subagent_run"
+              :arguments '(("name" . "Child") ("prompt" . "Do work")))
+        session (lambda (event) (push (plist-get event :type) events))
+        (lambda (value) (setq result value)) #'ert-fail))
+     (should (string-match-p "child" result))
+     (should (string-match-p "running" result))
+     (should (eq 'running (che-task-status (che-task-get "child"))))
+     (let ((initial result) (count (length events)))
+       (funcall finish-child '((id . "child") (summary . "late result")))
+       (should (equal result initial))
+       (should (= count (length events))))
+     (should (memq 'tool-call events))
+     (should (memq 'tool-result events)))))
+
+(defmacro che-subagent-test--await-context (&rest body)
+  "Provide deterministic isolated owner, child and timer state for BODY."
+  `(che-test-with-temp-dir
+    (let* ((che-task--registry (make-hash-table :test 'equal))
+           (che-task--loaded-p t) (che-task-auto-save nil)
+           (che-subagent--registry (make-hash-table :test 'equal))
+           (che-timer--registry (make-hash-table :test 'equal))
+           (che-timer--loaded-p t) (che-timer-auto-save nil)
+           (che-timer--live-await-callbacks (make-hash-table :test 'equal))
+           (che-timer--live-handles (make-hash-table :test 'equal))
+           (che-timer-heartbeat-interval nil)
+           (che-timer-schedule-function (lambda (&rest _) 'offline-timer))
+           (che-timer-cancel-function #'ignore)
+           (parent (make-che-session :id "await-parent"))
+           (che-tool-caller-current-session parent)
+           (che-tool-caller-current-state-session parent)
+           (che-tool-caller-current-execution-context
+            '(:task-id "await-owner" :run-id "await-run" :run-revision 1))
+           (owner (che-task-adopt :id "await-owner" :kind 'agent :status 'running
+                                 :session-id "await-parent"
+                                 :payload '((runId . "await-run"))))
+           (child (make-che-subagent :id "await-child" :kind 'in-process :name "Child"
+                                     :depth 1 :status 'running :parent-session parent)))
+      (puthash "await-child" child che-subagent--registry)
+      (che-subagent--register-runtime-task child)
+      ,@body)))
+
+(ert-deftest che-subagent-native-await-resumes-on-stored-outcome-once ()
+  (che-subagent-test--await-context
+   (let (result (calls 0))
+     (che-subagent-await-tool-async
+      '("await-child" 600000)
+      (lambda (value) (setq result value calls (1+ calls))) #'ert-fail)
+     (should (eq 'waiting (che-task-status owner)))
+     (should-not result)
+     (che-subagent--finish child 'completed "Finished work")
+     (should (eq 'running (che-task-status owner)))
+     (should (equal "Finished work" (alist-get 'summary result)))
+     (should (equal "completed" (alist-get 'status result)))
+     (should (equal "target-terminal" (alist-get 'awaitStatus result)))
+     (should (alist-get 'timerEventId result))
+     (che-timer-notify-target "await-child")
+     (should (= 1 calls)))))
+
+(ert-deftest che-subagent-native-await-deadline-is-observation ()
+  (che-subagent-test--await-context
+   (let (result)
+     (che-subagent-await-tool-async '("await-child" 600000)
+                                    (lambda (value) (setq result value)) #'ert-fail)
+     (let ((timer (car (che-timer-list))))
+       (che-timer-fire (che-runtime-timer-id timer)
+                      (che-runtime-timer-revision timer) 'deadline))
+     (should (equal "deadline" (alist-get 'awaitStatus result)))
+     (should (equal "running" (alist-get 'status result)))
+     (should (eq 'running (che-task-status owner)))
+     (should (eq 'running (che-subagent-status child))))))
+
+(ert-deftest che-subagent-native-await-cancel-leaves-child-running ()
+  (che-subagent-test--await-context
+   (let* ((calls 0)
+          (handle (che-subagent-await-tool-async
+                   '("await-child" 600000) (lambda (_) (cl-incf calls)) #'ert-fail)))
+     (funcall (plist-get handle :cancel))
+     (should (eq 'running (che-task-status (che-task-get "await-child"))))
+     (che-subagent--finish child 'completed "late result")
+     (should (= 0 calls)))))
+
+(ert-deftest che-subagent-native-start-admits-real-live-run-immediately ()
+  "The actual native adapter returns admission with the child model pending."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir) (che-task-directory temp-dir)
+          (che-task--registry (make-hash-table :test 'equal)) (che-task--loaded-p t)
+          (che-subagent--registry (make-hash-table :test 'equal))
+          (parent (make-che-session :id "admission-parent" :model-id 'kimi-code))
+          (che-tool-caller-current-session parent)
+          (che-tool-caller-current-state-session parent)
+          result handle)
+     (cl-letf (((symbol-function 'che-llm-request-async) (lambda (&rest _) 'pending-model))
+               ((symbol-function 'che-llm--get-api-key) (lambda (&rest _) "offline-fixture")))
+       (setq handle (che-subagent-run-tool-async
+                     '("Child" "Independent work" nil)
+                     (lambda (value) (setq result value)) #'ert-fail)))
+     (unwind-protect
+         (let* ((child (plist-get handle :subagent)) (run (che-subagent-run child)))
+           (should (equal (che-subagent-id child) (alist-get 'id result)))
+           (should (equal "running" (alist-get 'status result)))
+           (should (eq t (alist-get 'live result)))
+           (should-not (che-agent-run-state-done run))
+           (should (che-agent-run-state-task-id run)))
+       (funcall (plist-get handle :cancel))))))
+
+(ert-deftest che-subagent-native-start-failure-settles-once ()
+  (let ((che-tool-caller-current-session (make-che-session :id "failed-parent"))
+        (failures 0) handle)
+    (cl-letf (((symbol-function 'che-subagent-start-agent)
+               (lambda (&rest _) (list :subagent
+                                      (make-che-subagent :status 'failed :summary "Start failed")))))
+      (setq handle (che-subagent-run-tool-async
+                    '("Child" "Work" nil) #'ert-fail
+                    (lambda (message) (should (equal "Start failed" message)) (cl-incf failures)))))
+    (should handle)
+    (should (= failures 1))))
+
+(ert-deftest che-subagent-native-await-terminal-is-immediate ()
+  (che-subagent-test--await-context
+   (che-subagent--finish child 'completed "Already finished")
+   (let (result)
+     (should-not (che-subagent-await-tool-async
+                  '("await-child" 600000) (lambda (value) (setq result value)) #'ert-fail))
+     (should (equal "Already finished" (alist-get 'summary result)))
+     (should (eq 'running (che-task-status owner)))
+     (should (null (che-timer-list))))))
+
+(ert-deftest che-subagent-native-await-refuses-foreign-or-untracked-owners ()
+  (che-subagent-test--await-context
+   (let ((che-tool-caller-current-state-session (make-che-session :id "foreign")))
+     (should-error (che-subagent-await-tool-async '("await-child" 600000) #'ert-fail #'ert-fail)))
+   (let ((che-tool-caller-current-execution-context nil))
+     (should-error (che-subagent-await-tool-async '("await-child" 600000) #'ert-fail #'ert-fail)))
+   (let ((che-tool-caller-current-execution-context
+          '(:task-id "await-owner" :run-id "superseded" :run-revision 1)))
+     (should-error (che-subagent-await-tool-async '("await-child" 600000) #'ert-fail #'ert-fail)))
+   (should-error (che-subagent-await-tool-async '("await-child" 0) #'ert-fail #'ert-fail))
+   (should (null (che-timer-list)))
+   (should (eq 'running (che-task-status owner)))))
+
+(ert-deftest che-subagent-partial-summary-survives-registry-loss ()
+  (che-subagent-test--await-context
+   (che-subagent--finish child 'stopped "Partial work; needs continuation")
+   (let ((che-task-directory temp-dir))
+     (che-task-save)
+     (setq che-task--registry (make-hash-table :test 'equal) che-task--loaded-p nil)
+     (che-task-load))
+   (remhash "await-child" che-subagent--registry)
+   (let ((observation (che-subagent-describe "await-child")))
+     (should (equal "partial" (alist-get 'status observation)))
+     (should (equal "Partial work; needs continuation" (alist-get 'summary observation))))))
 
 (ert-deftest che-subagent-durable-summary-survives-transport-registry-loss ()
   "Reload the Task receipt without recreating a child or reading its journal."

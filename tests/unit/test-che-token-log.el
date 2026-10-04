@@ -44,6 +44,97 @@
     (cl-letf (((symbol-function 'che-approval-guard--system-prompt) (lambda () "政策"))
               ((symbol-function 'che-approval-guard--payload) (lambda (&rest _) "evidence")))
       (should-error (che-approval-guard--bounded-messages nil nil nil nil)))))
+
+(ert-deftest che-token-log-parent-facts-are-captured-without-local-task-invention ()
+  (let* ((session (make-che-session :id "child" :parent-session-id "parent"
+                                  :metadata '((parentTaskId . "adapter-task"))))
+         (identity (che-llm--request-identity
+                    (list :request-id "request" :session-id "child" :run-id "run"
+                          :connection-session session :parent-task-id "forged")))
+         (envelope (che-llm-request--make-envelope :identity identity :provider 'deepseek
+                   :model "fixture" :headers '(("Authorization" . "Bearer fixture-key-1234"))))
+         (che-token-log--requests (make-hash-table :test 'equal)) records)
+    (should-not (plist-get identity :task-id))
+    (should (equal "adapter-task" (plist-get identity :parent-task-id)))
+    (cl-letf (((symbol-function 'che-token-log-write) (lambda (row) (push (copy-tree row) records))))
+      (che-token-log-dispatch envelope)
+      (che-session-metadata-set session 'parentTaskId "changed-later")
+      (che-token-log-event 'usage "request" '(:input-tokens 12 :output-tokens 3))
+      (che-token-log-event 'completed "request" nil))
+    (should (= 3 (length records)))
+    (dolist (record records)
+      (should (equal "parent" (alist-get 'parentSessionId record)))
+      (should (equal "adapter-task" (alist-get 'parentTaskId record)))
+      (should-not (alist-get 'taskId record))
+      (should (equal "1234" (alist-get 'keySuffix record))))
+    (should-not (gethash "request" che-token-log--requests))))
+
+(ert-deftest che-token-log-parent-facts-refuse-mismatched-or-oversized-session ()
+  (let ((session (make-che-session :id "child" :parent-session-id "parent"
+                                 :metadata '((parentTaskId . "adapter-task")))))
+    (let ((identity (che-llm--request-identity (list :session-id "foreign" :connection-session session))))
+      (should-not (plist-get identity :parent-task-id))
+      (should-not (plist-get identity :parent-session-id)))
+    (che-session-metadata-set session 'parentTaskId (make-string 257 ?a))
+    (should-not (plist-get (che-llm--request-identity (list :session-id "child" :connection-session session))
+                           :parent-task-id))
+    (should-not (plist-get (che-llm--request-identity '(:session-id "child" :parent-task-id "forged"))
+                           :parent-task-id))))
+
+(ert-deftest che-token-log-foreign-writer-ack-does-not-count ()
+  (let ((che-token-log--process 'current) (che-token-log--written 0))
+    (che-token-log--acknowledge 'old "written\nwritten\n")
+    (should (zerop che-token-log--written))
+    (che-token-log--acknowledge 'current "written\n")
+    (should (= 1 che-token-log--written))))
+
+(ert-deftest che-token-log-parent-attribution-crosses-real-runtime-boundary ()
+  (require 'che-model-runtime)
+  (let* ((session (make-che-session :id "child" :parent-session-id "parent"
+                                  :metadata '((parentTaskId . "adapter"))))
+         (options (che-model-runtime--transport-options
+                   (list :connection-session session :session-id "forged-session"
+                         :receipt-parent-facts '(:session-id "child" :parent-task-id "forged"))))
+         (che-token-log--requests (make-hash-table :test 'equal)) records)
+    (should-not (plist-get options :connection-session))
+    (should (equal "child" (plist-get options :session-id)))
+    (che-session-metadata-set session 'parentTaskId "changed-after-runtime")
+    (setq options (plist-put options :request-id "runtime-request"))
+    (let ((envelope (che-llm-request--make-envelope :provider 'deepseek :model "fixture"
+                     :identity (che-llm--request-identity options) :headers nil)))
+      (cl-letf (((symbol-function 'che-token-log-write) (lambda (row) (push row records))))
+        (che-token-log-dispatch envelope)
+        (che-token-log-event 'usage "runtime-request" '(:input-tokens 1))))
+    (dolist (record records)
+      (should (equal "adapter" (alist-get 'parentTaskId record)))
+      (should (equal "parent" (alist-get 'parentSessionId record)))
+      (should-not (alist-get 'taskId record)))
+    (should-not (plist-get (che-model-runtime--transport-options
+                           '(:receipt-parent-facts (:session-id "fake" :parent-task-id "forged")))
+                          :receipt-parent-facts))))
+(ert-deftest che-token-log-error-class-is-bounded-without-raw-content ()
+  "Error receipts preserve classification and identity, not sensitive payload."
+  (dolist (class '(timeout dns connect tls http http-5xx mid-stream-close
+                  nil unknown-error "timeout" (quote timeout)))
+    (let ((che-token-log--requests (make-hash-table :test 'equal)) record)
+      (puthash "request" '((requestId . "request") (purpose . "agent")
+                           (runId . "run") (keySuffix . "test"))
+               che-token-log--requests)
+      (cl-letf (((symbol-function 'che-token-log-write)
+                 (lambda (row) (setq record (copy-tree row)))))
+        (che-token-log-event 'error "request"
+                             (list :class class :message "PRIVATE-ERROR-CONTENT"
+                                   :partial-content "PRIVATE-MODEL-CONTENT")))
+      (should (equal "error" (alist-get 'phase record)))
+      (should (equal "run" (alist-get 'runId record)))
+      (should (equal "test" (alist-get 'keySuffix record)))
+      (should (equal (alist-get 'errorClass record)
+                     (and (memq class '(timeout dns connect tls http http-5xx mid-stream-close))
+                          (symbol-name class))))
+      (should-not (assoc 'inputTokens record))
+      (should-not (string-match-p "PRIVATE" (json-encode record)))
+      (should-not (gethash "request" che-token-log--requests)))))
+
 (provide 'test-che-token-log)
 
 (ert-deftest che-token-log-session-latest-state-without-historical-conversion ()

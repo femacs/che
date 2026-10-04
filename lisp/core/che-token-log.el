@@ -12,6 +12,10 @@
 (defvar che-token-log--file nil)
 (defvar che-token-log--written 0)
 (defvar che-token-log--requests (make-hash-table :test 'equal))
+(defun che-token-log--acknowledge (worker text)
+  "Count acknowledgements from the current owned WORKER only."
+  (when (eq worker che-token-log--process)
+    (cl-incf che-token-log--written (cl-count ?\n text))))
 (defun che-token-log-write (record)
   "Queue a bounded RECORD to the owned file worker without waiting."
   (condition-case err
@@ -26,8 +30,7 @@
                  :coding 'utf-8-unix
                  :command (list (expand-file-name invocation-name invocation-directory)
                                 "-Q" "--batch" "-l" che-token-log--worker "--" che-token-log--file)
-                 :filter (lambda (_ text)
-                           (cl-incf che-token-log--written (cl-count ?\n text))))))
+                 :filter #'che-token-log--acknowledge)))
         (process-send-string
          che-token-log--process
          (concat (json-encode (append `((atMs . ,(truncate (* 1000 (float-time))))) record)) "\n")))
@@ -44,6 +47,8 @@
                   (purpose . ,(or (plist-get identity :purpose) "model"))
                   (sessionId . ,(plist-get identity :session-id))
                   (taskId . ,(plist-get identity :task-id))
+                  (parentSessionId . ,(plist-get identity :parent-session-id))
+                  (parentTaskId . ,(plist-get identity :parent-task-id))
                   (runId . ,(plist-get identity :run-id))
                   (provider . ,(symbol-name (che-llm-request-envelope-provider envelope)))
                   (model . ,(che-llm-request-envelope-model envelope))
@@ -57,6 +62,10 @@
     (let ((facts (or (gethash request che-token-log--requests) `((requestId . ,request)))))
       (che-token-log-write
        (append `((phase . ,(symbol-name type))) facts
+               (when (eq type 'error)
+                 (let ((class (plist-get payload :class)))
+                   `((errorClass . ,(and (memq class '(timeout dns connect tls http http-5xx mid-stream-close))
+                                        (symbol-name class))))))
                (when (eq type 'usage)
                  (mapcar (lambda (pair)
                            (let ((value (plist-get payload (cdr pair))))

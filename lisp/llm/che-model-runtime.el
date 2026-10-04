@@ -25,12 +25,21 @@
 
 (declare-function che-session-id "che-session" (session))
 (declare-function che-session-root-directory "che-session" (session))
+(declare-function che-session-parent-session-id "che-session" (session))
+(declare-function che-session-metadata-get "che-session" (session key))
 
 (defun che-model-runtime--session-identity-options (session)
   "Return request identity options projected from SESSION."
   (let (options)
     (when (and session (fboundp 'che-session-id))
-      (setq options (plist-put options :session-id (che-session-id session))))
+      (setq options (plist-put options :session-id (che-session-id session)))
+      (let ((bounded (lambda (value)
+                       (and (stringp value) (< 0 (length value) 257) (copy-sequence value)))))
+        (setq options
+              (plist-put options :receipt-parent-facts
+                         (list :session-id (che-session-id session)
+                               :parent-session-id (funcall bounded (che-session-parent-session-id session))
+                               :parent-task-id (funcall bounded (che-session-metadata-get session 'parentTaskId)))))))
     (when-let ((root (and session
                           (fboundp 'che-session-root-directory)
                           (che-session-root-directory session))))
@@ -58,6 +67,7 @@ logged and the application callback still receives the original event."
           (plist-get options :connection-session))))
     (cl-remf transport-options :event-observer)
     (cl-remf transport-options :connection-session)
+    (cl-remf transport-options :receipt-parent-facts)
     (while identity-options
       (setq transport-options
             (plist-put transport-options

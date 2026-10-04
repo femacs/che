@@ -45,7 +45,11 @@ have bounded output, deadlines and private-group cleanup; callbacks never wait.
 `pr_inspect` is restricted read/outbound and read-only. Fixed `gh pr view NUMBER
 --repo REPOSITORY --json number,state,isDraft,headRefOid,headRefName,baseRefName,url`
 returns only those bounded structured fields. Repository URL/number, expected HEAD,
-feature branch and observed default base must match. Valid identity drift returns
+feature branch must match. Read-only pr_inspect, pr_threads and pr_checks return
+the actual bounded baseRefName, including a nondefault stacked base. Base is
+observed metadata, not a grant to retarget, resolve, mark ready or merge. Write
+operations retain their separate default-base and membership contracts. Valid
+identity drift in repository, PR number, HEAD or feature branch returns
 conflict, not successful inspection. Malformed/oversized output, process failure or
 lost/cancelled response provides no accepted observation. The result is a point-in-time
 observation, never a CAS token, merge permission or review/CI verdict. Only a matching
@@ -90,3 +94,8 @@ outdated threads; they do not count repeated transcript copies or substitute
 for code verification. Refused/conflicting/incomplete responses produce no
 summary. This adds no host request, model call or authority. The full scoped
 observation and resolution membership remain unchanged.
+
+Current-HEAD and published tracking-HEAD checks also expose head-changed at their
+local observation phase before consent/host access. This is a typed native
+conflict, not a diagnosis of work-target loss. Unclassified validation exceptions
+remain closed generic refusals; no raw output is returned or authority added.

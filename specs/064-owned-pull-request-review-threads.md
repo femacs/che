@@ -13,7 +13,8 @@ credential, review submission, comment posting, merge or protection bypass exist
 ## Read And Membership
 
 `pr_threads` accepts exactly the five Spec063 identity fields. One fixed GraphQL
-query reads matching PR metadata and at most100 threads with at most10 comments
+query reads matching PR metadata (including an observed nondefault stacked
+base under Spec063) and at most100 threads with at most10 comments
 per thread. Validate all shapes, unique thread/comment identities, booleans,
 paths, line values and bounded bodies. Reject GraphQL errors, incomplete thread
 or comment pages, malformed/oversized output and identity drift. Do not silently

@@ -38,6 +38,7 @@
     (vcs_workspace workspace workingDirectory)
     (programming_goal_create toolMenuVersion toolSchemas)
     (programming_goal_block toolMenuVersion toolSchemas)
+    (programming_goal_unblock toolMenuVersion toolSchemas)
     (programming_goal_complete toolMenuVersion toolSchemas)
     (programming_plan_mode_enter toolMenuVersion toolSchemas plan)
     (programming_plan_create toolMenuVersion toolSchemas plan)

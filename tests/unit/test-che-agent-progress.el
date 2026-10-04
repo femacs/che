@@ -174,6 +174,44 @@ refusal counter nor the inspection counter can see it."
                  'untracked)
                 'refusal))))
 
+(ert-deftest che-agent-progress-read-only-effects-ignore-exclusive-write-lock ()
+  "Read-only hosted evidence cannot reset progress just by taking a write lock."
+  (let* ((che-tool-forge--registry (make-hash-table :test 'eq))
+         (state (che-agent-progress-state-create))
+         (run (che-agent--run-create :progress-state state)))
+    (dolist (name '(pr_inspect pr_threads pr_checks))
+      (che-tool-forge-register
+       (make-che-forged-tool :id name :name "Read hosted evidence" :language 'elisp :owner 'vcs
+                             :sensitivity 'restricted
+                             :effects '(read outbound) :is-active t)))
+    (cl-letf (((symbol-function 'che-tool-caller-call-resource-accesses)
+               (lambda (_) '((:resource "workspace:exclusive" :mode write :exclusive t)))))
+      (setf (che-agent-progress-state-same-refusal-count state) 2)
+      (dolist (name '("pr_inspect" "pr_threads" "pr_checks" "pr_inspect"))
+        (should (eq 'inspection (che-agent--progress-tool-kind (list :name name) nil 'untracked)))
+        (che-agent--observe-progress run (list (list :id name :name name))
+                                    '("unchanged remote evidence") '(nil) '(nil) '(untracked)))
+      (should (= 4 (che-agent-progress-state-review-count state)))
+      (should (= 2 (che-agent-progress-state-same-refusal-count state)))
+      (should (eq 'progress (che-agent--progress-tool-kind '(:name "pr_inspect") nil 'changed))))))
+
+(ert-deftest che-agent-progress-hosted-read-digest-ignores-only-runtime-envelope ()
+  "Fresh execution and observation IDs do not invent new hosted PR evidence."
+  (let* ((call '(:name "pr_inspect"))
+         (first '((operation . "pr.inspect") (status . "observed")
+                  (observation . ((headRefOid . "first") (state . "OPEN")))
+                  (executionIds . ["execution-one"]) (observationId . "membership-one")))
+         (second (copy-tree first t)))
+    (setf (alist-get 'executionIds second) ["execution-two"]
+          (alist-get 'observationId second) "membership-two")
+    (should (equal (che-agent--progress-result-digest (json-encode first) call)
+                   (che-agent--progress-result-digest (json-encode second) call)))
+    (should-not (equal (che-agent--progress-result-digest (json-encode first))
+                       (che-agent--progress-result-digest (json-encode second))))
+    (setf (alist-get 'headRefOid (alist-get 'observation second)) "second")
+    (should-not (equal (che-agent--progress-result-digest (json-encode first) call)
+                       (che-agent--progress-result-digest (json-encode second) call)))))
+
 (ert-deftest che-agent-progress-command-launches-do-not-prove-mutations ()
   "Changing command arguments cannot hide research behind write access."
   (let* ((state (che-agent-progress-state-create))
@@ -411,6 +449,23 @@ the same tool are different operations."
     (should-not (che-agent-progress-state-stop-reason state))
     (dotimes (_ 12) (che-agent-progress-observe state 'inspection "poll"))
     (should (che-agent-progress-state-stop-reason state))))
+
+(ert-deftest che-agent-progress-report-invalid-field-is-actionable-and-atomic ()
+  "Reject the oversized field precisely without exposing content or spending evidence."
+  (let* ((state (che-agent-progress-state-create))
+         (finding (concat (make-string 1000 ?x) "private-diagnostic-content-marker"))
+         (report (che-agent-progress-test--report 0 ["read-1"] finding)))
+    (che-agent-progress-record-evidence state "read-1" "successful-result")
+    (let* ((before (che-agent-progress-state-to-alist state))
+           (failure (should-error (che-agent-progress-report state report)))
+           (message (error-message-string failure)))
+      (should (string-match-p "finding has 1033 characters; maximum 1000" message))
+      (should-not (string-match-p "private-diagnostic-content-marker" message))
+      (should (equal before (che-agent-progress-state-to-alist state))))
+    (setcdr (assoc "finding" report) (make-string 1000 ?x))
+    (che-agent-progress-report state report)
+    (should (member (secure-hash 'sha256 (make-string 1000 ?x))
+                    (che-agent-progress-state-findings state)))))
 
 (ert-deftest che-agent-progress-report-needs-new-successful-evidence ()
   (let ((state (che-agent-progress-state-create)))

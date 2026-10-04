@@ -75,9 +75,14 @@ family after a failure.
   自动 provider 默认 profile 使用本轮已冻结的显式 `:timeout`，未提供时
   才使用 profile 的默认值。到达截止时间时产生唯一的
   `timeout` 终态并关闭底层进程。用户也可在截止前手动 C-g / C-c C-c。
-- 无字节重试（既有合同不变）：一个 payload 都没收到的瞬态失败，按
-  `che-agent-model-transport-retry-delays` 退避自动重发。瞬态判定扩展为
-  新的错误分类文本（见 §4），不再匹配 curl 退出码。
+- 请求截止超时不自动重发：`timeout` 终态无论是否收到过 payload，都结束
+  本次 Run 的模型请求。没有收到内容或 usage 不能证明服务端没有计算、
+  没有计费；重发完整上下文可能重复消耗 token。保留已有 Task、会话和
+  已完成效果，后续明确恢复属于新的工作请求，不能由重试定时器触发。
+- 无字节重试：只有仍在重试范围内的瞬态失败，才按
+  `che-agent-model-transport-retry-delays` 退避自动重发。传输提供分类时，
+  只依据分类判断；明确的建连失败 `connect` 可以重试，不能把它与请求
+  发出后的截止超时混同。无分类的超时或停滞文本也不得触发自动重发。
 - 半截续传：已经流出部分内容后连接被对端断开（`mid-stream-close`）
   切断的模型回合，自动整体重发该回合，上限
   `che-agent-model-stream-resume-retries`（默认 2）次。重发不携带半截

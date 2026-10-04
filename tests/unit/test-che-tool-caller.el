@@ -1270,13 +1270,12 @@ being a thing the reader could do when the two surfaces merged."
            :id 'programming_plan_create :name "Plan" :language 'elisp
            :is-active t))))
     (let ((guidance (che-tool-caller--plan-usage-guidance tools)))
-      (should (string-match-p "durable TODO list" guidance))
-      (should (string-match-p "Answer-only and read-only work needs no plan"
-                              guidance))
-      (should (string-match-p "substantial coding" guidance))
-      (should (string-match-p "before the first action" guidance))
+      (should (string-match-p "Plans are optional" guidance))
+      (should (string-match-p "available without a plan" guidance))
+      (should (string-match-p "durable dependencies" guidance))
+      (should-not (string-match-p "before the first action" guidance))
       (should-not (string-match-p "programming_plan_skip" guidance))
-      (should (string-match-p "starts its first dependency-ready item atomically"
+      (should (string-match-p "starts the first dependency-ready item atomically"
                               guidance))
       (should (string-match-p "control points, not narration" guidance))
       (should (string-match-p "fewest items" guidance))

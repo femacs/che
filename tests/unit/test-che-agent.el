@@ -268,7 +268,7 @@ car collects the messages of every request."
        (che-model-event-create
         :type 'error
         :payload '(:message "Connection to provider.example closed mid-stream"
-                   :class 'mid-stream-close)))
+                   :class mid-stream-close)))
       ;; Not a hard failure: a resume is scheduled and the run continues.
       (should-not (che-agent-run-state-done run))
       (should (= (length callbacks) 1))
@@ -316,7 +316,7 @@ car collects the messages of every request."
            (che-model-event-create
             :type 'error
             :payload '(:message "closed mid-stream"
-                       :class 'mid-stream-close)))
+                       :class mid-stream-close)))
           ;; Fire the scheduled resume, if any.
           (when (and (not (che-agent-run-state-done run))
                      (che-agent-run-state-handle run))
@@ -337,6 +337,48 @@ car collects the messages of every request."
   (should-not (che-agent--transient-model-error-p "anything" nil))
   ;; Message matching still covers the url.el transport's phrasing.
   (should (che-agent--transient-model-error-p "connection reset" nil)))
+
+(ert-deftest che-agent-timeout-classification-never-replays-unknown-cost ()
+  "A terminal deadline differs from a classified connection-stage failure."
+  (should-not (che-agent--transient-model-error-p "connection reset" 'timeout))
+  (should-not (che-agent--transient-model-error-p "connection reset" 'http))
+  (should (che-agent--transient-model-error-p "connect timed out" 'connect))
+  (dolist (message '("Model request timed out after 300 seconds"
+                     "connection reset: timeout" "connection broken: stalled"
+                     "exited abnormally with code 28"))
+    (should-not (che-agent--transient-model-error-p message))))
+
+(ert-deftest che-agent-request-timeout-stops-before-and-after-payload ()
+  "No automatic dispatch follows a deadline, even with retry budgets enabled."
+  (dolist (case '((nil timeout) (t timeout) (nil nil) (t nil)))
+    (let ((che-agent-model-transport-retries 4)
+          (che-agent-model-stream-resume-retries 2)
+          callback events run (calls 0))
+      (cl-letf (((symbol-function 'che-model-request-events)
+                 (lambda (_provider _messages listener _options)
+                   (cl-incf calls)
+                   (setq callback listener)
+                   'timeout-model-handle)))
+        (setq run
+              (che-agent-start
+               (list :provider 'kimi-code :transport 'stream
+                     :messages (list (che-agent-test--user-message))
+                     :on-event (lambda (event) (push event events)))))
+        (when (car case)
+          (funcall callback (che-model-event-create
+                             :type 'text-delta :payload '(:delta "partial"))))
+        (funcall callback
+                 (che-model-event-create
+                  :type 'error
+                  :payload (list :message "Model request timed out after 300 seconds"
+                                 :class (cadr case))))
+        (should (= 1 calls))
+        (should (che-agent-run-state-done run))
+        (should (eq 'error (che-agent-run-state-status run)))
+        (should (equal "Model request timed out after 300 seconds"
+                       (che-agent-run-state-reason run)))
+        (should-not (seq-find (lambda (event) (eq 'model-retry (plist-get event :type)))
+                              events))))))
 
 (ert-deftest che-agent-retries-transient-model-errors-before-payload ()
   "A connection-stage failure backs off without duplicating model output."
@@ -1163,6 +1205,44 @@ car collects the messages of every request."
                    (equal evidence-id (alist-get 'event_id item)))
                  (che-session-wire-read-all (che-session-id session)))))
            (should (equal task-id (alist-get 'agent_task_id record)))))))))
+
+(ert-deftest che-agent-native-child-tool-evidence-retains-owner-task ()
+  "An untracked native child exposes evidence usable by its owned Plan."
+  (che-test-with-temp-dir
+   (let* ((che-task-directory temp-dir)
+          (che-task--registry (make-hash-table :test 'equal))
+          (che-task--loaded-p nil)
+          (che-tool-forge--registry (make-hash-table :test 'eq))
+          (exec-counter (list 0))
+          (calls (list nil))
+          (session (make-che-session
+                    :id "native-evidence-session" :name "Native evidence"
+                    :model-id 'kimi-code :parent-session-id "parent-session"
+                    :metadata '((parentTaskId . "native-child-task"))))
+          run)
+     (che-agent-test--register-demo-tool exec-counter)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
+                 (list (list :content che-agent-test--tool-call-mdp)
+                       '(:content "done")) calls)))
+       (setq run
+             (che-agent-start
+              (list :provider 'kimi-code
+                    :messages (list (che-agent-test--user-message))
+                    :session session))))
+     (should-not (che-agent-run-state-task-id run))
+     (let ((result (car (che-agent-run-state-tool-results run))))
+       (should (string-match "\\`Evidence ID: \\([^[:space:]]+\\)" result))
+       (let* ((id (match-string 1 result))
+              (record (seq-find
+                       (lambda (r) (equal id (alist-get 'event_id r)))
+                       (che-session-wire-read-all (che-session-id session)))))
+         (should (equal "native-child-task"
+                        (alist-get 'agent_task_id record)))
+         (should-not (equal (alist-get 'task_id record)
+                            (alist-get 'agent_task_id record)))
+         (should (che-work-plan-evidence-known-p session "native-child-task" id))
+         (should-not (che-work-plan-evidence-known-p session "foreign-task" id)))))))
 
 (ert-deftest che-agent-executes-tool-and-feeds-result-back ()
   "Test a tool call is executed and its result drives a follow-up turn."
@@ -2058,16 +2138,72 @@ steps spent on the question left the correction two."
                (che-agent-test--stub-transport
                 '((:content "I am probably done" :tool-calls
                    ((:id "stage-mixed" :name "run_stage_set"
-                     :arguments (("stage" . "summary"))))))
+                     :arguments (("stage" . "summary")))))
+                  (:content "" :tool-calls
+                   ((:id "stage-corrected" :name "run_stage_set"
+                     :arguments (("stage" . "summary")))))
+                  (:content "final synthesis"))
                 calls)))
       (setq run
             (che-agent-start
              (list :provider 'kimi-code
                    :messages (list (che-agent-test--user-message))))))
     (should (che-agent-run-state-done run))
+    (should (eq 'completed (che-agent-run-state-status run)))
+    (should (eq 'summary (che-agent-run-state-run-stage run)))
+    (should (= 3 (length (car calls))))
+    (let ((messages (nth 1 (car calls))))
+      (should (seq-some (lambda (m) (and (eq :tool (che-message-role m))
+                                        (string-match-p "No calls in this response were executed" (che-message-content m))))
+                        messages)))))
+
+(ert-deftest che-agent-run-stage-control-mixed-business-call-has-no-effects ()
+  (let ((calls (list nil)) executed run)
+    (cl-letf (((symbol-function 'che-llm-request-async)
+               (che-agent-test--stub-transport
+                '((:content "" :tool-calls
+                   ((:id "stage" :name "run_stage_set" :arguments (("stage" . "summary")))
+                    (:id "mutation" :name "files_write" :arguments (("path" . "unused")))))
+                  (:content "" :tool-calls
+                   ((:id "stage-fixed" :name "run_stage_set" :arguments (("stage" . "summary")))))
+                  (:content "done")) calls))
+              ((symbol-function 'che-tool-caller-execute-async)
+               (lambda (&rest _) (setq executed t) (error "Mixed business call executed"))))
+      (setq run (che-agent-start (list :provider 'kimi-code :messages (list (che-agent-test--user-message))))))
+    (should-not executed)
+    (should (eq 'completed (che-agent-run-state-status run)))
+    (let* ((messages (nth 1 (car calls)))
+           (errors (seq-filter (lambda (m) (eq :tool (che-message-role m))) messages)))
+      (should (= 2 (length errors))))))
+
+(ert-deftest che-agent-run-stage-control-invalid-arguments-can-be-corrected ()
+  (let ((calls (list nil)) run)
+    (cl-letf (((symbol-function 'che-llm-request-async)
+               (che-agent-test--stub-transport
+                '((:content "" :tool-calls
+                   ((:id "bad" :name "run_stage_set" :arguments (("stage" . "working") ("extra" . t)))))
+                  (:content "" :tool-calls
+                   ((:id "fixed" :name "run_stage_set" :arguments (("stage" . "summary")))))
+                  (:content "done")) calls)))
+      (setq run (che-agent-start (list :provider 'kimi-code :messages (list (che-agent-test--user-message))))))
+    (should (eq 'completed (che-agent-run-state-status run)))
+    (should (eq 'summary (che-agent-run-state-run-stage run)))))
+
+(ert-deftest che-agent-run-stage-control-repeated-invalid-output-still-stops ()
+  (let ((calls (list nil)) run)
+    (cl-letf (((symbol-function 'che-llm-request-async)
+               (che-agent-test--stub-transport
+                (make-list 8 '(:content "mixed prose" :tool-calls
+                               ((:id "invalid" :name "run_stage_set" :arguments (("stage" . "summary"))))))
+                calls)))
+      (setq run (che-agent-start (list :provider 'kimi-code :max-steps 'unlimited
+                                     :messages (list (che-agent-test--user-message))))))
+    (should (che-agent-run-state-done run))
     (should (eq 'error (che-agent-run-state-status run)))
-    (should (string-match-p "only content and tool call"
-                            (che-agent-run-state-reason run)))))
+    (should (eq 'working (che-agent-run-state-run-stage run)))
+    (should (string-match-p "refus" (che-agent-run-state-reason run)))
+    (should (> (length (car calls)) 1))
+    (should (< (length (car calls)) 8))))
 
 (ert-deftest che-agent-plugin-can-block-tool-calls ()
   "Test before-tool-call hooks can block execution."

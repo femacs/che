@@ -1653,6 +1653,7 @@ network boundary without guessing from a language's usual cache location."
         :process-tree-cleanup "owned native-GnuTLS child,20second deadline and cancellation"
         :unavailable "refuse invalid addresses, native TLS absence, oversized response or malformed worker output")
     (if (memq tool-id '(vcs_publish pr_publish pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
+                            pr_merge_inspect pr_merge pr_merge_status
                      pr_workflow_inspect pr_workflow_rerun
                      conversation_inspect conversation_comment conversation_comment_read))
       '(:policy local
@@ -1782,6 +1783,7 @@ Exact consent continues to bind CALL itself, never this display projection."
     (if (eq tool-id 'vcs_publish)
         (che-approval-guard--publication-arguments call)
       (if (and (memq tool-id '(pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
+                              pr_merge_inspect pr_merge pr_merge_status
                            pr_workflow_inspect pr_workflow_rerun
                            conversation_inspect conversation_comment conversation_comment_read))
              (assoc "__normalized_plan" arguments))

@@ -33,6 +33,10 @@
 ;; struct and sits above this layer, so requiring it here would close a
 ;; loop.
 (declare-function che-message-id "che-session" (message))
+(declare-function che-session-p "che-session" (object))
+(declare-function che-session-id "che-session" (session))
+(declare-function che-session-parent-session-id "che-session" (session))
+(declare-function che-session-metadata-get "che-session" (session key))
 (declare-function che-message-role "che-session" (message))
 (declare-function che-message-content "che-session" (message))
 (declare-function che-message-parts "che-session" (message))
@@ -578,13 +582,28 @@ request field."
 
 (defun che-llm--request-identity (options)
   "Return request identity facts from OPTIONS."
-  (list :request-id (plist-get options :request-id)
+  (let* ((session (plist-get options :connection-session))
+         (matches (and (fboundp 'che-session-p) (che-session-p session)
+                       (equal (plist-get options :session-id) (che-session-id session))))
+         (parent-facts (plist-get options :receipt-parent-facts))
+         (captured-matches (and parent-facts
+                                (equal (plist-get options :session-id)
+                                       (plist-get parent-facts :session-id))))
+         (bounded (lambda (value)
+                    (and (stringp value) (< 0 (length value) 257) (copy-sequence value)))))
+    (list :request-id (plist-get options :request-id)
         :session-id (plist-get options :session-id)
         :project-id (plist-get options :project-id)
         :project-root (plist-get options :project-root)
         :purpose (plist-get options :purpose)
         :task-id (plist-get options :task-id)
-        :run-id (plist-get options :run-id)))
+        :run-id (plist-get options :run-id)
+        :parent-session-id (funcall bounded
+                                    (if matches (che-session-parent-session-id session)
+                                      (and captured-matches (plist-get parent-facts :parent-session-id))))
+        :parent-task-id (funcall bounded
+                                 (if matches (che-session-metadata-get session 'parentTaskId)
+                                   (and captured-matches (plist-get parent-facts :parent-task-id)))))))
 
 (defun che-llm--prepare-request (provider messages options)
   "Prepare one canonical request envelope for PROVIDER."

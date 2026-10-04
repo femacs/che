@@ -16,6 +16,11 @@ This Spec composes existing owners. It does not create another session, message,
 Goal, plan, task, context, workspace or evidence store, and it does not authorize
 implementation before P1 conversation-driven coding readiness is accepted.
 
+The already implemented in-process native adapter is governed by Spec016,
+including immediate Task admission, explicit asynchronous await and durable
+summary outcomes. That local adapter does not implement the deferred cross-tool
+transfer and unrelated-session discovery protocol defined here.
+
 ## Existing Building Blocks
 
 - Spec 027 owns guarded discovery, pair channels, relations, roles and recall;

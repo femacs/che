@@ -603,6 +603,7 @@ ERROR-CALLBACK receives transport errors."
               (list :model (che-session-model-name session)))
             (che-context--summarization-stream-options session)
             (list :connection-session session
+                  :purpose "context-compaction"
                   :max-tokens (max 1024 (floor (* window 0.05)))))))))))
 
 (defun che-context--summarization-stream-options (session)

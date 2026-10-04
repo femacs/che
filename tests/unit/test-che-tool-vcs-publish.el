@@ -290,7 +290,36 @@
                     (che-publish-test--call "commit" (make-string 40 ?0)
                                             (cons "paths" ["fixture.txt"]) (cons "message" "test")))))
       (should-not (car refused))
-      (should (string-match-p "observe-head" (cdr refused))))))
+      (should (string-match-p "observe-head" (cdr refused)))
+      (should (string-match-p "head-changed" (cdr refused))))))
+
+(ert-deftest che-tool-vcs-publish-unclassified-validator-errors-stay-private ()
+  "Unknown native validation errors remain generic and disclose no raw text."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let* ((call (che-publish-test--call "commit" seed
+                                           (cons "paths" ["fixture.txt"])
+                                           (cons "message" "test")))
+           (plan (che-tool-vcs-publish--plan call))
+           result failure handle)
+      (unwind-protect
+          (progn
+            (setq handle
+                  (che-tool-vcs-publish--pipeline
+                   plan
+                   (list (che-tool-vcs-publish--step
+                          "opaque-validator" '("rev-parse" "--verify" "HEAD")
+                          (lambda (_text) (error "PRIVATE-NATIVE-DETAIL"))))
+                   (lambda (ids) (setq result ids))
+                   (lambda (phase reason ids) (setq failure (list phase reason ids)))))
+            (let ((deadline (+ (float-time) 5)))
+              (while (and (not result) (not failure) (< (float-time) deadline))
+                (accept-process-output nil 0.01)))
+            (should-not result)
+            (should (equal '("opaque-validator" "postcondition-refused") (seq-take failure 2)))
+            (should-not (string-match-p "PRIVATE" (json-encode failure))))
+        (when (and handle (not failure) (not result))
+          (funcall (plist-get handle :cancel)))))))
 
 (ert-deftest che-tool-vcs-publish-remote-drift-revokes-token-before-push ()
   "A changed approved target fails during local revalidation and spends authority."

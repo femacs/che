@@ -36,6 +36,7 @@
   '("programming_context_inspect"
     "programming_goal_read" "programming_goal_list"
     "programming_goal_progress" "programming_goal_block"
+    "programming_goal_unblock"
     "programming_plan_create" "programming_plan_read"
     "programming_plan_list" "programming_plan_update"
     "programming_plan_submit"))

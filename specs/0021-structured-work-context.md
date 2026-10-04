@@ -211,6 +211,12 @@ the child's `parentTaskId` and its owning Session equals the child's explicit
 parent Session. Active Tasks, Plan Tasks, waiter Tasks and authorization Tasks
 remain local to the child; a parent relationship does not grant those roles or
 inherit authority. Missing or changed parent ownership fails identity verification.
+Native in-process delegation starts a tracked Agent Task in the child Session.
+That local Task is parented to the adapter Task owned by the parent Session; the
+adapter and local Run retain separate lifecycle identities. Background-process
+awaits suspend only the local Task, never the adapter or the parent foreground
+Task. Registration must precede model work so normal child tools can use durable
+nonblocking await rather than spending model requests on status polling.
 
 Spec 026 projects this same budget state as a compact percentage plus bounded
 details in the input work shelf. Spec 047 lets the user edit personalization and
@@ -246,6 +252,14 @@ absent, a matching existing provider-reported snapshot supplies an initial ratio
 All values remain content-free; no credentials, prompts or raw response data.
 
 ## Compaction And Recovery
+
+Native delegated Task text is authored by another agent, not a new human
+instruction. Its message retains delegation provenance and identifies this
+lower authority explicitly. Neither creator nor child may invent exceptions to
+standing user/project constraints. A signed-commit requirement includes temporary
+fixtures; missing signing stops the commit, rather than disabling signing. This
+does not transfer approvals, authorization receipts or workspace ownership and
+does not copy arbitrary parent transcript content into fresh children.
 
 Each request emits the selected bundle identity and rebuilds the active work
 slice from durable typed state, not from summary wording. Existing transcript

@@ -386,3 +386,70 @@
      (should-error (che-goal-progress session (che-goal-id goal) revision
                                       :message "Stale write")
                    :type 'che-goal-stale-revision))))
+
+
+(ert-deftest che-goal-unblock-retains-contract-and-records-known-evidence ()
+  "Unblocking changes one revision and does not satisfy unfinished criteria."
+  (che-test-with-temp-dir
+   (let* ((session (che-goal-test--session))
+          (goal (che-goal-test--create session))
+          (che-work-plan-evidence-resolver-functions
+           (list (lambda (_session _task id) (equal id "test:available")))))
+     (setq goal (che-goal-block session (che-goal-id goal) 1
+                                "Tool unavailable" "Tool succeeds"))
+     (let* ((before (che-goal-to-alist goal))
+            (contract (copy-tree (che-goal-success-criteria goal))))
+       (setq goal (che-goal-unblock session (che-goal-id goal) 2
+                                    "Tool succeeded" '("test:available" "test:available")))
+       (should (= 3 (che-goal-revision goal)))
+       (should (eq 'active (che-goal-status goal)))
+       (should-not (che-goal-blocker-reason goal))
+       (should-not (che-goal-unblock-condition goal))
+       (should (equal contract (che-goal-success-criteria goal)))
+       (should (equal (alist-get 'objective before) (che-goal-objective goal)))
+       (should (equal (alist-get 'stoppingCondition before) (che-goal-stopping-condition goal)))
+       (should (equal '("test:available") (che-goal-evidence goal)))
+       (should (equal "Tool succeeded" (alist-get 'message (car (che-goal-progress-log goal)))))
+       (should (equal ["test:available"] (alist-get 'evidenceIds (car (che-goal-progress-log goal)))))
+       (should-not (che-goal-completion-ready-p session goal))))))
+
+(ert-deftest che-goal-unblock-refuses-stale-unknown-and-paused-without-mutation ()
+  "Unknown evidence and operator pause remain closed with identical records."
+  (che-test-with-temp-dir
+   (let* ((session (che-goal-test--session))
+          (goal (che-goal-test--create session))
+          (che-work-plan-evidence-resolver-functions
+           (list (lambda (_session _task id) (equal id "test:available")))))
+     (dolist (status '(active blocked paused cancelled))
+       (pcase status
+         ('blocked (setq goal (che-goal-block session (che-goal-id goal)
+                                              (che-goal-revision goal) "Blocked" "Tool succeeds")))
+         ('paused (setq goal (che-goal-pause session (che-goal-id goal) (che-goal-revision goal))))
+         ('cancelled (setq goal (che-goal-cancel session (che-goal-id goal) (che-goal-revision goal)))))
+       (let ((before (che-goal-to-alist (che-goal-current session)))
+             (revision (che-goal-revision goal)))
+         (dolist (evidence '(nil ("unknown:evidence") ("test:available")))
+           (when (or (not (eq status 'blocked)) (not (equal evidence '("test:available"))))
+             (should-error (che-goal-unblock session (che-goal-id goal) revision
+                                             "Tool succeeded" evidence))
+             (should (equal before (che-goal-to-alist (che-goal-current session))))))
+         (should-error (che-goal-unblock session (che-goal-id goal) (1- revision)
+                                         "Tool succeeded" '("test:available")))
+         (should (equal before (che-goal-to-alist (che-goal-current session)))))))))
+
+(ert-deftest che-goal-unblock-refuses-foreign-project-and-empty-explanation ()
+  "Evidence cannot waive project ownership or the required explanation."
+  (che-test-with-temp-dir
+   (let* ((session (che-goal-test--session))
+          (goal (che-goal-test--create session))
+          (che-work-plan-evidence-resolver-functions
+           (list (lambda (_session _task id) (equal id "test:available")))))
+     (setq goal (che-goal-block session (che-goal-id goal) 1 "Blocked" "Tool succeeds"))
+     (let ((before (che-goal-to-alist (che-goal-current session))))
+       (should-error (che-goal-unblock session (che-goal-id goal) 2 "" '("test:available"))
+                     :type 'che-goal-invalid)
+       (make-directory (expand-file-name "foreign" temp-dir))
+       (che-session-set-working-directory session (expand-file-name "foreign" temp-dir))
+       (should-error (che-goal-unblock session (che-goal-id goal) 2 "Tool succeeded" '("test:available"))
+                     :type 'che-goal-scope-mismatch)
+       (should (equal before (che-goal-to-alist (che-goal-current session))))))))

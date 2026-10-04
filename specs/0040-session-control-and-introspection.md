@@ -180,3 +180,30 @@ messages.
 - role/event/turn/time queries retrieve the same bounded records before and after
   compaction without loading the complete session log;
 - command and API operations remain asynchronous and leave Emacs responsive.
+
+### Current capability and step-budget interpretation
+
+The protected runtime fragment explicitly reports the current Run step-budget
+mode, finite limit and remaining steps; unlimited limits have no numeric ceiling
+or remaining count. Native delegation identifies its run tool only when present
+in the frozen menu and reports its default unlimited step policy. Adapter budget
+0 means unlimited, not a disabled delegation capability. Trusted finite overrides
+remain unchanged and are not inferred from the default policy.
+
+Work-target count describes only the optional target registry. An empty registry
+does not invalidate the independently reported owned workspace, execution backend
+or tool menu. Historical tool refusals describe the original call and capability
+revision; they cannot establish a current session-wide disable. Current facts
+remain facts-only, do not grant authority, and do not replace actual admission.
+All changing facts remain after the unchanged transcript prefix (Spec021).
+
+### Current Task work-plan ownership
+
+The runtime `workPlan` projection is scoped to the current Run Task, consistently
+with the structured plan context and staged tool advertisement. A selected plan
+owned by another Task is historical Session state, not the new Task's active or
+blocked plan; omit it from the current workPlan field without deleting, resuming
+or reassigning it. A matching Task plan remains visible. A taskless Session or
+untracked plan retains the existing unscoped behavior. The full history and
+native query tools retain the previous plan for explicit inspection. This changes
+no plan ownership, task admission, activation or automatic model dispatch.

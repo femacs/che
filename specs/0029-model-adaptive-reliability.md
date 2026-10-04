@@ -213,7 +213,10 @@ termination on malformed progress-control shape only; Run Stage exclusivity and
 all other control contracts remain unchanged.
 
 Bookkeeping results cannot supply progress evidence. Text fields are nonempty
-and at most 1,000 characters. With zero repeat calls, the runtime requires a new
+and at most 1,000 characters. Invalid field diagnostics identify the offending
+field and expected type or bound, including actual string length for overflow,
+without echoing field content. Rejection does not consume evidence or mutate
+progress state. With zero repeat calls, the runtime requires a new
 finding plus at least one unused successful result digest referenced from the last
 32 successful observations. An accepted evidence report resets inspection review
 counters, but never refusal counts. Up to 128 consumed result digests and finding
@@ -248,6 +251,15 @@ successful no-op replacement is an inspection, not progress, and cannot clear a
 stagnation warning. A later real mutation or successful verification clears the
 warning and records recovery. Opaque execution without precise path ownership
 retains its existing conservative classification.
+
+Scheduling locks do not establish task progress. A registered tool whose explicit
+effects contain neither write nor execute remains an inspection even when its
+resource adapter uses an exclusive write lock. Actual changed checkpoints and
+successful verification retain their existing precedence. Read-only hosted
+observations cannot clear prior inspection or refusal evidence.
+For native PR inspection, thread and check JSON, the digest excludes only outer
+execution/observation membership IDs. Actual remote state remains in the digest;
+a new local execution receipt alone is not new task evidence.
 
 Progress reminders are never persisted as conversation messages and retain no
 tool arguments or output. Detection, recovery and stop are structured Agent
@@ -451,6 +463,12 @@ identity and produced repeatable evidence under the frozen profile.
 The default model-turn budget is `unlimited`. Explicit operator caps remain
 available; ordinary execution relies on local progress anomalies, cancellation,
 provider errors and natural completion rather than a default round ceiling.
+This includes native delegated Runs. The model-facing `subagent_run` API has no
+step-budget parameter: a creator model must not impose an arbitrary round cap and
+turn unfinished repair into repeated handoffs. The native adapter records zero
+for an unlimited default and starts the Run with in-memory `unlimited`. Trusted
+operator invocation can still supply an explicit positive cap through the internal
+start API. External subprocess budget protocols are outside this change.
 
 Persisted execution-context `stepBudget` and `maxSteps` encode an unlimited
 budget as integer zero. In-memory `unlimited` must never enter the integer-only

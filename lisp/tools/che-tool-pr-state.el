@@ -1,6 +1,7 @@
 ;;; che-tool-pr-state.el --- Owned hosted PR state -*- lexical-binding: t; -*-
 
 (require 'che-tool-pr)
+(require 'che-tool-pr-merge)
 (require 'che-tool-pr-workflow)
 (require 'che-tool-conversation)
 
@@ -185,9 +186,12 @@
 (defun che-tool-pr-state--base (name args)
   "Reconstruct closed NAME operation and native ownership from ARGS."
   (unless (member name (append '("pr_inspect" "pr_ready" "pr_threads" "pr_thread_resolve" "pr_checks"
+                        "pr_merge_inspect" "pr_merge" "pr_merge_status"
                         "pr_workflow_inspect" "pr_workflow_rerun") che-tool-conversation--names))
     (error "Unknown PR state tool"))
   (let ((fields (append '("workspaceId" "expectedHead" "remote" "branch" "number")
+                        (when (equal name "pr_merge") '("observationId" "method"))
+                        (when (equal name "pr_merge_status") '("requestId"))
                         (when (member name che-tool-conversation--names) '("targetKind"))
                         (when (equal name "conversation_comment") '("observationId" "expectedActor" "body"))
                         (when (equal name "conversation_comment_read") '("commentId"))
@@ -197,6 +201,7 @@
                         (when (equal name "pr_workflow_rerun") '("observationId" "expectedAttempt")))))
     (che-tool-vcs--check-fields args fields)
     (unless (= (length args) (length fields)) (error "Missing PR state fields"))
+    (che-tool-pr-merge--validate name args)
     (let ((number (che-tool-vcs--argument args "number")))
       (unless (and (integerp number) (<= 1 number 2147483647))
         (error "PR state requires one positive number")))
@@ -216,6 +221,9 @@
                                             ("conversation_comment_read" . "conversation.comment.read")
                                             ("pr_inspect" . "pr.inspect")
                                             ("pr_ready" . "pr.ready")
+                                            ("pr_merge_inspect" . "pr.merge.inspect")
+                                            ("pr_merge" . "pr.merge")
+                                            ("pr_merge_status" . "pr.merge.status")
                                             ("pr_threads" . "pr.threads")
                                             ("pr_checks" . "pr.checks")
                                             ("pr_workflow_inspect" . "pr.workflow.inspect")
@@ -252,6 +260,7 @@
         (unless (equal expected prepared) (error "PR state identity or digest changed"))
         (when (and facts (equal name "pr_thread_resolve"))
           (che-tool-pr-state--thread-member expected))
+        (when (and facts (equal name "pr_merge")) (che-tool-pr-merge--member expected))
         (when (and facts (equal name "conversation_comment"))
           (che-tool-conversation--member expected))
         (when (and facts (equal name "pr_workflow_rerun"))
@@ -286,7 +295,7 @@
                                  "/" (che-tool-vcs--argument proposal "branch")))
                    (lambda (text)
                      (unless (equal (string-trim text) (che-tool-vcs--argument proposal "expectedHead"))
-                       (error "Published tracking HEAD differs"))))))))
+                       (signal 'che-tool-vcs-head-changed nil))))))))
 
 (defun che-tool-pr-state--prepare-async (_tool call success failure)
   "Observe only local native identity before approving CALL."
@@ -316,6 +325,7 @@
                          ("Publication HEAD observation differs" . "head-changed")
                          ("Invalid publication observation fields" . "invalid-observation")
                          ("Conversation observation absent, stale or foreign" . "conversation-observation-invalid")
+                         ("Merge inspection absent, stale or foreign" . "merge-observation-invalid")
                          ("Invalid push observation values" . "invalid-push-observation"))))))
             (funcall failure
                      (format "PR state preparation identity refused [%s]"
@@ -327,6 +337,8 @@
   "Return the fixed single hosting request for PLAN."
   (let ((name (alist-get 'tool plan)) (proposal (alist-get 'proposal plan)))
     (cond
+     ((member name '("pr_merge_inspect" "pr_merge" "pr_merge_status"))
+      (che-tool-pr-merge--argv plan))
      ((member name che-tool-conversation--names) (che-tool-conversation--argv plan))
      ((member name '("pr_workflow_inspect" "pr_workflow_rerun"))
       (che-tool-pr-workflow--argv plan))
@@ -349,7 +361,9 @@
 
 (defun che-tool-pr-state--observation (plan text)
   "Parse bounded hosted TEXT and validate every observation field for PLAN."
-  (if (member (alist-get 'tool plan) che-tool-conversation--names)
+  (if (equal (alist-get 'tool plan) "pr_merge_status")
+      (che-tool-pr-merge--data plan text)
+    (if (member (alist-get 'tool plan) che-tool-conversation--names)
       (che-tool-conversation--data plan text)
     (if (equal (alist-get 'tool plan) "pr_workflow_inspect")
       (che-tool-pr-workflow--data text)
@@ -359,6 +373,7 @@
                                   :array-type (if (or threads-p checks-p) 'array 'list)
                                   :null-object nil :false-object :json-false))
          (data (cond (threads-p (che-tool-pr-state--threads-data data))
+                     ((equal (alist-get 'tool plan) "pr_merge_inspect") (che-tool-pr-merge--inspection data))
                      (checks-p (che-tool-pr-state--checks-data data)) (t data)))
          (keys (append '(number state isDraft headRefOid headRefName baseRefName url)
                        (when threads-p '(threads))
@@ -374,11 +389,12 @@
                               '(headRefOid headRefName baseRefName url)))
       (error "Invalid hosted observation"))
     (che-tool-vcs-publish--oid (alist-get 'headRefOid data))
-    data))))
+    data)))))
 
 (defun che-tool-pr-state--matches-p (plan data)
   "Return non-nil when DATA matches every approved PLAN identity."
-  (if (member (alist-get 'tool plan) che-tool-conversation--names)
+  (if (equal (alist-get 'tool plan) "pr_merge_status") t
+    (if (member (alist-get 'tool plan) che-tool-conversation--names)
       (che-tool-conversation--matches-p plan data)
     (if (equal (alist-get 'tool plan) "pr_workflow_inspect")
       (che-tool-pr-workflow--matches-p plan data)
@@ -393,14 +409,16 @@
          (or (not (equal (alist-get 'tool plan) "pr_checks"))
              (null (alist-get 'checkHead data))
              (equal (alist-get 'checkHead data) (che-tool-vcs--argument proposal "expectedHead")))
-         (equal (concat "refs/remotes/" remote "/" (alist-get 'baseRefName data))
-                (alist-get 'defaultRef (alist-get 'facts plan))))))))
+         (or (member (alist-get 'tool plan) '("pr_inspect" "pr_threads" "pr_checks"))
+             (equal (concat "refs/remotes/" remote "/" (alist-get 'baseRefName data))
+                    (alist-get 'defaultRef (alist-get 'facts plan))))))))))
 
 (defun che-tool-pr-state--run-async (arguments success _failure)
   "Execute exactly one approved host request from ARGUMENTS; never retry."
   (let* ((plan (car arguments)) (inner (che-tool-pr--inner plan))
          (name (alist-get 'tool plan))
          (inspect (member name '("pr_inspect" "pr_threads" "pr_checks" "pr_workflow_inspect"
+                                 "pr_merge_inspect" "pr_merge_status"
                                  "conversation_inspect" "conversation_comment_read")))
          (receipt che-approval-current-receipt) (session (che-tool-vcs--state-session))
          (call (list :name name :arguments (list (cons "__normalized_plan" plan))))
@@ -419,6 +437,9 @@
                                (observation . ,(and (equal status "observed") observation))
                                (observationId . ,(and (equal status "observed") observation-id))
                                (executionIds . ,(vconcat ids))
+                               ,@(when (equal name "pr_merge")
+                                   `((mergeResult . ,observation)
+                                     (requestId . ,(alist-get 'uuid (alist-get 'details observation)))))
                                ,@(when (equal name "conversation_comment")
                                    `((acknowledgement . ,(and (equal status "submitted") observation))
                                      (knownCommentId . ,(and observation
@@ -469,6 +490,10 @@
                              "signature" (list "verify-commit" (che-tool-vcs--argument
                                                                  (alist-get 'proposal plan) "expectedHead")) #'ignore)
                             (list "host" (lambda ()
+                                           (when (equal name "pr_merge")
+                                             (che-tool-pr-merge--member plan)
+                                             (remhash (che-tool-vcs--argument (alist-get 'proposal plan) "observationId")
+                                                      che-tool-pr-merge--observations))
                                            (when (equal name "pr_thread_resolve")
                                              (che-tool-pr-state--thread-member plan)
                                              ;; Consume the observation before an effect may start.
@@ -488,6 +513,7 @@
                                   (lambda (text)
                                     (cond
                                      (inspect (setq observation (che-tool-pr-state--observation plan text)))
+                                     ((equal name "pr_merge") (setq observation (che-tool-pr-merge--data plan text)))
                                      ((equal name "conversation_comment")
                                       (setq observation (che-tool-conversation--data plan text))
                                       (unless (che-tool-conversation--matches-p plan observation)
@@ -497,6 +523,11 @@
                                      ((equal name "pr_workflow_rerun")
                                       (che-tool-pr-workflow--ack text)))))))
                      (lambda (ids)
+                       (when (and (equal name "pr_merge_inspect")
+                                  (che-tool-pr-state--matches-p plan observation)
+                                  (equal "OPEN" (alist-get 'state observation))
+                                  (eq :json-false (alist-get 'isDraft observation)))
+                         (setq observation-id (che-tool-pr-merge--remember plan)))
                        (when (and (equal name "conversation_inspect")
                                   (che-tool-pr-state--matches-p plan observation))
                          (setq observation-id (che-tool-conversation--remember plan observation)))
@@ -517,6 +548,7 @@
         (error (result "refused" "authority" nil) nil)))))
 
 (dolist (name '(pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
+               pr_merge_inspect pr_merge pr_merge_status
                pr_workflow_inspect pr_workflow_rerun
                conversation_inspect conversation_comment conversation_comment_read))
   (che-tool-forge-register
@@ -526,6 +558,9 @@
                                     (conversation_comment_read . "Read Owned Conversation Comment")
                                     (pr_inspect . "Inspect Pull Request")
                                     (pr_ready . "Ready Pull Request")
+                                    (pr_merge_inspect . "Inspect Regular PR For Merge")
+                                    (pr_merge . "Submit Pull Request Merge")
+                                    (pr_merge_status . "Read Merge Request Status")
                                     (pr_threads . "Read Review Threads")
                                     (pr_checks . "Read Pull Request Checks")
                                     (pr_workflow_inspect . "Inspect Pull Request Workflow Run")
@@ -533,6 +568,12 @@
                                     (pr_thread_resolve . "Resolve Review Thread"))))
     :language 'elisp :owner 'vcs
     :description (cond
+                   ((eq name 'pr_merge_inspect)
+                    "Inspect exact owned published PR through REST including stack scope. Matching OPEN/non-draft regular PR yields one-use observationId for pr_merge in this Task/Run for ten minutes. Stacked PRs refuse. Identity evidence only, no CI/review pass.")
+                   ((eq name 'pr_merge)
+                    "Submit the owned published PR merge using fresh pr_merge_inspect observationId and method merge/squash/rebase. Server expected-HEAD precondition, normal queue policy, bypass_rules=false. Non-idempotent; no branch deletion or retry. Submitted/pending/enqueued are not merged: query returned requestId with pr_merge_status, then independently pr_inspect MERGED at the exact HEAD.")
+                   ((eq name 'pr_merge_status)
+                    "Read one returned asynchronous merge request UUID for this exact owned PR scope. Pending/enqueued/failed remain distinct. Never guess requestId or retry unknown merge effects; independent pr_inspect is required for merge completion.")
                    ((eq name 'conversation_inspect)
                     "Observe one issue/PR and actual viewer at the owned signed published feature. Matching OPEN scope yields expiring actor/Task/Run membership; no issue HEAD or remote CAS.")
                    ((eq name 'conversation_comment)
@@ -557,6 +598,11 @@
                   (:name "remote" :type "string" :required t)
                   (:name "branch" :type "string" :required t)
                   (:name "number" :type "integer" :required t))
+                        (when (eq name 'pr_merge)
+                          '((:name "observationId" :type "string" :required t)
+                            (:name "method" :type "string" :required t :enum ("merge" "squash" "rebase"))))
+                        (when (eq name 'pr_merge_status)
+                          '((:name "requestId" :type "string" :required t)))
                         (when (memq name '(conversation_inspect conversation_comment conversation_comment_read))
                           '((:name "targetKind" :type "string" :required t
                              :enum ("issue" "pull-request")
@@ -577,10 +623,10 @@
                           '((:name "observationId" :type "string" :required t)
                             (:name "expectedAttempt" :type "integer" :required t))))
     :sensitivity 'restricted
-    :effects (cond ((memq name '(pr_inspect pr_threads pr_checks pr_workflow_inspect
+    :effects (cond ((memq name '(pr_inspect pr_threads pr_checks pr_workflow_inspect pr_merge_inspect pr_merge_status
                                 conversation_inspect conversation_comment_read)) '(read outbound))
                    ((memq name '(pr_workflow_rerun conversation_comment)) '(read write execute outbound)) (t '(read write outbound)))
-    :idempotency (if (memq name '(pr_inspect pr_threads pr_checks pr_workflow_inspect
+    :idempotency (if (memq name '(pr_inspect pr_threads pr_checks pr_workflow_inspect pr_merge_inspect pr_merge_status
                                 conversation_inspect conversation_comment_read)) 'read-only 'non-idempotent)
     :prepare-function #'che-tool-pr-state--prepare :async-prepare-function #'che-tool-pr-state--prepare-async
     :async-function #'che-tool-pr-state--run-async :resource-function #'che-tool-pr-state--resources :is-active t)))

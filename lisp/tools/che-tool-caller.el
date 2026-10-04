@@ -332,7 +332,7 @@ The vector is empty when tool calling is disabled."
       (mapconcat
        #'identity
        '("Programming plan boundaries:"
-         "- Answer-only and read-only work needs no plan. For substantial coding or more than one bounded mutation, call the directly available `programming_plan_create` before the first action; ordinary coding creates the durable TODO list and starts its first dependency-ready item atomically."
+         "- Plans are optional for ordinary coding. Core edits and typed processes are available without a plan; use `programming_plan_create` when durable dependencies, control points or distinct acceptance outcomes help the work. Creation starts the first dependency-ready item atomically."
          "- TODO items are control points, not narration. Use the fewest items that preserve real dependencies, approvals, and distinct acceptance outcomes; combine related edits and their verification when one observable result closes both."
          "- Successful tools return an exact Evidence ID. Pass that ID in `evidence` when completing a plan item or recording Goal evidence; never invent one."
          "- The first item is already active after ordinary creation. Complete only the active item; completion atomically starts the earliest dependency-ready pending item. Never batch dependent transitions: use each returned revision."

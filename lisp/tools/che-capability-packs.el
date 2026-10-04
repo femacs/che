@@ -42,12 +42,12 @@
     programming_plan_create
     vcs_query
     files_read files_read_lines files_list files_grep open_file)
-  "Initial tool menu advertised before a programming plan exists.")
+  "Initial inspection and optional-plan tools for ordinary programming.")
 
 (defconst che-capability-programming-execution-tools
   '(files_write files_replace apply_patch
     process_run process_pipeline)
-  "Mutating tools advertised only after an ordinary work plan starts.")
+  "Core programming tools available without a plan or for an active item.")
 
 (defconst che-capability-programming-verification-fallback-tools
   '(programming_compile_task)
@@ -94,13 +94,15 @@
 
 (defconst che-capability-programming-workspace-tools
   '(vcs_workspace vcs_remote vcs_publish pr_publish pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
+    pr_merge_inspect pr_merge pr_merge_status
     pr_workflow_inspect pr_workflow_rerun
     conversation_inspect conversation_comment conversation_comment_read)
   "Programming tools advertised for typed workspace and remote inspection.")
 
 (defconst che-capability-programming-goal-tools
   '(programming_goal_create programming_goal_read programming_goal_list
-    programming_goal_progress programming_goal_block programming_goal_complete)
+    programming_goal_progress programming_goal_block programming_goal_unblock
+    programming_goal_complete)
   "Programming tools advertised for durable Goal work.")
 
 (defconst che-capability-programming-plan-tools
@@ -110,7 +112,7 @@
   "Programming tools advertised for TODO plans and Plan Mode.")
 
 (defconst che-capability-programming-delegation-tools
-  '(subagent_run subagent_list subagent_status subagent_cancel)
+  '(subagent_run subagent_await subagent_list subagent_status subagent_cancel)
   "On-demand in-process delegation without external command-array authority.")
 
 (defconst che-capability-programming-tool-groups
@@ -252,8 +254,12 @@
   (when (eq (che-agent-profile-id profile) 'code)
     (let* ((advertised
             (copy-sequence che-capability-programming-base-tools))
-           (plan (and session
-                      (ignore-errors (che-work-plan-current session))))
+           (selected-plan (and session
+                               (ignore-errors (che-work-plan-current session))))
+           (plan selected-plan)
+           (disabled (append (and session
+                                  (plist-get (che-session-tool-config session) :disabled-tools))
+                             (che-agent-profile-disabled-tools profile)))
            (_scope
             (when (and plan (che-work-plan-task-id plan)
                        (che-capability--verification-task-id session)
@@ -262,13 +268,21 @@
               (setq plan nil)))
            (plan-mode (and session
                            (ignore-errors (che-plan-mode-active-p session))))
+           (foreign-owner-blocked
+            (and selected-plan (null plan)
+                 (let ((owner (and (fboundp 'che-task-get)
+                                   (che-task-get (che-work-plan-task-id selected-plan)))))
+                   (not (and owner
+                             (equal (che-task-session-id owner) (che-session-id session))
+                             (che-task-terminal-p owner))))))
            (ordinary-execution
-            (and plan (not plan-mode)
-                 (eq (che-work-plan-status plan) 'active)
-                 (seq-some
-                  (lambda (item)
-                    (eq (che-work-plan-item-status item) 'in-progress))
-                  (che-work-plan-items plan)))))
+            (and (not plan-mode) (not foreign-owner-blocked)
+                 (or (null plan)
+                     (and (eq (che-work-plan-status plan) 'active)
+                          (seq-some
+                           (lambda (item)
+                             (eq (che-work-plan-item-status item) 'in-progress))
+                           (che-work-plan-items plan)))))))
       (when (or plan plan-mode)
         (setq advertised
               (che-capability--ordered-tool-union
@@ -296,7 +310,9 @@
               (che-capability--ordered-tool-union
                advertised che-capability-programming-goal-tools)))
       (list :advertised-tools
-            (seq-filter (lambda (tool) (memq tool authorized-tools))
+            (seq-filter (lambda (tool)
+                          (and (memq tool authorized-tools)
+                               (not (memq tool disabled))))
                         advertised)))))
 
 (add-hook 'che-agent-profile-tool-advertisement-functions
@@ -814,6 +830,13 @@ could manage plans but neither read code nor run a shell."
    (che-goal-block (che-capability--work-plan-session)
                     goal-id revision reason unblock-condition)))
 
+(defun che-capability-programming-goal-unblock (goal-id revision message evidence)
+  "Unblock a blocked Goal with MESSAGE and known native EVIDENCE."
+  (che-goal-to-alist
+   (che-goal-unblock
+    (che-capability--work-plan-session) goal-id revision message
+    (che-capability--native-string-list evidence "evidence"))))
+
 (defun che-capability-programming-goal-complete (goal-id revision)
   "Complete a Goal only after deterministic evidence verification."
   (che-goal-to-alist
@@ -1220,15 +1243,15 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
            "Use delegation for an independent child Session; subagent_run can "
            "select its working_directory without replacing your workspace. "
            "Use workspace for owned worktrees, remote/publication operations "
-           "and PR inspection: pr_inspect, pr_threads, pr_checks and workflow tools. "
+           "and PR inspection: pr_inspect, pr_threads, pr_checks, pr_merge_inspect, pr_merge, pr_merge_status and workflow tools. "
            "programming_plan_create is "
            "already visible and starts the first item for ordinary coding; "
            "activate plan only for read-only Plan Mode or lifecycle operations "
            "before a plan exists. Use background only for an explicitly "
            "requested generic background command, exploration for editor "
            "semantics or web lookup, and goal only when explicitly requested. "
-           "Ordinary plan creation exposes file mutation and deterministic "
-           "verification tools.")
+           "Ordinary coding already exposes core file edits and typed processes "
+           "without a plan; optional plans organize durable work, not permission.")
    '((:name "capability" :type "string" :required t
       :enum ("background" "exploration" "plan" "goal" "notes"
              "verification" "context" "workspace" "delegation")))
@@ -1428,6 +1451,20 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
      (:name "reason" :type "string" :required t)
      (:name "unblock_condition" :type "string" :required t))
    #'che-capability-programming-goal-block 'project '(state))
+  (che-capability--register-tool
+   'programming_goal_unblock "Programming Goal Unblock"
+   (concat "Clear a blocked Goal after obtaining evidence that its recorded "
+           "unblock condition is met. Supply the observed revision, explanation "
+           "and nonempty native Evidence ID array. This cannot resume a paused "
+           "Goal, change its contract, satisfy criteria or expand tool authority.")
+   `((:name "goal_id" :type "string" :required t)
+     (:name "revision" :type "integer" :required t)
+     (:name "message" :type "string" :required t)
+     (:name "evidence" :type "array" :required t
+      :schema ((type . "array") (minItems . 1) (maxItems . ,che-goal-max-links)
+               (items . ((type . "string"))))
+      :description "Exact known session Evidence IDs supporting the unblock condition."))
+   #'che-capability-programming-goal-unblock 'project '(state))
   (che-capability--register-tool
    'programming_goal_complete "Programming Goal Complete"
    "Request deterministic Goal completion. The call fails unless every required criterion has known scoped evidence and the stopping predicate passes."

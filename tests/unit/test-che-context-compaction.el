@@ -91,6 +91,28 @@ would see nothing happen."
         (should-not (plist-member options :stream)))
       (should-not (che-session-summaries session)))))
 
+(ert-deftest che-context-compaction-declares-receipt-purpose ()
+  "Summary requests are classified without adding a request or context."
+  (let* ((che-session-auto-save nil)
+         (session (che-context-compaction-test--session 8))
+         (calls 0) identity)
+    (cl-letf (((symbol-function 'che-model-request-events)
+               (lambda (_provider messages _listener &optional options)
+                 (cl-incf calls)
+                 (should (= 2 (length messages)))
+                 (should (eq session (plist-get options :connection-session)))
+                 (setq identity
+                       (che-llm--request-identity
+                        (append options (list :session-id (che-session-id session)))))
+                 'summary-handle)))
+      (should (eq 'summary-handle
+                  (che-context-compact-session-with-llm
+                   session #'ignore #'ert-fail 2000))))
+    (should (= 1 calls))
+    (should (equal "context-compaction" (plist-get identity :purpose)))
+    (should (equal (che-session-id session) (plist-get identity :session-id)))
+    (should-not (che-session-summaries session))))
+
 (ert-deftest che-context-compaction-stream-persists-only-completed-content ()
   "Intermediate model events never become a durable summary."
   (che-test-with-temp-dir

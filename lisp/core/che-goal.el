@@ -586,6 +586,37 @@
                      goal)
     goal))
 
+(defun che-goal-unblock (session goal-id expected-revision message evidence)
+  "Unblock GOAL-ID with bounded MESSAGE and known session EVIDENCE.
+
+Only a blocked Goal may change; paused Goals remain operator-controlled."
+  (let* ((goal (che-goal--mutable-copy session goal-id expected-revision))
+         (now (che-goal--now)))
+    (unless (eq (che-goal-status goal) 'blocked)
+      (signal 'che-goal-transition-invalid '("only blocked Goal can unblock")))
+    (unless (che-goal--bounded-text-p message t)
+      (signal 'che-goal-invalid '("unblock explanation is required")))
+    (let ((known (che-goal--validate-evidence session evidence)))
+      (setf (che-goal-status goal) 'active
+            (che-goal-blocker-reason goal) nil
+            (che-goal-unblock-condition goal) nil
+            (che-goal-revision goal) (1+ expected-revision)
+            (che-goal-updated-at goal) now
+            (che-goal-evidence goal)
+            (seq-take (delete-dups (append (che-goal-evidence goal) known))
+                      che-goal-max-links)
+            (che-goal-progress-log goal)
+            (seq-take
+             (cons `((revision . ,(che-goal-revision goal))
+                     (at . ,now) (checkpoint . "Goal unblocked")
+                     (message . ,message) (evidenceIds . ,(vconcat known)))
+                   (che-goal-progress-log goal))
+             che-goal-max-progress-entries))
+      (che-goal-validate goal)
+      (che-goal--replace session goal)
+      (che-goal--emit 'goal-unblocked goal `((evidenceCount . ,(length known))))
+      goal)))
+
 (defun che-goal-block
     (session goal-id expected-revision reason unblock-condition)
   "Block GOAL-ID with REASON and UNBLOCK-CONDITION."

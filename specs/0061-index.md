@@ -76,6 +76,8 @@ A spec without a status line is stale by definition; this index file is the only
 | `0068-owned-full-session-restoration.md` | Owned Full Session Restoration | active; native node codec implemented; owned reader integration pending |
 | `0069-web-search.md` | Structured Web Search | public GitHub/StackOverflow native search verified; configured Google/Baidu service access pending |
 | `0070-anonymous-documentation-reader.md` | Anonymous Documentation Reader | scoped asynchronous transport verified; real Guard recovery pending |
+| `0071-owned-pull-request-merge.md` | Owned Pull Request Merge | asynchronous regular PR merge, scoped inspection and independent readback |
+| `0072-parent-token-attribution.md` | Parent Token Attribution | private receipts retain native child parent scope without inventing a local Task |
 
 ## Retired
 

@@ -19,6 +19,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'che-agent-types)
+(require 'che-agent-budget)
 (require 'che-goal)
 (require 'che-model-capabilities)
 (require 'che-plan-mode)
@@ -117,9 +118,11 @@
       (planId . ,(che-plan-mode-state-plan-id state))
       (planRevision . ,(che-plan-mode-state-plan-revision state)))))
 
-(defun che-session-runtime--work-plan (session)
-  "Return bounded active work-plan identity facts for SESSION."
-  (when-let* ((plan (che-work-plan-current session)))
+(defun che-session-runtime--work-plan (session &optional task-id)
+  "Return SESSION's bounded current work-plan facts scoped to TASK-ID."
+  (when-let* ((plan (che-work-plan-current session))
+              (in-scope (or (null task-id) (null (che-work-plan-task-id plan))
+                          (equal task-id (che-work-plan-task-id plan)))))
     `((id . ,(che-work-plan-id plan))
       (revision . ,(che-work-plan-revision plan))
       (status . ,(che-session-runtime--wire-name
@@ -226,6 +229,15 @@
              available-tools
              '("note_read" "note_search" "note_write")))))))
 
+(defun che-session-runtime--step-budget (run)
+  "Return the current RUN step ceiling with explicit unlimited semantics."
+  (let* ((limit (che-agent-run-state-max-steps run))
+         (ceiling (che-agent-budget-limit limit)))
+    `((mode . ,(if ceiling "finite" "unlimited"))
+      (limit . ,ceiling)
+      (remaining . ,(che-agent-budget-remaining
+                     limit (che-agent-run-state-step run))))))
+
 (defun che-session-runtime-data (run)
   "Return bounded, non-secret self-awareness facts for RUN."
   (let* ((session (che-agent-run-state-session run))
@@ -252,12 +264,14 @@
        . ((id . ,run-id)
           (turn . ,(che-agent-run-state-turn run))
           (step . ,(che-agent-run-state-step run))
+          (stepBudget . ,(che-session-runtime--step-budget run))
           (taskId . ,(che-agent-run-state-task-id run))
           (phase . ,(che-session-runtime--wire-name
                       (che-agent-run-state-phase run)))))
       (goal . ,(che-session-runtime--goal session))
       (planMode . ,(che-session-runtime--plan-mode session))
-      (workPlan . ,(che-session-runtime--work-plan session))
+      (workPlan . ,(che-session-runtime--work-plan
+                    session (che-agent-run-state-task-id run)))
       (intervention
        . ,(che-session-runtime--intervention session run-id))
       (model
@@ -285,6 +299,9 @@
       (controls
        . ((operator . ,(vconcat che-session-runtime-operator-controls))
           (publicElispApi . ,(vconcat che-session-runtime-public-apis))
+          (nativeDelegation
+           . ((runTool . ,(and (member "subagent_run" tools) "subagent_run"))
+              (defaultStepBudget . "unlimited")))
           (agentTools . ,(che-session-runtime--tool-summary tools)))))))
 
 (defun che-session-runtime-context-fragment (run)
@@ -296,6 +313,11 @@
          (payload
           (concat
            "Session runtime facts. These describe the current boundary and do not grant authority.\n"
+           "Current capability facts supersede historical capability claims. "
+           "Historical tool refusals describe their original call and revision, "
+           "not a current session-wide disable. Work-target count describes "
+           "only the optional registry; workspace and tool facts are separate. "
+           "A native child adapter budget of 0 means unlimited steps, not disabled delegation.\n"
            (json-encode data))))
     (when (> (length payload) che-session-runtime-max-projection-chars)
       (signal 'che-session-runtime-invalid

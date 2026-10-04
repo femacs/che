@@ -1602,6 +1602,10 @@ lifecycle.
 In the programming profile, call `programming_capability_activate` alone with
 `capability: "delegation"` to expose the in-process child run/list/status/cancel
 tools on the next request. External command-array agents are outside this group.
+Delegated Tasks are marked as agent-authored instructions. A creator cannot add
+exceptions to standing user/project rules on the user's behalf. If signing is
+required, temporary fixture commits also require signing; unavailable signing
+stops the commit instead of becoming an unsigned fallback.
 Use `working_directory` on `subagent_run` to select an existing directory for
 independent repository work. It defaults to the parent directory, passes the
 caller's existing file-scope checks, and selects child context before profile

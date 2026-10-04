@@ -91,22 +91,26 @@ are the complete current planning surface. Tool availability derives from the
 current plan lifecycle and approval authority, never from a second plan-policy
 mode or a bypass record.
 
-The provider-facing `programming_plan_create` operation is present in the
-initial programming menu and atomically starts the earliest dependency-ready
-item for ordinary coding; the initial menu otherwise contains only inspection
-operations. Successful ordinary creation exposes every file mutation operation,
-including structured multi-file patching, and compile operations for the next
-model turn, while a restored ordinary plan exposes them when the run starts.
-Once an applicable plan exists, the provider menu removes `programming_plan_create`
-and exposes its lifecycle instead. Admission selects this menu using the new
-Task identity before snapshot capture, never the predecessor active Task ID.
-A second plan for that Task cannot be proposed until its current plan reaches
-a terminal state. A foreign Plan whose owning Task is terminal remains unchanged
-and readable as history but cannot hide creation or block a successor Task from
-creating its own Plan. A foreign Plan with a missing or nonterminal owner still
-blocks creation; this is not authority to steal or cancel a live Task's Plan.
-Read-only Plan Mode never exposes those execution operations. This staged
-surface keeps plan-before-mutation structural rather than merely prompt-guided.
+Ordinary coding does not require a TODO plan before its first edit. With no
+applicable plan, the initial code menu includes core file mutation, typed process
+operations and deterministic verification planning, filtered by the authorized
+and disabled tool sets. Tool visibility is separate from ordinary approval and
+execution admission. Plan creation remains available when durable dependencies,
+control points or distinct acceptance outcomes are useful; it is not an implicit
+permission switch. Generic background verification and expensive auxiliary tools
+retain their on-demand/typed-handle rules.
+
+`programming_plan_create` atomically starts the earliest dependency-ready item
+for ordinary coding. Once an applicable active plan exists, the provider menu
+removes creation and exposes its lifecycle instead; mutation remains available
+only for its active item. Applicable blocked/paused/terminal plans retain their
+existing transition rules. Admission uses the new Task identity before snapshot
+capture. A foreign plan with a terminal owner in the same Session remains history
+and does not hide core coding tools from a successor. A foreign plan whose owner
+is missing, live or another Session retains the ownership barrier. No plan is
+stolen, resumed or automatically created. Explicit read-only Plan Mode still
+withholds execution operations and enforces its effect boundary. Plans are an
+optional work structure, not the default prerequisite for programming.
 
 ## Operations And Evidence
 
@@ -135,6 +139,11 @@ as `Evidence ID`, including untracked CLI runs. `Progress call ID` addresses
 run progress and is not a durable Plan evidence reference. Session persistence
 and the existing Session/Task evidence resolver remain the authority; a result
 without a Session does not advertise a persistent evidence ID.
+A native child whose adapter Task is owned by its parent Session still records
+its canonical child Plan owner as `agent_task_id` in tool events, using the same
+Session foreground/parent-task projection as Plan creation. `task_id` remains the
+tool call ID; it must not substitute for the child Plan owner. A tracked Run uses
+its own Task first. Evidence cannot complete a foreign Task's Plan.
 
 ### Atomic Completion And Advancement
 

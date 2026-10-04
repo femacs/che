@@ -33,14 +33,17 @@
       (should (memq tool (plist-get config :enabled-tools))))
     (dolist (tool che-capability-programming-verification-fallback-tools)
       (should (memq tool (plist-get config :enabled-tools))))
-    (should (equal che-capability-programming-base-tools
+    (should (equal (che-capability--ordered-tool-union
+                    che-capability-programming-base-tools
+                    che-capability-programming-execution-tools
+                    che-capability-programming-verification-plan-tools)
                    (plist-get config :advertised-tools)))
     (should (memq 'programming_plan_create
                   (plist-get config :advertised-tools)))
     (should-not (memq 'programming_plan_skip
                       (plist-get config :advertised-tools)))
     (dolist (tool che-capability-programming-execution-tools)
-      (should-not (memq tool (plist-get config :advertised-tools))))
+      (should (memq tool (plist-get config :advertised-tools))))
     (dolist (tool che-capability-programming-verification-fallback-tools)
       (should-not (memq tool (plist-get config :advertised-tools))))
     (should-not (memq 'programming_task_output
@@ -55,11 +58,11 @@
          (config (che-agent-profile--effective-tool-config session profile))
          (che-tool-caller-current-session session))
     (che-session-set-tool-config session config)
-    (dolist (tool '(subagent_run subagent_list subagent_status subagent_cancel))
+    (dolist (tool '(subagent_run subagent_await subagent_list subagent_status subagent_cancel))
       (should (memq tool (plist-get config :enabled-tools)))
       (should-not (memq tool (plist-get config :advertised-tools))))
     (che-capability-programming-capability-activate "delegation")
-    (dolist (tool '(subagent_run subagent_list subagent_status subagent_cancel))
+    (dolist (tool '(subagent_run subagent_await subagent_list subagent_status subagent_cancel))
       (should (memq tool (plist-get (che-session-tool-config session)
                                     :advertised-tools))))
     (should-not (memq 'subagent_external_start
@@ -970,12 +973,12 @@
       (should (string-match-p "Combine related edits" creation)))))
 
 (ert-deftest che-capability-registers-bounded-goal-tool-surface ()
-  "The Agent can advance Goals but cannot pause, resume or clear them."
+  "The Agent can unblock Goals but cannot resume operator pauses or clear them."
   (let ((che-tool-forge--registry (make-hash-table :test 'eq)))
     (che-capability-register-tools)
     (dolist (id '(programming_goal_create programming_goal_read
                   programming_goal_list programming_goal_progress
-                  programming_goal_block programming_goal_complete))
+                  programming_goal_block programming_goal_unblock programming_goal_complete))
       (should (che-tool-forge-get id))
       (should (memq id che-capability-programming-tools)))
     (dolist (id '(programming_goal_pause programming_goal_resume
@@ -1062,6 +1065,7 @@
                   programming_goal_create
                   programming_goal_progress
                   programming_goal_block
+                  programming_goal_unblock
                   programming_goal_complete
                   programming_plan_mode_enter
                   programming_plan_create
@@ -1138,3 +1142,101 @@ doing the work."
       (should-error (che-capability-programming-plan-read ""))
       (should (equal (che-work-plan-id old)
                      (alist-get 'id (che-capability-programming-plan-read (che-work-plan-id old))))))))
+
+
+(ert-deftest che-capability-goal-unblock-advertises-native-evidence-and-transition ()
+  "Unblocking has native evidence and only its declared menu transition."
+  (let ((che-tool-forge--registry (make-hash-table :test 'eq)))
+    (che-capability-register-tools)
+    (let* ((tool (che-tool-forge-get 'programming_goal_unblock))
+           (schema (che-tool-caller--json-schema tool))
+           (props (alist-get 'properties schema))
+           (evidence (cdr (assoc "evidence" props))))
+      (should (equal "array" (alist-get 'type evidence)))
+      (should (= 1 (alist-get 'minItems evidence)))
+      (should (member "evidence" (append (alist-get 'required schema) nil)))
+      (should (member "message" (append (alist-get 'required schema) nil)))
+      (should (equal '(toolMenuVersion toolSchemas)
+                     (che-run-capability-tool-allowed-fields 'programming_goal_unblock)))
+      (should-not (che-tool-forge-get 'programming_goal_resume)))))
+
+(ert-deftest che-capability-goal-unblock-uses-native-evidence-in-execution-session ()
+  "Native evidence restores the execution Goal without touching ambient state."
+  (che-test-with-temp-dir
+   (let* ((execution (make-che-session :id "execution-unblock"))
+          (ambient (make-che-session :id "ambient-unblock"))
+          (che--current-session ambient)
+          (che-tool-caller-current-session execution)
+          (che-tool-caller-current-state-session execution)
+          (che-work-plan-evidence-resolver-functions
+           (list (lambda (session _task id)
+                   (and (eq session execution) (equal id "test:ready"))))))
+     (che-session-set-working-directory execution temp-dir)
+     (let* ((record (che-capability-programming-goal-create
+                     "Complete work" [(("title" . "Complete actual work"))] "Known results"))
+            (id (alist-get 'id record)))
+       (che-capability-programming-goal-block id 1 "Tool unavailable" "Tool succeeds")
+       (let ((before (che-goal-to-alist (che-goal-current execution))))
+         (should-error (che-capability-programming-goal-unblock
+                        id 2 "Tool succeeded" "[\"test:ready\"]"))
+         (should (equal before (che-goal-to-alist (che-goal-current execution)))))
+       (let ((after (che-capability-programming-goal-unblock
+                     id 2 "Tool succeeded" ["test:ready"])))
+         (should (equal "active" (alist-get 'status after)))
+         (should (= 3 (alist-get 'revision after)))
+         (should-not (che-goal-current ambient)))))))
+
+
+(ert-deftest che-capability-no-plan-coding-preserves-disabled-tools-and-no-state ()
+  "Core visibility respects overlays and never creates a plan or background task."
+  (let* ((session (make-che-session :id "direct-coding"
+                                     :tool-config '(:disabled-tools (files_write))))
+         (profile (che-agent-profile-resolve 'code))
+         (before (copy-tree (che-session-metadata session)))
+         (config (che-agent-profile--effective-tool-config session profile)))
+    (should (memq 'process_run (plist-get config :advertised-tools)))
+    (should (memq 'apply_patch (plist-get config :advertised-tools)))
+    (should-not (memq 'files_write (plist-get config :advertised-tools)))
+    (should-not (memq 'programming_compile_task (plist-get config :advertised-tools)))
+    (setf (che-agent-profile-disabled-tools profile) '(apply_patch))
+    (let ((narrowed (che-agent-profile--effective-tool-config session profile)))
+      (should-not (memq 'files_write (plist-get narrowed :advertised-tools)))
+      (should-not (memq 'apply_patch (plist-get narrowed :advertised-tools)))
+      (should (memq 'process_run (plist-get narrowed :advertised-tools))))
+    (should (equal before (che-session-metadata session)))
+    (should-not (che-work-plan-current session))))
+
+(ert-deftest che-capability-no-plan-coding-preserves-foreign-owner-barrier ()
+  "Only a known terminal owner in the same Session is historical scope."
+  (let* ((session (make-che-session :id "direct-successor"))
+         (profile (che-agent-profile-resolve 'code))
+         (plan (che-work-plan-create-record :id "prior-plan" :revision 5
+                                           :status 'blocked :task-id "prior-task"))
+         (owner (che-task-create :id "prior-task" :session-id "direct-successor" :status 'blocked)))
+    (che-session-metadata-set session 'activeTaskId "new-task")
+    (cl-letf (((symbol-function 'che-work-plan-current) (lambda (_s) plan))
+              ((symbol-function 'che-task-get) (lambda (_id) owner)))
+      (let ((config (che-agent-profile--effective-tool-config session profile)))
+        (dolist (tool che-capability-programming-execution-tools)
+          (should (memq tool (plist-get config :advertised-tools)))))
+      (setf (che-task-status owner) 'running)
+      (dolist (case '(live missing other-session))
+        (pcase case
+          ('missing (setq owner nil))
+          ('other-session (setq owner (che-task-create :id "prior-task" :session-id "foreign" :status 'completed))))
+        (let ((config (che-agent-profile--effective-tool-config session profile)))
+          (dolist (tool che-capability-programming-execution-tools)
+            (should-not (memq tool (plist-get config :advertised-tools)))))))))
+
+(ert-deftest che-capability-no-plan-coding-preserves-applicable-blocked-plan ()
+  "Opted-in blocked plans withhold mutation until their lifecycle is resolved."
+  (let* ((session (make-che-session :id "blocked-coding"))
+         (profile (che-agent-profile-resolve 'code))
+         (plan (che-work-plan-create-record :id "current-plan" :revision 5
+                                           :status 'blocked :task-id "current-task")))
+    (che-session-metadata-set session 'activeTaskId "current-task")
+    (cl-letf (((symbol-function 'che-work-plan-current) (lambda (_s) plan)))
+      (let ((config (che-agent-profile--effective-tool-config session profile)))
+        (dolist (tool che-capability-programming-execution-tools)
+          (should-not (memq tool (plist-get config :advertised-tools))))
+        (should (memq 'programming_plan_resume (plist-get config :advertised-tools)))))))

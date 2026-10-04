@@ -96,6 +96,7 @@
                      "programming_work_note_archive"
                      "programming_goal_progress"
                      "programming_goal_block"
+                     "programming_goal_unblock"
                      "programming_plan_create"
                      "programming_plan_update"
                      "programming_plan_submit"))

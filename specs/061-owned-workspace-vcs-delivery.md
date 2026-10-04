@@ -168,3 +168,12 @@ exact declared files, unchanged source HEAD/index and independent remote head
 agreement are verified. Task/Plan complete; physicalexit0. CI/review status is
 read independently and pending/skipped outcomes remain incomplete. See the
 native-vcs-live-acceptance stage record; no GUI or whole-product claim.
+
+## Closed HEAD mismatch diagnostics
+
+Local current-HEAD and published tracking-HEAD mismatches retain the existing
+refusal, with cause head-changed and the exact observation phase. Their native
+validator raises a typed conflict; the asynchronous pipeline must not collapse
+it into postcondition-refused. Unclassified validator faults still use the
+closed generic cause and never return raw exception or command output. A
+classified conflict grants no approval, retry, mutation or target rebinding.

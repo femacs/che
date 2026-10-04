@@ -1059,7 +1059,11 @@ direction can overwrite a Plan or Goal that the tool just committed."
           (delq nil
                 (list
                  (cons 'step (che-agent-run-state-step run))
-                 (when-let* ((task-id (che-agent-run-state-task-id run)))
+                 (when-let* ((task-id
+                              (or (che-agent-run-state-task-id run)
+                                  (when-let* ((session
+                                               (che-agent-run-state-session run)))
+                                    (che-work-plan--active-task-id session)))))
                    (cons 'agent_task_id task-id)))))))
     (cons event (che-event-publish event))))
 
@@ -1491,22 +1495,23 @@ single pending piece becomes the delta without being copied."
                           :content (cdr published))))))
 
 (defun che-agent--transient-model-error-p (message &optional class)
-  "Return non-nil when MESSAGE (or its transport CLASS) is retryable.
-
-CLASS is the transport's own classification when it has one
-\(che-stream-net); MESSAGE matching stays for the url.el transport and
-for the historical curl exit codes in saved logs."
-  (or (memq class '(dns connect tls mid-stream-close http-5xx))
-      (and (stringp message)
-           (string-match-p
-            (concat
-             "\\(?:exited abnormally with code "
-             "\\(?:6\\|7\\|16\\|18\\|28\\|35\\|52\\|55\\|56\\|92\\)\\b"
-             "\\|connection reset\\|connection refused\\|temporary failure"
-             "\\|timed? out\\|closed mid-stream\\|stalled"
-             "\\|connection broken\\|cannot resolve\\|cannot connect"
-             "\\|tls negotiation\\)")
-            (downcase message)))))
+  "Return non-nil when transport CLASS or unclassified MESSAGE is retryable.
+A request timeout has unknown computation cost and never triggers replay."
+  (if class
+      (memq class '(dns connect tls mid-stream-close http-5xx))
+    (and (stringp message)
+         (not (string-match-p
+               "timed? out\\|timeout\\|stalled\\|exited abnormally with code 28\\b"
+               (downcase message)))
+         (string-match-p
+          (concat
+           "\\(?:exited abnormally with code "
+           "\\(?:6\\|7\\|16\\|18\\|35\\|52\\|55\\|56\\|92\\)\\b"
+           "\\|connection reset\\|connection refused\\|temporary failure"
+           "\\|closed mid-stream"
+           "\\|connection broken\\|cannot resolve\\|cannot connect"
+           "\\|tls negotiation\\)")
+          (downcase message)))))
 
 (defun che-agent--transport-retry-delay (attempt)
   "Return the nonnegative retry delay for zero-based ATTEMPT."
@@ -2393,6 +2398,10 @@ refused tool be retried with a new directory until the run looped."
       'inspection)
      ((member name '("work_task_start" "process_run" "process_pipeline"))
       'inspection)
+     ((let* ((tool (che-tool-caller-call-tool call))
+             (effects (and tool (che-forged-tool-effects tool))))
+        (and effects (not (memq 'write effects)) (not (memq 'execute effects))))
+      'inspection)
      ((seq-some (lambda (access)
                   (eq (plist-get access :mode) 'write))
                 (che-tool-caller-call-resource-accesses call))
@@ -2450,6 +2459,14 @@ refused tool be retried with a new directory until the run looped."
                 "\\`Progress call ID: [^\n]*\n" ""
                 (replace-regexp-in-string "\\`Evidence ID: [^\n]*\n" "" text)))
          (process-p (member (plist-get call :name) '("process_run" "process_pipeline")))
+         (hosted-read-p (member (plist-get call :name)
+                                '("pr_inspect" "pr_threads" "pr_checks"
+                                  "pr_merge_inspect" "pr_merge_status")))
+         (hosted (and hosted-read-p
+                      (condition-case nil
+                          (json-parse-string body :object-type 'alist :null-object nil
+                                             :false-object :json-false)
+                        (error nil))))
          (value (and process-p (che-mdp-parse body)))
          (stages (and (listp value) (cdr (assoc "stages" value))))
          (semantic
@@ -2469,7 +2486,10 @@ refused tool be retried with a new directory until the run looped."
                         value)))
                   '("status" "exitCode" "stdout" "stderr")))
                stages)
-            body)))
+            (if (and (listp hosted) (assq 'operation hosted) (assq 'observation hosted))
+                (che-agent--progress-canonical-value
+                 (seq-remove (lambda (entry) (memq (car entry) '(executionIds observationId))) hosted))
+              body))))
     (secure-hash 'sha256 (prin1-to-string semantic))))
 
 (defun che-agent--result-failed-p (result)
@@ -2680,10 +2700,24 @@ TRUNCATED is non-nil when tool calls were refused for length."
   "Return non-nil when CALL targets the kernel Run Stage control."
   (equal (plist-get call :name) che-agent--run-stage-control-name))
 
-(defun che-agent--run-stage-control-error (run message)
-  "Stop RUN with a precise Run Stage control error MESSAGE."
+(defun che-agent--run-stage-control-error (run result calls message)
+  "Refuse this RESULT's CALLS without effects and let RUN correct MESSAGE."
   (che-agent--emit run 'run-stage-invalid :message message)
-  (che-agent--finish run 'error message)
+  (che-agent--complete-result
+   run result
+   (list :content "" :tool-calls calls
+         :tool-results (make-list (length calls)
+                                 (concat "Error: " message
+                                         ". No calls in this response were executed. Send a valid declaration alone."))
+         :tool-content-parts (make-list (length calls) nil)
+         :tool-refusals (mapcar (lambda (call)
+                                 (when (che-agent--run-stage-control-call-p call)
+                                   (che-agent--refusal 'contract 'invalid-run-stage-control message)))
+                               calls)
+         :tool-failures (make-list (length calls) t)
+         :tool-progresses (make-list (length calls) 'untracked)
+         :tool-events nil :parse-error nil)
+   nil)
   t)
 
 (defun che-agent--handle-run-stage-control (run result content calls)
@@ -2695,7 +2729,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
             (/= (length controls) 1)
             (not (string-blank-p content)))
         (che-agent--run-stage-control-error
-         run "run_stage_set must be the only content and tool call in its Model Response"))
+         run result calls "run_stage_set must be the only content and tool call in its Model Response"))
        (t
         (let* ((call (car controls))
                (arguments (plist-get call :arguments))
@@ -2705,7 +2739,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
                            (cdr (assoc "stage" arguments)))))
           (if (not (equal stage "summary"))
               (che-agent--run-stage-control-error
-               run (format "Invalid run_stage_set arguments: %S" arguments))
+               run result calls "Invalid run_stage_set arguments; require exactly stage=summary")
             (let ((previous (che-agent-run-state-run-stage run)))
               (unless (memq previous '(working summary))
                 (error "Invalid Run Stage: %S" previous))
