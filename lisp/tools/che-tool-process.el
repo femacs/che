@@ -335,6 +335,7 @@ the model where to look instead of only that something is missing."
          (count (length stages))
          (records (make-vector count nil))
          (processes (make-vector count nil))
+         (stage-ended (make-vector count nil))
          (stderr-processes (make-vector count nil))
          (stdout-previews (make-vector count ""))
          (stderr-previews (make-vector count ""))
@@ -369,12 +370,15 @@ the model where to look instead of only that something is missing."
               (when (process-live-p pipe) (delete-process pipe)))))
          (cancel-all
           (reason)
-          (unless cancelled
-            (setq cancelled t)
-            (dotimes (i count)
-              (when-let ((record (aref records i)))
-                (when (che-execution-live-p record)
-                  (che-execution-cancel record reason))))))
+          (unless finished
+            (setq cancelled t finished t failure (or failure reason))
+            (unwind-protect
+                (dotimes (i count)
+                  (when-let* ((record (aref records i)))
+                    (when (che-execution-live-p record)
+                      (che-execution-cancel record reason))))
+              (cleanup-pipes))
+            (funcall error-callback failure)))
          (capture
           (index stream chunk redirected)
           (let* ((previews (if (eq stream 'stdout)
@@ -468,71 +472,66 @@ the model where to look instead of only that something is missing."
             (cleanup-pipes)))
          (stage-sentinel
           (index process _event)
-          (unless (process-live-p process)
-            (when (< index (1- count))
-              (let ((next (aref processes (1+ index))))
-                (when (process-live-p next) (process-send-eof next))))
-            (cl-decf remaining)
-            (complete))))
+          (when (and (not (process-live-p process))
+                     (not (aref stage-ended index)))
+            (aset stage-ended index t)
+            (unless finished
+              (when (< index (1- count))
+                (let ((next (aref processes (1+ index))))
+                  (when (process-live-p next) (process-send-eof next))))
+              (cl-decf remaining)
+              (complete))))
+         (start-stage
+          (index)
+          (unless (or finished cancelled)
+            (let* ((stage (nth index stages))
+                   (stdout-handle (alist-get 'stdout stage))
+                   (stderr-handle (alist-get 'stderr stage))
+                   (stderr-process
+                    (make-pipe-process
+                     :name (format "che-process-stderr-%s-%d"
+                                   (alist-get 'digest plan) index)
+                     :noquery t :coding '(no-conversion . no-conversion)
+                     :filter (lambda (_process chunk)
+                               (unless finished
+                                 (capture index 'stderr chunk stderr-handle))))))
+              (aset stderr-processes index stderr-process)
+              (aset records index
+                    (che-execution-start
+                     (che-tool-process--stage-request plan stage index)
+                     :name (format "che-process-%s-%d" (alist-get 'digest plan) index)
+                     :stderr stderr-process :coding '(no-conversion . no-conversion)
+                     :on-start
+                     (lambda (record process)
+                       (aset records index record)
+                       (aset processes index process)
+                       (if (or finished cancelled)
+                           (che-execution-cancel record "pipeline already settled")
+                         (condition-case err
+                             (if (> index 0)
+                                 (start-stage (1- index))
+                               (che-tool-process--send-input
+                                process (alist-get 'stdin (car stages))))
+                           (error (cancel-all (error-message-string err))))))
+                     :filter
+                     (lambda (_process chunk)
+                       (unless finished
+                         (capture index 'stdout chunk stdout-handle)
+                         (when (< index (1- count))
+                           (let ((next (aref processes (1+ index))))
+                             (when (process-live-p next)
+                               (condition-case err
+                                   (process-send-string next chunk)
+                                 (error
+                                  (setq failure
+                                        (format "Pipeline forwarding failed at stage %d: %s"
+                                                index (error-message-string err)))
+                                  (run-at-time 0 nil #'cancel-all failure))))))))
+                     :sentinel (lambda (process event)
+                                 (stage-sentinel index process event))))))))
       (condition-case err
-          (progn
-            ;; Downstream processes start first so every pipe has a live reader.
-            (cl-loop for index downfrom (1- count) to 0
-                     for stage = (nth index stages)
-                     do
-                     (let* ((stage-index index)
-                            (stdout-handle (alist-get 'stdout stage))
-                            (stderr-handle (alist-get 'stderr stage))
-                            (stderr-process
-                             (make-pipe-process
-                              :name (format "che-process-stderr-%s-%d"
-                                            (alist-get 'digest plan) stage-index)
-                              :noquery t
-                              :coding '(no-conversion . no-conversion)
-                              :filter (lambda (_process chunk)
-                                        (capture stage-index 'stderr chunk
-                                                 stderr-handle))))
-                            (record
-                             (che-execution-start
-                              (che-tool-process--stage-request
-                               plan stage stage-index)
-                              :name (format "che-process-%s-%d"
-                                            (alist-get 'digest plan) stage-index)
-                              :stderr stderr-process
-                              :coding '(no-conversion . no-conversion)
-                              :filter
-                              (lambda (_process chunk)
-                                (capture stage-index 'stdout chunk stdout-handle)
-                                (when (< stage-index (1- count))
-                                  (let ((next (aref processes
-                                                    (1+ stage-index))))
-                                    (when (process-live-p next)
-                                      (condition-case err
-                                          (process-send-string next chunk)
-                                        (error
-                                         (setq failure
-                                               (format
-                                                "Pipeline forwarding failed at stage %d: %s"
-                                                stage-index
-                                                (error-message-string err)))
-                                         (run-at-time 0 nil #'cancel-all
-                                                      failure)))))))
-                              :sentinel (lambda (process event)
-                                          (stage-sentinel stage-index
-                                                          process event)))))
-                       (aset stderr-processes stage-index stderr-process)
-                       (aset records stage-index record)
-                       (aset processes stage-index
-                             (che-execution-native-handle record))))
-            (che-tool-process--send-input
-             (aref processes 0) (alist-get 'stdin (car stages))))
-        (error
-         (setq failure (error-message-string err))
-         (cancel-all failure)
-         (unless finished
-           (setq finished t)
-           (funcall error-callback failure))
-         (cleanup-pipes)))
+          (start-stage (1- count))
+        (error (cancel-all (error-message-string err))))
       (list :cancel (lambda () (cancel-all "typed process cancelled"))
             :records records))))
 

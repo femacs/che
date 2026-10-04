@@ -189,6 +189,20 @@ URLs, paths and option syntax are deliberately outside this grammar."
     (error "VCS remote must be a configured remote name"))
   value)
 
+(defun che-tool-vcs--full-remote-ref (value)
+  "Require one exact heads/tags ref VALUE, without Git pattern syntax."
+  (unless (and (stringp value) (<= (length value) 1024)
+               (string-match-p "\\`refs/\\(?:heads\\|tags\\)/[[:alnum:]_/-][[:alnum:]_./-]*\\'" value)
+               (not (string-match-p "\\.\\." value))
+               (not (string-suffix-p "." value))
+               (seq-every-p (lambda (part)
+                              (and (not (string-empty-p part))
+                                   (not (string-prefix-p "." part))
+                                   (not (string-suffix-p ".lock" part))))
+                            (split-string value "/" nil)))
+    (error "Remote ref must be one exact full heads/tags ref"))
+  value)
+
 (defun che-tool-vcs--remote-target-digest (root remote)
   "Return a secret-safe digest of configured REMOTE targets under ROOT."
   (let ((default-directory root)
@@ -265,17 +279,18 @@ URLs, paths and option syntax are deliberately outside this grammar."
 (defun che-tool-vcs--remote-plan (arguments)
   "Normalize `vcs_remote' ARGUMENTS into a closed remote plan."
   (che-tool-vcs--check-fields
-   arguments '("operation" "directory" "remote" "limit"))
+   arguments '("operation" "directory" "remote" "limit" "ref"))
   (let* ((action (che-tool-vcs--argument arguments "operation"))
          (directory (che-tool-vcs--directory arguments))
          (root (che-tool-vcs--repository-root directory))
          (remote-value (che-tool-vcs--argument arguments "remote"))
          (remote (and remote-value
                       (che-tool-vcs--remote-name remote-value)))
-         (limit-value (che-tool-vcs--argument arguments "limit")))
+         (limit-value (che-tool-vcs--argument arguments "limit"))
+         (ref-value (che-tool-vcs--argument arguments "ref")))
     (unless (member action che-tool-vcs--remote-operations)
       (error "Unknown VCS remote operation: %s" action))
-    (when (and (equal action "inspect") (or remote-value limit-value))
+    (when (and (equal action "inspect") (or remote-value limit-value ref-value))
       (error "VCS remote and limit are supported only by refs"))
     (when (and (equal action "refs") (null remote))
       (error "VCS remote refs requires a configured remote name"))
@@ -284,6 +299,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
                   (repositoryRoot . ,root)
                   (gitMetadataRoots . ,(che-tool-vcs--metadata-roots root))
                   (remote . ,remote)
+                  (ref . ,(and ref-value (che-tool-vcs--full-remote-ref ref-value)))
                   (remoteTargetDigest
                    . ,(and remote
                            (che-tool-vcs--remote-target-digest root remote)))
@@ -316,6 +332,8 @@ URLs, paths and option syntax are deliberately outside this grammar."
                `(("operation" . ,action) ("directory" . ,root))
                (when (alist-get 'remote plan)
                  `(("remote" . ,(alist-get 'remote plan))))
+               (when (alist-get 'ref plan)
+                 `(("ref" . ,(alist-get 'ref plan))))
                (when (equal action "refs")
                  `(("limit" . ,(alist-get 'limit plan)))))))
             (_ (error "Unsupported typed VCS tool: %s"
@@ -422,8 +440,9 @@ URLs, paths and option syntax are deliberately outside this grammar."
                 (alist-get 'paths plan)))
        ("refs"
         (if (equal (alist-get 'operation plan) "vcs.remote.refs")
-            (list "ls-remote" "--refs" "--quiet" "--sort=refname"
-                  (alist-get 'remote plan))
+            (append (list "ls-remote" "--refs" "--quiet" "--sort=refname"
+                          (alist-get 'remote plan))
+                    (when (alist-get 'ref plan) (list (alist-get 'ref plan))))
           (list "for-each-ref"
                 (format "--count=%d" (alist-get 'limit plan))
                 "--sort=-committerdate"
@@ -503,21 +522,22 @@ URLs, paths and option syntax are deliberately outside this grammar."
          (upstream . ,(nth 3 fields)))))
    (split-string text "\n" t)))
 
-(defun che-tool-vcs--remote-refs-result (text limit)
+(defun che-tool-vcs--remote-refs-result (text limit &optional ref)
   "Parse remote ref TEXT and retain at most LIMIT structured rows."
   (let (refs (returned 0) (omitted 0))
     (dolist (line (split-string text "\n" t))
       (let ((fields (split-string line "\t" nil)))
         (unless (= (length fields) 2)
           (error "Malformed Git remote ref output"))
-        (if (< returned limit)
+        (when (or (null ref) (equal ref (nth 1 fields)))
+          (if (< returned limit)
             (progn
               (push `((name . ,(nth 1 fields))
                       (kind . ,(che-tool-vcs--ref-kind (nth 1 fields)))
                       (object . ,(nth 0 fields)))
                     refs)
               (cl-incf returned))
-          (cl-incf omitted))))
+          (cl-incf omitted)))))
     `((refs . ,(nreverse refs))
       (returned . ,returned)
       (omitted . ,omitted))))
@@ -599,7 +619,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
              (when truncated (error "VCS refs output exceeded its bound"))
              (if (equal (alist-get 'operation plan) "vcs.remote.refs")
                  (che-tool-vcs--remote-refs-result
-                  text (alist-get 'limit plan))
+                  text (alist-get 'limit plan) (alist-get 'ref plan))
                (che-tool-vcs--refs-result text)))
             ("inspect"
              (when truncated (error "VCS remote output exceeded its bound"))
@@ -780,7 +800,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
     :name "VCS Remote"
     :description
     (concat "Inspect secret-safe local Git remote metadata, or query bounded "
-            "refs from an exact configured remote name. Remote refs use "
+            "refs from an exact configured remote name. Optional ref selects one exact full refs/heads/ or refs/tags/ name before the result limit; omitted rows are not absence. Remote refs use "
             "user SSH authentication for dangerous consent and isolated outbound "
             "access otherwise, without Git credential helpers; raw URLs, "
             "paths and option syntax are rejected.")
@@ -790,6 +810,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
        :enum ("inspect" "refs"))
       (:name "directory" :type "string" :required nil)
       (:name "remote" :type "string" :required nil)
+      (:name "ref" :type "string" :required nil)
       (:name "limit" :type "integer" :required nil :minimum 1 :maximum 100))
     :owner 'vcs :sensitivity 'project :effects '(read)
     :prepare-function #'che-tool-vcs--prepare

@@ -453,7 +453,7 @@
                              (che-execution-list)))))))
 
 (ert-deftest che-code-verify-fingerprints-preexisting-failures ()
-  "Preflight fingerprints distinguish old and introduced failures."
+  "Preflight fingerprints distinguish old and newly observed failures."
   (let* ((old (che-code-verify-failure-fingerprint
                'test 1 "old failure\nline 2"))
          (same (che-code-verify-classify-failure old (list old)))
@@ -461,7 +461,32 @@
                (che-code-verify-failure-fingerprint 'test 1 "new failure")
                (list old))))
     (should (eq same 'pre-existing))
-    (should (eq new 'introduced))))
+    (should (eq new 'newly-observed))))
+
+(ert-deftest che-code-verify-without-baseline-preserves-unknown-causality ()
+  "Missing dependencies and ordinary failures do not imply code regressions."
+  (let ((step (che-code-verify-test--step 'test t)))
+    (dolist (output '("python3: No module named pytest" "assertion failed"))
+      (let ((result (che-code-verify--normalize-step-result
+                     step (list :status 'failed :exit-code 1 :output output)
+                     nil)))
+        (should (eq (che-verification-step-result-status result) 'failed))
+        (should (= (che-verification-step-result-exit-code result) 1))
+        (should (equal (che-verification-step-result-output result) output))
+        (should (eq (che-verification-step-result-classification result)
+                    'unclassified))))
+    (dolist (status '(cancelled timed-out blocked))
+      (let ((result (che-code-verify--normalize-step-result
+                     step (list :status status :reason "original reason") nil)))
+        (should (eq (che-verification-step-result-status result) status))
+        (should (equal (che-verification-step-result-reason result)
+                       "original reason"))
+        (should (eq (che-verification-step-result-classification result)
+                    'unclassified))))
+    (let ((passed (che-code-verify--normalize-step-result
+                   step '(:status passed :exit-code 0 :output "ok") nil)))
+      (should-not (che-verification-step-result-fingerprint passed))
+      (should-not (che-verification-step-result-classification passed)))))
 
 (ert-deftest che-code-verify-repair-passes-after-one-new-diff ()
   "One repair can replace failure evidence with a passing rerun."

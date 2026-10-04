@@ -47,6 +47,9 @@ user or agent invokes the connect tool."
   endpoint
   command
   process
+  execution
+  (generation 0)
+  start-error
   status
   next-id
   buffer
@@ -167,49 +170,72 @@ user or agent invokes the connect tool."
       (unless (string-empty-p (string-trim line))
         (che-mcp--handle-line client line)))))
 
-(defun che-mcp-stdio-start (client)
-  "Start stdio MCP CLIENT."
+(defun che-mcp-stdio-start (client &optional ready error-callback)
+  "Start CLIENT and notify READY only when its owned native handle is available."
   (unless (che-mcp-client-command client)
     (error "Missing stdio command"))
-  (let ((proc nil))
-    (let ((record
-           (che-execution-start
-            (che-execution-request-from-context
-             (che-mcp-client-command client)
-             :idempotency 'non-idempotent
-             :metadata `((kind . "stdio-extension")
-                         (clientId . ,(che-mcp-client-id client))))
-            :name (format "che-mcp-%s" (che-mcp-client-id client))
-            :buffer nil
-            :connection-type 'pipe
-            :noquery t
-            :filter (lambda (proc chunk)
-                      (che-mcp--filter client proc chunk))
-            :sentinel (lambda (_proc _event)
-                        (unless (and (che-mcp-client-process client)
-                                     (process-live-p
-                                      (che-mcp-client-process client)))
-                          (setf (che-mcp-client-status client) 'stopped))))))
-      (setq proc (che-execution-native-handle record)))
-    (setf (che-mcp-client-process client) proc
-          (che-mcp-client-status client) 'running)
+  (when (memq (che-mcp-client-status client) '(starting running ready))
+    (error "MCP client is already connecting or running"))
+  (let ((generation (cl-incf (che-mcp-client-generation client))))
+    (setf (che-mcp-client-status client) 'starting
+          (che-mcp-client-process client) nil
+          (che-mcp-client-execution client) nil
+          (che-mcp-client-start-error client) error-callback)
+    (condition-case err
+        (let ((record
+               (che-execution-start
+                (che-execution-request-from-context
+                 (che-mcp-client-command client)
+                 :idempotency 'non-idempotent
+                 :metadata `((kind . "stdio-extension")
+                             (clientId . ,(che-mcp-client-id client))))
+                :name (format "che-mcp-%s" (che-mcp-client-id client))
+                :buffer nil :connection-type 'pipe :noquery t
+                :on-start
+                (lambda (execution process)
+                  (if (and (= generation (che-mcp-client-generation client))
+                           (eq (che-mcp-client-status client) 'starting))
+                      (progn
+                        (setf (che-mcp-client-execution client) execution
+                              (che-mcp-client-process client) process
+                              (che-mcp-client-status client) 'running
+                              (che-mcp-client-start-error client) nil)
+                        (when ready (funcall ready client)))
+                    (che-execution-cancel execution "MCP connection superseded")))
+                :filter (lambda (process chunk)
+                          (when (= generation (che-mcp-client-generation client))
+                            (che-mcp--filter client process chunk)))
+                :sentinel
+                (lambda (process _event)
+                  (when (and (= generation (che-mcp-client-generation client))
+                             (not (process-live-p process)))
+                    (che-mcp-stop client))))))
+          (when (= generation (che-mcp-client-generation client))
+            (setf (che-mcp-client-execution client) record)))
+      (error
+       (when (= generation (che-mcp-client-generation client))
+         (che-mcp-stop client))
+       (signal (car err) (cdr err))))
     client))
 
 (defun che-mcp-stop (client)
-  "Stop CLIENT and mark it stopped."
-  (maphash
-   (lambda (_id pending)
-     (when-let ((timer (plist-get pending :timer)))
-       (cancel-timer timer))
-     (funcall (plist-get pending :error) "MCP client stopped"))
-   (che-mcp-client-pending client))
-  (clrhash (che-mcp-client-pending client))
-  (when-let ((proc (che-mcp-client-process client)))
-    (when (process-live-p proc)
-      (if-let* ((record (che-execution-record-for-native proc)))
-          (che-execution-cancel record "MCP client stopped")
-        (delete-process proc))))
-  (setf (che-mcp-client-status client) 'stopped)
+  "Stop CLIENT, invalidate callbacks and cancel only its owned execution."
+  (let ((start-error (che-mcp-client-start-error client))
+        (record (che-mcp-client-execution client))
+        pending)
+    (cl-incf (che-mcp-client-generation client))
+    (setf (che-mcp-client-status client) 'stopped
+          (che-mcp-client-start-error client) nil
+          (che-mcp-client-process client) nil
+          (che-mcp-client-execution client) nil)
+    (maphash (lambda (_id value) (push value pending))
+             (che-mcp-client-pending client))
+    (clrhash (che-mcp-client-pending client))
+    (when record (che-execution-cancel record "MCP client stopped"))
+    (when start-error (funcall start-error "MCP client stopped"))
+    (dolist (value pending)
+      (when-let ((timer (plist-get value :timer))) (cancel-timer timer))
+      (funcall (plist-get value :error) "MCP client stopped")))
   client)
 
 (defun che-mcp-reconnect (client)
@@ -665,33 +691,35 @@ user or agent invokes the connect tool."
                              (error-message-string err))
                     nil)))
          current
-         cancelled)
+         cancelled
+         settled
+         owned-generation)
     (when client
       (condition-case err
           (progn
-            (when (and (eq (che-mcp-client-transport client) 'stdio)
-                       (not (and (che-mcp-client-process client)
-                                 (process-live-p
-                                  (che-mcp-client-process client)))))
-              (che-mcp-stdio-start client))
             (cl-labels
                 ((fail (message)
-                   (unless cancelled
+                   (unless (or cancelled settled)
+                     (setq settled t)
+                     (when (and owned-generation
+                                (= owned-generation (che-mcp-client-generation client)))
+                       (che-mcp-stop client))
                      (funcall error-callback message)))
                  (list-tools (_ignored)
-                   (unless cancelled
+                   (unless (or cancelled settled)
                      (setq
                       current
                       (che-mcp-request-async
                        client "tools/list" nil
                        (lambda (response)
-                         (unless cancelled
+                         (unless (or cancelled settled)
                            (condition-case inner
                                (let ((ids
                                       (che-mcp-register-discovered-tools
                                        client response)))
                                  (setf (che-mcp-client-status client)
                                        'ready)
+                                 (setq settled t)
                                  (funcall
                                   success
                                   `((serverId . ,server-id)
@@ -702,7 +730,7 @@ user or agent invokes the connect tool."
                               (fail (error-message-string inner))))))
                        #'fail))))
                  (initialized (response)
-                   (unless cancelled
+                   (unless (or cancelled settled)
                      (condition-case inner
                          (progn
                            (che-mcp--response-result response)
@@ -712,18 +740,33 @@ user or agent invokes the connect tool."
                              client "notifications/initialized" nil
                              #'list-tools #'fail)))
                        (error
-                        (fail (error-message-string inner)))))))
-              (setq
-               current
-               (che-mcp-request-async
-                client "initialize"
-                '((protocolVersion . "2024-11-05"))
-                #'initialized #'fail))))
+                        (fail (error-message-string inner))))))
+                 (begin (_client)
+                   (unless (or cancelled settled)
+                     (condition-case inner
+                         (setq current
+                               (che-mcp-request-async
+                                client "initialize"
+                                '((protocolVersion . "2024-11-05"))
+                                #'initialized #'fail))
+                       (error (fail (error-message-string inner)))))))
+              (if (and (eq (che-mcp-client-transport client) 'stdio)
+                       (not (and (che-mcp-client-process client)
+                                 (process-live-p (che-mcp-client-process client)))))
+                  (progn
+                    (setq owned-generation (1+ (che-mcp-client-generation client)))
+                    (che-mcp-stdio-start client #'begin #'fail))
+                (begin client))))
         (error
-         (funcall error-callback (error-message-string err)))))
+         (unless (or cancelled settled)
+           (setq settled t)
+           (funcall error-callback (error-message-string err))))))
     (list :cancel
           (lambda ()
             (setq cancelled t)
+            (when (and (not settled) client owned-generation
+                       (= owned-generation (che-mcp-client-generation client)))
+              (che-mcp-stop client))
             (cond
              ((functionp current) (funcall current))
              ((processp current)

@@ -313,14 +313,48 @@
                              (concat "printf '%s\\n' " (shell-quote-argument (json-encode data)) "\n"))
           (let ((result (che-publish-test--execute (che-pr-state-test--call "pr_inspect" seed) session)))
             (should (equal "conflict" (alist-get 'status result)))
-            (should-not (alist-get 'observation result)))))
+            (should (equal "identity-changed" (alist-get 'reason result)))
+            (should-not (alist-get 'observation result))
+            (should-not (alist-get 'observationId result))
+            (should-not (eq t (alist-get 'readinessVerified result)))
+            (if (memq (car change) '(headRefOid headRefName))
+                (should (equal (cdr change)
+                               (alist-get (car change)
+                                          (alist-get 'conflictObservation result))))
+              (should-not (alist-get 'conflictObservation result))))))
       (che-pr-test--host source temp-dir "printf '%s' 'private malformed body'\n")
       (let ((result (che-publish-test--execute (che-pr-state-test--call "pr_inspect" seed) session)))
         (should (equal "refused" (alist-get 'status result)))
         (should-not (string-match-p "private malformed" (json-encode result)))))))
 
+(ert-deftest che-tool-pr-state-merged-conflict-retains-only-identity ()
+  "A merged PR with an older HEAD stays diagnosable without membership."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let ((process-environment (copy-sequence process-environment))
+          (exec-path (cons temp-dir exec-path))
+          (data (che-pr-state-test--data seed)))
+      (setcdr (assq 'state data) "MERGED")
+      (setcdr (assq 'headRefOid data) (make-string 40 ?a))
+      (che-pr-test--host source temp-dir
+                         (concat "printf '%s\\n' "
+                                 (shell-quote-argument (json-encode data)) "\n"))
+      (let* ((result (che-publish-test--execute
+                      (che-pr-state-test--call "pr_inspect" seed) session))
+             (identity (alist-get 'conflictObservation result)))
+        (should (equal "conflict" (alist-get 'status result)))
+        (should (equal "MERGED" (alist-get 'state identity)))
+        (should (equal (make-string 40 ?a) (alist-get 'headRefOid identity)))
+        (should (equal '(number state isDraft headRefOid headRefName baseRefName)
+                       (mapcar #'car identity)))
+        (should-not (alist-get 'observation result))
+        (should-not (alist-get 'observationId result))
+        (should-not (eq t (alist-get 'readinessVerified result)))
+        (should (zerop (hash-table-count che-authorization--receipts)))
+        (should (zerop (hash-table-count che-execution--network-authorizations)))))))
+
 (ert-deftest che-tool-pr-state-read-base-is-metadata-not-mutation-authority ()
-  "Exact-HEAD stacked reads do not widen mutation admission."
+  "Merge inspection accepts actual base; state mutations retain their own fences."
   (let* ((head (make-string 40 ?a))
          (data (che-pr-state-test--data head))
          (plan `((repository . "fixture/project")
@@ -328,7 +362,7 @@
                               ("branch" . "feat/fixture") ("remote" . "origin")))
                  (facts . ((defaultRef . "refs/remotes/origin/main"))))))
     (setcdr (assq 'baseRefName data) "feat/parent")
-    (dolist (name '("pr_inspect" "pr_threads" "pr_checks"))
+    (dolist (name '("pr_inspect" "pr_threads" "pr_checks" "pr_merge_inspect"))
       (let ((read-plan (cons (cons 'tool name) plan)))
         (should (che-tool-pr-state--matches-p read-plan data))
         (dolist (change '((number . 13) (headRefOid . "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
@@ -337,7 +371,7 @@
           (let ((bad (copy-tree data)))
             (setcdr (assq (car change) bad) (cdr change))
             (should-not (che-tool-pr-state--matches-p read-plan bad))))))
-    (dolist (name '("pr_ready" "pr_thread_resolve" "pr_merge_inspect" "pr_merge"))
+    (dolist (name '("pr_ready" "pr_thread_resolve"))
       (should-not (che-tool-pr-state--matches-p (cons (cons 'tool name) plan) data)))))
 
 (ert-deftest che-tool-pr-state-inspects-owned-stacked-base ()
@@ -405,6 +439,41 @@
               (should (zerop (hash-table-count che-execution--network-authorizations))))
           (when (and handle (not failure) (not prepared))
             (funcall (plist-get handle :cancel))))))))
+
+(ert-deftest che-tool-pr-state-read-does-not-require-write-signature ()
+  "Read diagnostics survive unavailable signatures; writes retain the fence."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let ((process-environment (copy-sequence process-environment))
+          (exec-path (cons temp-dir exec-path))
+          (original (symbol-function 'che-tool-vcs-publish--step))
+          phases)
+      (che-pr-test--host source temp-dir
+                        (concat "printf '%s\\n' "
+                                (shell-quote-argument (json-encode (che-pr-state-test--data seed))) "\n"))
+      (cl-letf (((symbol-function 'che-tool-vcs-publish--step)
+                 (lambda (phase argv receive)
+                   (push phase phases)
+                   ;; Simulate an unavailable signature without creating an unsigned commit.
+                   (funcall original phase
+                            (if (equal phase "signature")
+                                (list "verify-commit" (make-string 40 ?0)) argv)
+                            receive))))
+        (let ((read (che-publish-test--execute (che-pr-state-test--call "pr_inspect" seed) session)))
+          (should (equal "observed" (alist-get 'status read)))
+          (should-not (member "signature" phases)))
+        (setq phases nil)
+        (let ((write (che-publish-test--execute (che-pr-state-test--call "pr_ready" seed) session)))
+          (should (equal "refused" (alist-get 'status write)))
+          (should (equal "signature" (alist-get 'phase write)))
+          (should (member "signature" phases))
+          (should-not (seq-some
+                       (lambda (id)
+                         (equal "gh" (car (che-execution-request-command
+                                           (che-execution-record-request (che-execution-get id))))))
+                       (alist-get 'executionIds write)))))
+      (should (zerop (hash-table-count che-authorization--receipts)))
+      (should (zerop (hash-table-count che-execution--network-authorizations))))))
 
 (ert-deftest che-tool-pr-state-exact-receipt-refuses-missing-and-foreign-authority ()
   (che-publish-test--fixture
@@ -526,7 +595,7 @@
                   (che-forged-tool-idempotency tool)))))
   (let* ((head (make-string 40 ?a))
          (plan `((tool . "pr_merge") (repository . "fixture/project")
-                 (proposal . (("number" . 12) ("expectedHead" . ,head) ("method" . "squash")))))
+                 (proposal . (("number" . 12) ("expectedHead" . ,head) ("observationId" . "fixture") ("method" . "squash")))))
          (argv (che-tool-pr-merge--argv plan)))
     (should (equal '("gh" "api" "--method" "PUT" "repos/fixture/project/pulls/12/merge-async")
                    (seq-take argv 5)))
@@ -540,6 +609,24 @@
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
       (should (string-match-p "pr_merge_inspect" (che-code--compose-system-prompt))))))
+
+(ert-deftest che-tool-pr-merge-hosted-rebase-refuses-before-effect ()
+  "Reject even a constructed plan before producing outbound argv."
+  (let* ((args '(("observationId" . "fixture") ("method" . "rebase") ("number" . 12)))
+         (plan `((tool . "pr_merge") (repository . "fixture/project") (proposal . ,args))))
+    (should-error (che-tool-pr-merge--validate "pr_merge" args))
+    (should-error (che-tool-pr-merge--argv plan))))
+
+(ert-deftest che-tool-pr-merge-rebase-status-reconciliation-remains-readable ()
+  "Observe an existing host request without granting new submission authority."
+  (let* ((head (make-string 40 ?a))
+         (pending (copy-tree (che-pr-merge-test--pending head)))
+         (plan `((tool . "pr_merge_status")
+                 (proposal . (("expectedHead" . ,head)
+                              ("requestId" . "00000000-0000-0000-0000-000000000012"))))))
+    (setcdr (assq 'merge_method (alist-get 'details pending)) "rebase")
+    (should (equal "pending" (alist-get 'status
+                 (che-tool-pr-merge--data plan (json-encode pending)))))))
 
 (ert-deftest che-tool-pr-merge-documented-result-identity ()
   (let* ((head (make-string 40 ?a))
@@ -624,6 +711,38 @@
               (should (equal "observed" (alist-get 'status proof)))
               (should (equal "MERGED" (alist-get 'state (alist-get 'observation proof))))))
           (should-error (che-publish-test--execute call session) :type 'ert-test-failed)))
+      (should (zerop (hash-table-count che-authorization--receipts)))
+      (should (zerop (hash-table-count che-execution--network-authorizations))))))
+
+(ert-deftest che-tool-pr-merge-native-nondefault-base-through-membership ()
+  "A regular feature-base PR uses native squash without a general command."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let ((process-environment (copy-sequence process-environment))
+          (exec-path (cons temp-dir exec-path))
+          (che-tool-pr-merge--observations (make-hash-table :test 'equal))
+          (data (che-pr-state-test--data seed)))
+      (setcdr (assq 'baseRefName data) "feat/parent")
+      (setcdr (assq 'isDraft data) :json-false)
+      (push '(stack) data)
+      (che-pr-test--host source temp-dir
+                        (concat "printf '%s\\n' " (shell-quote-argument (json-encode data)) "\n"))
+      (let* ((inspection (che-publish-test--execute (che-pr-state-test--call "pr_merge_inspect" seed) session))
+             (id (alist-get 'observationId inspection))
+             (call (che-pr-state-test--call "pr_merge" seed))
+             (pending (copy-tree (che-pr-merge-test--pending seed))))
+        (should (equal "observed" (alist-get 'status inspection)))
+        (should (equal "feat/parent" (alist-get 'baseRefName (alist-get 'observation inspection))))
+        (should id)
+        (setf (plist-get call :arguments)
+              (append (plist-get call :arguments) `(("observationId" . ,id) ("method" . "squash"))))
+        (setcdr (assq 'merge_method (alist-get 'details pending)) "squash")
+        (che-pr-test--host source temp-dir
+                          (concat "printf '%s\\n' " (shell-quote-argument (json-encode pending)) "\n"))
+        (let ((result (che-publish-test--execute call session)))
+          (should (equal "submitted" (alist-get 'status result)))
+          (should (equal "squash" (alist-get 'merge_method (alist-get 'details (alist-get 'mergeResult result)))))
+          (should-not (gethash id che-tool-pr-merge--observations))))
       (should (zerop (hash-table-count che-authorization--receipts)))
       (should (zerop (hash-table-count che-execution--network-authorizations))))))
 

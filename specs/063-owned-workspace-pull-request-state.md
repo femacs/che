@@ -34,8 +34,15 @@ Unrecognized exception text becomes unclassified. Raw exception text, arguments,
 credentials and repository output are never returned through this diagnostic.
 These codes describe failure only; they grant no admission, retry or authority.
 
-After exact consent, repeat local observations and verify commit signature before
-one cancellable authenticated host request. Every request claims its own existing
+After exact consent, repeat local observations before one cancellable authenticated
+host request. Read-only state, thread, check, workflow, merge-status and conversation
+observations do not require commit signature verification. This replaces the shared
+signed-read precondition in the native observation extensions: a host-generated
+unsigned HEAD must remain diagnosable without creating a new commit. Observed
+identity, membership or readiness is not evidence of a valid signature. Every
+write operation still independently verifies the commit signature before its host
+effect; a successful read cannot bypass this requirement. Creation and publication
+retain their signed-commit contracts. Every request claims its own existing
 one-use receipt and explicitly declares outbound access. No network query occurs
 in preparation and no consumed receipt authorizes a second request. All subprocesses
 have bounded output, deadlines and private-group cleanup; callbacks never wait.
@@ -48,12 +55,33 @@ returns only those bounded structured fields. Repository URL/number, expected HE
 feature branch must match. Read-only pr_inspect, pr_threads and pr_checks return
 the actual bounded baseRefName, including a nondefault stacked base. Base is
 observed metadata, not a grant to retarget, resolve, mark ready or merge. Write
-operations retain their separate default-base and membership contracts. Valid
+operations retain their separate contracts: ready/thread resolution keep their
+default-base constraint; Spec071 merge inspection accepts the observed base of
+an ordinary PR, including a nondefault branch, and merge requires its one-use
+membership. Host-managed stack membership remains unsupported there. Valid
 identity drift in repository, PR number, HEAD or feature branch returns
 conflict, not successful inspection. Malformed/oversized output, process failure or
 lost/cancelled response provides no accepted observation. The result is a point-in-time
 observation, never a CAS token, merge permission or review/CI verdict. Only a matching
 OPEN observation with isDraft false verifies readiness at that observation time.
+
+## Conflict Identity Evidence
+
+A valid host response for the exact approved repository URL and PR number may
+conflict in HEAD or branch. Read-only pr_inspect, pr_threads, pr_checks and
+pr_merge_inspect then return a separate `conflictObservation` containing only
+number, state, isDraft, headRefOid, headRefName and baseRefName. This bounded
+identity diagnostic preserves the observed MERGED/CLOSED state even when a
+feature branch has subsequently advanced. It contains no comments, checks,
+workflow data, URL, membership token or accepted observation.
+
+Repository/number mismatch, malformed output and pre-host refusal expose no
+conflictObservation. Status remains conflict; observation/observationId remain
+null and readinessVerified remains false. No membership is recorded and no
+retry, retarget, mutation or completion is authorized. Recovery must reconcile
+these facts and submit a fresh request under the existing ownership contract.
+This replaces silent omission of all valid same-PR identity facts on conflict,
+without widening any read or write admission rule.
 
 ## Readiness
 
@@ -76,7 +104,7 @@ nor unknown outcome satisfies a required ready postcondition or permits Task com
 Closed grammar and frozen public schemas; both languages' programming prompt; native
 capability inclusion and review-profile exclusion. Real signed owned fixture verifies
 one outbound request, exact receipt, fixed argv, host backend, consumed authority,
-observation identity conflicts, local drift/signature refusal, unknown mutation outcome
+observation identity conflicts, local drift and mutation signature refusal, unknown mutation outcome
 and output redaction. Delayed command leaves timers responsive, cancellation cleans
 only its owned process tree and fences late callbacks. Actual provider ready/readback,
 real review jobs and business end-to-end delivery remain separate acceptance tiers.
@@ -92,8 +120,9 @@ long comment bodies, with observed headRefOid, threadCount, resolvedCount and
 unresolvedCount. Counts use the unique validated thread collection, including
 outdated threads; they do not count repeated transcript copies or substitute
 for code verification. Refused/conflicting/incomplete responses produce no
-summary. This adds no host request, model call or authority. The full scoped
-observation and resolution membership remain unchanged.
+summary. This adds no host request, model call or authority. The complete validated
+collection and resolution membership remain unchanged; model-facing index and
+comment projections follow the bounded Spec064 read contract.
 
 Current-HEAD and published tracking-HEAD checks also expose head-changed at their
 local observation phase before consent/host access. This is a typed native

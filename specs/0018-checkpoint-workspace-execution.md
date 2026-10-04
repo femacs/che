@@ -160,8 +160,66 @@ Allowed idempotency classes are:
 
 Each start creates a numbered durable attempt. The local backend owns an Emacs
 process and updates the attempt exactly once. On restart, a running attempt
-becomes `interrupted`; it is not restarted. Retry is always explicit, and a
+becomes `unknown-after-restart`; it is not restarted. Retry is always explicit, and a
 non-idempotent retry requires renewed permission.
+
+Recovery records when ownership loss was observed in the record's updated
+timestamp. It does not invent a process end timestamp or exit code. The latest
+attempt must exist and still be running before this transition; malformed
+record/attempt pairs refuse before replacing the current registry. Already
+recorded terminal outcomes remain unchanged. `interrupted` denotes an observed
+backend interruption, not an inference from missing process ownership.
+The existing execution-interrupted event reports recovery with the explicit
+unknown status; it is not evidence that an external effect was undone.
+
+Execution initialization is once per runtime scope: the exact records registry,
+backend registry and expanded storage-directory identity. A repeated initialize
+in that scope returns the current count without reading/replacing records or
+re-registering backends. First initialization may restore only an empty registry;
+a different or uninitialized scope with existing records refuses before disk
+read or registry mutation. Successful restoration alone marks the scope initialized.
+A failed restore leaves it uninitialized. Explicit restoration is not a connection
+operation and must never be inferred from reconnect or missing process state.
+
+Native process readiness is distinct from request admission. `che-execution-start`
+returns the logical record; adapters needing a process subscribe through its
+transient `:on-start` callback, invoked exactly once with record and native handle
+after backend creation and execution-started publication. Callback values are
+not durable. Callback exceptions must not misclassify a live backend as a failed
+start or erase ownership. Adapters capture handles from this notification, not
+from an assumption that every returned record already has a native process.
+
+Background process tasks attach their native process only on readiness; a
+cancelled/terminal task rejects a late notification by cancelling the owned
+execution rather than restoring running state. External subprocess agents also
+send request input and EOF only on readiness. A late notification cannot revive
+a terminal external agent; input-send errors settle it once and cancel its owned
+execution. These adapters do not infer readiness from returned-record handles.
+Pending admission cancellation before backend effects remains part of the full
+persistence integration requirement.
+
+Stdio extension clients own an execution record and connection generation before
+native readiness. Their asynchronous connect handshake starts only from the
+current generation's on-start notification. Stop cancels the owned execution
+and invalidates that generation; delayed readiness, output or exit from an older
+generation cannot attach a handle, start discovery or stop a replacement client.
+Each pending connect settles at most once. Cancellation of an owning connect
+releases its stdio execution; a non-owning connect cannot stop another connection.
+
+Typed pipelines chain native readiness downstream to upstream. A stage cannot
+forward bytes until its downstream handle has been received, and initial stdin
+is sent only after stage zero readiness. Returned records are captured separately
+from native handles. Cancellation settles once, suppresses unstarted upstream
+admission, closes owned pipes and cancels known executions; a late readiness
+notification cannot resume the pipeline. Repeated terminal notifications cannot
+decrement completion twice. Deferred persistence admission itself remains gated
+on the full execution cancellation and acknowledgement contract below.
+
+This readiness interface prepares asynchronous persistence admission; it does
+not by itself defer backend creation or remove synchronous saving. The complete
+persistence transition must retain pre-effect commit acknowledgement, pending
+cancellation, terminal acknowledgement and unknown-outcome reconciliation. All
+immediate-handle adapters must be converted before deferred admission is enabled.
 
 This is the sole current execution contract, with explicit environment and
 process-tree cleanup requirements. Inexact records are rejected without field
@@ -272,6 +330,13 @@ Only subagent-kind Tasks are exposed, scoped to the calling parent Session.
 Stored lifecycle status is distinct from a `live` observation: running records
 without an owned active Agent/process are not evidence of live work. Reading a
 status never reconstructs a child, loads its transcript or replays effects.
+Listing returns a newest-first page with items, total, offset, limit and hasMore.
+Defaults are offset0 and limit10; limits are1through50 and offsets nonnegative.
+Timestamp ties use descending Task id for deterministic ordering. Only this
+page's descriptions are projected. String summary previews contain at most768
+characters, with summaryAvailable/summaryTruncated flags; structured summaries
+remain available through the exact-id status operation rather than being copied
+into every list. Full status results and stored Task outcomes are unchanged.
 Task store admission precedes these tools through normal tracked Run admission;
 these tools do not invent a new journal reader or recovery authority.
 

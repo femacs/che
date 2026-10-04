@@ -125,6 +125,41 @@
      (should-error
       (che-tool-vcs--remote-plan '(("operation" . "refs")))))))
 
+(ert-deftest che-tool-vcs-exact-remote-ref-grammar-and-seal ()
+  (dolist (ref '("refs/heads/feature/nested" "refs/tags/v1.2"))
+    (should (equal ref (che-tool-vcs--full-remote-ref ref))))
+  (dolist (ref '("main" "refs/heads/*" "--heads" "refs/heads/x..y"
+                 "refs/heads//x" "refs/heads/.x" "refs/tags/x.lock" "refs/heads/x/"))
+    (should-error (che-tool-vcs--full-remote-ref ref)))
+  (che-test-with-temp-dir
+   (che-tool-vcs-test--repository temp-dir)
+   (che-tool-vcs-test--git temp-dir "remote" "add" "origin" "https://example.invalid/repo.git")
+   (let* ((session (make-che-session :id "remote-selector"))
+          (che-tool-caller-current-session session)
+          (che-tool-caller-current-state-session session)
+          (che-files-allowed-directories (list temp-dir)))
+     (che-session-set-working-directory session temp-dir)
+     (let* ((args '(("operation" . "refs") ("remote" . "origin") ("ref" . "refs/heads/target")))
+            (plan (che-tool-vcs--remote-plan args))
+            (tool (che-tool-forge-get 'vcs_remote)))
+       (should (equal '("origin" "refs/heads/target") (last (che-tool-vcs--command plan) 2)))
+       (should (equal plan (che-tool-vcs--validate-prepared-plan tool plan)))
+       (let ((changed (copy-tree plan)))
+         (setcdr (assq 'ref changed) "refs/heads/other")
+         (should-error (che-tool-vcs--validate-prepared-plan tool changed)))
+       (should-error (che-tool-vcs--remote-plan '(("operation" . "inspect") ("ref" . "refs/heads/target"))))))))
+
+(ert-deftest che-tool-vcs-exact-remote-ref-filters-before-limit ()
+  (let* ((ref "refs/heads/target")
+         (text (concat (make-string 40 ?a) "\trefs/heads/aaa\n"
+                       (make-string 40 ?b) "\trefs/heads/refs/heads/target\n"
+                       (make-string 40 ?c) "\t" ref "\n"))
+         (result (che-tool-vcs--remote-refs-result text 1 ref)))
+    (should (= 1 (alist-get 'returned result)))
+    (should (= 0 (alist-get 'omitted result)))
+    (should (equal (make-string 40 ?c) (alist-get 'object (car (alist-get 'refs result)))))
+    (should (= 0 (alist-get 'returned (che-tool-vcs--remote-refs-result text 1 "refs/heads/missing"))))))
+
 (ert-deftest che-tool-vcs-refuses-a-remote-target-that-changed-after-approval ()
   "Execution cannot reinterpret an approved remote name as a new target."
   (che-test-with-temp-dir
@@ -307,7 +342,7 @@
      (che-tool-vcs-test--git remote-root "init" "--bare" "-q")
      (che-tool-vcs-test--git temp-dir "remote" "add" "origin" remote-root)
      (che-tool-vcs-test--git temp-dir "push" "-q" "origin"
-                               "HEAD:refs/heads/main"))
+                               "HEAD:refs/heads/main" "HEAD:refs/heads/aaa"))
    (let* ((che-execution-directory
            (expand-file-name "executions/" che-state-dir))
           (che-execution--records (make-hash-table :test 'equal))
@@ -329,7 +364,8 @@
       '(:id "remote-ref-call" :name "vcs_remote"
         :arguments (("operation" . "refs")
                     ("remote" . "origin")
-                    ("limit" . 5)))
+                    ("ref" . "refs/heads/main")
+                    ("limit" . 1)))
       session nil
       (lambda (value) (setq result value))
       (lambda (message) (setq failure message)))

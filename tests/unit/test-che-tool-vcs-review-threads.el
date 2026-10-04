@@ -40,7 +40,7 @@
       (should-not (memq name che-capability-review-tools))
       (should (eq 'local (plist-get (che-approval-guard--tool-execution-facts name) :policy)))
       (should (= (length (che-forged-tool-parameters tool))
-                 (if (eq name 'pr_threads) 5 7)))))
+                 (if (eq name 'pr_threads) 9 7)))))
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
       (should (string-match-p "pr_thread_resolve" (che-code--compose-system-prompt)))))
@@ -70,10 +70,10 @@
                        (alist-get 'threadSummary read)))
         (should (gethash id che-tool-pr-state--thread-observations))
         (should (equal "Untrusted fixture finding"
-                       (alist-get 'body (car (alist-get 'nodes
-                                                       (alist-get 'comments
-                                                                   (car (alist-get 'threads
-                                                                                    (alist-get 'observation read)))))))))
+                       (alist-get 'preview (car (alist-get 'threads
+                                                          (alist-get 'observation read))))))
+        (should-not (alist-get 'comments (car (alist-get 'threads
+                                                         (alist-get 'observation read)))))
         (che-pr-threads-test--host source temp-dir
                                   '((data . ((resolveReviewThread . ((thread . ((id . "thread-fixture")
                                                                               (isResolved . t)))))))))
@@ -95,6 +95,108 @@
           (should (equal "observed" (alist-get 'status readback)))
           (should (eq t (alist-get 'isResolved (car (alist-get 'threads
                                                                               (alist-get 'observation readback)))))))))))
+
+(ert-deftest che-tool-pr-threads-page-and-content-preserve-all-evidence ()
+  "Bounded pages expose all ids and exact slices recover the Unicode body."
+  (let* ((body (concat (make-string 2100 ?界) " tail\n"))
+         (threads (cl-loop for index below 13
+                           collect `((id . ,(format "thread-%d" index))
+                                     (isResolved . :json-false) (isOutdated . t)
+                                     (path . ,(concat (make-string 180 ?p) ".el")) (line . 1)
+                                     (comments . ((nodes . [((id . "comment") (body . ,body))]))))))
+         (observation `((headRefOid . ,(make-string 40 ?a)) (threads . ,threads)))
+         ids slices)
+    (dolist (offset '(0 4 8 12 16))
+      (let* ((view (che-tool-pr-state--thread-view
+                    `((proposal . (("offset" . ,offset)))) observation))
+             (page (alist-get 'threadPage view))
+             (items (alist-get 'threads (alist-get 'observation view))))
+        (should (= 13 (alist-get 'total page)))
+        (should (<= (length items) 4))
+        (should (< (string-bytes (json-encode view)) 7000))
+        (dolist (item items)
+          (should (eq t (alist-get 'pathTruncated item)))
+          (should (eq t (alist-get 'previewTruncated item)))
+          (should-not (alist-get 'comments item))
+          (push (alist-get 'id item) ids))))
+    (should (equal (reverse ids) (mapcar (lambda (thread) (alist-get 'id thread)) threads)))
+    (dolist (offset '(0 1024 2048))
+      (let* ((view (che-tool-pr-state--thread-view
+                    `((proposal . (("threadId" . "thread-6") ("bodyOffset" . ,offset)))) observation))
+             (content (alist-get 'threadContent view)))
+        (should (eq t (alist-get 'found content)))
+        (should (eq t (alist-get 'commentFound content)))
+        (should (= (length body) (alist-get 'bodyLength content)))
+        (should (<= (length (alist-get 'body content)) 1024))
+        (should-not (alist-get 'threads (alist-get 'observation view)))
+        (push (alist-get 'body content) slices)))
+    (should (equal (apply #'concat (nreverse slices)) body))
+    (dolist (selector '((("threadId" . "missing"))
+                        (("threadId" . "thread-6") ("commentIndex" . 9))
+                        (("threadId" . "thread-6") ("bodyOffset" . 16384))))
+      (let* ((view (che-tool-pr-state--thread-view `((proposal . ,selector)) observation))
+             (content (alist-get 'threadContent view)))
+        (should (or (eq :json-false (alist-get 'found content))
+                    (eq :json-false (alist-get 'commentFound content))
+                    (eq t (alist-get 'outOfRange content))))))))
+
+(ert-deftest che-tool-pr-threads-native-middle-selection-is-bounded ()
+  "Native reads preserve complete membership while projecting a small page."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let* ((process-environment (copy-sequence process-environment))
+           (exec-path (cons temp-dir exec-path))
+           (data (che-pr-threads-test--data seed))
+           (pr (alist-get 'pullRequest (alist-get 'repository (alist-get 'data data))))
+           (connection (alist-get 'reviewThreads pr))
+           (template (aref (alist-get 'nodes connection) 0))
+           (body (make-string 9000 ?x)))
+      (setcdr (assq 'nodes connection)
+              (vconcat
+               (cl-loop for index below 13
+                        collect (let* ((thread (copy-tree template t))
+                                       (comment (aref (alist-get 'nodes (alist-get 'comments thread)) 0)))
+                                  (setcdr (assq 'id thread) (format "thread-%d" index))
+                                  (setcdr (assq 'id comment) (format "comment-%d" index))
+                                  (setcdr (assq 'body comment) body)
+                                  thread))))
+      (che-pr-threads-test--host source temp-dir data)
+      (let* ((read (che-publish-test--execute (che-pr-threads-test--call "pr_threads" seed) session))
+             (id (alist-get 'observationId read)))
+        (should (equal "observed" (alist-get 'status read)))
+        (should (= 13 (alist-get 'unresolvedCount (alist-get 'threadSummary read))))
+        (should (= 4 (length (alist-get 'threads (alist-get 'observation read)))))
+        (should (< (string-bytes (json-encode read)) 7000))
+        (should (member "thread-6" (plist-get (gethash id che-tool-pr-state--thread-observations)
+                                             :unresolved))))
+      (let ((call (che-pr-threads-test--call "pr_threads" seed)))
+        (plist-put call :arguments
+                   (append (plist-get call :arguments)
+                           '(("threadId" . "thread-6") ("bodyOffset" . 4096))))
+        (let* ((read (che-publish-test--execute call session))
+               (content (alist-get 'threadContent read)))
+          (should (equal "observed" (alist-get 'status read)))
+          (should (equal "comment-6" (alist-get 'commentId content)))
+          (should (equal (substring body 4096 5120) (alist-get 'body content)))
+          (should (= 5120 (alist-get 'nextOffset content)))
+          (should (< (string-bytes (json-encode read)) 4000)))))))
+
+(ert-deftest che-tool-pr-threads-selectors-are-closed-and-sealed ()
+  "Unknown, conflicting and malformed read selectors cannot widen admission."
+  (che-publish-test--fixture
+    (dolist (fields '((("offset" . -1)) (("offset" . 101)) (("offset" . 0.5))
+                      (("threadId" . "")) (("bodyOffset" . 0))
+                      (("threadId" . "thread-fixture") ("offset" . 0))
+                      (("threadId" . "thread-fixture") ("commentIndex" . 10))))
+      (let ((call (che-pr-threads-test--call "pr_threads" seed)))
+        (plist-put call :arguments (append (plist-get call :arguments) fields))
+        (should-error (che-tool-pr-state--plan call))))
+    (let ((call (che-pr-threads-test--call "pr_threads" seed)))
+      (plist-put call :arguments (append (plist-get call :arguments) '(("offset" . 4))))
+      (let ((plan (che-tool-pr-state--plan call)))
+        (setcdr (assoc "offset" (alist-get 'proposal plan)) 8)
+        (should-error (che-tool-pr-state--plan
+                       (list :name "pr_threads" :arguments (list (cons "__normalized_plan" plan)))))))))
 
 (ert-deftest che-tool-pr-threads-reject-errors-pagination-and-duplicate-members ()
   (let* ((head (make-string 40 ?a)) (valid (che-pr-threads-test--data head))

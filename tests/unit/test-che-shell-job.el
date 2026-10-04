@@ -42,6 +42,22 @@
            (message "Human shell delay probe: ticks=%d child-delay=0.25" ticks))
        (when timer (cancel-timer timer))))))
 
+(ert-deftest che-shell-job-receives-native-process-only-through-readiness ()
+  "The human shell adapter does not demand an immediate returned handle."
+  (che-test-with-shell-jobs
+   (let (result job)
+     (cl-letf (((symbol-function 'che-execution-native-handle)
+                (lambda (&rest _args) (error "Immediate handle assumption"))))
+       (setq job (che-shell-job-start
+                  '("printf" "ready") (lambda (text) (setq result text))))
+       (should (processp (che-shell-job-process job)))
+       (should (eq (che-shell-job-process job)
+                   (che-execution-record-native-handle (che-shell-job-record job))))
+       (che-test-shell-job-wait (lambda () result))
+       (should (equal result "ready"))
+       (should-not che-shell-job--owned)
+       (should-not (che-shell-job-timer job))))))
+
 (ert-deftest che-shell-job-native-stderr-eof-is-a-completion-barrier ()
   (che-test-with-shell-jobs
    (let (result job (calls 0))

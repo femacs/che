@@ -34,6 +34,87 @@
       (che-mcp-stop client))
     (should (eq (che-mcp-client-status client) 'stopped))))
 
+(ert-deftest che-mcp-delayed-readiness-cannot-revive-stopped-generation ()
+  "Late native readiness and exit cannot touch a replacement connection."
+  (let* ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         (client (che-mcp-client-create :transport 'stdio :command '("/bin/cat")))
+         (original (symbol-function 'che-execution-start))
+         notifications sentinels (ready-count 0) failures first second)
+    (che-execution-install-local-backend)
+    (unwind-protect
+        (cl-letf (((symbol-function 'che-execution-native-handle)
+                   (lambda (&rest _) (ert-fail "Immediate handle lookup")))
+                  ((symbol-function 'che-execution-start)
+                   (lambda (request &rest options)
+                     (let ((ready (plist-get options :on-start))
+                           (sentinel (plist-get options :sentinel)))
+                       (push sentinel sentinels)
+                       (apply original request
+                              (plist-put options :on-start
+                                         (lambda (record process)
+                                           (push (lambda () (funcall ready record process))
+                                                 notifications))))))))
+          (che-mcp-stdio-start client (lambda (_) (cl-incf ready-count))
+                               (lambda (message) (push message failures)))
+          (setq first (che-mcp-client-execution client))
+          (should (eq (che-mcp-client-status client) 'starting))
+          (should-not (che-mcp-client-process client))
+          (che-mcp-stop client)
+          (should (= 1 (length failures)))
+          (should-not (che-execution-live-p first))
+          (che-mcp-stdio-start client (lambda (_) (cl-incf ready-count)))
+          (setq second (che-mcp-client-execution client))
+          (funcall (car notifications))
+          (should (eq (che-mcp-client-status client) 'running))
+          (funcall (cadr notifications))
+          ;; The first process already exited. Its late sentinel is stale too.
+          (funcall (cadr sentinels) nil "late old exit")
+          (should (= ready-count 1))
+          (should (eq second (che-mcp-client-execution client)))
+          (should (process-live-p (che-mcp-client-process client)))
+          (should (eq (che-mcp-client-status client) 'running)))
+      (che-mcp-stop client))))
+
+(ert-deftest che-mcp-connect-waits-for-native-readiness-and-cancels-owned-start ()
+  "Cancelled admission never sends initialize or leaves an owned process."
+  (let* ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         (che-mcp--clients (make-hash-table :test 'equal))
+         (client (che-mcp-client-create :id "pending" :transport 'stdio
+                                        :command '("/bin/cat")))
+         (original (symbol-function 'che-execution-start))
+         notification record handle requests results failures)
+    (che-execution-install-local-backend)
+    (puthash "pending" client che-mcp--clients)
+    (unwind-protect
+        (cl-letf (((symbol-function 'che-execution-start)
+                   (lambda (request &rest options)
+                     (let ((ready (plist-get options :on-start)))
+                       (apply original request
+                              (plist-put options :on-start
+                                         (lambda (execution process)
+                                           (setq notification
+                                                 (lambda () (funcall ready execution process)))))))))
+                  ((symbol-function 'che-mcp-request-async)
+                   (lambda (&rest _) (push t requests))))
+          (setq handle (che-mcp-connect-server-async
+                        '("pending") (lambda (value) (push value results))
+                        (lambda (message) (push message failures)))
+                record (che-mcp-client-execution client))
+          (should-not requests)
+          (should (che-execution-live-p record))
+          (funcall (plist-get handle :cancel))
+          (funcall notification)
+          (should-not requests)
+          (should-not results)
+          (should-not failures)
+          (should-not (che-execution-live-p record))
+          (should (eq (che-mcp-client-status client) 'stopped)))
+      (che-mcp-stop client))))
+
 (ert-deftest che-mcp-http-request-decodes-json-response ()
   "Test HTTP JSON-RPC request decoding with a mocked transport."
   (cl-letf (((symbol-function 'url-retrieve-synchronously)
@@ -290,6 +371,57 @@
      (should (string= (che-subagent-external-output
                        (che-subagent-id subagent))
                       "external-ok")))))
+
+(ert-deftest che-subagent-external-delayed-readiness-preserves-input-and-cancel ()
+  "Input waits for readiness and late notification cannot revive cancellation."
+  (che-test-with-temp-dir
+   (let ((che-task--registry (make-hash-table :test 'equal))
+         (che-subagent--registry (make-hash-table :test 'equal))
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution-auto-save nil)
+         (start (symbol-function 'che-execution-start)))
+     (dolist (cancel '(nil t))
+       (let ((input (concat (json-encode '((summary . "ready界"))) "\n"))
+             (log (expand-file-name (if cancel "cancel.log" "ready.log") temp-dir))
+             timers delivered agent)
+         (unwind-protect
+             (cl-letf (((symbol-function 'che-execution-start)
+                        (lambda (request &rest options)
+                          (let ((ready (plist-get options :on-start)))
+                            (apply start request
+                                   (plist-put options :on-start
+                                              (lambda (record process)
+                                                (push (run-at-time
+                                                       0.04 nil
+                                                       (lambda ()
+                                                         (setq delivered t)
+                                                         (funcall ready record process)))
+                                                      timers)))))))
+                       ((symbol-function 'che-execution-native-handle)
+                        (lambda (&rest _args) (error "Immediate handle assumption"))))
+               (setq agent (che-subagent-start-external "Delayed" '("/bin/cat") input log))
+               (should-not (che-subagent-process agent))
+               (when cancel (che-subagent-cancel (che-subagent-id agent)))
+               (let ((deadline (+ (float-time) 2)))
+                 (while (and (or (not delivered) (not (che-subagent--terminal-p agent)))
+                             (< (float-time) deadline))
+                   (accept-process-output nil 0.01)))
+               (should delivered)
+               (should (eq (che-subagent-status agent) (if cancel 'cancelled 'completed)))
+               (should-not (seq-some #'che-execution-live-p
+                                     (hash-table-values che-execution--records)))
+               (if cancel
+                   (progn
+                     (should-not (che-subagent-process agent))
+                     (should (equal "" (with-temp-buffer (insert-file-contents log) (buffer-string)))))
+                 (should (equal (che-subagent-summary agent) "ready界"))
+                 (should (equal input (with-temp-buffer (insert-file-contents log) (buffer-string))))))
+           (dolist (timer timers) (cancel-timer timer))
+           (when (and agent (not (che-subagent--terminal-p agent)))
+             (che-subagent-cancel (che-subagent-id agent)))
+           (maphash (lambda (_id record)
+                      (when (che-execution-live-p record) (che-execution-cancel record)))
+                    che-execution--records)))))))
 
 (ert-deftest che-subagent-external-start-failure-closes-runtime-task ()
   "A subprocess creation error leaves a durable failed outcome."
@@ -703,7 +835,7 @@
          (should (equal "completed" (alist-get 'status result)))
          (should (equal "Stored child result" (alist-get 'summary result)))
          (should (eq :json-false (alist-get 'live result)))
-         (should (= 1 (length (che-subagent-list)))))))))
+         (should (= 1 (length (alist-get 'items (che-subagent-list))))))))))
 
 (ert-deftest che-subagent-durable-status-is-parent-scoped ()
   "A persisted identity cannot expose another Session's child result."
@@ -719,7 +851,63 @@
                     :session-id "caller" :result "Ordinary result")
     (should-error (che-subagent-describe "foreign-child"))
     (should-error (che-subagent-describe "ordinary-task"))
-    (should-not (che-subagent-list))))
+    (should (= 0 (alist-get 'total (che-subagent-list))))))
+
+(ert-deftest che-subagent-list-pages-newest-results-without-copying-old-reports ()
+  "Oldest-first truncation cannot hide the most recent delivery outcome."
+  (let* ((che-task--registry (make-hash-table :test 'equal))
+         (che-task--loaded-p t) (che-task-auto-save nil)
+         (che-subagent--registry (make-hash-table :test 'equal))
+         (owner (make-che-session :id "paged-parent"))
+         (che-tool-caller-current-session owner)
+         (che-tool-caller-current-state-session owner)
+         (summary (make-string 50000 ?x)))
+    (dotimes (i 12)
+      (let ((task (che-task-adopt :id (format "child-%02d" i) :kind 'subagent
+                                 :session-id "paged-parent" :status 'completed
+                                 :result summary)))
+        (setf (che-task-created-at task) (format "2026-01-01T00:00:%02dZ" i))))
+    (let (described)
+      (let ((original (symbol-function 'che-subagent-describe)))
+        (cl-letf (((symbol-function 'che-subagent-describe)
+                   (lambda (id) (push id described) (funcall original id))))
+          (let* ((result (che-subagent-list))
+                 (items (alist-get 'items result))
+                 (newest (aref items 0)))
+            (should (= 12 (alist-get 'total result)))
+            (should (= 10 (length items)))
+            (should (eq t (alist-get 'hasMore result)))
+            (should (equal "child-11" (alist-get 'id newest)))
+            (should (= 768 (length (alist-get 'summary newest))))
+            (should (eq t (alist-get 'summaryTruncated newest)))
+            (should (< (string-bytes (json-encode result)) 15000)))))
+      (should (= 10 (length described))))
+    (let ((next (che-subagent-list 10 10)))
+      (should (= 2 (length (alist-get 'items next))))
+      (should (eq :json-false (alist-get 'hasMore next))))
+    (should (equal summary (alist-get 'summary (che-subagent-describe "child-11"))))
+    (should (= 0 (length (alist-get 'items (che-subagent-list 20 10)))))
+    (dolist (args '((-1 10) (0 0) (0 51) ("0" 10)))
+      (should-error (apply #'che-subagent-list args)))))
+
+(ert-deftest che-subagent-list-stable-ties-and-structured-summary-preview ()
+  (let* ((che-task--registry (make-hash-table :test 'equal))
+         (che-task--loaded-p t) (che-task-auto-save nil)
+         (che-subagent--registry (make-hash-table :test 'equal))
+         (che-tool-caller-current-session nil)
+         (che-tool-caller-current-state-session nil))
+    (dolist (id '("a" "b"))
+      (let ((task (che-task-adopt :id id :kind 'subagent :status 'completed
+                                 :result '((outcome . "structured")))))
+        (setf (che-task-created-at task) "same")))
+    (let* ((result (che-subagent-list)) (items (alist-get 'items result)))
+      (should (equal '("b" "a")
+                     (mapcar (lambda (row) (alist-get 'id row)) (append items nil))))
+      (should-not (alist-get 'summary (aref items 0)))
+      (should (eq t (alist-get 'summaryAvailable (aref items 0))))
+      (should (eq t (alist-get 'summaryTruncated (aref items 0)))))
+    (should (equal '((outcome . "structured"))
+                   (alist-get 'summary (che-subagent-describe "a"))))))
 
 (ert-deftest che-subagent-durable-running-status-does-not-invent-a-live-child ()
   "A durable running record and stale volatile summary grant no live authority."

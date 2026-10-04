@@ -7,10 +7,10 @@ Date: 2026-10-03
 
 `pr_checks` extends Specs063/064 with exactly workspaceId, expectedHead, remote,
 branch and number. Reconstruct the same owned Session/Task workspace identity,
-signed published feature HEAD, configured upstream and canonical repository.
+published feature HEAD, configured upstream and canonical repository.
 Prepare asynchronously, adjudicate the validated PR/read-precheck Guard view and
 consume a distinct exact one-use receipt for one fixed GraphQL query. Recheck
-local facts/signature/repository before that request. No arbitrary query, URL,
+local facts/repository before that read request. No arbitrary query, URL,
 credentials, workflow dispatch/rerun, reviews, merge or host-write authority.
 
 ## Observation
@@ -45,3 +45,7 @@ is separate from actual provider use and real remote readback. This tool enables
 diagnosis only; workflow reevaluation and full programming delivery remain separate.
 Spec066 defines the separate actual-run observation and one-use replay contract;
 `pr_checks` itself retains read-only authority.
+
+Read-only signature admission follows the revised Spec063 contract: observations
+remain available at an unsigned published HEAD; mutations independently require
+a valid signature. Observation membership is never signature evidence.

@@ -242,6 +242,51 @@
      (should-not (intern-soft status))
      (should-not (file-exists-p file)))))
 
+(ert-deftest che-work-background-readiness-handles-late-cancellation ()
+  "A delayed native notification cannot reopen a cancelled background task."
+  (che-test-with-temp-dir
+   (let ((che-work-directory temp-dir)
+         (che-work--tasks (make-hash-table :test 'equal))
+         (che-task--registry (make-hash-table :test 'equal))
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution-auto-save nil)
+         (che-work-notify-task-completion nil)
+         (start (symbol-function 'che-execution-start))
+         timers delivered task)
+     (unwind-protect
+         (cl-letf (((symbol-function 'che-execution-start)
+                    (lambda (request &rest options)
+                      (let ((ready (plist-get options :on-start)))
+                        (apply start request
+                               (plist-put options :on-start
+                                          (lambda (record process)
+                                            (push (run-at-time
+                                                   0.04 nil
+                                                   (lambda ()
+                                                     (setq delivered t)
+                                                     (funcall ready record process)))
+                                                  timers)))))))
+                   ((symbol-function 'che-execution-native-handle)
+                    (lambda (&rest _args) (error "Immediate handle assumption"))))
+           (let* ((summary (che-work-task-start "sleep 2 && printf unused" temp-dir))
+                  (id (alist-get 'id summary)))
+             (setq task (gethash id che-work--tasks))
+             (should-not (che-work-task-process task))
+             (che-work-task-stop id)
+             (let ((deadline (+ (float-time) 2)))
+               (while (and (not delivered) (< (float-time) deadline))
+                 (accept-process-output nil 0.01)))
+             (should delivered)
+             (should (eq (che-work-task-status task) 'cancelled))
+             (should-not (che-work-task-process task))
+             (should (eq (che-task-status (che-task-get id)) 'cancelled))
+             (should-not (seq-some #'che-execution-live-p
+                                   (hash-table-values che-execution--records)))))
+       (dolist (timer timers) (cancel-timer timer))
+       (maphash (lambda (_id record)
+                  (when (che-execution-live-p record) (che-execution-cancel record)))
+                che-execution--records)))))
+
 (ert-deftest che-work-background-task-stop-cancels-process ()
   "Test background task stop marks a running process cancelled."
   (che-test-with-temp-dir
@@ -580,10 +625,11 @@ so the chain is not a way past the list."
 Afterwards the two look identical in the task list and mean entirely
 different things: one is a broken command, the other is a closed door."
   (che-test-with-temp-dir
-   (let ((che-work-directory temp-dir)
+   (let ((che-approval-mode 'manual)
+         (che-work-directory temp-dir)
          (che-work--tasks (make-hash-table :test 'equal))
          (che-work-notify-task-completion nil))
-     (should-error (che-work-task-start "rm -rf /tmp/x" default-directory))
+     (should-error (che-work-task-start "che-unregistered-fixture" default-directory))
      (should (zerop (hash-table-count che-work--tasks))))))
 
 (ert-deftest che-work-a-refused-task-says-where-to-add-the-program ()

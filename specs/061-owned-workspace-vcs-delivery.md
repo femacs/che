@@ -101,8 +101,14 @@ publication is unavailable in this tool. Remote configuration changes invalidate
 the plan. Local configuration is an observation, not proof that remote default
 metadata can never change; actual service review/protection remains independent.
 
+The proposal's branch names the local branch whose upstream configuration is
+observed. Its configured merge ref is the exact publication target and may have
+a different name. It must be one literal refs/heads ref; a renamed local branch
+does not authorize inventing a same-named remote branch. The upstream ref is
+sealed, compared with the default target and revalidated before the push.
+
 The exact local HEAD must equal expectedHead and have a verified signature. Push
-uses only ordinary `git push --porcelain <remote> <object>:refs/heads/<branch>`.
+uses only ordinary `git push --porcelain <remote> <object>:<observed-upstream-ref>`.
 There is no force, lease, wildcard, deletion, tag, alternate URL or history-rewrite
 argument. A non-fast-forward refusal remains a refusal; do not merge, rebase or
 retry automatically. Git success must be reported separately from remote review,

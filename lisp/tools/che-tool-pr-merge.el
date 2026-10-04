@@ -45,8 +45,8 @@
   (pcase name
     ("pr_merge"
      (che-tool-pr-state--string (che-tool-vcs--argument args "observationId") 256)
-     (unless (member (che-tool-vcs--argument args "method") '("merge" "squash" "rebase"))
-       (error "Invalid merge method")))
+     (unless (member (che-tool-vcs--argument args "method") '("merge" "squash"))
+       (error "Hosted rebase cannot preserve commit signatures; use merge or squash")))
     ("pr_merge_status" (che-tool-pr-merge--uuid (che-tool-vcs--argument args "requestId")))))
 
 (defun che-tool-pr-merge--argv (plan)
@@ -64,6 +64,7 @@
        (append (list "gh" "api" "--method" "GET"
                      (concat endpoint "/merge-async/" (che-tool-vcs--argument args "requestId"))) headers))
       ("pr_merge"
+       (che-tool-pr-merge--validate name args)
        (append (list "gh" "api" "--method" "PUT" (concat endpoint "/merge-async")) headers
                (list "-f" (concat "sha=" (che-tool-vcs--argument args "expectedHead"))
                      "-f" (concat "merge_method=" (che-tool-vcs--argument args "method"))

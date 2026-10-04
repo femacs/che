@@ -195,7 +195,8 @@
 (ert-deftest che-tool-process-automatic-call-enforces-session-boundary ()
   "A process allowed only by deterministic rules remains inside its session."
   (che-test-with-temp-dir
-   (let* ((outside (make-temp-file "che-process-outside-" t))
+   (let* ((che-approval-mode 'manual)
+          (outside (make-temp-file "che-process-outside-" t))
           (che-files-allowed-directories (list temp-dir))
           (che-tool-caller-current-session (make-che-session :id "process")))
      (unwind-protect
@@ -228,7 +229,8 @@
 (ert-deftest che-tool-process-rule-approval-keeps-isolated-request ()
   "Automatic approval does not silently widen the command environment."
   (che-test-with-temp-dir
-   (let* ((che-approval-consent 'rule)
+   (let* ((che-approval-mode 'manual)
+          (che-approval-consent 'rule)
           (process-environment '("HOME=/real/home" "PATH=/real/bin" "TOKEN=hidden"))
           (plan (che-process-plan-normalize
                  (che-tool-process-test--run-operation
@@ -300,6 +302,113 @@
                         (insert-file-contents output)
                         (buffer-string))
                       "ALPHA\nBETA\n"))))))
+
+(defun che-tool-process-test--readiness-pipeline (directory)
+  "Return a two-stage file-input pipeline under DIRECTORY."
+  `((operation . "process_pipeline")
+    (stages . (((id . "source") (executable . "/bin/cat") (argv . ())
+                (directory . ,directory) (environmentKeys . ("PATH"))
+                (timeoutMs . 3000) (reads . (".")) (writes . ())
+                (stdin . ((kind . "file") (path . "input.txt"))))
+               ((id . "upper") (executable . "/usr/bin/tr") (argv . ("a-z" "A-Z"))
+                (directory . ,directory) (environmentKeys . ("PATH"))
+                (timeoutMs . 3000) (reads . (".")) (writes . ()))))
+    (pipes . (((fromStage . "source") (fromStream . "stdout")
+               (toStage . "upper") (toStream . "stdin"))))))
+
+(ert-deftest che-tool-process-delayed-readiness-chains-before-input ()
+  "Native stdin stays complete while readiness is withheld and timers run."
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (start (symbol-function 'che-execution-start))
+         timers created notified upstream-before-ready result (ticks 0) ticker)
+     (with-temp-file (expand-file-name "input.txt" temp-dir)
+       (insert "alpha\nbeta\n"))
+     (unwind-protect
+         (cl-letf (((symbol-function 'che-execution-start)
+                    (lambda (request &rest options)
+                      (let ((index (alist-get 'stageIndex
+                                              (che-execution-request-metadata request)))
+                            (ready (plist-get options :on-start)))
+                        (when (and (= index 0) (not (member 1 notified)))
+                          (setq upstream-before-ready t))
+                        (push index created)
+                        (apply start request
+                               (plist-put options :on-start
+                                          (lambda (record process)
+                                            (push (run-at-time
+                                                   0.04 nil
+                                                   (lambda ()
+                                                     (push index notified)
+                                                     (funcall ready record process)))
+                                                  timers)))))))
+                   ((symbol-function 'che-execution-native-handle)
+                    (lambda (&rest _args) (error "Immediate handle assumption"))))
+           (setq ticker (run-at-time 0.005 0.005 (lambda () (cl-incf ticks))))
+           (setq result (che-tool-process-test--run
+                         (che-tool-process-test--readiness-pipeline temp-dir)))
+           (should-not upstream-before-ready)
+           (should (equal (reverse created) '(1 0)))
+           (should (equal (reverse notified) '(1 0)))
+           (should (equal (alist-get 'stdout (cadr (alist-get 'stages result)))
+                          "ALPHA\nBETA\n"))
+           (should (> ticks 5)))
+       (when ticker (cancel-timer ticker))
+       (dolist (timer timers) (cancel-timer timer))
+       (maphash (lambda (_id record)
+                  (when (che-execution-live-p record) (che-execution-cancel record)))
+                che-execution--records)))))
+
+(ert-deftest che-tool-process-cancel-before-readiness-fences-late-start ()
+  "Cancellation settles once and late readiness cannot admit the upstream."
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (start (symbol-function 'che-execution-start))
+         timers handle created delivered (calls 0) result failure
+         (foreign (make-pipe-process :name "foreign-pipeline-fixture" :noquery t)))
+     (with-temp-file (expand-file-name "input.txt" temp-dir) (insert "never sent"))
+     (unwind-protect
+         (cl-letf (((symbol-function 'che-execution-start)
+                    (lambda (request &rest options)
+                      (let ((ready (plist-get options :on-start)))
+                        (push (alist-get 'stageIndex
+                                        (che-execution-request-metadata request)) created)
+                        (apply start request
+                               (plist-put options :on-start
+                                          (lambda (record process)
+                                            (push (run-at-time
+                                                   0.04 nil
+                                                   (lambda ()
+                                                     (setq delivered t)
+                                                     (funcall ready record process)))
+                                                  timers))))))))
+           (setq handle
+                 (che-tool-process--run-async
+                  (list (che-process-plan-normalize
+                         (che-tool-process-test--readiness-pipeline temp-dir)))
+                  (lambda (value) (setq result value))
+                  (lambda (text) (cl-incf calls) (setq failure text))))
+           (should (equal created '(1)))
+           (funcall (plist-get handle :cancel))
+           (funcall (plist-get handle :cancel))
+           (let ((deadline (+ (float-time) 2)))
+             (while (and (not delivered) (< (float-time) deadline))
+               (accept-process-output nil 0.01)))
+           (should delivered)
+           (should (= calls 1))
+           (should failure)
+           (should-not result)
+           (should (equal created '(1)))
+           (should (process-live-p foreign))
+           (should-not (seq-some #'che-execution-live-p
+                                 (hash-table-values che-execution--records))))
+       (dolist (timer timers) (cancel-timer timer))
+       (maphash (lambda (_id record)
+                  (when (che-execution-live-p record) (che-execution-cancel record)))
+                che-execution--records)
+       (when (process-live-p foreign) (delete-process foreign))))))
 
 (ert-deftest che-tool-process-checkpoint-tracks-declared-write-targets ()
   "Typed process writes participate in checkpoint ownership and change facts."

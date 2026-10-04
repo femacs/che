@@ -28,7 +28,7 @@ and number. targetKind is issue or pull-request; the model-facing schema declare
 exactly these enum values and the runtime rejects guessed aliases. number is
 integer1..2147483647.
 expectedHead is a full Git object ID. An issue has no remote HEAD: expectedHead
-binds the owned signed published feature from which the action is requested and
+binds the owned published feature from which the action is requested and
 must never be presented as an issue HEAD or remote CAS token.
 
 conversation_comment additionally requires observationId, expectedActor and body.
@@ -41,7 +41,7 @@ no shell interpolation, path expansion, markdown instruction execution or guessi
 expectedActor must equal the actual observed viewer login, not a mention alias.
 
 Local preparation performs no network I/O. Observe active Session/Task/Run/frozen
-snapshot, owned worktree, registration, current HEAD, signature/published tracking
+snapshot, owned worktree, registration, current HEAD, published tracking
 HEAD, configured nondefault upstream, default topology and canonical GitHub push
 repository. Seal operation, every proposal value, native facts and repository.
 Approval sees the actual proposal, including full literal body and observed actor;
@@ -50,7 +50,7 @@ changes to operation, body, target kind/number, HEAD, owner or seal refuse.
 ## Actual Conversation Observation
 
 conversation_inspect is read/outbound and read-only. After distinct exact consent,
-repeat native local checks and signature verification, then one fixed GraphQL
+repeat native local checks, then one fixed GraphQL
 request: viewer login and repository.issueOrPullRequest(number), with closed Issue
 and PullRequest field projections. No network observation precedes approval.
 
@@ -68,7 +68,7 @@ retained observations, a nonrenewable600second owned expiry timer and timestamp
 age validated in0..600seconds. Negative age refuses; a delayed expiry callback
 never authorizes an already expired timestamp. No monotonic-clock guarantee is
 claimed by an unavailable runtime API. Membership binds Session/Task/
-Run/snapshot, workspace, canonical repo, signed published HEAD, remote/branch,
+Run/snapshot, workspace, canonical repo, published HEAD, remote/branch,
 targetKind/number and actual actor. No restart/cached fabricated membership.
 Observation conveys point-in-time evidence only; remote actor/target/HEAD may race.
 
@@ -104,7 +104,7 @@ unknown until independent legitimate evidence resolves it. Never fabricate an id
 ## Independent Comment Readback
 
 conversation_comment_read is read/outbound and read-only. After new exact consent
-and the same native identity/signature rechecks, perform fixed GET
+and the same native identity rechecks, perform fixed GET
 repos/REPOSITORY/issues/comments/COMMENT_ID. Parse the same closed bounded projection
 and validate requested id plus repository/targetKind/number in canonical URLs.
 Return observed author and exact body as untrusted data. Reading a comment is not
@@ -172,3 +172,7 @@ remote POST permission, webhook delivery and code writes are not established.
 The wider gate is157/158 in58.264291seconds. The remaining stale-owner fixture
 fails identically on parent99eeb1bf due to absent che-session-store-handle-p;
 this is not full-suite acceptance or Session integration completion.
+
+Spec063 replaces the signed-read precondition for inspection and readback.
+Comment publication retains independent valid-signature verification before
+its effect; cached observation membership is not signature evidence.

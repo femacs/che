@@ -256,6 +256,17 @@ refused call is the loop the refusal count exists to end."
         (che-agent-progress-state-stop-reason state) nil)
   state)
 
+(defun che-agent-progress-recover-contract (state tool)
+  "Clear STATE's stale contract refusal when TOOL successfully executes.
+Do not clear boundary/authorization refusals or task inspection budgets."
+  (when (and (not (che-agent-progress-state-stop-reason state))
+             (equal (che-agent-progress-state-last-refusal-key state)
+                    (concat tool ":contract")))
+    (setf (che-agent-progress-state-last-refusal-key state) nil
+          (che-agent-progress-state-same-refusal-count state) 0
+          (che-agent-progress-state-reminder state) nil)
+    t))
+
 (defun che-agent-progress--refusal-warning (state key count detail)
   "Record the request-only warning for repeated refusal KEY on STATE.
 
@@ -270,12 +281,19 @@ the next."
          (concat
           "[agent progress recovery required]\n"
           "The same operation has now failed %d times in a row (%s).\n"
-          "A refusal is a boundary of this session, not a hint to try another "
-          "path or another argument: repeating it produces the same refusal. "
-          "Change the approach -- use a different capability, work inside what "
-          "this session may reach, or state the blocker and what you would need "
-          "-- and if none of that is possible, stop and say why.")
-         count key))
+          "%s")
+         count key
+         (if (or (eq (plist-get detail :class) 'contract)
+                 (string-suffix-p ":contract" key))
+             (concat "Contract validation rejected invalid arguments or unmet prerequisites; "
+                     "this does not disable the tool or revoke process execution. "
+                     "Correct the indicated fields or prerequisite using the actual schema "
+                     "within existing authority. Do not retry unchanged invalid calls. "
+                     "A successful call of this tool resolves this contract warning, "
+                     "but is not by itself task progress.")
+           (concat "A refusal is a boundary of this session, not a hint to bypass it "
+                   "with another path or argument. Use an authorized approach, "
+                   "or state the concrete blocker; stop if no authorized work remains."))))
   (list :event 'stagnation-detected
         :refusal-count count
         :refusal-class (plist-get detail :class)

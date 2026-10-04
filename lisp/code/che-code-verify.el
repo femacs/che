@@ -624,8 +624,10 @@ STEPS prevents a manifest-declared TypeScript check from being duplicated."
             (string-trim (or output ""))))))
 
 (defun che-code-verify-classify-failure (fingerprint preflight)
-  "Classify FINGERPRINT against PREFLIGHT fingerprints."
-  (if (member fingerprint preflight) 'pre-existing 'introduced))
+  "Classify FINGERPRINT observations without inferring edit causality."
+  (cond ((null preflight) 'unclassified)
+        ((member fingerprint preflight) 'pre-existing)
+        (t 'newly-observed)))
 
 (defun che-code-verify--bounded-output (output limit)
   "Return OUTPUT bounded to LIMIT bytes."

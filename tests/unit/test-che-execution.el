@@ -31,6 +31,103 @@
           (should (eq (che-execution-record-status record) 'completed)))
       (when (timerp timer) (cancel-timer timer)))))
 
+(ert-deftest che-execution-initialize-preserves-live-records-on-repeat ()
+  "Repeated optional-entry initialization performs no restore or backend reset."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" temp-dir))
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         (che-execution--initialized-context nil)
+         (che-execution-auto-save nil) record)
+     (should (= 0 (che-execution-initialize)))
+     (setq record (che-execution-start
+                   (che-execution-request-create :command '("/bin/cat") :directory temp-dir)))
+     (let ((backend (gethash 'local che-execution--backends))
+           (native (che-execution-native-handle record)))
+       (unwind-protect
+           (cl-letf (((symbol-function 'che-execution-load)
+                      (lambda () (error "Must not restore over live execution")))
+                     ((symbol-function 'che-execution-install-local-backend)
+                      (lambda () (error "Must not replace active backend"))))
+             (should (= 1 (che-execution-initialize)))
+             (should (eq record (che-execution-get (che-execution-record-id record))))
+             (should (eq backend (gethash 'local che-execution--backends)))
+             (should (eq native (che-execution-native-handle record)))
+             (should (eq (che-execution-record-status record) 'running))
+             (should (process-live-p native))
+             (let ((che-execution-directory (expand-file-name "other/" temp-dir)))
+               (should-error (che-execution-initialize) :type 'che-execution-invalid-request))
+             (should (process-live-p native)))
+         (when (che-execution-live-p record) (che-execution-cancel record)))))))
+
+(ert-deftest che-execution-initialize-refuses-unowned-nonempty-registry ()
+  "Initialization must not infer restart when existing records own processes."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" temp-dir))
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq))
+         (che-execution--initialized-context nil)
+         (che-execution-auto-save nil) record loaded)
+     (che-execution-install-local-backend)
+     (setq record (che-execution-start
+                   (che-execution-request-create :command '("/bin/cat") :directory temp-dir)))
+     (unwind-protect
+         (cl-letf (((symbol-function 'che-execution-load)
+                    (lambda () (setq loaded t) (error "Unexpected restore"))))
+           (should-error (che-execution-initialize) :type 'che-execution-invalid-request)
+           (should-not loaded)
+           (should-not che-execution--initialized-context)
+           (should (eq record (che-execution-get (che-execution-record-id record))))
+           (should (che-execution-live-p record)))
+       (when (che-execution-live-p record) (che-execution-cancel record))))))
+
+(ert-deftest che-execution-initialize-failed-restore-does-not-mark-context ()
+  "An unsuccessful empty-scope restore can be retried without a false cache hit."
+  (let ((che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq))
+        (che-execution--initialized-context nil)
+        (calls 0))
+    (cl-letf (((symbol-function 'che-execution-load)
+               (lambda () (cl-incf calls) (error "Malformed store"))))
+      (dotimes (_ 2) (should-error (che-execution-initialize)))
+      (should (= calls 2))
+      (should-not che-execution--initialized-context)
+      (should (zerop (hash-table-count che-execution--records))))))
+
+(ert-deftest che-execution-start-notification-preserves-native-ownership ()
+  "Readiness is published once; consumer errors do not fail a live backend."
+  (che-test-with-temp-dir
+   (let ((che-execution-auto-save nil)
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq)))
+     (che-execution-install-local-backend)
+     (dolist (callback-error '(nil t))
+       (let ((calls 0) started published-before-ready observed native record)
+         (cl-letf (((symbol-function 'che-event-emit)
+                    (lambda (type &rest _args)
+                      (when (eq type 'execution-started) (setq started t)))))
+           (unwind-protect
+               (progn
+                 (setq record
+                       (che-execution-start
+                        (che-execution-request-create
+                         :command '("sleep" "2") :directory temp-dir :timeout 1)
+                        :on-start (lambda (value process)
+                                    (cl-incf calls)
+                                    (setq observed value native process
+                                          published-before-ready started)
+                                    (when callback-error (error "consumer failure")))))
+                 (should (= calls 1))
+                 (should published-before-ready)
+                 (should (eq observed record))
+                 (should (eq native (che-execution-native-handle record)))
+                 (should (che-execution-live-p record))
+                 (should (eq (che-execution-record-status record) 'running)))
+             (when (and record (che-execution-live-p record))
+               (che-execution-cancel record)))
+           (should (= calls 1))
+           (should-not (process-live-p native))))))))
+
 (ert-deftest che-execution-local-honors-request-timeout ()
   "Exact host permission does not discard the declared process deadline."
   (che-test-with-temp-dir
@@ -219,8 +316,8 @@
          (should (search-forward "VISIBLE_NAME" nil t))
          (should-not (search-forward "secret-value" nil t)))))))
 
-(ert-deftest che-execution-restart-interrupts-without-starting-anything ()
-  "Loading a running attempt records interruption and creates no process."
+(ert-deftest che-execution-restart-records-unknown-without-starting-anything ()
+  "Missing terminal evidence cannot prove interruption or launch a replay."
   (che-test-with-temp-dir
    (let ((che-execution-directory (expand-file-name "executions/" che-state-dir))
          (che-execution--records (make-hash-table :test 'equal))
@@ -250,11 +347,92 @@
            (should (= (che-execution-load) 1)))
          (should-not started))
        (let ((loaded (che-execution-get "execution-stale")))
-         (should (eq (che-execution-record-status loaded) 'interrupted))
+         (should (eq (che-execution-record-status loaded) 'unknown-after-restart))
          (should (eq (plist-get (car (che-execution-record-attempts loaded))
                                 :status)
-                     'interrupted))
-         (should-not (che-execution-record-native-handle loaded)))))))
+                     'unknown-after-restart))
+         (should-not (plist-get (che-execution--last-attempt loaded) :ended-at))
+         (should-not (plist-get (che-execution--last-attempt loaded) :exit-code))
+         (should-not (che-execution-record-native-handle loaded))
+         (let ((attempts (copy-tree (che-execution-record-attempts loaded)))
+               (saved (with-temp-buffer
+                        (insert-file-contents-literally (che-execution--state-file))
+                        (buffer-string))))
+           (cl-letf (((symbol-function 'make-process)
+                      (lambda (&rest _args) (error "must not replay")))
+                     ((symbol-function 'che-event-emit)
+                      (lambda (&rest _args) (error "must not repeat recovery"))))
+             (should (= (che-execution-load) 1)))
+           (should (equal attempts (che-execution-record-attempts
+                                   (che-execution-get "execution-stale"))))
+           (should (equal saved (with-temp-buffer
+                                 (insert-file-contents-literally (che-execution--state-file))
+                                 (buffer-string))))))))))
+
+(ert-deftest che-execution-restart-preserves-known-completion-and-event-uncertainty ()
+  "Known exit evidence survives; only the stale running record emits recovery."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" che-state-dir))
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq)) events)
+     (che-execution-install-local-backend)
+     (dolist (status '(completed running))
+       (let* ((id (symbol-name status))
+              (request (che-execution-request-create
+                        :id id :command '("printf" "never") :directory temp-dir
+                        :idempotency 'non-idempotent))
+              (attempt (list :number 1 :status status :started-at 1
+                             :ended-at (and (eq status 'completed) 2)
+                             :exit-code (and (eq status 'completed) 0))))
+         (puthash id (che-execution-record-create
+                      :id id :request request :status status :created-at 1
+                      :updated-at 2 :attempts (list attempt))
+                  che-execution--records)))
+     (che-execution-save)
+     (clrhash che-execution--records)
+     (cl-letf (((symbol-function 'che-event-emit)
+                (lambda (type &rest fields) (push (cons type fields) events)))
+               ((symbol-function 'make-process)
+                (lambda (&rest _args) (error "must not start"))))
+       (should (= (che-execution-load) 2)))
+     (let ((known (che-execution-get "completed")))
+       (should (eq (che-execution-record-status known) 'completed))
+       (should (= (plist-get (che-execution--last-attempt known) :ended-at) 2))
+       (should (= (plist-get (che-execution--last-attempt known) :exit-code) 0)))
+     (should (= (length events) 1))
+     (should (eq (caar events) 'execution-interrupted))
+     (should (equal (alist-get 'status (plist-get (cdar events) :payload))
+                    "unknown-after-restart"))
+     (should-error (che-execution-retry (che-execution-get "running"))
+                   :type 'che-execution-renewal-required))))
+
+(ert-deftest che-execution-restart-refuses-malformed-running-attempt-before-publication ()
+  "Recovery cannot manufacture an attempt or replace current state on refusal."
+  (che-test-with-temp-dir
+   (let ((che-execution-directory (expand-file-name "executions/" che-state-dir))
+         (che-execution--records (make-hash-table :test 'equal))
+         (che-execution--backends (make-hash-table :test 'eq)))
+     (che-execution-install-local-backend)
+     (dolist (attempts '(nil
+                        ((:number 1 :status completed :started-at 1 :exit-code 0))
+                        ((:number 1 :status running :started-at 1 :ended-at 2 :exit-code 0))))
+       (let* ((request (che-execution-request-create
+                        :id "stale" :command '("printf" "never") :directory temp-dir))
+              (record (che-execution-record-create
+                       :id "stale" :request request :status 'running
+                       :created-at 1 :updated-at 1 :attempts attempts))
+              (current (che-execution-record-create :id "current")))
+         (clrhash che-execution--records)
+         (puthash "stale" record che-execution--records)
+         (che-execution-save)
+         (clrhash che-execution--records)
+         (puthash "current" current che-execution--records)
+         (should (equal
+                  (cdr (should-error (che-execution-load)
+                                     :type 'che-execution-invalid-request))
+                  '("running execution requires a running latest attempt without terminal evidence")))
+         (should (= (hash-table-count che-execution--records) 1))
+         (should (eq current (che-execution-get "current"))))))))
 
 (ert-deftest che-execution-load-rejects-unknown-durable-fields ()
   "Execution persistence accepts only its sole current structure."

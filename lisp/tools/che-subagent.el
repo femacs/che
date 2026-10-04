@@ -420,16 +420,14 @@ captured in LOG-FILE."
                       :budget (or budget che-subagent-default-budget)
                       :parent-session parent-session
                       :log-file log-file
-                      :started-at (che-subagent--timestamp)))
-           proc)
+                      :started-at (che-subagent--timestamp))))
       (puthash (che-subagent-id subagent) subagent che-subagent--registry)
       (che-subagent--register-runtime-task subagent)
       (che-subagent--emit-event 'subagent-started subagent)
       (with-temp-file log-file)
       (condition-case err
           (progn
-            (let ((record
-                   (che-execution-start
+            (che-execution-start
                     (che-execution-request-from-context
                      command
                      :session-id (and parent-session
@@ -443,6 +441,18 @@ captured in LOG-FILE."
                     :buffer nil
                     :connection-type 'pipe
                     :noquery t
+                    :on-start
+                    (lambda (record process)
+                      (if (che-subagent--terminal-p subagent)
+                          (che-execution-cancel record "external agent already settled")
+                        (setf (che-subagent-process subagent) process)
+                        (condition-case err
+                            (progn
+                              (when input-jsonl (process-send-string process input-jsonl))
+                              (process-send-eof process))
+                          (error
+                           (che-subagent--finish subagent 'failed (error-message-string err))
+                           (che-execution-cancel record "external agent input failed")))))
                     :filter (lambda (_proc chunk)
                               (write-region chunk nil log-file 'append 'silent))
                     :sentinel (lambda (process _event)
@@ -453,12 +463,7 @@ captured in LOG-FILE."
                                        'completed
                                      'failed)
                                    (che-subagent--external-summary
-                                    log-file)))))))
-              (setq proc (che-execution-native-handle record)))
-            (setf (che-subagent-process subagent) proc)
-            (when input-jsonl
-              (process-send-string proc input-jsonl))
-            (process-send-eof proc)
+                                    log-file)))))
             subagent)
         (error
          (che-subagent--finish
@@ -561,15 +566,40 @@ captured in LOG-FILE."
           (buffer-string))
       "")))
 
-(defun che-subagent-list ()
-  "Return canonical sub-agent Task summaries belonging to the caller."
+(defun che-subagent-list (&optional offset limit)
+  "Return a bounded newest-first page of this caller's durable child Tasks.
+OFFSET defaults to zero and LIMIT to ten, at most fifty. Full outcomes remain
+available through `che-subagent-describe'."
+  (setq offset (or offset 0) limit (or limit 10))
+  (unless (and (integerp offset) (>= offset 0)
+               (integerp limit) (<= 1 limit 50))
+    (error "Sub-agent listing requires nonnegative offset and limit1through50"))
   (let ((owner (or (and (boundp 'che-tool-caller-current-state-session)
                         che-tool-caller-current-state-session)
                    (and (boundp 'che-tool-caller-current-session)
                         che-tool-caller-current-session))))
-    (mapcar (lambda (task) (che-subagent-describe (che-task-id task)))
-            (seq-filter (lambda (task) (eq (che-task-kind task) 'subagent))
-                        (che-task-list (and owner (che-session-id owner)))))))
+    (let* ((tasks (nreverse
+                   (seq-filter (lambda (task) (eq (che-task-kind task) 'subagent))
+                               (che-task-list (and owner (che-session-id owner))))))
+           (total (length tasks))
+           (page (seq-take (nthcdr (min offset total) tasks) limit))
+           (items
+            (mapcar
+             (lambda (task)
+               (let* ((row (che-subagent-describe (che-task-id task)))
+                      (summary (alist-get 'summary row))
+                      (text (and (stringp summary)
+                                 (substring-no-properties summary 0 (min 768 (length summary))))))
+                 (setcdr (assq 'summary row) text)
+                 (append row
+                         (list (cons 'summaryAvailable (if summary t :json-false))
+                               (cons 'summaryTruncated
+                                     (if (and summary (or (not (stringp summary))
+                                                          (> (length summary) 768)))
+                                         t :json-false))))))
+             page)))
+      `((items . ,(vconcat items)) (total . ,total) (offset . ,offset)
+        (limit . ,limit) (hasMore . ,(if (< (+ offset (length items)) total) t :json-false))))))
 
 (defun che-subagent-run-tool-async (argv success error-callback)
   "Start a native child from ARGV and return its durable Task immediately."
@@ -679,8 +709,10 @@ captured in LOG-FILE."
    #'che-subagent-await-tool-async)
   (che-subagent--register-tool
    'subagent_list "Sub-agent List"
-   "List parent-scoped durable sub-agent outcomes; live is a separate transport observation."
-   nil #'che-subagent-list '(read))
+   "List a bounded newest-first page of parent-scoped durable child Tasks. Summary previews are marked; use subagent_status for the full outcome. live is a separate transport observation."
+   '((:name "offset" :type "integer" :required nil)
+     (:name "limit" :type "integer" :required nil))
+   #'che-subagent-list '(read))
   (che-subagent--register-tool
    'subagent_status "Sub-agent Status"
    "Read a parent-scoped durable sub-agent result, including after restart. Stored status does not imply a live process; no child transcript or replay."

@@ -212,6 +212,20 @@ Run the deterministic corpus, whole-session replay, focused live slices and one
 representative project workflow on the same clean revision. Fix deterministic
 failures before spending more model calls.
 
+## Verification Failure Evidence
+
+Verification classification describes observations, not inferred edit causality.
+A fingerprint present in supplied preflight failures is `pre-existing`; a
+fingerprint absent from a nonempty supplied set is `newly-observed`. When no
+preflight fingerprints were supplied, classification is `unclassified`: an
+empty failure set does not attest that the same checks previously passed.
+Neither absence nor a changed fingerprint proves a failure was introduced by
+code edits. Missing tools/dependencies, cancellation and deadlines must retain
+their original output/status, and must not become a code-regression claim.
+Passing steps have no failure classification. This replaces the verification
+classifier's `introduced` label; execution status, required-check aggregation,
+repair bounds and permission contracts are unchanged.
+
 ## Acceptance
 
 - every failure-corpus case has a deterministic regression and passes on the

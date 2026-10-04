@@ -2537,6 +2537,9 @@ progress, and remains subject to inspection review and unchanged-retry policy."
                                   '("run_stage_set" "progress_report")))) 'activity)
                ((and (car failures) (not refusal) (not (eq kind 'neutral))) 'inspection)
                (t kind)))
+             (_contract-recovered
+              (when (and (not refusal) (not (car failures)))
+                (che-agent-progress-recover-contract state (plist-get call :name))))
              (event
               (unless (and refusal-key (gethash refusal-key observed-refusals))
                 (when refusal-key (puthash refusal-key t observed-refusals))

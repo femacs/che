@@ -315,8 +315,15 @@ validation; they never become write roots or a general parent-directory grant.
 repository remote configuration and returns secret-safe transport, host and
 repository identity metadata without contacting a server, reading credentials
 or exposing raw URLs, userinfo, query strings or local absolute targets. `refs`
-accepts one exact configured remote name and a 1-100 result bound, then runs
-`git ls-remote --refs --quiet --sort=refname`. A dangerous-consent receipt uses
+accepts one exact configured remote name, an optional exact full `ref` under
+`refs/heads/` or `refs/tags/`, and a 1-100 result bound, then runs
+`git ls-remote --refs --quiet --sort=refname REMOTE [REF]`. Full refs reject
+option syntax, wildcard/revision expressions and malformed ref components. The
+exact selector is sealed and revalidated; output additionally filters exact name
+equality because Git tail patterns can match a nested suffix. Limit is applied
+after matching, so unrelated sorted refs cannot hide the selected ref. Missing
+refs return an empty selected observation, not proof about other refs. `inspect`
+rejects this network-only selector. A dangerous-consent receipt uses
 the local host backend with the user's existing SSH authentication resources;
 other consents retain the read-only `network-inspect` backend. URL, path and option-shaped remote arguments are
 rejected. The prepared operation hashes the configured target set and execution

@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; Durable execution requests and attempts are separate from live Emacs
-;; process objects.  Loading records can mark stale work interrupted, but it
+;; process objects.  Loading records marks stale running outcomes unknown, but it
 ;; never starts a process or repeats an external effect.
 
 ;;; Code:
@@ -27,11 +27,11 @@
   "Retry classifications understood by the execution runtime.")
 
 (defconst che-execution-record-statuses
-  '(queued running completed failed canceled timed-out interrupted)
+  '(queued running completed failed canceled timed-out interrupted unknown-after-restart)
   "Closed set of durable execution record states.")
 
 (defconst che-execution-attempt-statuses
-  '(running completed failed canceled timed-out interrupted)
+  '(running completed failed canceled timed-out interrupted unknown-after-restart)
   "Closed set of durable execution attempt states.")
 
 (defcustom che-execution-directory
@@ -99,6 +99,9 @@
 
 (defvar che-execution--records (make-hash-table :test 'equal)
   "Execution records by stable request ID.")
+
+(defvar che-execution--initialized-context nil
+  "Successfully initialized registry/backend/directory identity; never durable.")
 
 (defvar che-execution--id-sequence 0
   "Process-local suffix for execution IDs created in one millisecond.")
@@ -886,6 +889,10 @@ consumes that token before any process starts; retries need a new outer call."
           (when (processp native)
             (process-put native 'che-execution-record record))
           (che-execution--event record 'execution-started attempt)
+          (when-let* ((on-start (plist-get options :on-start)))
+            (condition-case nil
+                (funcall on-start record native)
+              (error (message "Execution start notification callback failed"))))
           record)
       (error
        (che-execution--finish record 'failed nil (error-message-string err))
@@ -895,8 +902,10 @@ consumes that token before any process starts; retries need a new outer call."
   "Start REQUEST through its backend with transient process OPTIONS.
 
 Supported OPTIONS mirror the local process needs: :name, :buffer, :stderr,
-:filter, :sentinel, :connection-type, :coding and :noquery.  They are not
-persisted.  Return a backend-neutral `che-execution-record'."
+:filter, :sentinel, :connection-type, :coding and :noquery.  :on-start receives
+RECORD and native handle after backend creation and started publication; its
+errors cannot change backend outcome.  Options are not persisted.  Return a
+backend-neutral `che-execution-record'."
   (condition-case err
       (progn
         (che-execution--validate-request request)
@@ -1005,7 +1014,7 @@ contains the transient start options accepted by `che-execution-start'."
     (che-execution--start-record record options)))
 
 (defun che-execution-load ()
-  "Load execution records and interrupt stale attempts without restarting."
+  "Load records, marking stale running outcomes unknown without restarting."
   (let ((file (che-execution--state-file))
         interrupted
         parsed
@@ -1028,11 +1037,15 @@ contains the transient start options accepted by `che-execution-start'."
               (let ((attempt (copy-sequence
                               (che-execution--last-attempt record)))
                     (now (che-execution--timestamp-ms)))
-                (setq attempt (plist-put attempt :status 'interrupted))
-                (setq attempt (plist-put attempt :ended-at now))
+                (unless (and (eq (plist-get attempt :status) 'running)
+                             (null (plist-get attempt :ended-at))
+                             (null (plist-get attempt :exit-code)))
+                  (signal 'che-execution-invalid-request
+                          '("running execution requires a running latest attempt without terminal evidence")))
+                (setq attempt (plist-put attempt :status 'unknown-after-restart))
                 (setq attempt (plist-put attempt :reason "runtime restarted"))
                 (che-execution--set-last-attempt record attempt)
-                (setf (che-execution-record-status record) 'interrupted
+                (setf (che-execution-record-status record) 'unknown-after-restart
                       (che-execution-record-updated-at record) now)
                 (push (cons record attempt) interrupted)))
             (push record parsed)))))
@@ -1048,13 +1061,24 @@ contains the transient start options accepted by `che-execution-start'."
   (hash-table-count che-execution--records))
 
 (defun che-execution-initialize ()
-  "Install measured backends and reconcile durable execution state."
-  (che-execution-install-local-backend)
-  (when (and (eq system-type 'darwin)
-             (require 'che-execution-darwin nil t)
-             (not (gethash 'darwin-sandbox che-execution--backends)))
-    (che-execution-install-darwin-backend))
-  (che-execution-load))
+  "Initialize an empty runtime scope once without replacing existing records."
+  (let* ((directory (file-name-as-directory (expand-file-name che-execution-directory)))
+         (context (list che-execution--records che-execution--backends directory)))
+    (if (and (eq (nth 0 che-execution--initialized-context) che-execution--records)
+             (eq (nth 1 che-execution--initialized-context) che-execution--backends)
+             (equal (nth 2 che-execution--initialized-context) directory))
+        (hash-table-count che-execution--records)
+      (unless (zerop (hash-table-count che-execution--records))
+        (signal 'che-execution-invalid-request
+                '("Initialization cannot replace a nonempty execution registry")))
+      (unless (gethash 'local che-execution--backends)
+        (che-execution-install-local-backend))
+      (when (and (eq system-type 'darwin)
+                 (require 'che-execution-darwin nil t)
+                 (not (gethash 'darwin-sandbox che-execution--backends)))
+        (che-execution-install-darwin-backend))
+      (prog1 (che-execution-load)
+        (setq che-execution--initialized-context context)))))
 
 (provide 'che-execution)
 ;;; che-execution.el ends here

@@ -402,19 +402,22 @@ automatic decisions keep the build sandbox: project roots only, no network."
   (let* ((id (che-work-task-id task))
          (log-file (che-work-task-log-file task))
          (default-directory (che-work-task-directory task))
-         (process-environment (che-command-gate-environment))
-         process)
+         (process-environment (che-command-gate-environment)))
     (setf (che-work-task-status task) 'running
           (che-work-task-started-at task) (che-work--timestamp))
     (condition-case err
         (progn
-          (let ((record
-                 (che-execution-start
+          (che-execution-start
                   request
                   :name (concat "che-work-" id)
                   :buffer nil
                   :noquery t
                   :connection-type 'pipe
+                  :on-start
+                  (lambda (record process)
+                    (if (memq (che-work-task-status task) '(cancelled failed succeeded))
+                        (che-execution-cancel record "background task already settled")
+                      (setf (che-work-task-process task) process)))
                   :filter (lambda (_proc chunk)
                             (write-region chunk nil log-file 'append 'silent))
                   :sentinel
@@ -434,9 +437,7 @@ automatic decisions keep the build sandbox: project roots only, no network."
                             (funcall fail
                                      (format "Process exited with %d"
                                              exit-code) session))
-                          (che-work--notify-task-finished task))))))))
-            (setq process (che-execution-native-handle record)))
-          (setf (che-work-task-process task) process)
+                          (che-work--notify-task-finished task))))))
           (che-work-save-tasks)
           :async)
       (error

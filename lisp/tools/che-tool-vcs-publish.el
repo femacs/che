@@ -52,6 +52,13 @@
       (error "Duplicate publication path"))
     paths))
 
+(defun che-tool-vcs-publish--upstream-ref (value)
+  "Require VALUE to be one literal configured full branch ref."
+  (unless (and (stringp value) (string-prefix-p "refs/heads/" value))
+    (error "Publication requires a configured branch ref"))
+  (che-tool-vcs-publish--branch (substring value (length "refs/heads/")))
+  value)
+
 (defun che-tool-vcs-publish--base (arguments)
   "Reconstruct the exact initial publication plan from ARGUMENTS."
   (let* ((action (che-tool-vcs--argument arguments "operation"))
@@ -155,16 +162,17 @@
                 (error "Commit observation contains remote fields"))
             (let* ((proposal (alist-get 'proposal base))
                    (remote (che-tool-vcs--argument proposal "remote"))
-                   (branch (che-tool-vcs--argument proposal "branch"))
+                   (target (che-tool-vcs-publish--upstream-ref
+                            (alist-get 'upstreamRef facts)))
                    (digest (alist-get 'targetDigest facts))
                    (default (alist-get 'defaultRef facts)))
               (unless (and (stringp digest) (= 64 (length digest))
                            (not (string-match-p "[^0-9a-f]" digest))
                            (equal (alist-get 'upstreamRemote facts) remote)
-                           (equal (alist-get 'upstreamRef facts) (concat "refs/heads/" branch))
                            (stringp default) (<= (length default) 512)
                            (string-prefix-p (concat "refs/remotes/" remote "/") default)
-                           (not (equal default (concat "refs/remotes/" remote "/" branch))))
+                           (not (equal default (concat "refs/remotes/" remote "/"
+                                                       (substring target (length "refs/heads/"))))))
                 (error "Invalid push observation values")))))
         (unless (equal prepared expected) (error "Publication plan identity or digest changed"))
         expected))))
@@ -343,15 +351,17 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
         (che-tool-vcs-publish--step "observe-upstream-ref"
                                    (list "config" "--get-all" (concat "branch." branch ".merge"))
                                    (lambda (text)
-                                     (unless (equal (string-trim text) (concat "refs/heads/" branch))
-                                       (error "Upstream ref differs"))
-                                     (setcdr (assq 'upstreamRef facts) (string-trim text))))
+                                     (setcdr (assq 'upstreamRef facts)
+                                             (che-tool-vcs-publish--upstream-ref (string-trim text)))))
         (che-tool-vcs-publish--step "observe-default"
                                    (list "symbolic-ref" (concat "refs/remotes/" remote "/HEAD"))
                                    (lambda (text)
                                      (setq text (string-trim text))
                                      (unless (and (string-prefix-p (concat "refs/remotes/" remote "/") text)
-                                                  (not (equal text (concat "refs/remotes/" remote "/" branch))))
+                                                  (not (equal text
+                                                              (concat "refs/remotes/" remote "/"
+                                                                      (substring (alist-get 'upstreamRef facts)
+                                                                                 (length "refs/heads/"))))))
                                        (error "Default branch is unknown or targeted"))
                                      (setcdr (assq 'defaultRef facts) text)))
         (che-tool-vcs-publish--step "observe-target" (list "remote" "get-url" "--push" "--all" remote)
@@ -421,7 +431,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                       (che-execution-request-from-context
                        (list "git" "--no-pager" "--literal-pathspecs" "-C" (alist-get 'repositoryRoot plan)
                              "push" "--porcelain" (che-tool-vcs--argument proposal "remote")
-                             (concat expected ":refs/heads/" (che-tool-vcs--argument proposal "branch")))
+                             (concat expected ":" (alist-get 'upstreamRef (alist-get 'facts plan))))
                        :backend 'local :policy 'local :network t
                        :directory (alist-get 'repositoryRoot plan)
                        :environment (copy-sequence process-environment)

@@ -41,8 +41,9 @@ structured data, and is never recovered by matching prose in the result text.
 ### Counting
 
 - repeated refusals of the *same operation by class* (tool plus refusal class,
-  never the arguments) are counted; a refusal for one path is a refusal for
-  every path;
+  never the arguments) are counted. Boundary/authorization refusals cannot
+  be bypassed by changing arguments. Contract refusals describe invalid input or
+  missing prerequisites, not a disabled capability; correct those within authority;
 - the counting unit is an informed model decision opportunity. Within one
   settled tool batch, each tool/class refusal key advances this counter at most
   once: the model chose those calls before receiving any of their results.
@@ -51,12 +52,16 @@ structured data, and is never recovered by matching prose in the result text.
   The same key in each subsequent model batch advances the retained counter,
   even after inspections or argument changes. Only actual progress clears it;
 - at `che-agent-progress-refusal-warning-threshold` (2) the request the model is
-  about to receive carries a reminder that names the boundary and forbids trying
-  another path or argument, and asks it to change approach or state the blocker;
+  about to receive carries a class-specific reminder. Contract errors allow
+  correction against the actual schema/prerequisite; boundary/authorization
+  refusals forbid bypassing the boundary. Neither permits unchanged blind retries;
 - at `che-agent-progress-refusal-stop-threshold` (4) the run stops with the
   tool, the refusal class and the boundary text in its stop reason;
-- only a real mutation or verification clears the count. An inspection does not:
-  inspecting and then retrying the refused call is the loop this exists to end.
+- a successful non-refused, non-failed call of the same tool clears its retained
+  contract refusal count and contract warning, proving that capability usable.
+  This does not establish task progress or reset inspection/review budgets.
+  Boundary/authorization counts still clear only through real mutation or
+  verification; inspecting then retrying a forbidden effect remains a loop.
 
 ### A stop is a visible ending
 

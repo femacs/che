@@ -14,7 +14,7 @@ repository/head repository and bounded associated PR identities. No supplied URL
 query/program, log/artifact download or credential change is allowed.
 
 Accept observation only when run id/path, canonical repository/head repository,
-signed published expected HEAD/branch and exactly one associated numbered PR
+published expected HEAD/branch and exactly one associated numbered PR
 head/base identities match this owned Session/Task scope. Valid identity drift
 is conflict, malformed/duplicate/incomplete output refused. Only a completed
 pull_request_target run yields a process-local replay membership observation.
@@ -56,3 +56,6 @@ refusal, one-use cleanup, consume-before-start and actual approval adapter paylo
 Retain measured native cancellation/timer/foreign-process checks. Verify hosted
 API and event semantics before construction; fixture results are not actual
 provider/remote execution. Never mutate a business repository from the controller.
+
+Read-only signature admission follows Spec063; replay still independently
+requires a valid signature before any host effect.

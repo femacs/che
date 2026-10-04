@@ -171,6 +171,48 @@
         (should (zerop (hash-table-count che-authorization--receipts)))
         (should (zerop (hash-table-count che-execution--network-authorizations)))))))
 
+(ert-deftest che-tool-vcs-publish-renamed-local-branch-pushes-exact-upstream ()
+  "A local name change cannot redirect the signed HEAD to a new remote ref."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (che-publish-test--git owned "switch" "-c" "local-review" "--track" "origin/feat/fixture")
+    (with-temp-file (expand-file-name "fixture.txt" owned) (insert "renamed local change\n"))
+    (let* ((committed (che-publish-test--execute
+                       (che-publish-test--call "commit" seed
+                                               (cons "paths" ["fixture.txt"])
+                                               (cons "message" "fix: renamed local fixture")) session))
+           (head (alist-get 'verifiedHead committed))
+           (pushed (che-publish-test--execute
+                    (che-publish-test--call "push" head (cons "remote" "origin")
+                                            (cons "branch" "local-review")) session)))
+      (should (equal "verified" (alist-get 'status committed)))
+      (should (equal "verified" (alist-get 'status pushed)))
+      (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/feat/fixture")))
+      (should (equal seed (che-publish-test--git source "rev-parse" "refs/heads/feat/fixture")))
+      (should (equal seed (che-publish-test--git source "rev-parse" "HEAD")))
+      (should (equal seed (che-publish-test--git remote "rev-parse" "refs/heads/main")))
+      (should (equal "" (che-publish-test--git remote "for-each-ref" "--format=%(refname)"
+                                              "refs/heads/local-review"))))))
+
+(ert-deftest che-tool-vcs-publish-renamed-local-branch-cannot-target-default ()
+  "Default rejection follows the actual target rather than the local name."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (che-publish-test--git source "config" "branch.local-review.remote" "origin")
+    (che-publish-test--git source "config" "branch.local-review.merge" "refs/heads/main")
+    (let ((prepared (che-publish-test--prepare
+                     (che-publish-test--call "push" seed (cons "remote" "origin")
+                                             (cons "branch" "local-review")))))
+      (should-not (car prepared))
+      (should (string-match-p "observe-default" (cdr prepared))))))
+
+(ert-deftest che-tool-vcs-publish-upstream-ref-rejects-nonliteral-targets ()
+  (dolist (ref '(nil "refs/tags/release" "refs/heads/" "refs/heads/a:b"
+                "refs/heads/a..b" "refs/heads/a*" "refs/heads/a\nother"))
+    (should-error (che-tool-vcs-publish--upstream-ref ref)))
+  (should (equal "refs/heads/feature/nested"
+                 (che-tool-vcs-publish--upstream-ref "refs/heads/feature/nested"))))
+
 (defun che-publish-test--prepare (call)
   "Await only the native read preparation of CALL."
   (let* ((tool (che-tool-forge-get 'vcs_publish))
