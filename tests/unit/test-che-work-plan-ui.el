@@ -196,20 +196,26 @@
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui-setup-buffer session)
-       (che-ui--command-plan "on")
+       (let ((handle (che-ui--command-plan "on")))
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-committed-p handle))
+         (should-not (che-session-store-handle-reason handle)))
        (che-ui-toggle-work-shelf)
        (should (string-match-p (regexp-quote
                                 "Plan [researching] · revision 1")
                                (che-work-plan-ui-test--region)))
        (let ((plan
-              (che-work-plan-create
+              (che-test-plan-mutate #'che-work-plan-create
                session "Approved plan"
                '(((id . "step") (title . "Step")
                   (acceptance . "Evidence is recorded"))))))
-         (che-plan-mode-submit session (che-work-plan-id plan) 1))
+         (che-test-mode-mutate #'che-plan-mode-submit session (che-work-plan-id plan) 1))
        (should (string-match-p (regexp-quote "Plan [ready]")
                                (che-work-plan-ui-test--region)))
-       (che-ui--command-plan "approve")
+       (let ((handle (che-ui--command-plan "approve")))
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-committed-p handle))
+         (should-not (che-session-store-handle-reason handle)))
        (should-not (che-plan-mode-active-p session))
        (should-not (string-match-p "Plan \\[[^]]+\\]"
                                    (che-work-plan-ui-test--region)))))))

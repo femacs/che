@@ -15,7 +15,6 @@
 (require 'json)
 (require 'che-session)
 (require 'che-agent)
-(require 'che-agent-transcript)
 (require 'che-ui)
 
 (defvar che-cli--turn-timeout nil
@@ -215,8 +214,15 @@ flag means the latest session; :continue is then set as well."
 (defun che-cli--run-agent (session)
   "Run one synchronous agent turn for SESSION.
 
-Returns the agent-end event.  Messages the loop appends are written
-onto SESSION, which is what makes --resume see them next time."
+Returns the agent-end event after the Agent commits its messages to SESSION."
+  (unless noninteractive (error "CLI Agent waiting requires a batch runtime"))
+  (let ((store (che-session-storage session)))
+    ;; Freeze request input only after its ordered admission has been published.
+    (while (and (> (che-session-store-pending store) 0)
+                (not (che-session-store-frozen-p store)))
+      (accept-process-output nil 0.01))
+    (when (che-session-store-frozen-p store)
+      (error "CLI input storage requires reconciliation")))
   (let* ((che--current-session session)
          (provider (che-session-model-id session))
          (model (che-session-model-name session))
@@ -260,9 +266,7 @@ onto SESSION, which is what makes --resume see them next time."
                            :on-event
                            (lambda (event)
                              (pcase (plist-get event :type)
-                               ('message-appended
-                                (che-agent-transcript-persist-message
-                                 session (plist-get event :message)))
+                               ('message-appended nil)
                                ('agent-end
                                 (setq ended event)))))))
           ;; The model request returns before its reply.  Batch Emacs exits
@@ -270,7 +274,7 @@ onto SESSION, which is what makes --resume see them next time."
           ;; until agent-end arrives.
           (while (and (null ended)
                       (or (null deadline) (< (float-time) deadline)))
-            (accept-process-output nil 0.2))
+            (accept-process-output nil 0.001))
           (unless ended
             (funcall stop-owned "CLI turn deadline exceeded"))
           (or ended

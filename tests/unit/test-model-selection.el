@@ -9,16 +9,43 @@
   "Return PROVIDER's configured concrete target for tests."
   (che-model-selection-target provider))
 
+(defun che-test-model-mutation (operation session arguments)
+  "Await OPERATION's native ACK and return its confirmed fixture value."
+  (let (value)
+    (let ((handle (apply operation session
+                         (append arguments (list (lambda (confirmed) (setq value confirmed)))))))
+      (when handle
+        (che-model-storage-test--settle handle))
+      value)))
+
+(defun che-test-model-prepare (session target &optional keep-pending)
+  (che-test-model-mutation #'che-model-selection-prepare session (list target keep-pending)))
+
+(defun che-test-model-request (session target source)
+  (che-test-model-mutation #'che-model-selection-request session (list target source)))
+
+(defun che-test-model-activate (session target &optional operation-id)
+  (che-test-model-mutation #'che-model-selection-activate session (list target operation-id)))
+
+(defun che-test-model-load (session)
+  "Close only fixture writers before its independent transcript read."
+  (che-test-close-owned-session-writers (list che-state-dir))
+  (che-session-load (che-session-id session)))
+
+(defun che-test-ui-model-request (target source)
+  (che-model-storage-test--settle (che-ui--request-model-switch target source))
+  (che-model-selection-pending che--current-session))
+
 (ert-deftest che-model-selection-preparation-is-not-activation ()
   "Prompt selection survives reopening without changing active requests."
   (che-test-with-temp-dir
    (let* ((che-session-auto-save t)
           (session (che-session-create "model-state" 'kimi))
           (target (che-test-model-target 'deepseek)))
-     (che-model-selection-prepare session target)
+     (che-test-model-prepare session target)
      (should (eq 'kimi (che-session-model-id session)))
      (should (che-model-selection-dirty-p session))
-     (let* ((reloaded (che-session-load (che-session-id session)))
+     (let* ((reloaded (che-test-model-load session))
             (prepared (che-model-selection-prepared reloaded)))
        (should (eq 'deepseek (che-model-target-provider prepared)))
        (should (che-model-selection-dirty-p reloaded))))))
@@ -45,26 +72,26 @@
   (che-test-with-temp-dir
    (let* ((session (che-session-create "model-state" 'kimi))
           (target (che-test-model-target 'deepseek))
-          (pending (che-model-selection-request session target 'command)))
+          (pending (che-test-model-request session target 'command)))
      (should (alist-get 'id pending))
      (should (che-model-selection-pending session))
-     (should (equal pending (che-model-selection-activate session target)))
+     (should (equal pending (che-test-model-activate session target)))
      (should-not (che-model-selection-pending session))
      (should-not (che-model-selection-dirty-p session))
-     (should-not (che-model-selection-activate session target)))))
+     (should-not (che-test-model-activate session target)))))
 
 (ert-deftest che-model-selection-late-event-cannot-consume-newer-request ()
   "A late event cannot consume a newer request for the same target."
   (che-test-with-temp-dir
    (let* ((session (che-session-create "model-state" 'kimi))
           (target (che-test-model-target 'deepseek))
-          (older (che-model-selection-request session target 'command))
-          (newer (che-model-selection-request session target 'command)))
+          (older (che-test-model-request session target 'command))
+          (newer (che-test-model-request session target 'command)))
      (should-not
-      (che-model-selection-activate session target (alist-get 'id older)))
+      (che-test-model-activate session target (alist-get 'id older)))
      (should (equal newer (che-model-selection-pending session)))
      (should (equal newer
-                    (che-model-selection-activate
+                    (che-test-model-activate
                      session target (alist-get 'id newer))))
      (should-not (che-model-selection-pending session)))))
 
@@ -74,8 +101,8 @@
    (let* ((che-session-auto-save t)
           (session (che-session-create "pending-model-state" 'kimi))
           (target (che-test-model-target 'deepseek))
-          (pending (che-model-selection-request session target 'command))
-          (reloaded (che-session-load (che-session-id session)))
+          (pending (che-test-model-request session target 'command))
+          (reloaded (che-test-model-load session))
           (reloaded-pending (che-model-selection-pending reloaded)))
      (should (equal (alist-get 'id pending)
                     (alist-get 'id reloaded-pending)))
@@ -224,7 +251,7 @@
                 :model (che-model-target-model
                         (che-model-selection-active session))))
           captured)
-     (che-model-selection-prepare session target)
+     (che-test-model-prepare session target)
      (with-temp-buffer
        (setq-local che--current-session session)
        (cl-letf (((symbol-function 'che-ui--send-user-message)
@@ -314,14 +341,14 @@
    (let* ((session (che-session-create "model-row-position" 'kimi))
           (target (che-test-model-target 'deepseek)))
      (che-session-metadata-set session 'code-enabled t)
-     (che-work-plan-create
+     (che-test-plan-mutate #'che-work-plan-create
       session "Model placement"
       '(((id . "placement") (title . "Keep the model row above tools"))))
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui-setup-buffer session)
        (setq-local che-ui--live-response-content "partial output")
-       (let* ((pending (che-ui--request-model-switch target 'command))
+       (let* ((pending (che-test-ui-model-request target 'command))
               (operation-id (alist-get 'id pending)))
          (che-ui--render-live-region)
          (che-ui-toggle-work-shelf)
@@ -456,8 +483,8 @@
       session (make-che-message :id "initial-message" :role :user
                                 :content "before first save" :timestamp (current-time)))
      (let ((che-session-auto-save t))
-       (che-model-selection-prepare session target))
-     (let ((loaded (che-session-load (che-session-id session))))
+       (che-test-model-prepare session target))
+     (let ((loaded (che-test-model-load session)))
        (should (= 1 (length (che-session-messages loaded))))
        (should (equal "initial-message"
                       (che-message-id (car (che-session-messages loaded)))))

@@ -158,6 +158,19 @@ already satisfied. Historical task outcome remains unchanged.
 
 ## Scheduling
 
+Each scheduler admission owns a transient runner token and the exact registry/task
+object identity. Completion, failure, attention callbacks and synchronous runner
+returns may publish only while that same admission remains current and running.
+Resuming attention through a new queued admission replaces the token; old callbacks
+cannot complete, fail or suspend the resumed task. Replacing a non-running registry
+entry likewise invalidates old object callbacks. Waiting-to-running continuation of
+the same live attempt preserves its token. Tokens are never serialized. Duplicate
+submission refuses before changing the registered task's status, runner or
+cancellation adapter. Admission
+requires queued state and rechecks ownership after running publication, so reentrant
+cancellation cannot launch the runner afterward. This changes no terminal states,
+attempt counting, child policies or durable field shape.
+
 Scheduler-owned queued tasks run up to `che-task-max-parallel`. A resource is
 `(:key TEXT :mode read|write)`. Two tasks conflict when keys match and either
 mode is write. Selection is deterministic by descending priority and stable id.

@@ -330,12 +330,10 @@ boundary.  A different runtime must first prove exact identity continuity."
       (when (or (not same-runtime)
                 (not (equal (alist-get 'snapshotId expected)
                             (alist-get 'snapshotId current))))
-        (che-context--summary-metadata-set
-         entry 'identitySnapshot current)
-        (che-context--summary-metadata-set
-         entry 'identityRuntimeId che-runtime-identity-runtime-id)
-        (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-          (che-session-save-state session))))))
+        (che-session-update-summary-metadata
+         session (alist-get 'id entry)
+         `((identitySnapshot . ,current)
+           (identityRuntimeId . ,che-runtime-identity-runtime-id)))))))
 
 (defun che-context--summary-through-id (entry)
   "Return the covered message id from summary ENTRY."
@@ -413,55 +411,40 @@ impossible."
   (che-context--durable-summary-text
    (plist-get plan :previous) (plist-get plan :messages)))
 
-(defun che-context-persist-compaction
-    (session plan summary kind)
-  "Persist SUMMARY for SESSION according to PLAN and KIND."
+(defun che-context-persist-compaction (session plan summary kind &optional continuation)
+  "Commit SUMMARY for PLAN, publishing events and CONTINUATION only after ACK."
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid compaction continuation"))
   (when-let* ((missing (che-context-summary-missing-sections summary)))
-    ;; Quality is reported, not enforced: the reader can see which parts of the
-    ;; conversation the summary does not cover, and the summary is still there.
     (che-log "[COMPACT] summary (%s) is missing: %s"
-              kind (mapconcat #'identity missing ", ")))
+             kind (mapconcat #'identity missing ", ")))
   (let* ((cut (plist-get plan :cut))
-         (through (nth cut (che-session-messages session)))
-         ;; Held rather than returned from the tail: callers take the entry
-         ;; from this function's value, so anything added after it must not
-         ;; be the last form.
-         (entry (che-session-add-summary
-                 session summary
-                 `((throughMessageId . ,(che-message-id through))
-                   (messageCount . ,(1+ cut))
-                   (kind . ,kind)
-                   (identitySnapshot .
-                                     ,(che-runtime-identity-capture session))
-                   (identityRuntimeId .
-                                      ,che-runtime-identity-runtime-id)))))
-    ;; Recorded as an event because compaction is the one thing that makes
-    ;; a session's history disagree with what the model was shown, and a
-    ;; reader comparing the two needs to know where the disagreement began.
-    (let ((payload
-           (list (cons 'kind kind)
-                 (cons 'through_message_id (che-message-id through))
-                 (cons 'message_count (1+ cut))
-                 (cons 'summary_chars (length summary))
-                 (cons 'identity_snapshot_id
-                       (alist-get
-                        'snapshotId
-                        (cdr (assoc
-                              'identitySnapshot
-                              (che-context--summary-metadata entry))))))))
-      ;; Keep the established record kind for existing readers, and add the
-      ;; canonical lifecycle edge for hooks and traces.
-      (che-event-emit
-       'compaction
-       :session-id (che-session-id session)
-       :source 'context
-       :payload payload)
-      (che-event-emit
-       'post-compact
-       :session-id (che-session-id session)
-       :source 'context
-       :payload payload))
-    entry))
+         (through (and (integerp cut) (>= cut 0)
+                       (nth cut (che-session-messages session)))))
+    (unless (che-message-p through)
+      (error "Compaction has no current covered-message anchor"))
+    (che-session-add-summary
+     session summary
+     `((throughMessageId . ,(che-message-id through))
+       (messageCount . ,(1+ cut))
+       (kind . ,kind)
+       (identitySnapshot . ,(che-runtime-identity-capture session))
+       (identityRuntimeId . ,che-runtime-identity-runtime-id))
+     (lambda (entry)
+       (let ((payload
+              `((kind . ,kind)
+                (through_message_id . ,(che-message-id through))
+                (message_count . ,(1+ cut))
+                (summary_chars . ,(length summary))
+                (identity_snapshot_id . ,(alist-get
+                                         'snapshotId
+                                         (alist-get 'identitySnapshot
+                                                    (che-context--summary-metadata entry)))))))
+         (che-event-emit 'compaction :session-id (che-session-id session)
+                         :source 'context :payload payload)
+         (che-event-emit 'post-compact :session-id (che-session-id session)
+                         :source 'context :payload payload))
+       (when continuation (funcall continuation entry))))))
 
 (defun che-context--pre-compact (session plan kind)
   "Publish the blockable lifecycle event for SESSION, PLAN and KIND."
@@ -480,8 +463,8 @@ impossible."
                   (plist-get plan :messages)))))))
     (cons event (che-event-publish event))))
 
-(defun che-context-compact-session (session max-tokens &optional summary kind)
-  "Compact one safe prefix of SESSION for MAX-TOKENS.
+(defun che-context-compact-session (session max-tokens &optional summary kind continuation)
+  "Commit one safe prefix of SESSION for MAX-TOKENS.
 When SUMMARY is nil, use the deterministic fallback. KIND labels the
 durable record and defaults to \"automatic\"."
   (when-let ((plan (che-context-compaction-plan session max-tokens)))
@@ -498,7 +481,7 @@ durable record and defaults to \"automatic\"."
              (che-context--durable-summary-text
               (plist-get plan :previous)
               (plist-get plan :messages)))
-         kind)))))
+         kind continuation)))))
 
 (defun che-context--apply-session-summary (messages session)
   "Replace the covered prefix of MESSAGES with SESSION's latest summary."
@@ -583,10 +566,17 @@ ERROR-CALLBACK receives transport errors."
                   (if (null summary)
                       (funcall error-callback
                                "Compaction returned no summary in the required shape")
-                    (funcall
-                     callback
-                     (che-context-persist-compaction
-                      session plan summary "llm")))))
+                    (let ((handle (che-context-persist-compaction
+                                   session plan summary "llm" callback)))
+                      (che-session-store-handle-then
+                       handle
+                       (lambda (settled)
+                         (when (or (not (che-session-store-handle-committed-p settled))
+                                   (che-session-store-handle-reason settled))
+                           (funcall error-callback
+                                    (format "Compaction storage failed: %s"
+                                            (or (che-session-store-handle-reason settled)
+                                                (che-session-store-handle-status settled)))))))))))
                ('error
                 (funcall error-callback
                          (plist-get (che-model-event-payload model-event)
@@ -959,7 +949,7 @@ carrying code capability, so it is in the same variable as any other."
             recent)))
 
 ;;;###autoload
-(defun che-context-prepare-messages
+(cl-defun che-context-prepare-messages
     (msgs &optional max-tokens session)
   "Prepare MSGS for API request, optionally using durable SESSION state."
   (unless (cl-every #'che-message-p msgs)
@@ -970,15 +960,16 @@ carrying code capability, so it is in the same variable as any other."
                (> (che-context-total-tokens
                    (che-context--apply-session-summary msgs session))
                   max))
-      (let ((attempts 0)
-            compacted)
-        (while (and (< attempts 8)
-                    (> (che-context-total-tokens
-                        (che-context--apply-session-summary msgs session))
-                       max)
-                    (setq compacted
-                          (che-context-compact-session session max)))
-          (setq attempts (1+ attempts)))))
+      (let* ((plan (che-context-compaction-plan session max))
+             (through (and plan (che-message-id
+                                 (nth (plist-get plan :cut) (che-session-messages session)))))
+             (store (che-session-store-get (car (che-session--authority-key session)) (che-session-id session)))
+             (predecessor (and store (che-session--owned-predecessor store)))
+             (head (and predecessor
+                        (plist-get (che-session-store-candidate-sealed predecessor) :session)))
+             (pending (and head (che-context--latest-session-summary head))))
+        (unless (and pending (equal through (che-context--summary-through-id pending)))
+          (che-context-compact-session session max))))
     (let ((prepared (if session
                         (che-context--apply-session-summary msgs session)
                       msgs)))

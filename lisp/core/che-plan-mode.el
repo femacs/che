@@ -173,8 +173,6 @@
   (che-session-metadata-set session 'planMode
                              (che-plan-mode-to-alist state))
   (setf (che-session-updated-at session) (current-time))
-  (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-    (che-session-save session))
   state)
 
 (defun che-plan-mode--emit (type session state &optional extra)
@@ -198,7 +196,66 @@
     (signal 'che-plan-mode-stale-revision
             (list (che-plan-mode-state-revision state)))))
 
-(defun che-plan-mode-enter (session)
+(defun che-plan-mode--guard-state (session)
+  "Return restrictive committed or prepared Mode, never a draft permission."
+  (let ((committed (che-plan-mode-current session)))
+    (if (and committed (che-plan-mode-state-enabled committed))
+        committed
+      (let* ((store (che-session-store-get (car (che-session--authority-key session)) (che-session-id session)))
+             (head (and store (che-session--owned-predecessor store))))
+        (and head (che-plan-mode-current
+                   (plist-get (che-session-store-candidate-sealed head) :session)))))))
+
+(defun che-plan-mode--commit (session prepare continuation)
+  "Prepare Mode in an owned candidate and publish its events and result after ACK."
+  (unless (or (null continuation) (functionp continuation))
+    (signal 'che-plan-mode-invalid '("invalid Mode continuation")))
+  (let* ((store (che-session-storage session))
+         (head (che-session--owned-predecessor store))
+         (source (if head (plist-get (che-session-store-candidate-sealed head) :session) session))
+         (candidate (che-session--detached-session source))
+         (emit (symbol-function 'che-event-emit)) events state)
+    (condition-case err
+        (cl-letf (((symbol-function 'che-event-emit)
+                   (lambda (&rest arguments)
+                     (push (che-session-store--copy-detached arguments) events))))
+          (setq state (funcall prepare candidate)))
+      (che-plan-mode-stale-revision
+       (dolist (event (nreverse events)) (apply emit event))
+       (signal (car err) (cdr err))))
+    (setq state (che-session-store--copy-detached state) events (nreverse events))
+    (che-session-set-metadata-async
+     session 'planMode (che-session-metadata-get candidate 'planMode)
+     (lambda (&rest _args)
+       (dolist (event events) (apply emit event))
+       (when continuation
+         (funcall continuation (che-session-store--copy-detached state)))))))
+
+(defun che-plan-mode-enter (session &optional continuation)
+  "Commit read-only Mode entry, returning its owned handle."
+  (che-plan-mode--commit session #'che-plan-mode--prepare-enter continuation))
+
+(defun che-plan-mode-submit (session plan-id revision &optional continuation)
+  "Commit a proposal submission while retaining user-controlled approval."
+  (che-plan-mode--commit session (lambda (candidate)
+                                 (che-plan-mode--prepare-submit candidate plan-id revision)) continuation))
+
+(defun che-plan-mode-approve (session revision &optional continuation)
+  "Commit approval only on the existing user-controlled path."
+  (che-plan-mode--commit session (lambda (candidate)
+                                 (che-plan-mode--prepare-approve candidate revision)) continuation))
+
+(defun che-plan-mode-reject (session revision feedback &optional continuation)
+  "Commit rejection and feedback without enabling execution."
+  (che-plan-mode--commit session (lambda (candidate)
+                                 (che-plan-mode--prepare-reject candidate revision feedback)) continuation))
+
+(defun che-plan-mode-cancel (session revision &optional continuation)
+  "Commit Mode cancellation; the old restriction lasts until ACK."
+  (che-plan-mode--commit session (lambda (candidate)
+                                 (che-plan-mode--prepare-cancel candidate revision)) continuation))
+
+(defun che-plan-mode--prepare-enter (session)
   "Enter a fresh read-only planning state for SESSION."
   (when (che-plan-mode-active-p session)
     (signal 'che-plan-mode-invalid '("Plan Mode is already active")))
@@ -223,7 +280,7 @@
                      (che-work-plan-item-acceptance item)))))
         (che-work-plan-items plan))))
 
-(defun che-plan-mode-submit (session plan-id expected-revision)
+(defun che-plan-mode--prepare-submit (session plan-id expected-revision)
   "Submit PLAN-ID for user approval at EXPECTED-REVISION."
   (let ((state (or (che-plan-mode-current session)
                    (signal 'che-plan-mode-invalid '("Plan Mode is inactive")))))
@@ -248,7 +305,7 @@
       (che-plan-mode--emit 'plan-mode-submitted session state)
       state)))
 
-(defun che-plan-mode-approve (session expected-revision)
+(defun che-plan-mode--prepare-approve (session expected-revision)
   "Approve SESSION's ready plan through a user-controlled path."
   (let ((state (or (che-plan-mode-current session)
                    (signal 'che-plan-mode-invalid '("Plan Mode is inactive")))))
@@ -274,7 +331,7 @@
       (che-plan-mode--emit 'plan-mode-exited session state)
       state)))
 
-(defun che-plan-mode-reject (session expected-revision feedback)
+(defun che-plan-mode--prepare-reject (session expected-revision feedback)
   "Reject a ready plan and return to research with FEEDBACK."
   (let ((state (or (che-plan-mode-current session)
                    (signal 'che-plan-mode-invalid '("Plan Mode is inactive")))))
@@ -295,7 +352,7 @@
                             '((hasFeedback . t)))
       state)))
 
-(defun che-plan-mode-cancel (session expected-revision)
+(defun che-plan-mode--prepare-cancel (session expected-revision)
   "Cancel SESSION's active Plan Mode at EXPECTED-REVISION."
   (let ((state (or (che-plan-mode-current session)
                    (signal 'che-plan-mode-invalid '("Plan Mode is inactive")))))
@@ -329,7 +386,7 @@
 
 (defun che-plan-mode-check-call (session call)
   "Return nil or a refusal reason for CALL in SESSION's Plan Mode."
-  (when-let ((state (and session (che-plan-mode-current session))))
+  (when-let ((state (and session (che-plan-mode--guard-state session))))
     (when (che-plan-mode-state-enabled state)
       (let* ((name (or (plist-get call :name) ""))
              (allowed

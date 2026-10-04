@@ -754,6 +754,13 @@ URLs, paths and option syntax are deliberately outside this grammar."
                      :stderr stderr-process
                      :connection-type 'pipe
                      :coding '(no-conversion . no-conversion)
+                     :on-error
+                     (lambda (execution reason)
+                       (setq record execution)
+                       (unless finished
+                         (setq finished t)
+                         (cleanup)
+                         (funcall error-callback reason)))
                      :filter (lambda (_process chunk) (capture 'stdout chunk))
                      :sentinel #'complete-main)))
             (list :cancel
@@ -765,9 +772,10 @@ URLs, paths and option syntax are deliberately outside this grammar."
                       (cleanup)))
                   :record record))
         (error
-         (setq finished t)
-         (cleanup)
-         (funcall error-callback (error-message-string err))
+         (unless finished
+           (setq finished t)
+           (cleanup)
+           (funcall error-callback (error-message-string err)))
          nil)))))
 
 (defun che-tool-vcs-register-built-in-tools ()

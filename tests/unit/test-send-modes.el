@@ -10,6 +10,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'test-helper)
 (require 'che-ui)
 
 ;; ------------------------------------------------------------------
@@ -306,7 +307,7 @@ Merging them would be `incorporate', and choosing `queue' is choosing not to."
                   (lambda () (cl-incf response-count))))
          (should (che-ui--start-successor-incorporations
                   (list first second)))
-         (sit-for 0.02)
+         (che-test-store-wait (lambda () (= 1 response-count)))
          (should (= 1 response-count))
          (should-not che-ui--pending-incorporations)
          (should (equal '("first" "second")
@@ -327,8 +328,9 @@ Merging them would be `incorporate', and choosing `queue' is choosing not to."
                 :model "k3-256k" :run-stage 'summary))
           restored
           reserved-run-id)
-     (let ((record (che-run-intervention-open
-                    session run-id :phase 'preparing)))
+     (let* ((opened (che-run-intervention-open session run-id :phase 'preparing))
+            (_committed (che-model-storage-test--settle opened))
+            (record (che-run-intervention-current session run-id)))
        (cl-letf (((symbol-function 'che-ui--redraw-conversation) #'ignore)
                  ((symbol-function 'che-agent-incorporate) #'ignore))
          (with-temp-buffer
@@ -342,20 +344,27 @@ Merging them would be `incorporate', and choosing `queue' is choosing not to."
                         (alist-get
                          'incorporationPoint
                          (che-user-input-entry-dispatch-metadata entry)))))
-       (che-run-intervention-close
-        session run-id (che-run-intervention-revision record)
-        "source-run-complete" 'completed))
+       (che-model-storage-test--settle
+        (che-run-intervention-close
+         session run-id (che-run-intervention-revision record)
+         "source-run-complete" 'completed)))
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui--restore-pending-incorporations session)
        (setq restored che-ui--recovered-successor-incorporations)
        (should (= 1 (length restored)))
-       (let* ((admission (che-ui--ensure-successor-admission session restored))
+       (let* ((admission (che-ui--prepare-successor-admission session restored))
               (expected-run-id
                (che-ui--successor-admission-value admission 'runId)))
          ;; This is the crash boundary: the admission is durable before any
          ;; transcript commit or model request.  Recovery reuses its Run ID.
-         (setq che-ui--recovered-successor-incorporations nil)
+         (che-model-storage-test--settle
+          (che-session-set-metadata-async
+           session che-ui--successor-admission-metadata-key admission))
+         (che-test-close-owned-session-writers (list che-state-dir temp-dir))
+         (setq session (che-session-load (che-session-id session))
+               che--current-session session
+               che-ui--recovered-successor-incorporations nil)
          (che-ui--restore-pending-incorporations session)
          (should (= 1 (length che-ui--recovered-successor-incorporations)))
          (cl-letf (((symbol-function 'che-ui--redraw-conversation) #'ignore)
@@ -364,7 +373,7 @@ Merging them would be `incorporate', and choosing `queue' is choosing not to."
                       (setq reserved-run-id che-ui--next-agent-run-id))))
            (che-ui--start-successor-incorporations
             che-ui--recovered-successor-incorporations)
-           (sit-for 0.02))
+           (che-test-store-wait (lambda () reserved-run-id)))
          (should (equal expected-run-id reserved-run-id))
          (should (= 1 (length (che-session-messages session))))
          (should (eq 'incorporated

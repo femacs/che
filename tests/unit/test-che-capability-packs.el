@@ -4,9 +4,29 @@
 (require 'test-helper)
 (require 'che-capability-packs)
 
+(defun che-capability-test--plan-call (operation &rest arguments)
+  "Await the native asynchronous tool while fixture bindings remain active."
+  (let (result failure)
+    (funcall operation arguments
+             (lambda (value) (setq result value))
+             (lambda (reason) (setq failure reason)))
+    (che-test-store-wait (lambda () (or result failure)))
+    (when failure (ert-fail failure))
+    result))
+
+(defun che-capability-test--execute-async (call session)
+  "Execute CALL through the public async dispatcher and await its actual result."
+  (let (result failure)
+    (che-tool-caller-execute-async call session nil
+                                   (lambda (value) (setq result value))
+                                   (lambda (reason) (setq failure reason)))
+    (che-test-store-wait (lambda () (or result failure)))
+    (when failure (ert-fail failure))
+    result))
+
 (ert-deftest che-capability-profile-applies-session-tool-overlay ()
   "Test capability profiles scope visible tools through session config."
-  (let ((session (make-che-session :id "profile")))
+  (let ((session (make-che-session :id "profile" :created-at (current-time) :updated-at (current-time))))
     (che-capability-apply-profile session 'daily)
     (should (che-session-tool-enabled-p session 'daily_calendar_today))
     (should (che-session-tool-enabled-p session 'web_eww_read))
@@ -16,7 +36,7 @@
 
 (ert-deftest che-capability-all-profile-keeps-tools-unrestricted ()
   "The all profile omits the allowlist instead of declaring an empty one."
-  (let ((session (make-che-session :id "all-profile")))
+  (let ((session (make-che-session :id "all-profile" :created-at (current-time) :updated-at (current-time))))
     (che-capability-apply-profile session 'all)
     (should-not (plist-member (che-session-tool-config session)
                               :enabled-tools))
@@ -25,7 +45,7 @@
 (ert-deftest che-capability-code-profile-stages-its-provider-tool-menu ()
   "The code profile keeps full authority while advertising a small base menu."
   (let* ((profile (che-agent-profile-resolve 'code))
-         (session (make-che-session :id "staged-code"))
+         (session (make-che-session :id "staged-code" :created-at (current-time) :updated-at (current-time)))
          (config (che-agent-profile--effective-tool-config session profile)))
     (should (equal che-capability-programming-tools
                    (plist-get config :enabled-tools)))
@@ -99,8 +119,8 @@
 (ert-deftest che-capability-activation-expands-only-the-execution-menu ()
   "Activating a group preserves authority and the durable state session."
   (let* ((che-tool-forge--registry (make-hash-table :test 'eq))
-         (execution (make-che-session :id "activation-execution"))
-         (state (make-che-session :id "activation-state"))
+         (execution (make-che-session :id "activation-execution" :created-at (current-time) :updated-at (current-time)))
+         (state (make-che-session :id "activation-state" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-session execution)
          (che-tool-caller-current-state-session state))
     (che-capability-register-tools)
@@ -127,7 +147,7 @@
 
 (ert-deftest che-capability-background-activation-opens-one-start-operation ()
   "An explicit background request stages start, then observation and await."
-  (let* ((execution (make-che-session :id "background-execution"))
+  (let* ((execution (make-che-session :id "background-execution" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-session execution)
          (che-tool-caller-current-state-session execution))
     (che-session-set-tool-config
@@ -159,7 +179,7 @@
 
 (ert-deftest che-capability-apply-patch-follows-the-work-plan-stage ()
   "Apply patch cannot bypass the ordinary Plan gate."
-  (let* ((execution (make-che-session :id "batch-edit-execution"))
+  (let* ((execution (make-che-session :id "batch-edit-execution" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-session execution)
          (che-tool-caller-current-state-session execution))
     (che-session-set-tool-config
@@ -175,7 +195,7 @@
     (should-not (memq 'apply_patch
                       (plist-get (che-session-tool-config execution)
                                  :advertised-tools)))
-    (che-capability-programming-plan-create
+    (che-capability-test--plan-call #'che-capability-programming-plan-create
      "Batch edit"
      '(((id . "edit") (title . "Apply structured edits")
         (acceptance . "The intended replacements are present."))))
@@ -192,7 +212,7 @@
 
 (ert-deftest che-capability-verification-context-excludes-agent-private-state ()
   "Verification receives correlation facts but not the Agent's read set."
-  (let* ((session (make-che-session :id "verification-context"))
+  (let* ((session (make-che-session :id "verification-context" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-state-session session)
          (che-tool-caller-current-execution-context
           (list :session-id "stale" :turn-id 4 :task-id "task-4"
@@ -208,7 +228,7 @@
 
 (ert-deftest che-capability-exploration-is-explicitly-staged ()
   "Editor-semantic and web tools stay available without taxing turn one."
-  (let* ((execution (make-che-session :id "exploration-execution"))
+  (let* ((execution (make-che-session :id "exploration-execution" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-session execution))
     (che-session-set-tool-config
      execution
@@ -228,10 +248,10 @@
 (ert-deftest che-capability-active-plan-is-advertised-on-the-next-run ()
   "A durable plan restores its lifecycle tools without another activation call."
   (che-test-with-temp-dir
-   (let* ((session (make-che-session :id "active-plan-menu"))
+   (let* ((session (make-che-session :id "active-plan-menu" :created-at (current-time) :updated-at (current-time)))
           (profile (che-agent-profile-resolve 'code)))
      (che-session-set-working-directory session temp-dir)
-     (che-work-plan-create
+     (che-test-plan-mutate #'che-work-plan-create
       session "Plan"
       '(((id . "step") (title . "Implement") (acceptance . "Tests pass"))))
      (let ((config (che-agent-profile--effective-tool-config session profile)))
@@ -288,7 +308,7 @@
 (ert-deftest che-capability-compile-task-defaults-to-session-project ()
   "An omitted directory cannot make verification drift into the host process cwd."
   (che-test-with-temp-dir
-   (let* ((session (make-che-session :id "compile-session"))
+   (let* ((session (make-che-session :id "compile-session" :created-at (current-time) :updated-at (current-time)))
           (che-tool-caller-current-state-session session)
           (default-directory "/")
           captured)
@@ -332,7 +352,7 @@
 (ert-deftest che-capability-task-output-appears-only-after-task-creation ()
   "The provider cannot guess an output id before a session task exists."
   (let* ((che-work--tasks (make-hash-table :test 'equal))
-         (session (make-che-session :id "task-output-stage"))
+         (session (make-che-session :id "task-output-stage" :created-at (current-time) :updated-at (current-time)))
          (profile (che-agent-profile-resolve 'code))
          (task (make-che-work-task :id "task-1"
                                     :session-id "task-output-stage")))
@@ -447,7 +467,7 @@
   (che-test-with-temp-dir
    (let* ((che-work-context-directory (expand-file-name "context/" temp-dir))
           (che-work-context--stores (make-hash-table :test 'equal))
-          (session (make-che-session :id "capability-context"))
+          (session (make-che-session :id "capability-context" :created-at (current-time) :updated-at (current-time)))
           (che--current-session session)
           (che-tool-caller-current-execution-context
            '(:task-id "task-7" :turn-id 3)))
@@ -476,7 +496,7 @@
   (che-test-with-temp-dir
    (let* ((che-project-global-agents-file
            (expand-file-name "no-global.md" temp-dir))
-          (session (make-che-session :id "inspect"))
+          (session (make-che-session :id "inspect" :created-at (current-time) :updated-at (current-time)))
           (che--current-session session))
      (che-session-set-working-directory session temp-dir)
      (with-temp-file (expand-file-name "AGENTS.md" temp-dir)
@@ -493,7 +513,7 @@
 (ert-deftest che-capability-profile-filters-provider-tool-schemas ()
   "Test profile overlays control the tools advertised to providers."
   (let ((che-tool-forge--registry (make-hash-table :test 'eq))
-        (session (make-che-session :id "office-profile")))
+        (session (make-che-session :id "office-profile" :created-at (current-time) :updated-at (current-time))))
     (che-capability-register-tools)
     (che-capability-apply-profile session 'office)
     (let* ((che-tool-caller-current-session session)
@@ -511,8 +531,8 @@
 
 (ert-deftest che-capability-state-tools-prefer-the-execution-session ()
   "Async tool state belongs to its explicit session, not the ambient buffer."
-  (let ((ambient (make-che-session :id "ambient"))
-        (execution (make-che-session :id "execution")))
+  (let ((ambient (make-che-session :id "ambient" :created-at (current-time) :updated-at (current-time)))
+        (execution (make-che-session :id "execution" :created-at (current-time) :updated-at (current-time))))
     ;; A real execution session carries the code profile's tool contract, so
     ;; the plan-create narrowing below has a menu to narrow.  A session with
     ;; no contract is never narrowed at all.
@@ -523,7 +543,7 @@
     (let ((che--current-session ambient)
           (che-tool-caller-current-session execution)
           (che-tool-caller-current-state-session execution))
-      (che-capability-programming-plan-create
+      (che-capability-test--plan-call #'che-capability-programming-plan-create
        "Execution plan"
        '(((id . "step")
           (title . "Run in execution session")
@@ -564,7 +584,7 @@
    (let* ((che-session-directory temp-dir)
           (che-tool-forge--registry (make-hash-table :test 'eq))
           (che-approval-required-effects nil)
-          (session (make-che-session :id "plan-lifecycle-menu"))
+          (session (make-che-session :id "plan-lifecycle-menu" :created-at (current-time) :updated-at (current-time)))
           (che-tool-caller-current-session session)
           (che-tool-caller-current-state-session session))
      (che-capability-register-tools)
@@ -573,14 +593,14 @@
       (list :enabled-tools che-capability-programming-tools
             :advertised-tools che-capability-programming-base-tools))
      (let* ((created
-             (che-capability-programming-plan-create
+             (che-capability-test--plan-call #'che-capability-programming-plan-create
               "Lifecycle"
               '(((id . "step") (title . "Implement")
                  (acceptance . "The dependency is available.")))))
             (plan-id (cdr (assoc 'id created)))
             (revision (cdr (assoc 'revision created)))
             (result
-             (che-tool-caller-execute
+             (che-capability-test--execute-async
               `(:name "programming_plan_transition"
                 :arguments
                 (("plan_id" . ,plan-id)
@@ -596,11 +616,11 @@
 
 (ert-deftest che-capability-plan-mode-create-keeps-items-pending ()
   "Read-only Plan Mode never turns proposal creation into execution."
-  (let* ((session (make-che-session :id "planning-only"))
+  (let* ((session (make-che-session :id "planning-only" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-session session)
          (che-tool-caller-current-state-session session))
-    (che-plan-mode-enter session)
-    (che-capability-programming-plan-create
+    (che-test-mode-mutate #'che-plan-mode-enter session)
+    (che-capability-test--plan-call #'che-capability-programming-plan-create
      "Proposal"
      '(((id . "step") (title . "Propose")
         (acceptance . "The user can review it."))))
@@ -617,15 +637,15 @@
 (ert-deftest che-capability-active-plan-advertises-execution-tools ()
   "A restored ordinary plan exposes mutation without another activation call."
   (che-test-with-temp-dir
-   (let* ((session (make-che-session :id "active-plan-execution"))
+   (let* ((session (make-che-session :id "active-plan-execution" :created-at (current-time) :updated-at (current-time)))
           (profile (che-agent-profile-resolve 'code)))
      (che-session-set-working-directory session temp-dir)
      (let ((plan
-            (che-work-plan-create
+            (che-test-plan-mutate #'che-work-plan-create
              session "Plan"
              '(((id . "step") (title . "Implement")
                 (acceptance . "Tests pass"))))))
-       (che-work-plan-start-first-ready
+       (che-test-plan-mutate #'che-work-plan-start-first-ready
         session (che-work-plan-id plan) (che-work-plan-revision plan)))
      (let ((config (che-agent-profile--effective-tool-config session profile)))
        (should-not (memq 'programming_plan_create
@@ -644,12 +664,12 @@
 
 (ert-deftest che-capability-plan-keeps-the-frozen-route-target ()
   "Plan creation binds the executing route, not later live target selection."
-  (let* ((session (make-che-session :id "frozen-plan-target"))
+  (let* ((session (make-che-session :id "frozen-plan-target" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-session session)
          (che-tool-caller-current-state-session session)
          (che-tool-caller-current-route '(:target-id "target-frozen")))
     (che-session-metadata-set session 'activeWorkTargetId "target-live")
-    (che-capability-programming-plan-create
+    (che-capability-test--plan-call #'che-capability-programming-plan-create
      "Frozen target plan"
      '(((id . "step") (title . "Implement")
         (acceptance . "The frozen target is retained."))))
@@ -660,12 +680,12 @@
 
 (ert-deftest che-capability-plan-keeps-a-frozen-empty-route-target ()
   "An explicit target-free route cannot inherit later live selection."
-  (let* ((session (make-che-session :id "frozen-empty-plan-target"))
+  (let* ((session (make-che-session :id "frozen-empty-plan-target" :created-at (current-time) :updated-at (current-time)))
          (che-tool-caller-current-session session)
          (che-tool-caller-current-state-session session)
          (che-tool-caller-current-route '(:target-id nil)))
     (che-session-metadata-set session 'activeWorkTargetId "target-live")
-    (che-capability-programming-plan-create
+    (che-capability-test--plan-call #'che-capability-programming-plan-create
      "Target-free plan"
      '(((id . "step") (title . "Inspect")
         (acceptance . "No target is invented."))))
@@ -679,7 +699,7 @@
    (let* ((che-code-verify--profiles (make-hash-table :test 'equal))
           (che-code-verify--profile-contexts (make-hash-table :test 'equal))
           (che-code-verify--results (make-hash-table :test 'equal))
-          (session (make-che-session :id "verification-stage"))
+          (session (make-che-session :id "verification-stage" :created-at (current-time) :updated-at (current-time)))
           (agent-profile (che-agent-profile-resolve 'code))
           (che-tool-caller-current-session session)
           (che-tool-caller-current-state-session session)
@@ -692,11 +712,11 @@
       session
       (che-agent-profile--effective-tool-config session agent-profile))
      (let ((plan
-            (che-work-plan-create
+            (che-test-plan-mutate #'che-work-plan-create
              session "Plan"
              '(((id . "step") (title . "Implement")
                 (acceptance . "Tests pass"))))))
-       (che-work-plan-start-first-ready
+       (che-test-plan-mutate #'che-work-plan-start-first-ready
         session (che-work-plan-id plan) (che-work-plan-revision plan)))
      (with-temp-file (expand-file-name ".che-verification.json" temp-dir)
        (insert
@@ -758,7 +778,7 @@
   (che-test-with-temp-dir
    (let* ((che-code-verify--profiles (make-hash-table :test 'equal))
           (che-code-verify--profile-contexts (make-hash-table :test 'equal))
-          (session (make-che-session :id "verification-contract-plan"))
+          (session (make-che-session :id "verification-contract-plan" :created-at (current-time) :updated-at (current-time)))
           (che-tool-caller-current-session session)
           (che-tool-caller-current-state-session session)
           (che-tool-caller-current-execution-context
@@ -781,24 +801,24 @@
 (ert-deftest che-capability-generic-compile-requires-an-empty-verification-plan ()
   "Generic commands are a durable fallback, never the first verification path."
   (che-test-with-temp-dir
-   (let* ((session (make-che-session :id "verification-fallback"))
+   (let* ((session (make-che-session :id "verification-fallback" :created-at (current-time) :updated-at (current-time)))
           (profile (che-agent-profile-resolve 'code))
-          (che-tool-caller-current-session session)
+          (execution (copy-che-session session))
+          (che-tool-caller-current-session execution)
           (che-tool-caller-current-state-session session)
           (che-tool-caller-current-execution-context
            '(:task-id "agent-task")))
      (che-session-set-working-directory session temp-dir)
      (che-session-metadata-set session 'activeTaskId "agent-task")
      (let ((plan
-            (che-work-plan-create
+            (che-test-plan-mutate #'che-work-plan-create
              session "Plan"
              '(((id . "step") (title . "Implement")
                 (acceptance . "Tests pass"))))))
-       (che-work-plan-start-first-ready
+       (che-test-plan-mutate #'che-work-plan-start-first-ready
         session (che-work-plan-id plan) (che-work-plan-revision plan)))
-     (che-session-set-tool-config
-      session
-      (che-agent-profile--effective-tool-config session profile))
+     (setf (che-session-tool-config execution)
+           (che-agent-profile--effective-tool-config session profile))
      (let ((planned
             (che-capability-programming-verification-plan temp-dir nil)))
        (should-not (cdr (assoc 'steps planned))))
@@ -820,7 +840,7 @@
                (che-agent-profile--effective-tool-config session profile)
                :advertised-tools))))
      (let ((plan (che-work-plan-current session)))
-       (che-work-plan-cancel
+       (che-test-plan-mutate #'che-work-plan-cancel
         session (che-work-plan-id plan) (che-work-plan-revision plan)))
      (should-not
       (memq 'programming_compile_task
@@ -828,11 +848,11 @@
              (che-agent-profile--effective-tool-config session profile)
              :advertised-tools)))
      (let ((plan
-            (che-work-plan-create
+            (che-test-plan-mutate #'che-work-plan-create
              session "Replacement plan"
              '(((id . "replacement") (title . "Implement replacement")
                 (acceptance . "Tests pass"))))))
-       (che-work-plan-start-first-ready
+       (che-test-plan-mutate #'che-work-plan-start-first-ready
         session (che-work-plan-id plan) (che-work-plan-revision plan)))
      (with-temp-file (expand-file-name ".che-verification.json" temp-dir)
        (insert
@@ -1018,8 +1038,8 @@
 (ert-deftest che-capability-goal-tools-use-the-execution-session ()
   "Goal state follows the explicit execution session and structured contract."
   (che-test-with-temp-dir
-   (let ((ambient (make-che-session :id "ambient-goal"))
-         (execution (make-che-session :id "execution-goal")))
+   (let ((ambient (make-che-session :id "ambient-goal" :created-at (current-time) :updated-at (current-time)))
+         (execution (make-che-session :id "execution-goal" :created-at (current-time) :updated-at (current-time))))
      (che-session-set-working-directory execution temp-dir)
      (let ((che--current-session ambient)
            (che-tool-caller-current-session execution)
@@ -1037,12 +1057,12 @@
 (ert-deftest che-capability-agent-can-enter-but-not-approve-plan-mode ()
   "The Agent entry tool shares state with slash/UI and exposes no approval tool."
   (che-test-with-temp-dir
-   (let ((ambient (make-che-session :id "ambient-plan-mode"))
-         (execution (make-che-session :id "execution-plan-mode")))
+   (let ((ambient (make-che-session :id "ambient-plan-mode" :created-at (current-time) :updated-at (current-time)))
+         (execution (make-che-session :id "execution-plan-mode" :created-at (current-time) :updated-at (current-time))))
      (let ((che--current-session ambient)
            (che-tool-caller-current-session execution)
            (che-tool-caller-current-state-session execution))
-       (let ((record (che-capability-programming-plan-mode-enter)))
+       (let ((record (che-capability-test--plan-call #'che-capability-programming-plan-mode-enter)))
          (should (equal "researching" (cdr (assoc 'status record))))))
      (should (che-plan-mode-active-p execution))
      (should-not (che-plan-mode-current ambient))
@@ -1091,7 +1111,7 @@ is how one plan-create call left a session that could manage plans but
 neither read code nor run a shell, looping on plan bookkeeping instead of
 doing the work."
   (let ((che-tool-caller-current-session
-         (make-che-session :id "no-menu-contract"))
+         (make-che-session :id "no-menu-contract" :created-at (current-time) :updated-at (current-time)))
         (che-tool-caller-current-state-session nil))
     (che-capability--advertise-tools '(files_write files_replace))
     (should-not (plist-member

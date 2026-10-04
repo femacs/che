@@ -102,6 +102,13 @@
         (setq default-directory
               (file-name-as-directory
                (file-truename (expand-file-name ".." test-dir))))
+        ;; Bind only the state paths this run owns, BEFORE che.el is loaded, so
+        ;; every child keeps the environment identity the operator set.  HOME and
+        ;; CODEX_HOME are deliberately left alone: redefining them made the child
+        ;; claim another runtime's identity, and a gate could then classify live
+        ;; persisted running records that belong to a different runtime.  This is
+        ;; test isolation, not the product's multi-runtime ownership fix.
+        (setq che-state-dir che-test-run-root)
         (setq che-session-directory (expand-file-name "sessions/" che-test-run-root))
         (setq che-task-directory (expand-file-name "tasks/" che-test-run-root))
         (setq che-execution-directory (expand-file-name "executions/" che-test-run-root))

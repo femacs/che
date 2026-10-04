@@ -23,6 +23,7 @@
 (require 'subr-x)
 (require 'che-approval-mode)
 (require 'che-content)
+(require 'che-session-store)
 
 ;; ------------------------------------------------------------------
 ;; Customization
@@ -58,8 +59,8 @@
 (cl-defstruct che-session
   id                    ; Unique identifier string
   name                  ; Display name
-  created-at            ; Creation timestamp
-  updated-at            ; Last update timestamp
+  (created-at (current-time)) ; Immutable construction timestamp
+  (updated-at (current-time)) ; Last update timestamp
   model-id              ; Provider symbol: how to reach the vendor
   model-name            ; Remote model id string, or nil for the provider default
   messages              ; List of che-message structs
@@ -73,7 +74,8 @@
   recovery-state        ; Computed interrupted-run recovery metadata
   (approval-mode 'inherit) ; manual, guarded, dangerous, or inherit
   authorizations        ; Session-scoped exact authorizations; never persisted
-  metadata)             ; Additional metadata alist keyed by symbols
+  metadata              ; Additional metadata alist keyed by symbols
+  storage-root)         ; Transient, frozen ordered-owner root; never persisted
 
 (cl-defstruct che-message
   id                    ; Unique identifier
@@ -343,7 +345,7 @@ PREFIX defaults to \"msg\"."
           (cl-incf che-session--message-counter)))
 
 (defconst che-session--header-json-keys
-  '(type id name createdAt modelId)
+  '(type id createdAt)
   "Exact keys in the sole current Session header record.")
 
 (defconst che-session--state-json-keys
@@ -394,18 +396,15 @@ to know the naming scheme."
   "Return the JSONL header entry for SESSION."
   (list (cons 'type "header")
         (cons 'id (che-session-id session))
-        (cons 'name (che-session-name session))
         (cons 'createdAt (format-time-string
                           "%Y-%m-%dT%H:%M:%S"
-                          (che-session-created-at session)))
-        (cons 'modelId (symbol-name (che-session-model-id session)))))
+                          (che-session-created-at session)))))
 
 (defun che-session--state-entry (session)
   "Return the JSONL state entry for SESSION.
 
-Which provider and model a session runs on is state, not identity: both
-can change mid-session, and only a full rewrite refreshes the header.
-`modelId' therefore appears in both, and the loader prefers this one."
+Provider, model and name are mutable state. The immutable header contains
+only the Session identity and creation time; model selection never rewrites it."
   (list (cons 'type "state")
         (cons 'name (che-session-name session))
         (cons 'updatedAt (format-time-string
@@ -448,6 +447,7 @@ message.  The write is atomic: content goes to a temporary file first
 and is renamed over the target, so a crash mid-save cannot corrupt
 the previous session file.
 Returns t on success, nil on failure."
+  (che-session--assert-ordered-p session)
   (che-session--ensure-directory)
   (let* ((filename (che-session--file-name (che-session-id session)))
          (temp-file (make-temp-file
@@ -469,6 +469,7 @@ Returns t on success, nil on failure."
 (defun che-session--append-message (session message)
   "Append MESSAGE and a fresh state entry to the session JSONL file.
 Falls back to a full save when the file is missing."
+  (che-session--assert-ordered-p session)
   (let ((filename (che-session--file-name (che-session-id session))))
     (if (not (file-exists-p filename))
         (che-session-save session)
@@ -485,6 +486,7 @@ Falls back to a full save when the file is missing."
 Falls back to `che-session-save' when the session file does not exist.  State
 entries are snapshots: the loader uses the last complete one, so a torn append
 cannot corrupt the preceding durable state."
+  (che-session--assert-ordered-p session)
   (let ((filename (che-session--file-name (che-session-id session))))
     (if (not (file-exists-p filename))
         (che-session-save session)
@@ -493,6 +495,522 @@ cannot corrupt the preceding durable state."
        (concat (json-encode (che-session--state-entry session)) "\n"))
       (che-session--after-save session)
       t)))
+
+;; ------------------------------------------------------------------
+;; Detached Committed Candidates
+;; ------------------------------------------------------------------
+
+(defvar che-session-committed-revisions (make-hash-table :test #'equal)
+  "Last committed journal revision per exact store key in this runtime.")
+
+(defvar che-session--committed-views (make-hash-table :test #'equal)
+  "Sealed committed logical view per exact store key in this runtime.
+
+A view is a plist of JSON-ready records (:header :state :messages).  It is the
+authority a candidate is sealed against and the content a commit adopts, and it
+is never a live `che-session' object.")
+
+(defun che-session--assert-ordered-p (session)
+  "Refuse a synchronous write once SESSION owns an ordered writer.
+One journal has one write owner.  As soon as a Session is on the ordered path,
+the previous synchronous implementation must not append beside it."
+  (when (che-session-store-get (car (che-session--authority-key session)) (che-session-id session))
+    (error "Session journal has an ordered storage owner")))
+
+(defun che-session--authority-key (session)
+  "Return SESSION's exact runtime storage identity without opening a writer."
+  (che-session-store--key (or (che-session-storage-root session)
+                             che-session-directory)
+                          (che-session-id session)))
+
+(defun che-session-storage (session)
+  "Return SESSION's ordered writer, freezing its root after successful admission."
+  (let* ((key (che-session--authority-key session))
+         (store (che-session-store-open (cdr key) (car key))))
+    (setf (che-session-storage-root session) (copy-sequence (car key)))
+    store))
+
+(defconst che-session-storage-context-metadata-key 'sessionStoreContext
+  "Committed state metadata key recording a Session's storage context.")
+
+(defun che-session--logical-view (session &optional context)
+  "Return a detached logical view of SESSION as JSON-ready records.
+
+The view holds exactly the header, state and message records a full save writes,
+deep-copied away from SESSION so that no later caller mutation can reach it.
+CONTEXT, when supplied, is recorded in the view's committed state record."
+  (che-session-store--copy-detached
+   (list :header (che-session--header-entry session)
+         :state (che-session--storage-state-entry session context)
+         :messages (mapcar #'che-session--message-entry (che-session-messages session)))))
+
+(defun che-session--entry-line (entry)
+  "Return one complete JSONL record line for ENTRY."
+  (concat (json-encode entry) "\n"))
+
+(defun che-session--entries-bytes (entries)
+  "Return detached ENTRIES as complete journal bytes."
+  (apply #'concat (mapcar #'che-session--entry-line entries)))
+
+(defun che-session--view-bytes (view)
+  "Return detached VIEW as complete journal bytes."
+  (concat (che-session--entry-line (plist-get view :header))
+          (che-session--entry-line (plist-get view :state))
+          (che-session--entries-bytes (plist-get view :messages))))
+
+(defun che-session--view-compose (view entries)
+  "Return a temporary read-only projection of VIEW with ENTRIES applied.
+Both inputs are owned detached records. Borrow their bodies only for immediate
+serialized comparison; never publish or retain this result across a yield.
+The fresh outer view and message spine do not mutate either input."
+  (let ((composed (copy-sequence view)) appended)
+    (dolist (entry entries)
+      (let ((type (cdr (assq 'type entry))))
+        (cond
+         ((equal type "header") (setq composed (plist-put composed :header entry)))
+         ((equal type "state") (setq composed (plist-put composed :state entry)))
+         (t (push entry appended)))))
+    (setq composed (plist-put composed :messages
+                              (append (plist-get composed :messages)
+                                      (nreverse appended))))
+    composed))
+
+(defun che-session--detached-session (session)
+  "Return SESSION with independently owned mutable durable values.
+The observer copy cannot alias the sealed candidate or the caller's strings,
+message records, nested metadata or vectors."
+  (che-session-store--copy-detached session))
+
+(defun che-session--storage-context (context)
+  "Return CONTEXT as committed storage context, or nil when none was supplied.
+
+CONTEXT is the caller's Task/Run/profile identity.  Each supplied value is a
+bounded non-empty string; nothing here is ever taken from a worker
+acknowledgement."
+  (let (recorded)
+    (dolist (pair (list (cons 'runId (cons (plist-get context :run-id) "Run"))
+                        (cons 'taskId (cons (plist-get context :task-id) "task"))
+                        (cons 'profileId (cons (plist-get context :profile) "profile"))))
+      (let ((value (car (cdr pair))))
+        (unless (null value)
+          (unless (and (stringp value) (< 0 (length value) 257))
+            (error "Invalid Session storage %s identity" (cdr (cdr pair))))
+          (push (cons (car pair) (copy-sequence value)) recorded))))
+    (nreverse recorded)))
+
+(defun che-session--stamp-storage-revision (entry revision)
+  "Return detached ENTRY carrying REVISION as its committed journal revision.
+
+The revision is stamped into the state record the mutation writes, so
+the committed bytes carry the revision that was committed instead of a
+number a reader would have to infer from the record count."
+  (unless (and (integerp revision) (<= 0 revision))
+    (error "Invalid Session storage revision"))
+  (let* ((stamp (che-session-store--copy-detached entry))
+         (cell (assq 'metadata stamp))
+         (metadata (and cell (cdr cell))))
+    (if cell
+        (let ((existing (assq che-session-storage-context-metadata-key metadata)))
+          (if existing
+              (let ((revision-cell (assq 'revision (cdr existing))))
+                (if revision-cell
+                    (setcdr revision-cell revision)
+                  (setcdr existing (cons (cons 'revision revision) (cdr existing)))))
+            (setcdr cell (cons (cons che-session-storage-context-metadata-key
+                                     (list (cons 'revision revision)))
+                               metadata))))
+      (setq stamp (cons (cons 'metadata
+                              (list (cons che-session-storage-context-metadata-key
+                                          (list (cons 'revision revision)))))
+                        stamp)))
+    stamp))
+
+(defun che-session--stamped-view (view revision)
+  "Return VIEW whose staged state record records REVISION when any."
+  (if (null revision)
+      view
+    (plist-put view :state
+               (che-session--stamp-storage-revision (plist-get view :state) revision))))
+
+(defun che-session--stamped-entries (entries revision)
+  "Return staged ENTRIES whose state record records REVISION when any."
+  (if (null revision)
+      entries
+    (mapcar (lambda (entry)
+              (if (equal (cdr (assq 'type entry)) "state")
+                  (che-session--stamp-storage-revision entry revision)
+                entry))
+            entries)))
+
+(defun che-session--storage-state-entry (session context)
+  "Return SESSION's detached state record, carrying committed CONTEXT when any."
+  (let ((entry (che-session-store--copy-detached (che-session--state-entry session)))
+        (recorded (che-session--storage-context context)))
+    (if (null recorded)
+        entry
+      (let* ((metadata (or (cdr (assq 'metadata entry)) nil))
+             (existing (assq che-session-storage-context-metadata-key metadata)))
+        (if existing
+            (setcdr existing recorded)
+          (setcdr (assq 'metadata entry)
+                  (cons (cons che-session-storage-context-metadata-key recorded)
+                        metadata)))
+        entry))))
+
+(defun che-session--journal-content (session)
+  "Return SESSION's complete journal content exactly as a full save writes it.
+
+The content carries the revision this Session's next journal mutation commits,
+so it is byte-identical to what that save writes rather than a
+revision-free view."
+  (che-session--view-bytes
+   (che-session--stamped-view
+    (che-session--logical-view session)
+    (1+ (che-session-store-base-revision (che-session-storage session))))))
+
+(defun che-session-committed-revision (session)
+  "Return SESSION's committed journal revision in this runtime, if any."
+  (and session (gethash (che-session--authority-key session) che-session-committed-revisions)))
+
+(defun che-session-committed-view (session)
+  "Return a detached copy of SESSION's committed logical view, or nil.
+
+The view is the candidate adopted at the last commit acknowledgement: its
+header, state and message records as JSON-ready data.  It is not the live
+Session, so a mutation made after a candidate was sealed is not in it.  A
+runtime that adopted an existing journal without committing through this
+Session has no view yet."
+  (and session (che-session-store--copy-detached (gethash (che-session--authority-key session) che-session--committed-views))))
+
+(defun che-session-pending-intents (session)
+  "Return SESSION's staged, uncommitted intents in write order.
+
+Pending intent is not committed Session state: it is not published, cannot
+authorize an effect and is not in `che-session-committed-view'."
+  (let ((store (che-session-store-get (car (che-session--authority-key session)) (che-session-id session))))
+    (and store (che-session-store-pending-intents store))))
+
+(defun che-session--owned-predecessor (store)
+  "Return STORE's last queued journal candidate for preparation, never effects."
+  (che-session-store--assert-owner store)
+  (when (che-session-store-publication store)
+    (error "Session preparation awaits its owned publication verification"))
+  (when (che-session-store-frozen-p store)
+    (error "Session preparation owner is frozen"))
+  (let ((predecessor (car (last (che-session-store--pending-mutations store)))))
+    (when predecessor
+      (let* ((seal (che-session-store-candidate-sealed predecessor))
+             (session (plist-get seal :session)))
+        (unless (and (eq 'queued (che-session-store-candidate-status predecessor))
+                     (= (che-session-store-candidate-revision predecessor)
+                        (che-session-store-base-revision store))
+                     (equal (plist-get seal :session-id)
+                            (che-session-store-session-id store))
+                     (che-session-p session)
+                     (equal (che-session-id session)
+                            (che-session-store-session-id store)))
+          (error "Session preparation predecessor identity mismatch"))))
+    predecessor))
+
+(defun che-session--seal-candidate (session kind entries context &optional deferred)
+  "Return a detached candidate seal for SESSION, or refuse a stale one.
+
+The candidate is computed against the owned candidate-chain revision: its
+detached logical view, its exact append delta, its committed bytes and the
+Task/Run/profile context it was computed under are all sealed here.  An append
+delta must be exactly the owned predecessor view plus the caller's mutation
+before writer dispatch. Immediate sealing checks it here; deferred sealing
+checks it under the same store preparation reservation.  Nothing in the seal is re-read from
+SESSION afterwards, so a caller mutation during a delayed commit cannot change
+what is published.  A delta that removes history must be staged as a full
+replacement instead. DEFERRED reserves complete detached records without
+encoding; its owner must validate composition and bytes before writer dispatch."
+  (let* ((store (che-session-storage session))
+         (base (che-session-store-base-revision store))
+         (revision (and (che-session-store-journal-mutation-kind-p kind) (1+ base)))
+         (delta (and (eq kind 'append-jsonl)
+                     (che-session--stamped-entries
+                      (che-session-store--copy-detached entries) revision)))
+         (predecessor (che-session--owned-predecessor store))
+         (committed (if predecessor
+                        (plist-get (che-session-store-candidate-sealed predecessor) :view)
+                      (gethash (che-session--authority-key session) che-session--committed-views)))
+         (view (che-session--stamped-view (che-session--logical-view session context)
+                                          revision))
+         (bytes (unless deferred
+                  (if delta (che-session--entries-bytes delta)
+                    (che-session--view-bytes view)))))
+    (when (and (not deferred) committed delta
+               (not (equal (che-session--view-bytes view)
+                           (che-session--view-bytes
+                            (che-session--view-compose committed delta)))))
+      ;; A staged delta must be the committed revision plus the caller's own
+      ;; mutation; anything else would publish or drop state that was never
+      ;; staged.
+      (error "Session candidate does not extend its committed revision"))
+    (list :session-id (copy-sequence (che-session-id session))
+          :store-key (che-session-store--copy-detached (che-session-store-key store))
+          :kind kind
+          :base-revision base
+          :digest (and bytes (secure-hash 'sha256 (encode-coding-string bytes 'utf-8-unix)))
+          :predecessor-view (and deferred committed delta
+                                 (che-session-store--copy-detached committed))
+          :context (che-session-store--copy-detached context)
+          :view view
+          :entries delta
+          :session (che-session--detached-session session))))
+
+(defun che-session--commit-publication (verification &optional adoption)
+  "Return the callback adopting the owned VERIFICATION's sealed snapshot.
+Exact byte and predecessor comparisons run before this callback. The final
+source recheck precedes adoption, committed authority and detached observers.
+This is a storage outcome; effects use the candidate's continuation."
+  (lambda (_value handle)
+    (let* ((seal (che-session-publication-seal-take verification))
+           (store-key (plist-get seal :store-key))
+           (view (plist-get seal :view)))
+      (when adoption
+        (funcall adoption (plist-get seal :session) handle))
+      (puthash store-key (che-session-store--copy-detached view) che-session--committed-views)
+      (puthash store-key (che-session-store-handle-revision-committed handle)
+               che-session-committed-revisions)
+      (che-session--after-save (che-session--detached-session
+                                (plist-get seal :session))))))
+
+(defun che-session--commit-seal (store seal continuation &optional adoption publication-check preparation)
+  "Queue frozen SEAL on STORE without reading its source Session.
+PREPARATION optionally completes a private seal, bytes and caller checker under
+STORE's preparation lifecycle. ADOPTION runs only after exact ACK verification."
+  (require 'che-session-publication-seal)
+  (che-session-store--assert-owner store)
+  (unless (and (equal (che-session-store-session-id store) (plist-get seal :session-id))
+               (equal (che-session-store-key store) (plist-get seal :store-key)))
+    (error "Session seal belongs to another storage owner"))
+  (let* ((kind (plist-get seal :kind))
+         (bytes (unless preparation
+                  (if (eq kind 'replace-jsonl)
+                      (che-session--view-bytes (plist-get seal :view))
+                    (che-session--entries-bytes (plist-get seal :entries)))))
+         (verification (and bytes (che-session-publication-seal-create
+                                   seal (encode-coding-string bytes 'utf-8-unix))))
+         (publish (and verification (che-session--commit-publication verification adoption)))
+         (caller-check publication-check))
+    (che-session-store-submit
+     store kind bytes
+     :base-revision (plist-get seal :base-revision)
+     :context (che-session-store--copy-detached (plist-get seal :context))
+     :sealed seal
+     :intent (list :kind kind :revision (1+ (plist-get seal :base-revision))
+                   :entries (plist-get seal :entries))
+     :preparation
+     (and preparation
+          (lambda (owned intent done)
+            (funcall preparation owned intent
+                     (lambda (completed payload extra-check)
+                       (condition-case nil
+                           (if (null completed) (funcall done nil)
+                             (unless (and (equal (plist-get completed :session-id)
+                                                 (plist-get seal :session-id))
+                                          (equal (plist-get completed :store-key)
+                                                 (che-session-store-key store))
+                                          (eq (plist-get completed :kind) kind)
+                                          (equal (plist-get completed :base-revision)
+                                                 (plist-get seal :base-revision))
+                                          (che-session-p (plist-get completed :session))
+                                          (equal (che-session-id (plist-get completed :session))
+                                                 (plist-get seal :session-id)))
+                               (error "Session prepared seal identity mismatch"))
+                             (setq verification (che-session-publication-seal-create completed payload)
+                                   publish (che-session--commit-publication verification adoption)
+                                   caller-check (if (and publication-check extra-check)
+                                                    (che-session-publication-seal-compose
+                                                     publication-check extra-check)
+                                                  (or publication-check extra-check)))
+                             (funcall done payload))
+                         (error (funcall done nil)))))))
+     :publication-check
+     (lambda (value handle done)
+       (unless verification (error "Session preparation has no verified seal"))
+       (funcall (che-session-publication-seal-compose
+                 (che-session-publication-seal-check verification) caller-check)
+                value handle done))
+     :publish
+     (lambda (value handle)
+       (che-session-store--assert-owner store)
+       (when (che-session-store-frozen-p store) (error "Session publication owner is frozen"))
+       (unless (and (equal (che-session-store-handle-session-id handle) (plist-get seal :session-id))
+                    (eq (che-session-store-handle-kind handle) kind)
+                    (= (che-session-store-handle-revision-committed handle)
+                       (1+ (plist-get seal :base-revision))))
+         (error "Session publication identity does not match its seal"))
+       (funcall publish value handle))
+     :continuation continuation)))
+
+(defun che-session--commit-candidate (session kind entries continuation context)
+  "Queue KIND for SESSION as a detached candidate and return its handle.
+CONTINUATION runs once after the exact sealed commit has been published."
+  (che-session--commit-seal
+   (che-session-storage session)
+   (che-session--seal-candidate session kind entries context) continuation))
+
+(defun che-session-commit-records (session entries &optional continuation context)
+  "Queue ENTRIES as SESSION's next journal candidate and return its handle.
+
+ENTRIES is the staged append delta as detached JSON-ready records.  A Session
+whose journal is not yet known committed queues a complete detached save rather
+than an append, because an append cannot supply its own header.  The candidate
+is not committed Session state: its publication runs only after the commit
+acknowledgement, and CONTINUATION runs at most once, after publication, only for
+a committed candidate."
+  (let* ((store (che-session-storage session))
+         (established (che-session-store-established-p store)))
+    (che-session--commit-candidate session
+                                   (if established 'append-jsonl 'replace-jsonl)
+                                   entries continuation context)))
+
+(defun che-session-save-async (session &optional continuation context)
+  "Queue a detached complete-save candidate for SESSION and return its handle.
+
+The candidate's whole content is sealed from SESSION here, so a later caller
+mutation is not part of it.  CONTINUATION runs at most once, after publication."
+  (che-session--commit-candidate session 'replace-jsonl nil continuation context))
+
+(defun che-session-save-state-async (session &optional continuation context)
+  "Queue SESSION's latest state as a detached committed candidate."
+  (che-session-commit-records
+   session (list (che-session--storage-state-entry session context))
+   continuation context))
+
+(defun che-session-set-metadata-async (session key value &optional continuation)
+  "Commit KEY and VALUE without publishing SESSION metadata before ACK."
+  (che-session-update-metadata-async session (list (cons key value)) nil continuation))
+
+(defun che-session-update-metadata-async (session updates removals &optional continuation)
+  "Commit alist UPDATES and REMOVALS atomically after ACK and publication CAS.
+Keys use canonical Session symbol identity and cannot occur more than once.
+CONTINUATION reports publication after the existing save observers."
+  (require 'che-session-publication-check)
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid metadata publication continuation"))
+  (unless (and (proper-list-p updates) (proper-list-p removals)
+               (seq-every-p #'consp updates))
+    (error "Invalid metadata transaction"))
+  (let (seen)
+    (dolist (key (append (mapcar #'car updates) removals))
+      (unless (symbolp key) (error "Invalid metadata transaction key"))
+      (let ((canonical (che-session--metadata-key key)))
+        (when (memq canonical seen)
+          (error "Duplicate metadata transaction key"))
+        (push canonical seen))))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (view (if predecessor
+                   (plist-get (che-session-store-candidate-sealed predecessor) :view)
+                 (che-session-committed-view session)))
+         (recorded (alist-get che-session-storage-context-metadata-key
+                              (alist-get 'metadata (plist-get view :state))))
+         (context (list :run-id (alist-get 'runId recorded)
+                        :task-id (alist-get 'taskId recorded)
+                        :profile (alist-get 'profileId recorded)))
+         (baseline (che-session--view-bytes (che-session--logical-view source)))
+         (candidate (che-session--detached-session source)))
+    (dolist (entry updates)
+      (che-session-metadata-set
+       candidate (car entry) (che-session-store--copy-detached (cdr entry))))
+    (dolist (key removals) (che-session-metadata-remove candidate key))
+    (setf (che-session-updated-at candidate) (current-time))
+    (let* ((kind (if (che-session-store-established-p store) 'append-jsonl 'replace-jsonl))
+           (seal (che-session--seal-candidate
+                  candidate kind (list (che-session--storage-state-entry candidate context))
+                  context)))
+      (che-session--commit-seal
+       store seal continuation
+       (lambda (committed _handle)
+         (setf (che-session-metadata session)
+               (che-session-store--copy-detached (che-session-metadata committed))
+               (che-session-updated-at session)
+               (che-session-store--copy-detached (che-session-updated-at committed))))
+       (che-session-publication-check-create
+        session (encode-coding-string baseline 'utf-8-unix))))))
+
+(defun che-session-append-messages-async (session messages &optional continuation context)
+  "Commit ordered MESSAGES from the owned head, adopting live history after ACK.
+Exact duplicates return nil without notifications; conflicting IDs refuse the
+whole batch. CONTINUATION receives the committed handle after publication."
+  (require 'che-session-publication-check)
+  (unless (and (proper-list-p messages) messages
+               (or (null continuation) (functionp continuation)))
+    (error "Invalid Session message batch"))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (baseline (che-session--view-bytes (che-session--logical-view source)))
+         (candidate (che-session--detached-session source))
+         entries)
+    (dolist (message messages)
+      (unless (and (che-message-p message)
+                   (stringp (che-message-id message))
+                   (not (string-empty-p (che-message-id message))))
+        (error "Invalid Session message identity"))
+      (let ((existing (cl-find (che-message-id message)
+                               (che-session-messages candidate)
+                               :key #'che-message-id :test #'equal)))
+        (if existing
+            (unless (equal (che-session--message-entry existing)
+                           (che-session--message-entry message))
+              (error "Conflicting Session message identity"))
+          (let ((che-session-auto-save nil)
+                (owned (che-session-store--copy-detached message)))
+            (che-session-add-message candidate owned)
+            (push (che-session--message-entry owned) entries)))))
+    (when entries
+      (let* ((kind (if (che-session-store-established-p store) 'append-jsonl 'replace-jsonl))
+             (seal (che-session--seal-candidate
+                    candidate kind
+                    (append (nreverse entries)
+                            (list (che-session--storage-state-entry candidate context)))
+                    context)))
+        (che-session--commit-seal
+         store seal continuation
+         (lambda (committed _handle)
+           (setf (che-session-messages session)
+                 (che-session-store--copy-detached (che-session-messages committed))
+                 (che-session-metadata session)
+                 (che-session-store--copy-detached (che-session-metadata committed))
+                 (che-session-leaf-message-id session)
+                 (che-session-store--copy-detached (che-session-leaf-message-id committed))
+                 (che-session-updated-at session)
+                 (che-session-store--copy-detached (che-session-updated-at committed))))
+       (che-session-publication-check-create
+        session (encode-coding-string baseline 'utf-8-unix)))))))
+
+(defun che-session-adopt-storage (session expectation callback)
+  "Admit SESSION's committed journal through its ordered asynchronous reader.
+
+EXPECTATION is the captured baseline: the digest, size, revision and context
+identity captured before the read.  CALLBACK receives the store and the
+admission result exactly once, and runs only after the owned reader has
+returned a complete result that matched it.  Admission reads no journal on the
+parent thread, queues no job, replays no finished tool and authorizes no
+effect; it continues SESSION's write order from the journal's own revision."
+  (unless (functionp callback)
+    (error "Ordered Session admission requires a callback"))
+  (let* ((id (che-session-id session))
+         (key (che-session--authority-key session)))
+    (unless (and (stringp id) (< 0 (length id)))
+      (error "Ordered Session storage requires a Session identity"))
+    (che-session-store-adopt-async
+     id (car key) expectation
+     (lambda (store admission)
+       (when store
+         (setf (che-session-storage-root session) (copy-sequence (car key)))
+         (puthash key (plist-get admission :revision) che-session-committed-revisions))
+       (funcall callback store admission)))))
 
 (defun che-session--append-jsonl-records (filename records)
   "Append complete JSONL RECORDS to FILENAME without copying its history.
@@ -1171,21 +1689,80 @@ Recognized keys are `:parent-session-id', `:branch-id', and
     (che-session-save-state session))
   session)
 
-(defun che-session-add-summary (session summary &optional metadata)
-  "Append durable SUMMARY with optional METADATA to SESSION."
-  (let ((entry `((id . ,(che-session-new-message-id "summary"))
-                 (createdAt . ,(format-time-string
-                                "%Y-%m-%dT%H:%M:%S"
-                                (current-time)))
-                 (leafMessageId . ,(che-session-leaf-message-id session))
-                 (summary . ,summary)
-                 (metadata . ,(or metadata nil)))))
-    (setf (che-session-summaries session)
-          (append (che-session-summaries session) (list entry)))
-    (setf (che-session-updated-at session) (current-time))
-    (when che-session-auto-save
-      (che-session-save-state session))
-    entry))
+(defun che-session--commit-summary-mutation (session prepare continuation)
+  "Prepare a summary change against the owned head and publish it after ACK."
+  (require 'che-session-publication-check)
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid summary publication continuation"))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (view (if predecessor
+                   (plist-get (che-session-store-candidate-sealed predecessor) :view)
+                 (che-session-committed-view session)))
+         (recorded (alist-get che-session-storage-context-metadata-key
+                              (alist-get 'metadata (plist-get view :state))))
+         (context (list :run-id (alist-get 'runId recorded)
+                        :task-id (alist-get 'taskId recorded)
+                        :profile (alist-get 'profileId recorded)))
+         (baseline (che-session--view-bytes (che-session--logical-view source)))
+         (candidate (che-session--detached-session source))
+         (entry (funcall prepare candidate)))
+    (unless (equal (json-encode (che-session-summaries source))
+                   (json-encode (che-session-summaries candidate)))
+      (setf (che-session-updated-at candidate) (current-time))
+      (let* ((kind (if (che-session-store-established-p store) 'append-jsonl 'replace-jsonl))
+             (seal (che-session--seal-candidate
+                    candidate kind (list (che-session--storage-state-entry candidate context)) context))
+             (record (che-session-store--copy-detached entry)))
+        (che-session--commit-seal
+         store seal
+         (when continuation
+           (lambda (&rest _args)
+             (funcall continuation (che-session-store--copy-detached record))))
+         (lambda (committed _handle)
+           (setf (che-session-summaries session)
+                 (che-session-store--copy-detached (che-session-summaries committed))
+                 (che-session-updated-at session)
+                 (che-session-store--copy-detached (che-session-updated-at committed))))
+       (che-session-publication-check-create
+        session (encode-coding-string baseline 'utf-8-unix)))))))
+
+(defun che-session-add-summary (session summary &optional metadata continuation)
+  "Commit SUMMARY and METADATA, returning its owned storage handle.
+CONTINUATION receives the detached summary entry only after ACK publication."
+  (che-session--commit-summary-mutation
+   session
+   (lambda (candidate)
+     (let ((entry `((id . ,(che-session-new-message-id "summary"))
+                    (createdAt . ,(format-time-string "%Y-%m-%dT%H:%M:%S" (current-time)))
+                    (leafMessageId . ,(che-session-leaf-message-id candidate))
+                    (summary . ,(che-session-store--copy-detached summary))
+                    (metadata . ,(che-session-store--copy-detached metadata)))))
+       (setf (che-session-summaries candidate)
+             (append (che-session-summaries candidate) (list entry)))
+       entry))
+   continuation))
+
+(defun che-session-update-summary-metadata (session summary-id updates &optional continuation)
+  "Commit UPDATES for exact SUMMARY-ID, or return nil when unchanged."
+  (che-session--commit-summary-mutation
+   session
+   (lambda (candidate)
+     (let ((entry (seq-find (lambda (summary)
+                             (equal summary-id (alist-get 'id summary)))
+                           (che-session-summaries candidate))))
+       (unless entry (error "Summary identity is not registered"))
+       (dolist (update updates)
+         (let* ((metadata (alist-get 'metadata entry))
+                (cell (assoc (car update) metadata))
+                (value (che-session-store--copy-detached (cdr update))))
+           (if cell (setcdr cell value)
+             (setf (alist-get 'metadata entry) (append metadata (list (cons (car update) value)))))))
+       entry))
+   continuation))
 
 (defun che-session--tool-call-ids (message)
   "Return tool call ids declared by assistant MESSAGE."

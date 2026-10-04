@@ -8,6 +8,16 @@
 (require 'cl-lib)
 (require 'json)
 (require 'subr-x)
+(require 'che-session-restore-codec)
+
+(declare-function che-session-restore-builder-close "che-session-restore-builder")
+(declare-function che-session-restore-builder-create "che-session-restore-builder")
+(declare-function che-session-restore-builder-step "che-session-restore-builder")
+(declare-function che-session-restore-builder-submit "che-session-restore-builder")
+(declare-function che-session-restore-builder-ready "che-session-restore-builder")
+(declare-function che-session-restore-builder-end "che-session-restore-builder")
+(declare-function che-session-restore-builder-take "che-session-restore-builder")
+(declare-function che-session-id "che-session")
 
 (defgroup che-session-writer nil "Ordered Session storage." :group 'chat)
 (defcustom che-session-writer-max-job-bytes (* 32 1024 1024)
@@ -18,6 +28,17 @@
   "Maximum jobs queued behind the active job." :type 'integer :group 'che-session-writer)
 (defcustom che-session-writer-timeout 30
   "Positive worker startup or active job deadline in seconds." :type 'number :group 'che-session-writer)
+
+(defcustom che-session-writer-read-timeout 120
+  "Positive total active read deadline in seconds, independent of write jobs."
+  :type 'number :group 'che-session-writer)
+(defcustom che-session-writer-max-read-source-bytes (* 4 1024 1024 1024)
+  "Positive journal source limit, capped at the supported four GiB policy."
+  :type 'integer :group 'che-session-writer)
+
+(defcustom che-session-writer-read-memory-bytes (* 4 1024 1024 1024)
+  "Positive cooperative worker RSS budget; this is not an OS hard limit."
+  :type 'integer :group 'che-session-writer)
 
 (defconst che-session-writer--runtime
   (format "storage-%d-%d" (emacs-pid) (round (* 1000000 (float-time)))))
@@ -34,10 +55,10 @@
 (defvar che-session-writer--counter 0)
 
 (cl-defstruct (che-session-writer-job (:constructor che-session-writer--job-create))
-  id kind bytes digest run-id callback status seq position output output-size output-digest count created)
+  id kind bytes input-size digest run-id callback status seq position output output-size output-digest count created restore-codec restore-manifest restore-records restore-tail restore-builder restore-pending restore-construction restore-timer)
 (cl-defstruct (che-session-writer (:constructor che-session-writer--create))
   key session-id directory runtime token process stderr status ready closing queue active uncertain
-  timer rx expected-kind expected-seq limit pending-bytes pending-jobs timeout ordinal pid reconciliation retirement)
+  timer rx expected-kind expected-seq limit pending-bytes pending-jobs timeout read-timeout read-source-limit read-memory-limit ordinal pid reconciliation retirement)
 (cl-defstruct (che-session-writer-inspection (:constructor che-session-writer--inspection-create))
   process stderr timer done callback rx token job-id mode owner status outcome receipt-digest expected-digest baseline-outcome)
 
@@ -53,16 +74,31 @@
   (setf (che-session-writer-timer writer) nil))
 
 (defun che-session-writer--callback (job status &optional value)
-  "Report JOB's STATUS and VALUE exactly once, then discard transport buffers."
+  "Report JOB's STATUS and VALUE once, releasing terminal payload and callback."
   (unless (memq (che-session-writer-job-status job) '(committed failed cancelled indeterminate))
-    (setf (che-session-writer-job-status job) status)
+    (let ((callback (che-session-writer-job-callback job)))
+      (setf (che-session-writer-job-status job) status
+            (che-session-writer-job-callback job) nil
+            (che-session-writer-job-bytes job) nil)
+    (when (timerp (che-session-writer-job-restore-timer job))
+      (cancel-timer (che-session-writer-job-restore-timer job)))
+    (when (che-session-writer-job-restore-builder job)
+      (che-session-restore-builder-close (che-session-writer-job-restore-builder job)))
+    (when (che-session-writer-job-restore-codec job)
+      (che-session-restore-codec-close (che-session-writer-job-restore-codec job)))
+    (setf (che-session-writer-job-restore-timer job) nil
+          (che-session-writer-job-restore-records job) nil
+          (che-session-writer-job-restore-tail job) nil
+          (che-session-writer-job-restore-builder job) nil
+          (che-session-writer-job-restore-pending job) nil
+          (che-session-writer-job-restore-construction job) nil)
     (when (buffer-live-p (che-session-writer-job-output job))
       (kill-buffer (che-session-writer-job-output job)))
     (setf (che-session-writer-job-output job) nil)
     (condition-case nil
-        (funcall (che-session-writer-job-callback job)
+        (funcall callback
                  (list :status status :job-id (copy-sequence (che-session-writer-job-id job)) :value value))
-      (error (message "Session storage callback failed")))))
+      (error (message "Session storage callback failed"))))))
 
 (defun che-session-writer--pipes-clear (writer)
   "Clean only WRITER's owned worker and stderr pipe."
@@ -94,7 +130,9 @@
   (che-session-writer--timer-clear writer)
   (let ((job (che-session-writer-active writer)))
     (setf (che-session-writer-timer writer)
-          (run-at-time (che-session-writer-timeout writer) nil
+          (run-at-time (if (and job (eq (che-session-writer-job-kind job) 'read-journal))
+                           (che-session-writer-read-timeout writer)
+                         (che-session-writer-timeout writer)) nil
                        (lambda ()
                          (when (eq job (che-session-writer-active writer))
                            (che-session-writer--freeze writer 'indeterminate)))))))
@@ -120,19 +158,147 @@
         (progn
           (setf (che-session-writer-status writer) 'awaiting-commit)
           (che-session-writer--send writer "commit" seq nil
-                                    (if (eq (che-session-writer-job-kind job) 'resolve-results)
-                                        "result-ready" "committed")))
+                                    (pcase (che-session-writer-job-kind job)
+                                      ('read-journal "restore-ready")
+                                      ('resolve-results "result-ready")
+                                      (_ "committed"))))
       (let ((end (min (length bytes) (+ position 2048))))
         (setf (che-session-writer-job-position job) end)
         (che-session-writer--send writer "chunk" seq
                                   `((data . ,(base64-encode-string (substring bytes position end) t))) "credit")))))
 
 (defun che-session-writer--pull (writer)
-  "Request one bounded output frame for WRITER."
-  (let ((job (che-session-writer-active writer)))
+  "Request one output frame, returning credit only after owned consumption."
+  (let* ((job (che-session-writer-active writer))
+         (codec (che-session-writer-job-restore-codec job))
+         (finished (if codec
+                       (= (che-session-restore-codec-packets codec)
+                          (alist-get 'packetCount (che-session-writer-job-restore-manifest job)))
+                     (= (with-current-buffer (che-session-writer-job-output job) (buffer-size))
+                        (che-session-writer-job-output-size job)))))
     (che-session-writer--send writer "pull" (cl-incf (che-session-writer-job-seq job)) nil
-                              (if (= (with-current-buffer (che-session-writer-job-output job) (buffer-size))
-                                     (che-session-writer-job-output-size job)) "read-complete" "data"))))
+                              (if finished "read-complete" "data"))))
+
+(defun che-session-writer--restore-manifest (manifest)
+  "Validate a closed bounded restoration MANIFEST before private allocation."
+  (che-session-writer--keys
+   manifest '(status reason chain sha256 bytes revision context records
+              projectionBytes projectionSha256 resultCount resultBytes
+              projectionRecordCount wireBytes packetCount wireSha256 packetChain))
+  (che-session-writer--keys (alist-get 'records manifest) '(header state message unrecorded))
+  (unless (and (che-session-writer--read-manifest-base-p manifest)
+               (cl-every (lambda (key) (let ((v (alist-get key manifest)))
+                                        (and (integerp v) (<= 0 v))))
+                         '(projectionBytes resultCount resultBytes projectionRecordCount wireBytes packetCount))
+               (<= (alist-get 'projectionBytes manifest) (* 64 1024 1024))
+               (<= (alist-get 'resultBytes manifest) (* 64 1024 1024))
+               (<= (alist-get 'wireBytes manifest) (* 256 1024 1024))
+               (<= (alist-get 'packetCount manifest) (alist-get 'wireBytes manifest)))
+    (error "Invalid restoration manifest"))
+  (if (equal (alist-get 'status manifest) "complete")
+      (progn
+        (che-session-writer--keys (alist-get 'context manifest)
+                                 '(revision runId taskId profileId capabilitySnapshotId observer))
+        (unless (and (null (alist-get 'reason manifest))
+                     (equal (alist-get 'chain manifest) "increasing")
+                     (= (alist-get 'header (alist-get 'records manifest)) 1)
+                     (> (alist-get 'state (alist-get 'records manifest)) 0)
+                     (<= (alist-get 'message (alist-get 'records manifest)) 100000)
+                     (= (alist-get 'unrecorded (alist-get 'records manifest)) 0)
+                     (integerp (alist-get 'revision manifest))
+                     (= (alist-get 'revision manifest) (alist-get 'revision (alist-get 'context manifest)))
+                     (let ((run (alist-get 'runId (alist-get 'context manifest))))
+                       (and (stringp run) (< 0 (length run) 257)))
+                     (cl-every (lambda (key)
+                                 (let ((value (alist-get key (alist-get 'context manifest))))
+                                   (or (null value) (and (stringp value) (< 0 (length value) 257)))))
+                               '(taskId profileId capabilitySnapshotId))
+                     (member (alist-get 'observer (alist-get 'context manifest))
+                             '(nil "running" "pause" "hold" "stop"))
+                     (<= 1 (alist-get 'bytes manifest) (* 4 1024 1024 1024))
+                     (> (alist-get 'projectionBytes manifest) 0)
+                     (<= (alist-get 'resultBytes manifest) (alist-get 'projectionBytes manifest))
+                     (or (> (alist-get 'resultCount manifest) 0)
+                         (= (alist-get 'resultBytes manifest) 0))
+                     (<= (alist-get 'projectionRecordCount manifest) 100003)
+                     (> (alist-get 'packetCount manifest) 0)
+                   (= (alist-get 'projectionRecordCount manifest)
+                      (+ 2 (alist-get 'message (alist-get 'records manifest))
+                         (alist-get 'resultCount manifest)))
+                   (cl-every (lambda (key) (let ((v (alist-get key manifest)))
+                                            (and (stringp v) (string-match-p "\\`[0-9a-f]\\{64\\}\\'" v))))
+                             '(sha256 projectionSha256 wireSha256 packetChain)))
+          (error "Incomplete restoration manifest")))
+    (unless (and (= (alist-get 'packetCount manifest) 0)
+                 (= (alist-get 'wireBytes manifest) 0)
+                 (= (alist-get 'projectionRecordCount manifest) 0))
+      (error "Unverified restoration output"))))
+
+(defun che-session-writer--restore-record (job record)
+  "Retain one private RECORD in JOB in wire order with constant append work."
+  (let ((cell (list record)))
+    (if (che-session-writer-job-restore-tail job)
+        (setcdr (che-session-writer-job-restore-tail job) cell)
+      (setf (che-session-writer-job-restore-records job) cell))
+    (setf (che-session-writer-job-restore-tail job) cell)))
+
+(defun che-session-writer--restore-owned-p (writer job)
+  "Return non-nil only while JOB retains its original active WRITER."
+  (and (eq job (che-session-writer-active writer))
+       (eq writer (gethash (che-session-writer-key writer) che-session-writer--owners))
+       (not (memq (che-session-writer-status writer) '(closed failed indeterminate)))))
+
+(defun che-session-writer--restore-consume (writer job)
+  "Spend at most64 construction advances/soft2ms before yielding packet credit."
+  (when (che-session-writer--restore-owned-p writer job)
+    (condition-case nil
+        (let ((builder (che-session-writer-job-restore-builder job))
+              (start (float-time)) (count 0) done)
+          (while (and (not done) (< count 64) (< (- (float-time) start) 0.002))
+            (let ((idle (che-session-restore-builder-step
+                         builder 1 (max 0.000001 (- 0.002 (- (float-time) start))))))
+              (cl-incf count)
+              (when idle
+                (cond
+                 ((che-session-writer-job-restore-pending job)
+                  (che-session-restore-builder-submit
+                   builder (pop (che-session-writer-job-restore-pending job))))
+                 ((= (che-session-restore-codec-packets (che-session-writer-job-restore-codec job))
+                     (alist-get 'packetCount (che-session-writer-job-restore-manifest job)))
+                  (if (che-session-restore-builder-ready builder)
+                      (progn
+                        (setf (che-session-writer-job-restore-construction job)
+                              (che-session-restore-builder-take builder))
+                        (setq done t)
+                        (che-session-writer--pull writer))
+                    (che-session-restore-builder-end builder)))
+                 (t (setq done t) (che-session-writer--pull writer))))))
+          (unless done (che-session-writer--restore-schedule writer job)))
+      (error (che-session-writer--freeze writer 'indeterminate)))))
+
+(defun che-session-writer--restore-schedule (writer job &optional bytes)
+  "Schedule one owned construction slice or bounded BYTES packet."
+  (when (timerp (che-session-writer-job-restore-timer job))
+    (error "Duplicate restoration work"))
+  (setf (che-session-writer-job-restore-timer job)
+        (run-at-time
+         0 nil
+         (lambda ()
+           (setf (che-session-writer-job-restore-timer job) nil)
+           (when (che-session-writer--restore-owned-p writer job)
+             (condition-case nil
+                 (progn
+                   (when bytes
+                     (let ((records (che-session-restore-codec-feed
+                                     (che-session-writer-job-restore-codec job) bytes)))
+                       (setf (che-session-writer-job-restore-pending job) records)
+                       (dolist (record records) (che-session-writer--restore-record job record))))
+                   (che-session-writer--restore-consume writer job))
+               (error (che-session-writer--freeze writer 'indeterminate))))))))
+
+(defun che-session-writer--restore-data (writer job bytes)
+  "Hold packet credit until its bounded private runtime construction settles."
+  (che-session-writer--restore-schedule writer job bytes))
 
 (defun che-session-writer--dispatch (writer)
   "Dispatch the next queued job only when WRITER is idle and ready."
@@ -142,7 +308,11 @@
         (progn (setf (che-session-writer-status writer) 'closing)
                (che-session-writer--send writer "close" -1 nil "closed")
                (che-session-writer--arm writer))
-      (when-let* ((job (pop (che-session-writer-queue writer))))
+      (when-let* ((job (and (eq (and (car (che-session-writer-queue writer))
+                                      (che-session-writer-job-status
+                                       (car (che-session-writer-queue writer))))
+                                  'queued)
+                             (pop (che-session-writer-queue writer)))))
         (setf (che-session-writer-active writer) job
               (che-session-writer-status writer) 'receiving
               (che-session-writer-job-status job) 'receiving)
@@ -150,7 +320,7 @@
         (che-session-writer--send
          writer "begin" 0
          `((kind . ,(symbol-name (che-session-writer-job-kind job)))
-           (bytes . ,(length (che-session-writer-job-bytes job)))
+           (bytes . ,(che-session-writer-job-input-size job))
            (sha256 . ,(che-session-writer-job-digest job))
            (runId . ,(che-session-writer-job-run-id job))) "begun")))))
 
@@ -167,7 +337,8 @@
   "Apply one strictly correlated REPLY to WRITER."
   (let* ((job (che-session-writer-active writer)) (kind (alist-get 'kind reply))
          (keys (append '(token jobId kind seq)
-                       (cond ((equal kind "result-ready") '(bytes sha256))
+                       (cond ((equal kind "restore-ready") '(manifest))
+                             ((equal kind "result-ready") '(bytes sha256))
                              ((equal kind "data") '(data)))))
          (seq (alist-get 'seq reply)))
     (che-session-writer--keys reply keys)
@@ -200,7 +371,19 @@
                 `((sessionId . ,(copy-sequence (che-session-writer-session-id writer)))
                   (runId . ,(copy-sequence (che-session-writer-job-run-id job)))
                   (sha256 . ,(copy-sequence (che-session-writer-job-digest job)))
-                  (bytes . ,(length (che-session-writer-job-bytes job)))))))
+                  (bytes . ,(che-session-writer-job-input-size job))))))
+     ((equal kind "restore-ready")
+      (unless (eq (che-session-writer-job-kind job) 'read-journal)
+        (error "Wrong restoration job"))
+      (let ((manifest (alist-get 'manifest reply)))
+        (che-session-writer--restore-manifest manifest)
+        (setf (che-session-writer-job-restore-manifest job) manifest
+              (che-session-writer-job-restore-codec job) (che-session-restore-codec-create))
+        (when (equal (alist-get 'status manifest) "complete")
+          (require 'che-session-restore-builder)
+          (setf (che-session-writer-job-restore-builder job)
+                (che-session-restore-builder-create (che-session-writer-job-restore-codec job))))
+        (che-session-writer--pull writer)))
      ((equal kind "result-ready")
       (unless (and (integerp (alist-get 'bytes reply))
                    (<= 0 (alist-get 'bytes reply) (che-session-writer-limit writer))
@@ -213,25 +396,48 @@
       (with-current-buffer (che-session-writer-job-output job) (set-buffer-multibyte nil) (buffer-disable-undo))
       (che-session-writer--pull writer))
      ((equal kind "data")
-      (let ((bytes (base64-decode-string (alist-get 'data reply))))
+      (if (che-session-writer-job-restore-codec job)
+          (che-session-writer--restore-data writer job (base64-decode-string (alist-get 'data reply)))
+        (let ((bytes (base64-decode-string (alist-get 'data reply))))
         (with-current-buffer (che-session-writer-job-output job)
           (unless (and (<= (length bytes) 2048)
                        (<= (+ (buffer-size) (length bytes)) (che-session-writer-job-output-size job)))
             (error "Excessive result frame"))
           (goto-char (point-max)) (insert bytes)))
-      (che-session-writer--pull writer))
+        (che-session-writer--pull writer)))
      ((equal kind "read-complete")
-      (let ((value (with-current-buffer (che-session-writer-job-output job)
+      (if (che-session-writer-job-restore-codec job)
+          (let ((manifest (che-session-writer-job-restore-manifest job)))
+            (when (equal (alist-get 'status manifest) "complete")
+              (when (che-session-writer-job-restore-builder job)
+                (let ((construction (che-session-writer-job-restore-construction job)))
+                  (unless (and construction
+                               (equal (che-session-id (plist-get construction :session))
+                                      (che-session-writer-session-id writer))
+                               (= (plist-get construction :message-count)
+                                  (alist-get 'message (alist-get 'records manifest)))
+                               (= (plist-get construction :result-count)
+                                  (alist-get 'resultCount manifest)))
+                    (error "Incomplete private Session construction"))))
+              (che-session-restore-codec-finish
+               (che-session-writer-job-restore-codec job)
+               (alist-get 'wireBytes manifest) (alist-get 'packetCount manifest)
+               (alist-get 'projectionRecordCount manifest) (alist-get 'packetChain manifest)))
+            (che-session-writer--complete
+             writer (append manifest `((projection . ,(che-session-writer-job-restore-records job))
+                                       (construction . ,(che-session-writer-job-restore-construction job))))))
+        (let ((value (with-current-buffer (che-session-writer-job-output job)
                      (unless (and (= (buffer-size) (che-session-writer-job-output-size job))
                                   (equal (secure-hash 'sha256 (current-buffer))
                                          (che-session-writer-job-output-digest job)))
                        (error "Result output mismatch"))
                      (json-parse-string (decode-coding-string (buffer-string) 'utf-8-unix)
-                                        :array-type 'array :null-object nil))))
-        (unless (and (vectorp value) (= (length value) (che-session-writer-job-count job))
-                     (seq-every-p (lambda (item) (or (null item) (stringp item))) value))
-          (error "Invalid result sequence"))
-        (che-session-writer--complete writer value)))
+                                        :object-type 'alist :array-type 'array :null-object nil))))
+          (unless (and (eq (che-session-writer-job-kind job) 'resolve-results)
+                       (vectorp value) (= (length value) (che-session-writer-job-count job))
+                       (seq-every-p (lambda (item) (or (null item) (stringp item))) value))
+            (error "Invalid result sequence"))
+          (che-session-writer--complete writer value))))
      (t (error "Unknown storage reply")))))
 
 (defun che-session-writer--filter (writer process chunk)
@@ -264,7 +470,11 @@ No Session mutation API activates this engine yet.  Startup failure is async."
                (integerp che-session-writer-max-job-bytes) (> che-session-writer-max-job-bytes 0)
                (integerp che-session-writer-max-pending-bytes) (> che-session-writer-max-pending-bytes 0)
                (integerp che-session-writer-max-pending-jobs) (> che-session-writer-max-pending-jobs 0)
-               (numberp che-session-writer-timeout) (> che-session-writer-timeout 0))
+               (numberp che-session-writer-timeout) (> che-session-writer-timeout 0)
+               (numberp che-session-writer-read-timeout) (> che-session-writer-read-timeout 0)
+               (integerp che-session-writer-max-read-source-bytes)
+               (<= 1 che-session-writer-max-read-source-bytes (* 4 1024 1024 1024))
+               (integerp che-session-writer-read-memory-bytes) (> che-session-writer-read-memory-bytes 0))
     (error "Invalid Session storage owner or policy"))
   (let* ((runtime (or runtime che-session-writer--runtime))
          (directory (file-name-as-directory (expand-file-name directory)))
@@ -282,6 +492,9 @@ No Session mutation API activates this engine yet.  Startup failure is async."
                       :status 'starting :rx "" :expected-kind "hello" :expected-seq -1 :ordinal 0
                       :limit che-session-writer-max-job-bytes :pending-bytes che-session-writer-max-pending-bytes
                       :pending-jobs che-session-writer-max-pending-jobs :timeout che-session-writer-timeout
+                      :read-timeout che-session-writer-read-timeout
+                      :read-source-limit che-session-writer-max-read-source-bytes
+                      :read-memory-limit che-session-writer-read-memory-bytes
                       :stderr (generate-new-buffer " *Session writer stderr*"))))
         (puthash key writer che-session-writer--owners)
         (che-session-writer--arm writer)
@@ -295,7 +508,9 @@ No Session mutation API activates this engine yet.  Startup failure is async."
                                   "-L" (file-name-directory che-session-writer--worker-file)
                                   "--load" che-session-writer--worker-file "--che-session-worker"
                                   directory session-id (che-session-writer-token writer) runtime
-                                  (number-to-string (che-session-writer-limit writer)))
+                                  (number-to-string (che-session-writer-limit writer))
+                                  (number-to-string (che-session-writer-read-source-limit writer))
+                                  (number-to-string (che-session-writer-read-memory-limit writer)))
                    :filter (lambda (process chunk) (che-session-writer--filter writer process chunk))
                    :sentinel (lambda (process _event)
                                (unless (or (process-live-p process)
@@ -305,14 +520,19 @@ No Session mutation API activates this engine yet.  Startup failure is async."
           (error (che-session-writer--freeze writer 'failed)))
         writer))))
 
-(defun che-session-writer-submit (writer kind payload callback &optional run-id)
+(defun che-session-writer-submit (writer kind payload callback &optional run-id admitted)
   "Queue detached KIND/PAYLOAD on WRITER, reporting once through CALLBACK.
-RUN-ID is mandatory for put/resolve.  Return a detached job identity."
+RUN-ID is mandatory for put/resolve.  Return a detached job identity.
+ADMITTED, when supplied, receives that identity after queue admission and before
+any frame for this job can be sent. It must return normally or admission is
+cancelled; it is not a physical commit acknowledgement."
   (unless (and (eq writer (gethash (che-session-writer-key writer) che-session-writer--owners))
                (memq (che-session-writer-status writer) '(starting idle receiving awaiting-commit))
                (not (che-session-writer-closing writer))
-               (memq kind '(append-jsonl replace-jsonl put-result resolve-results))
+               (memq kind '(append-jsonl replace-jsonl put-result resolve-results
+                                        read-journal))
                (functionp callback)
+               (or (null admitted) (functionp admitted))
                (if (eq kind 'resolve-results) (vectorp payload) (stringp payload))
                (or (not (memq kind '(put-result resolve-results)))
                    (and (stringp run-id) (< 0 (length run-id) 257))))
@@ -323,17 +543,68 @@ RUN-ID is mandatory for put/resolve.  Return a detached job identity."
     (when (or (> (length bytes) (che-session-writer-limit writer))
               (and (or (che-session-writer-active writer) queue)
                    (or (>= (length pending) (che-session-writer-pending-jobs writer))
-                       (> (+ (length bytes) (apply #'+ (mapcar (lambda (job) (length (che-session-writer-job-bytes job))) pending)))
+                       (> (+ (length bytes) (apply #'+ (mapcar (lambda (job) (che-session-writer-job-input-size job)) pending)))
                           (che-session-writer-pending-bytes writer)))))
       (error "Session storage queue quota exceeded"))
     (let ((job (che-session-writer--job-create
                 :id (format "%s.%d" (che-session-writer-token writer) (cl-incf (che-session-writer-ordinal writer)))
-                :kind kind :bytes (copy-sequence bytes) :digest (secure-hash 'sha256 bytes)
-                :run-id (and run-id (copy-sequence run-id)) :callback callback :status 'queued :seq 0 :position 0
+                :kind kind :bytes (copy-sequence bytes) :input-size (length bytes) :digest (secure-hash 'sha256 bytes)
+                :run-id (and run-id (copy-sequence run-id)) :callback callback
+                :status (if admitted 'admitting 'queued) :seq 0 :position 0
                 :count (and (eq kind 'resolve-results) (length payload)) :created (float-time))))
       (setf (che-session-writer-queue writer) (append queue (list job)))
+      (when admitted
+        (condition-case err
+            (progn
+              (funcall admitted (copy-sequence (che-session-writer-job-id job)))
+              (when (eq (che-session-writer-job-status job) 'admitting)
+                (setf (che-session-writer-job-status job) 'queued)))
+          (error
+           (setf (che-session-writer-queue writer)
+                 (delq job (che-session-writer-queue writer)))
+           (che-session-writer--callback job 'cancelled)
+           (signal (car err) (cdr err)))))
       (che-session-writer--dispatch writer)
       (copy-sequence (che-session-writer-job-id job)))))
+
+(defconst che-session-writer-read-statuses '("complete" "conflict" "unknown" "refused")
+  "Closed admission statuses one restoration manifest may report.")
+
+(defconst che-session-writer-read-chains '("increasing" "unrecorded" "non-monotone")
+  "Closed revision-chain observations one restoration manifest may report.")
+
+(defun che-session-writer--read-manifest-base-p (value)
+  "Return non-nil when VALUE is a well-formed bounded restoration manifest."
+  (and (listp value) (proper-list-p value)
+       (member (alist-get 'status value) che-session-writer-read-statuses)
+       (member (alist-get 'chain value) che-session-writer-read-chains)
+       (let ((reason (alist-get 'reason value)))
+         (or (null reason) (and (stringp reason) (< (length reason) 257))))
+       (let ((bytes (alist-get 'bytes value)))
+         (and (integerp bytes) (<= 0 bytes)))
+       (let ((digest (alist-get 'sha256 value)))
+         (or (null digest)
+             (and (stringp digest) (string-match-p "\\`[0-9a-f]\\{64\\}\\'" digest))))
+       (let ((revision (alist-get 'revision value)))
+         (or (null revision) (and (integerp revision) (<= 0 revision))))
+       (let ((context (alist-get 'context value)))
+         (or (null context) (and (listp context) (proper-list-p context))))
+       (let ((records (alist-get 'records value)))
+         (and (listp records) (proper-list-p records)
+              (seq-every-p (lambda (pair)
+                             (and (consp pair) (integerp (cdr pair)) (<= 0 (cdr pair))))
+                           records)))))
+
+(defun che-session-writer-read (writer expectation callback)
+  "Submit one read-journal job carrying the captured EXPECTATION on WRITER.
+
+EXPECTATION is the sealed digest, size, revision and context identity captured
+by the controller before this read, never a digest recomputed from these bytes.
+The owned worker reads, parses and hashes the canonical journal and reports the
+manifest and full private projection through CALLBACK exactly once."
+  (che-session-writer-submit writer 'read-journal
+                             (if expectation (json-encode expectation) "{}")
+                             callback))
 
 (defun che-session-writer-cancel (writer job-id)
   "Cancel JOB-ID and its dependent suffix on WRITER; never replay an active job."
@@ -373,7 +644,7 @@ RUN-ID is mandatory for put/resolve.  Return a detached job identity."
           :status (che-session-writer-status writer)
           :job-id (and active (copy-sequence (che-session-writer-job-id active)))
           :pending-jobs (length pending)
-          :pending-bytes (apply #'+ (mapcar (lambda (job) (length (che-session-writer-job-bytes job))) pending))
+          :pending-bytes (apply #'+ (mapcar (lambda (job) (che-session-writer-job-input-size job)) pending))
           :sequence (and active (che-session-writer-job-seq active))
           :sent-bytes (and active (che-session-writer-job-position active))
           :elapsed (and active (- (float-time) (che-session-writer-job-created active))))))
@@ -403,11 +674,13 @@ RUN-ID is mandatory for put/resolve.  Return a detached job identity."
           (when (process-live-p pipe) (delete-process pipe)))
         (kill-buffer buffer)))
     (setf (che-session-writer-inspection-stderr inspection) nil)
-    (condition-case nil
-        (funcall (che-session-writer-inspection-callback inspection)
-                 (list :status status :outcome outcome
-                       :job-id (copy-sequence (che-session-writer-inspection-job-id inspection))))
-      (error (message "Session storage inspection callback failed")))))
+    (let ((callback (che-session-writer-inspection-callback inspection)))
+      (setf (che-session-writer-inspection-callback inspection) nil)
+      (condition-case nil
+          (funcall callback
+                   (list :status status :outcome outcome
+                         :job-id (copy-sequence (che-session-writer-inspection-job-id inspection))))
+        (error (message "Session storage inspection callback failed"))))))
 
 (defun che-session-writer--inspection-filter (inspection process chunk)
   "Read one bounded CHUNK from INSPECTION's owned PROCESS."
@@ -472,7 +745,7 @@ RUN-ID is mandatory for put/resolve.  Return a detached job identity."
                              (append `((token . ,(che-session-writer-inspection-token inspection))
                                        (jobId . ,(che-session-writer-job-id job))
                                        (kind . ,(symbol-name (che-session-writer-job-kind job)))
-                                       (bytes . ,(length (che-session-writer-job-bytes job)))
+                                       (bytes . ,(che-session-writer-job-input-size job))
                                        (sha256 . ,(che-session-writer-job-digest job))
                                        (runId . ,(che-session-writer-job-run-id job)))
                                      (when evidence `((receiptDigest . ,digest) (outcome . ,(symbol-name baseline)))))) "\n")))

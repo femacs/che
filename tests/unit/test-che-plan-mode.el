@@ -38,7 +38,7 @@
   (che-test-with-temp-dir
    (let* ((che-session-auto-save t)
           (session (che-plan-mode-test--session))
-          (state (che-plan-mode-enter session))
+          (state (che-test-mode-mutate #'che-plan-mode-enter session))
           (loaded (che-session-load (che-session-id session)))
           (restored (che-plan-mode-current loaded)))
      (should (= 1 (che-plan-mode-state-revision state)))
@@ -46,12 +46,12 @@
      (should (eq 'researching (che-plan-mode-state-status restored)))
      (should-not (che-plan-mode-state-approved-at restored))
      (let* ((plan
-             (che-work-plan-create
+             (che-test-plan-mutate #'che-work-plan-create
               session "Persisted proposal"
               '(((id . "inspect") (title . "Inspect")
                  (acceptance . "The relevant code is identified")))))
             (ready
-             (che-plan-mode-submit
+             (che-test-mode-mutate #'che-plan-mode-submit
               session (che-work-plan-id plan)
               (che-plan-mode-state-revision state)))
             (reloaded (che-session-load (che-session-id session)))
@@ -77,7 +77,7 @@
      (che-plan-mode-test--register-tool 'test_write '(write))
      (che-plan-mode-test--register-tool 'test_state '(state))
      (che-plan-mode-test--register-tool 'test_destructive '(destructive))
-     (che-plan-mode-enter session)
+     (che-test-mode-mutate #'che-plan-mode-enter session)
      (should-not (che-plan-mode-check-call
                   session (che-plan-mode-test--call 'test_read)))
      (should-not (che-plan-mode-check-call
@@ -91,7 +91,7 @@
   "Known notes, Goal progress and plan artifacts are the only state writes."
   (che-test-with-temp-dir
    (let ((session (che-plan-mode-test--session)))
-     (che-plan-mode-enter session)
+     (che-test-mode-mutate #'che-plan-mode-enter session)
      (dolist (name '("programming_work_note_upsert"
                      "programming_work_note_archive"
                      "programming_goal_progress"
@@ -114,8 +114,8 @@
   "A ready plan remains read-only until an explicit user approval."
   (che-test-with-temp-dir
    (let* ((session (che-plan-mode-test--session))
-          (state (che-plan-mode-enter session))
-          (plan (che-work-plan-create
+          (state (che-test-mode-mutate #'che-plan-mode-enter session))
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Implement"
                  '(((id . "inspect") (title . "Inspect")
                     (acceptance . "Relevant code is identified"))
@@ -123,7 +123,7 @@
                     (dependencies . ["inspect"])
                     (acceptance . "Focused tests pass"))))))
      (setq state
-           (che-plan-mode-submit session (che-work-plan-id plan)
+           (che-test-mode-mutate #'che-plan-mode-submit session (che-work-plan-id plan)
                                   (che-plan-mode-state-revision state)))
      (should (eq 'ready (che-plan-mode-state-status state)))
      (should (che-plan-mode-state-enabled state))
@@ -132,7 +132,7 @@
      (should-not (che-plan-mode-check-call
                   session '(:name "programming_plan_read" :arguments nil)))
      (setq state
-           (che-plan-mode-approve session
+           (che-test-mode-mutate #'che-plan-mode-approve session
                                    (che-plan-mode-state-revision state)))
      (should (eq 'approved (che-plan-mode-state-status state)))
      (should-not (che-plan-mode-state-enabled state))
@@ -143,25 +143,25 @@
   "Approval is tied to the exact submitted plan revision."
   (che-test-with-temp-dir
    (let* ((session (che-plan-mode-test--session))
-          (state (che-plan-mode-enter session))
+          (state (che-test-mode-mutate #'che-plan-mode-enter session))
           (plan
-           (che-work-plan-create
+           (che-test-plan-mutate #'che-work-plan-create
             session "Original plan"
             '(((id . "inspect") (title . "Inspect")
                (acceptance . "Relevant code is understood"))))))
      (setq state
-           (che-plan-mode-submit
+           (che-test-mode-mutate #'che-plan-mode-submit
             session (che-work-plan-id plan)
             (che-plan-mode-state-revision state)))
      (should (= (che-plan-mode-state-plan-revision state)
                 (che-work-plan-revision plan)))
      (setq plan
-           (che-work-plan-update-future
+           (che-test-plan-mutate #'che-work-plan-update-future
             session (che-work-plan-id plan) (che-work-plan-revision plan)
             '(((id . "inspect-new") (title . "Inspect again")
                (acceptance . "New evidence is understood")))))
      (should-error
-      (che-plan-mode-approve session (che-plan-mode-state-revision state))
+      (che-test-mode-mutate #'che-plan-mode-approve session (che-plan-mode-state-revision state))
       :type 'che-plan-mode-invalid)
      (should (che-plan-mode-active-p session))
      (should (eq (che-plan-mode-state-status
@@ -174,16 +174,16 @@
    (let* ((che-event-observer-functions nil)
           events
           (session (che-plan-mode-test--session))
-          (state (che-plan-mode-enter session))
-          (plan (che-work-plan-create
+          (state (che-test-mode-mutate #'che-plan-mode-enter session))
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Incomplete"
                  '(((id . "step") (title . "Step"))))))
      (che-event-add-observer
       (lambda (event) (push (che-event-type event) events)))
      (should-error
-      (che-plan-mode-submit session (che-work-plan-id plan) 1)
+      (che-test-mode-mutate #'che-plan-mode-submit session (che-work-plan-id plan) 1)
       :type 'che-plan-mode-invalid)
-     (should-error (che-plan-mode-cancel session 0)
+     (should-error (che-test-mode-mutate #'che-plan-mode-cancel session 0)
                    :type 'che-plan-mode-stale-revision)
      (should (memq 'plan-mode-conflicted events))
      (should (che-plan-mode-state-enabled state)))))
@@ -192,13 +192,13 @@
   "User rejection keeps the boundary active and records bounded feedback."
   (che-test-with-temp-dir
    (let* ((session (che-plan-mode-test--session))
-          (state (che-plan-mode-enter session))
-          (plan (che-work-plan-create
+          (state (che-test-mode-mutate #'che-plan-mode-enter session))
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Proposal"
                  '(((id . "step") (title . "Step")
                     (acceptance . "Evidence is recorded"))))))
-     (setq state (che-plan-mode-submit session (che-work-plan-id plan) 1))
-     (setq state (che-plan-mode-reject session 2 "Add a rollback step"))
+     (setq state (che-test-mode-mutate #'che-plan-mode-submit session (che-work-plan-id plan) 1))
+     (setq state (che-test-mode-mutate #'che-plan-mode-reject session 2 "Add a rollback step"))
      (should (che-plan-mode-state-enabled state))
      (should (eq 'researching (che-plan-mode-state-status state)))
      (should (equal "Add a rollback step"

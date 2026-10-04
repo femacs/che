@@ -20,6 +20,14 @@
 (require 'che-shell-job)
 (require 'che-request-diagnostics)
 
+(defun che-ui-test--settle-run (session)
+  "Await UI and storage settlement only inside the batch transport fixture."
+  (che-test-store-wait
+   (lambda ()
+     (and (null che-ui--active-agent-run)
+          (null che-ui--current-request-id)
+          (null (che-session-pending-intents session))))))
+
 (ert-deftest che-ui-setup-buffer-creates-correct-structure ()
   "Test that che-ui-setup-buffer creates proper buffer structure."
   (che-test-with-temp-dir
@@ -220,6 +228,7 @@ The help text has always advertised this command."
         :content "Use a tool"
         :timestamp (current-time))
        :turn 1 :step 0 :category 'user))
+     (che-test-store-wait (lambda () (che-session-messages session)))
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui-setup-buffer session)
@@ -227,7 +236,8 @@ The help text has always advertised this command."
                   (lambda (_model _messages success _error _options)
                     (funcall success (pop responses))
                     'request-handle)))
-         (che-ui--get-response-sync))
+         (che-ui--get-response-sync)
+         (che-ui-test--settle-run session))
        (let ((roles (mapcar #'che-message-role
                             (che-session-messages session))))
          ;; The trailing :system is the run's terminal marker.
@@ -246,6 +256,7 @@ The help text has always advertised this command."
          (should (equal offered referred))
          (should (eq (che-message-role tool) :tool))
          (should (string-match-p "echo:hi" (che-message-content tool))))
+       (che-test-close-owned-session-writers (list temp-dir))
        (let ((loaded (che-session-load session-id)))
          (should (equal (mapcar #'che-message-role
                                 (che-session-messages loaded))
@@ -294,6 +305,7 @@ The help text has always advertised this command."
         :content "Hello"
         :timestamp (current-time))
        :turn 1 :step 0 :category 'user))
+     (che-test-store-wait (lambda () (che-session-messages session)))
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui-setup-buffer session)
@@ -306,8 +318,10 @@ The help text has always advertised this command."
                                :raw-response "{\"response\":true}"))
                     'request-handle)))
          (che-ui--get-response-sync)
+         (let ((run che-ui--active-agent-run))
+           (che-ui-test--settle-run session)
+           (should (che-agent-run-state-done run)))
          (should requested)
-         (should (che-agent-run-state-done che-ui--active-agent-run))
          (let* ((messages (che-session-messages session))
                 (saved (seq-find
                         (lambda (message)
@@ -406,13 +420,13 @@ The help text has always advertised this command."
                 :task-id "task-incorporation" :max-steps 10)))
      (che-session-metadata-set session 'activeTaskId "task-incorporation")
      (let ((plan
-            (che-work-plan-create
+            (che-test-plan-mutate #'che-work-plan-create
              session "Current work"
              '(((id . "current") (title . "Current"))
                ((id . "future") (title . "Future")
                 (dependencies . ["current"]))))))
        (setq plan
-             (che-work-plan-transition-item
+             (che-test-plan-mutate #'che-work-plan-transition-item
               session (che-work-plan-id plan) 1 "current" 'in-progress))
        (with-temp-buffer
          (setq-local che--current-session session)
@@ -421,6 +435,7 @@ The help text has always advertised this command."
          (goto-char (point-max))
          (insert "Add this acceptance check")
          (che-ui-send-message)
+         (che-test-store-wait (lambda () (null (che-session-pending-intents session))))
          (let* ((intake (car (che-requirement-for-task
                               session "task-incorporation")))
                 (updated (che-work-plan-current session))
@@ -584,6 +599,7 @@ The help text has always advertised this command."
         :content "Hello"
         :timestamp (current-time))
        :turn 1 :step 0 :category 'user))
+     (che-test-store-wait (lambda () (che-session-messages session)))
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui-setup-buffer session)
@@ -596,6 +612,7 @@ The help text has always advertised this command."
                                :raw-response "{\"response\":true}"))
                     'request-handle)))
          (che-ui--get-response-sync)
+         (che-ui-test--settle-run session)
          (should (plist-get captured-options :request-id))
          (should-not che-ui--current-request-id))))))
 
@@ -854,7 +871,9 @@ The help text has always advertised this command."
        (insert "Fix this function")
        (cl-letf (((symbol-function 'che-ui--get-response)
                   (lambda () (setq sent t))))
-         (che-ui-send-message))
+         (che-ui-send-message)
+         (should-not sent)
+         (che-test-store-wait (lambda () sent)))
        (should sent)
        (should (= (length (che-session-messages session)) 1))
        (let ((saved (car (che-session-messages session))))
@@ -1840,15 +1859,15 @@ truth, so the screen is rebuilt from it and the repair is recorded."
   (che-ui-auto-test--with-session
     (let ((che-ui--active-agent-run 'live-run)
           calls)
-      (cl-letf (((symbol-function 'che-agent-active-p) (lambda (_run) t))
+      (cl-letf (((symbol-function 'che-agent-active-p) (lambda (_run &rest _arguments) t))
                 ((symbol-function 'che-agent-pause)
-                 (lambda (_run) (push 'pause calls) 'paused))
+                 (lambda (_run &rest _arguments) (push 'pause calls) 'paused))
                 ((symbol-function 'che-agent-hold)
-                 (lambda (_run) (push 'hold calls) 'held))
+                 (lambda (_run &rest _arguments) (push 'hold calls) 'held))
                 ((symbol-function 'che-agent-resume)
-                 (lambda (_run) (push 'resume calls) t))
+                 (lambda (_run &rest _arguments) (push 'resume calls) t))
                 ((symbol-function 'che-agent-stop)
-                 (lambda (_run &optional _reason) (push 'stop calls) t))
+                 (lambda (_run &rest _arguments) (push 'stop calls) t))
                 ((symbol-function 'che-ui--record-run-control-message)
                  (lambda (&rest _args) nil)))
         (che-ui--command-pause "")
@@ -1890,6 +1909,29 @@ truth, so the screen is rebuilt from it and the repair is recorded."
         (should (equal "run-attach" (plist-get attached-config :run-id)))
         (should (eq fake-run che-ui--active-agent-run))))))
 
+(ert-deftest che-ui-run-control-ack-keeps-original-session-after-switch ()
+  "The accepted control stays with its Session after the UI switches."
+  (let ((session (make-che-session :id "control-original"))
+        (other (make-che-session :id "control-other"))
+        callback recorded)
+    (with-temp-buffer
+      (setq-local che--current-session session)
+      (cl-letf (((symbol-function 'che-ui--active-run-or-error)
+                 (lambda (&rest _) 'owned-run))
+                ((symbol-function 'che-agent-pause)
+                 (lambda (_run _id continuation)
+                   (setq callback continuation) 'pending-handle))
+                ((symbol-function 'che-ui--record-run-control-message)
+                 (lambda (operation record owner buffer)
+                   (setq recorded (list operation record owner buffer)))))
+        (should (eq 'pending-handle (che-ui--run-control 'pause)))
+        (should-not recorded)
+        (setq che--current-session other)
+        (funcall callback 'committed-record)
+        (should (equal (seq-take recorded 2) '(pause committed-record)))
+        (should (eq session (nth 2 recorded)))
+        (should (eq (current-buffer) (nth 3 recorded)))))))
+
 (ert-deftest che-ui-run-control-persists-a-system-detail-record ()
   "An accepted control remains visible and auditable after buffer reload."
   (che-test-with-temp-dir
@@ -1900,12 +1942,17 @@ truth, so the screen is rebuilt from it and the repair is recorded."
           (run (che-agent--run-create
                 :provider 'kimi :session session :run-id run-id
                 :messages nil :max-steps 10)))
-     (che-run-intervention-open session run-id :phase 'model-request)
+     (che-test-response-open session run-id :phase 'model-request)
      (with-temp-buffer
        (setq-local che--current-session session)
        (setq-local che-ui--active-agent-run run)
        (che-ui-setup-buffer session)
        (che-ui--command-pause "")
+       (should-not (che-session-messages session))
+       ;; Pending repetition has no second acceptance report.
+       (che-ui--command-pause "")
+       (che-test-store-wait (lambda () (null (che-session-pending-intents session))))
+       (should (= 1 (length (che-session-messages session))))
        (let* ((saved (car (last (che-session-messages session))))
               (metadata (che-message-metadata saved)))
          (should (eq :system (che-message-role saved)))
@@ -1914,6 +1961,7 @@ truth, so the screen is rebuilt from it and the repair is recorded."
          (should (string-match-p
                   "Run control accepted: pause"
                   (buffer-substring-no-properties (point-min) (point-max)))))
+       (che-test-close-owned-session-writers (list temp-dir))
        (let* ((reloaded (che-session-load (che-session-id session)))
               (saved (car (last (che-session-messages reloaded)))))
          (should (equal "pause"
@@ -1968,7 +2016,7 @@ leaving the reader on a page whose only text was the input prompt."
           (event (che-event-create :type 'run-intervention-boundary-reached))
           (calls nil)
           (original (symbol-function 'set-window-start)))
-     (che-run-intervention-open session "run-anchor" :phase 'model-request)
+     (che-test-response-open session "run-anchor" :phase 'model-request)
      (che-run-intervention-register-runtime session "run-anchor" 'live-run)
      (unwind-protect
          (with-temp-buffer
@@ -1996,7 +2044,7 @@ leaving the reader on a page whose only text was the input prompt."
    (let* ((che-session-directory temp-dir)
           (session (che-session-create "Run refresh" 'kimi))
           (event (che-event-create :type 'run-intervention-boundary-reached)))
-     (che-run-intervention-open session "run-refresh" :phase 'model-request)
+     (che-test-response-open session "run-refresh" :phase 'model-request)
      (che-run-intervention-register-runtime session "run-refresh" 'live-run)
      (unwind-protect
          (with-temp-buffer
@@ -2030,6 +2078,7 @@ leaving the reader on a page whose only text was the input prompt."
       session '(:window 1000 :usable 850 :used 340 :protected 40
                 :protected-cap 297 :compactable 300 :should-compact nil)
       'kimi "k3-256k")
+     (che-test-store-wait (lambda () (null (che-session-pending-intents session))))
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui-setup-buffer session)
@@ -4100,8 +4149,8 @@ stays where the person left it; it is never moved to the response edge."
        (insert "active-target-rule-marker"))
      (che-session-set-root-directory session root)
      (che-session-set-working-directory session work)
-     (let ((target (che-work-target-register session target-root)))
-       (che-work-target-select session (che-work-target-id target))
+     (let ((target (che-work-target-test--mutate #'che-work-target-register session target-root)))
+       (che-work-target-test--mutate #'che-work-target-select session (che-work-target-id target))
        (let* ((fragments (che-ui--project-context session))
               (directory-fragment (car fragments))
               (payloads (mapconcat #'che-context-fragment-payload

@@ -211,8 +211,8 @@
                   (load ,che-session-writer--worker-file nil t))
                 ,body
                 (apply #'che-session-writer-worker-run
-                       (append (butlast (cdr arguments))
-                               (list (string-to-number (car (last arguments))))))
+                       (append (cl-subseq (cdr arguments) 0 4)
+                               (mapcar #'string-to-number (nthcdr 5 arguments))))
                 (kill-emacs 0)) (current-buffer)))
     file))
 
@@ -470,6 +470,12 @@
              (che-session-writer-submit writer kind payload (lambda (value) (push value results)) "run")
              (che-test-writer-wait (lambda () results))
              (should (eq (plist-get (car results) :status) 'indeterminate))
+             ;; Unknown writes retain scalar proof, not payload/Session closures.
+             (let ((job (che-session-writer-uncertain writer)))
+               (should-not (che-session-writer-job-bytes job))
+               (should-not (che-session-writer-job-callback job))
+               (should (= (che-session-writer-job-input-size job)
+                          (length (encode-coding-string payload 'utf-8-unix)))))
              (let* ((before (che-test-writer-read receipt))
                     (target (if (eq kind 'put-result)
                                 (expand-file-name (concat "results/" id "/"
@@ -483,7 +489,8 @@
                (should (equal before (che-test-writer-read receipt)))
                (should (equal bytes (che-test-writer-read target)))
                (should-not (process-live-p (che-session-writer-inspection-process inspection)))
-               (should-not (che-session-writer-inspection-timer inspection)))
+               (should-not (che-session-writer-inspection-timer inspection))
+               (should-not (che-session-writer-inspection-callback inspection)))
              (should (= (length results) 1))
              (should (eq (che-session-writer-status writer) 'indeterminate))
              (should-not (che-session-writer-queue writer))
@@ -959,5 +966,87 @@
            (should (file-exists-p (expand-file-name ".writers/retire-foreign/receipt.json" temp-dir))))
        (che-test-writer-close foreign)
        (che-test-writer-close writer)))))
+
+(ert-deftest che-session-writer-terminal-continuation-releases-owned-memory ()
+  "Even throwing or reentrant continuations cannot retain payload or run twice."
+  (che-test-with-temp-dir
+   (let* ((che-session-writer--owners (make-hash-table :test #'equal))
+          (writer (che-session-writer-open "released-memory" temp-dir))
+          (payload (make-string 110027 ?x))
+          job (calls 0) cleared)
+     (unwind-protect
+         (progn
+           (che-test-writer-ready writer)
+           (che-session-writer-submit
+            writer 'put-result payload
+            (lambda (_result)
+              (cl-incf calls)
+              (setq cleared (and (null (che-session-writer-job-bytes job))
+                                 (null (che-session-writer-job-callback job))))
+              (che-session-writer--callback job 'failed)
+              (error "Owned test continuation failed")) "run")
+           (setq job (che-session-writer-active writer))
+           (che-test-writer-wait (lambda () (= calls 1)))
+           (should cleared)
+           (should (= (che-session-writer-job-input-size job) 110027))
+           (should (eq (che-session-writer-job-status job) 'committed))
+           (should (eq (che-session-writer-status writer) 'idle))
+           (che-session-writer--callback job 'cancelled)
+           (should (= calls 1))
+           (should (equal (che-test-writer-read
+                           (expand-file-name
+                            (concat "results/released-memory/"
+                                    (secure-hash 'sha256 payload)) temp-dir)) payload)))
+       (che-test-writer-close writer)))))
+
+(ert-deftest che-session-writer-journal-nested-duplicate-refuses-before-write ()
+  "Every object, including one inside an array or using escapes, is unambiguous."
+  (dolist (mode '(nested array escaped))
+    (che-test-with-temp-dir
+     (let* ((che-session-writer--owners (make-hash-table :test #'equal))
+            (che-session-auto-save nil) (session (che-session-create "unique-keys"))
+            (id (che-session-id session))
+            (file (expand-file-name (concat id ".jsonl") temp-dir))
+            (prefix (che-test-writer-records session t))
+            (record (che-session--state-entry session))
+            (duplicate '((key . 1) (key . 2))) writer result)
+       (setf (alist-get 'metadata record)
+             (list (cons 'nested (if (eq mode 'array) (vector duplicate) duplicate))))
+       (let ((payload (concat (json-encode record) "\n")))
+         (when (eq mode 'escaped)
+           (setq payload
+                 (replace-regexp-in-string
+                  (concat (string 34) "key" (string 34) ":2")
+                  (concat (string 34 92) "u006bey" (string 34) ":2") payload t t)))
+         ;; The refusal must be duplicate membership, not malformed JSON.
+         (let* ((parsed (json-parse-string payload :object-type 'alist :array-type 'array))
+                (nested (alist-get 'nested (alist-get 'metadata parsed)))
+                (object (if (eq mode 'array) (aref nested 0) nested)))
+           (should (= (cl-count 'key object :key #'car) 2)))
+         (unwind-protect
+             (progn
+               (with-temp-file file (insert prefix))
+               (setq writer (che-session-writer-open id temp-dir))
+               (che-session-writer-submit writer 'append-jsonl payload
+                                          (lambda (value) (setq result value)))
+               (che-test-writer-wait (lambda () result))
+               (should (eq (plist-get result :status) 'indeterminate))
+               (should (equal prefix (che-test-writer-read file)))
+               (should-not (process-live-p (che-session-writer-process writer)))
+               (should-error (che-session-writer-submit writer 'append-jsonl payload #'ignore)))
+           (che-test-writer-close writer)))))))
+
+(ert-deftest che-session-writer-journal-record-bound-precedes-decode ()
+  "A record over the bound or blank must not allocate a decoded graph."
+  (require 'che-session-writer-worker)
+  (let ((decodes 0))
+    (cl-letf (((symbol-function 'che-session-writer-worker--text)
+               (lambda (&rest _) (cl-incf decodes) (error "Unexpected decoder"))))
+      (should-error (che-session-writer-worker--records
+                     (concat (make-string (1+ (* 8 1024 1024)) ?x) "\n") "bounded" t nil)
+                    :type 'error)
+      (should-error (che-session-writer-worker--records "\n" "bounded" t nil)
+                    :type 'error)
+      (should (= decodes 0)))))
 
 (provide 'test-che-session-writer)

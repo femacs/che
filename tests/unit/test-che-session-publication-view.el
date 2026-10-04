@@ -251,5 +251,39 @@
       (should-not (che-session-publication-view-work cursor))
       (should-error (che-session-publication-view-take cursor)))))
 
+(ert-deftest che-publication-view-successive-cursors-do-not-share-mutable-record-cells ()
+  (let* ((first (che-test-wire-source))
+         (second (che-test-wire-source))
+         (message (car (che-session-messages second)))
+         captures cursors outputs)
+    (setf (che-message-tool-calls message) nil
+          (che-message-metadata message) nil
+          (che-message-content message) "different"
+          (che-message-content-parts message) nil)
+    (unwind-protect
+        (progn
+          (dolist (source (list first second))
+            (let* ((capture (che-test-wire-capture source))
+                   (cursor (che-session-publication-view-create capture)))
+              (push capture captures) (push cursor cursors)
+              (che-test-wire-drive cursor)
+              (push (che-session-publication-view-take cursor) outputs)))
+          (setq outputs (nreverse outputs))
+          (cl-mapc
+           (lambda (source output)
+             (should (equal (che-test-wire-oracle source)
+                            (encode-coding-string
+                             (mapconcat (lambda (record) (concat (json-encode record) "\n"))
+                                        (che-test-wire-records output) "") 'utf-8-unix))))
+           (list first second) outputs)
+          (let ((a (car (plist-get (car outputs) :messages)))
+                (b (car (plist-get (cadr outputs) :messages))))
+            (dolist (key '(metadata contentParts toolCalls))
+              (should-not (eq (assq key a) (assq key b))))
+            (should (alist-get 'toolCalls a))
+            (should-not (alist-get 'toolCalls b))))
+      (mapc #'che-session-publication-view-close cursors)
+      (mapc #'che-session-publication-capture-close captures))))
+
 (provide 'test-che-session-publication-view)
 ;;; test-che-session-publication-view.el ends here

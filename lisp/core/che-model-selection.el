@@ -15,6 +15,8 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'che-session)
+(require 'che-session-publication-check)
+(require 'che-session-model-preparation)
 (require 'che-llm)
 
 (cl-defstruct che-model-target provider model)
@@ -128,65 +130,131 @@ can go and fix."
         (che-model-selection-active session)
         (che-model-selection-prepared session))))
 
-(defun che-model-selection--save-state (session prepared pending)
-  "Persist PREPARED and PENDING selection state for SESSION."
+(defun che-model-selection--prepare-state (session prepared pending)
+  "Set detached SESSION's PREPARED and PENDING model state without I/O."
   (che-session-metadata-set
    session che-model-selection-metadata-key
-   (delq nil
-         (list (cons 'prepared
-                     (che-model-selection--target-to-alist prepared))
-               (and pending (cons 'pending pending)))))
-  (setf (che-session-updated-at session) (current-time))
-  (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-    (che-session-save-state session))
-  prepared)
+   (delq nil (list (cons 'prepared (che-model-selection--target-to-alist prepared))
+                   (and pending (cons 'pending pending))))))
 
-(defun che-model-selection-prepare (session target &optional keep-pending)
-  "Prepare TARGET for SESSION without changing its active target.
-Unless KEEP-PENDING is non-nil, an earlier commanded switch is superseded."
-  (che-model-selection--save-state
-   session target
-   (and keep-pending (che-model-selection-pending session))))
+(defun che-model-selection--projection (session)
+  "Return SESSION's bounded model mutation fields, without transcript history."
+  (list (che-session-model-id session) (che-session-model-name session)
+        (che-model-selection--state session)))
 
-(defun che-model-selection-request (session target source)
-  "Prepare TARGET and create SESSION's pending switch from SOURCE."
+(defun che-model-selection--commit (session prepare continuation)
+  "Apply PREPARE to the detached owned selection and publish only after ACK."
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid committed model continuation"))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         ;; PREPARE is a model-only internal mutation. Its scratch projection
+         ;; has no history or executable context and cannot authorize effects.
+         (selection (make-che-session
+                     :id (copy-sequence (che-session-id source))
+                     :model-id (che-session-model-id source)
+                     :model-name (che-session-store--copy-detached
+                                  (che-session-model-name source))))
+         (before (che-session-store--copy-detached
+                  (che-model-selection--projection source))))
+    (che-session-metadata-set
+     selection che-model-selection-metadata-key
+     (che-session-store--copy-detached (che-model-selection--state source)))
+    (let ((value (funcall prepare selection)))
+      (unless (equal before (che-model-selection--projection selection))
+        (let* ((candidate (che-session--detached-session source))
+               (baseline (che-session--logical-view source)))
+          (setf (che-session-model-id candidate) (che-session-model-id selection)
+                (che-session-model-name candidate) (che-session-model-name selection)
+                (che-session-updated-at candidate) (current-time))
+          (che-session-metadata-set
+           candidate che-model-selection-metadata-key
+           (che-session-store--copy-detached (che-model-selection--state selection)))
+          (let* ((recorded (che-session-metadata-get
+                            source che-session-storage-context-metadata-key))
+                 (context (list :run-id (alist-get 'runId recorded)
+                                :task-id (alist-get 'taskId recorded)
+                                :profile (alist-get 'profileId recorded)))
+                 (kind (if (che-session-store-established-p store)
+                           'append-jsonl 'replace-jsonl))
+                 (seal (che-session--seal-candidate
+                        candidate kind
+                        (list (che-session--storage-state-entry candidate context)) context t))
+                 (confirmed (che-session-store--copy-detached value)))
+            (che-session--commit-seal
+             store seal
+             (when continuation
+               (lambda (&rest _settled)
+                 (funcall continuation (che-session-store--copy-detached confirmed))))
+             (lambda (committed _handle)
+               (setf (che-session-model-id session) (che-session-model-id committed)
+                     (che-session-model-name session) (che-session-model-name committed)
+                     (che-session-metadata session)
+                     (che-session-store--copy-detached (che-session-metadata committed))
+                     (che-session-updated-at session)
+                     (che-session-store--copy-detached
+                      (che-session-updated-at committed))))
+             nil
+             (lambda (owned _intent complete)
+               (che-session-model-preparation-run
+                owned baseline
+                (lambda (completed payload expected)
+                  (funcall complete completed payload
+                           (and completed
+                                (che-session-publication-check-create session expected)))))))))))))
+
+(defun che-model-selection-prepare (session target &optional keep-pending continuation)
+  "Queue TARGET preparation and return its owned handle, or nil if unchanged.
+CONTINUATION receives the confirmed target.
+KEEP-PENDING preserves a queued switch."
+  (che-model-selection--commit
+   session
+   (lambda (candidate)
+     (che-model-selection--prepare-state
+      candidate target (and keep-pending (che-model-selection-pending candidate)))
+     target)
+   continuation))
+
+(defun che-model-selection-request (session target source &optional continuation)
+  "Queue a switch to TARGET from SOURCE; return its owned storage handle.
+CONTINUATION receives the confirmed pending operation after publication."
   (let ((pending
          `((id . ,(che-session-new-message-id "model-switch"))
            (provider . ,(symbol-name (che-model-target-provider target)))
            (model . ,(che-model-target-model target))
            (source . ,(symbol-name source))
            (requestedAt . ,(format-time-string "%Y-%m-%dT%H:%M:%S%z")))))
-    (che-model-selection--save-state session target pending)
-    pending))
-
-(defun che-model-selection-activate (session target &optional operation-id)
-  "Make TARGET active for SESSION and return a matching pending record.
-
-When OPERATION-ID is non-nil, consume pending state only when its identifier
-matches.  This prevents a late event from consuming a newer request for the
-same target.
-
-A prepared target newer than TARGET is preserved.  This matters for queued
-messages: each one owns the model captured when it was sent, while the prompt
-may already be preparing a later message for another model."
-  (let* ((prepared (che-model-selection-prepared session))
-         (pending (che-model-selection-pending session))
-         (pending-target (che-model-selection--target-from-alist pending))
-         (consumed (and (or (null operation-id)
-                            (equal operation-id (alist-get 'id pending)))
-                        (che-model-selection-target-equal-p
-                         target pending-target)
-                        pending)))
-    (setf (che-session-model-id session) (che-model-target-provider target)
-          (che-session-model-name session) (che-model-target-model target))
-    (che-model-selection--save-state
+    (che-model-selection--commit
      session
-     (if (or consumed
-             (che-model-selection-target-equal-p prepared target))
-         target
-       prepared)
-     (unless consumed pending))
-    consumed))
+     (lambda (candidate)
+       (che-model-selection--prepare-state candidate target pending)
+       pending)
+     continuation)))
+
+(defun che-model-selection-activate (session target &optional operation-id continuation)
+  "Queue TARGET activation atomically; return an owned handle or unchanged nil.
+CONTINUATION receives the consumed operation, or nil. Newer intent is preserved."
+  (che-model-selection--commit
+   session
+   (lambda (candidate)
+     (let* ((prepared (che-model-selection-prepared candidate))
+            (pending (che-model-selection-pending candidate))
+            (pending-target (che-model-selection--target-from-alist pending))
+            (consumed (and (or (null operation-id)
+                               (equal operation-id (alist-get 'id pending)))
+                           (che-model-selection-target-equal-p target pending-target)
+                           pending)))
+       (setf (che-session-model-id candidate) (che-model-target-provider target)
+             (che-session-model-name candidate) (che-model-target-model target))
+       (che-model-selection--prepare-state
+        candidate (if (or consumed (che-model-selection-target-equal-p prepared target))
+                      target prepared)
+        (unless consumed pending))
+       consumed))
+   continuation))
 
 (provide 'che-model-selection)
 ;;; che-model-selection.el ends here

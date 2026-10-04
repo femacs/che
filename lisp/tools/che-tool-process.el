@@ -501,6 +501,9 @@ the model where to look instead of only that something is missing."
                      (che-tool-process--stage-request plan stage index)
                      :name (format "che-process-%s-%d" (alist-get 'digest plan) index)
                      :stderr stderr-process :coding '(no-conversion . no-conversion)
+                     :on-error (lambda (record reason)
+                                 (aset records index record)
+                                 (cancel-all reason))
                      :on-start
                      (lambda (record process)
                        (aset records index record)

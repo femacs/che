@@ -23,6 +23,24 @@
         (unwind-protect (progn ,@body)
           (mapc #'che-shell-job-cancel (copy-sequence che-shell-job--owned)))))))
 
+(ert-deftest che-shell-job-admission-error-settles-once-and-cleans-owned-resources ()
+  "Notification plus synchronous rejection cannot duplicate the result or leak pipes."
+  (che-test-with-shell-jobs
+   (let ((calls 0) (che-execution-auto-save nil) job result)
+     (cl-letf (((symbol-function 'che-execution--local-start)
+                (lambda (&rest _) (error "owned admission rejected"))))
+       (setq job (che-shell-job-start '("printf" "unused")
+                                      (lambda (text) (cl-incf calls) (setq result text)))))
+     (should (= calls 1))
+     (should (string-match-p "owned admission rejected" result))
+     (should (che-shell-job-done job))
+     (should (eq (che-shell-job-status job) 'failed))
+     (should-not che-shell-job--owned)
+     (should-not (che-shell-job-timer job))
+     (should-not (process-live-p (che-shell-job-stderr-process job)))
+     (should-not (buffer-live-p (che-shell-job-stdout job)))
+     (should-not (buffer-live-p (che-shell-job-stderr job))))))
+
 (ert-deftest che-shell-job-native-delay-returns-before-completion ()
   (che-test-with-shell-jobs
    (let ((ticks 0) result timer job)
@@ -43,17 +61,25 @@
        (when timer (cancel-timer timer))))))
 
 (ert-deftest che-shell-job-receives-native-process-only-through-readiness ()
-  "The human shell adapter does not demand an immediate returned handle."
+  "Capture readiness identity before a fast command's terminal ACK clears its handle."
   (che-test-with-shell-jobs
-   (let (result job)
+   (let ((start (symbol-function 'che-execution-start)) result job ready-record ready-process)
      (cl-letf (((symbol-function 'che-execution-native-handle)
-                (lambda (&rest _args) (error "Immediate handle assumption"))))
-       (setq job (che-shell-job-start
-                  '("printf" "ready") (lambda (text) (setq result text))))
-       (should (processp (che-shell-job-process job)))
-       (should (eq (che-shell-job-process job)
-                   (che-execution-record-native-handle (che-shell-job-record job))))
+                (lambda (&rest _args) (error "Immediate handle assumption")))
+               ((symbol-function 'che-execution-start)
+                (lambda (request &rest options)
+                  (let ((ready (plist-get options :on-start)))
+                    (apply start request
+                           (plist-put options :on-start
+                                      (lambda (record process)
+                                        (setq ready-record record ready-process process)
+                                        (funcall ready record process))))))))
+       (setq job (che-shell-job-start '("printf" "ready") (lambda (text) (setq result text))))
        (che-test-shell-job-wait (lambda () result))
+       (should (processp ready-process))
+       (should (eq ready-record (che-shell-job-record job)))
+       (should (eq ready-process (che-shell-job-process job)))
+       (should (eq ready-record (process-get ready-process 'che-execution-record)))
        (should (equal result "ready"))
        (should-not che-shell-job--owned)
        (should-not (che-shell-job-timer job))))))
@@ -238,8 +264,8 @@
   (che-test-with-shell-jobs
    (let ((finish (symbol-function 'che-execution--finish)) pending result job)
      (cl-letf (((symbol-function 'che-execution--finish)
-                (lambda (record status &optional code reason)
-                  (setq pending (list record status code reason)) record)))
+                (lambda (record status &optional code reason callback)
+                  (setq pending (list record status code reason callback)) record)))
        (setq job (che-shell-job-start '("printf" "record-barrier")
                                      (lambda (text) (setq result text))))
        (che-test-shell-job-wait
@@ -249,6 +275,7 @@
        (should-not (che-shell-job-done job))
        (should (eq (che-execution-record-status (che-shell-job-record job)) 'running))
        (apply finish pending)
+       (che-test-shell-job-wait (lambda () result))
        (che-shell-job--observe job)
        (should (equal result "record-barrier"))
        (should (eq (che-shell-job-status job) 'completed))))))

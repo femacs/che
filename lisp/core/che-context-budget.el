@@ -542,15 +542,22 @@ consumes the window but cannot be reclaimed by compaction."
       . ,(symbol-name
           (che-context-budget-snapshot-compaction-state snapshot))))))
 
-(defun che-context-budget--store-snapshot (session snapshot)
-  "Persist SNAPSHOT as SESSION's latest projection and publish its event."
-  (che-session-metadata-set
-   session che-context-budget-snapshot-metadata-key
-   (che-context-budget--snapshot-record snapshot))
-  (when che-session-auto-save
-    (unless (che-session-save-state session)
-      (error "Failed to persist context-budget snapshot")))
-  (che-context-budget--emit-snapshot session snapshot)
+(defun che-context-budget--store-snapshot (session snapshot &optional storage-observer calibration)
+  "Stage SNAPSHOT; notify STORAGE-OBSERVER of the settled storage handle."
+  (unless (or (null storage-observer) (functionp storage-observer))
+    (error "Invalid budget storage observer"))
+  (let ((handle
+         (che-session-update-metadata-async
+          session
+          (append (list (cons che-context-budget-snapshot-metadata-key
+                              (che-context-budget--snapshot-record snapshot)))
+                  (when calibration (list (cons 'contextBudgetCalibration calibration))))
+          nil
+          (lambda (&rest _notification)
+            (che-context-budget--emit-snapshot
+             session (che-context-budget-current-snapshot session))))))
+    (when storage-observer
+      (che-session-store-handle-then handle storage-observer)))
   snapshot)
 
 (defun che-context-budget-estimate-scale (session provider model)
@@ -574,9 +581,9 @@ consumes the window but cannot be reclaimed by compaction."
                   (che-context-budget-snapshot-estimated-used snapshot))))
      (t 1.0))))
 
-(defun che-context-budget--record-calibration
+(defun che-context-budget--calibration-record
     (session provider model estimate reported)
-  "Retain request scale and update it from exact input REPORTED once measured."
+  "Compute detached calibration from SESSION without mutating its live metadata."
   (let* ((previous (che-session-metadata-get session 'contextBudgetCalibration))
          (matches (and (equal (alist-get 'provider previous) (symbol-name provider))
                        (equal (alist-get 'model previous) model)))
@@ -589,14 +596,12 @@ consumes the window but cannot be reclaimed by compaction."
       (error "Invalid request context estimate scale"))
     (when (and (numberp reported) (> reported 0) (> estimate 0))
       (setq scale (max scale (* request-scale (/ (float reported) estimate)))))
-    (che-session-metadata-set
-     session 'contextBudgetCalibration
-     `((provider . ,(symbol-name provider)) (model . ,model)
+    `((provider . ,(symbol-name provider)) (model . ,model)
        (scale . ,scale) (requestScale . ,request-scale)
-       (requestEstimate . ,estimate)))))
+       (requestEstimate . ,estimate))))
 
 (cl-defun che-context-budget-record-snapshot
-    (session state provider model &key provider-input provider-output)
+    (session state provider model &key provider-input provider-output storage-observer)
   "Record request STATE for SESSION, PROVIDER and concrete MODEL.
 
 PROVIDER-INPUT and PROVIDER-OUTPUT are normalized provider measurements.
@@ -606,7 +611,12 @@ usage, so the two facts never overwrite or masquerade as each other."
     (unless (and (listp state) provider (symbolp provider)
                  (stringp model) (not (string-empty-p model)))
       (error "A context snapshot needs state, provider, and concrete model"))
-    (let* ((previous (che-context-budget-current-snapshot session))
+    (let* ((store (che-session-storage session))
+           (predecessor (che-session--owned-predecessor store))
+           (source (if predecessor
+                       (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                     session))
+           (previous (che-context-budget-current-snapshot source))
            (window (plist-get state :window))
            (usable (plist-get state :usable))
            (estimated (plist-get state :used))
@@ -638,36 +648,43 @@ usage, so the two facts never overwrite or masquerade as each other."
                  'required
                'within-limit)
              :allocations (che-context-allocation-table window))))
-      (che-context-budget--record-calibration
-       session provider model estimated reported)
-      (che-context-budget--store-snapshot session snapshot))))
+      (che-context-budget--store-snapshot
+       session snapshot storage-observer
+       (che-context-budget--calibration-record source provider model estimated reported)))))
 
-(defun che-context-budget-record-provider-usage
-    (session provider model usage)
+(cl-defun che-context-budget-record-provider-usage
+    (session provider model usage &key storage-observer)
   "Merge normalized provider USAGE into SESSION's current snapshot."
-  (when-let ((snapshot (and session
-                            (che-context-budget-current-snapshot session))))
-    (when (and (eq provider (che-context-budget-snapshot-provider snapshot))
-               (equal model (che-context-budget-snapshot-model snapshot))
-               (listp usage)
-               (or (numberp (plist-get usage :input-tokens))
-                   (numberp (plist-get usage :output-tokens))))
-      (let ((state
-             (list :window (che-context-budget-snapshot-window snapshot)
-                   :usable (che-context-budget-snapshot-usable snapshot)
-                   :used (che-context-budget-snapshot-estimated-used snapshot)
-                   :protected (che-context-budget-snapshot-protected snapshot)
-                   :protected-cap
-                   (che-context-budget-snapshot-protected-cap snapshot)
-                   :compactable
-                   (che-context-budget-snapshot-compactable snapshot)
-                   :should-compact
-                   (eq (che-context-budget-snapshot-compaction-state snapshot)
-                       'required))))
-        (che-context-budget-record-snapshot
-         session state provider model
-         :provider-input (plist-get usage :input-tokens)
-         :provider-output (plist-get usage :output-tokens))))))
+  (when session
+    (let* ((store (che-session-storage session))
+           (predecessor (che-session--owned-predecessor store))
+           (source (if predecessor
+                       (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                     session))
+           (snapshot (che-context-budget-current-snapshot source)))
+      (when snapshot
+	(when (and (eq provider (che-context-budget-snapshot-provider snapshot))
+		   (equal model (che-context-budget-snapshot-model snapshot))
+		   (listp usage)
+		   (or (numberp (plist-get usage :input-tokens))
+                       (numberp (plist-get usage :output-tokens))))
+	  (let ((state
+		 (list :window (che-context-budget-snapshot-window snapshot)
+                       :usable (che-context-budget-snapshot-usable snapshot)
+                       :used (che-context-budget-snapshot-estimated-used snapshot)
+                       :protected (che-context-budget-snapshot-protected snapshot)
+                       :protected-cap
+                       (che-context-budget-snapshot-protected-cap snapshot)
+                       :compactable
+                       (che-context-budget-snapshot-compactable snapshot)
+                       :should-compact
+                       (eq (che-context-budget-snapshot-compaction-state snapshot)
+			   'required))))
+            (che-context-budget-record-snapshot
+             session state provider model
+             :provider-input (plist-get usage :input-tokens)
+             :provider-output (plist-get usage :output-tokens)
+             :storage-observer storage-observer)))))))
 
 ;; ------------------------------------------------------------------
 ;; What the model is told

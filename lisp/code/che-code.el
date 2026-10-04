@@ -44,7 +44,6 @@
 (require 'che-status)
 (require 'che-stream)
 (require 'che-agent)
-(require 'che-agent-transcript)
 (require 'che-code-lsp)
 (che-code-intelligence-install-default-backends)
 (require 'che-tool-caller)

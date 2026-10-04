@@ -18,21 +18,19 @@
                    '((ok . t))))))
 
 (ert-deftest che-mcp-stdio-client-can_roundtrip_against_echo_process ()
-  "Test stdio client lifecycle against an echo process."
-  (let ((client (che-mcp-client-create
-                 :transport 'stdio
-                 :command '("cat"))))
-    (unwind-protect
-        (progn
-          (che-mcp-stdio-start client)
-          (let ((response (che-mcp-stdio-request
-                           client "tools/list" nil 2)))
-            (should (string= (cdr (assoc 'method response))
-                             "tools/list")))
-          (che-mcp-cancel client "1")
-          (should (eq (che-mcp-client-status client) 'running)))
-      (che-mcp-stop client))
-    (should (eq (che-mcp-client-status client) 'stopped))))
+  "Test stdio lifecycle after its owned asynchronous readiness notification."
+  (che-test-with-temp-dir
+   (let ((client (che-mcp-client-create :transport 'stdio :command '("cat"))) ready)
+     (unwind-protect
+         (progn
+           (che-mcp-stdio-start client (lambda (&rest _) (setq ready t)))
+           (che-test-await (lambda () ready))
+           (let ((response (che-mcp-stdio-request client "tools/list" nil 2)))
+             (should (string= (cdr (assoc 'method response)) "tools/list")))
+           (che-mcp-cancel client "1")
+           (should (eq (che-mcp-client-status client) 'running)))
+       (che-mcp-stop client))
+     (should (eq (che-mcp-client-status client) 'stopped)))))
 
 (ert-deftest che-mcp-delayed-readiness-cannot-revive-stopped-generation ()
   "Late native readiness and exit cannot touch a replacement connection."
@@ -365,8 +363,7 @@
             (list shell-file-name shell-command-switch "printf external-ok")
             nil
             log-file)))
-     (while (process-live-p (che-subagent-process subagent))
-       (accept-process-output (che-subagent-process subagent) 0.1))
+     (che-test-await (lambda () (memq (che-subagent-status subagent) '(completed failed))))
      (should (eq (che-subagent-status subagent) 'completed))
      (should (string= (che-subagent-external-output
                        (che-subagent-id subagent))
@@ -401,7 +398,10 @@
                         (lambda (&rest _args) (error "Immediate handle assumption"))))
                (setq agent (che-subagent-start-external "Delayed" '("/bin/cat") input log))
                (should-not (che-subagent-process agent))
-               (when cancel (che-subagent-cancel (che-subagent-id agent)))
+               (should (che-subagent-execution agent))
+               (when cancel
+                 (che-subagent-cancel (che-subagent-id agent))
+                 (should-not (che-execution-live-p (che-subagent-execution agent))))
                (let ((deadline (+ (float-time) 2)))
                  (while (and (or (not delivered) (not (che-subagent--terminal-p agent)))
                              (< (float-time) deadline))
@@ -431,14 +431,15 @@
          (che-task--loaded-p t)
          (che-subagent--registry (make-hash-table :test 'equal))
          (id "external-failure"))
-     (cl-letf (((symbol-function 'make-process)
+     (cl-letf (((symbol-function 'che-execution--local-start)
                 (lambda (&rest _args) (error "cannot start"))))
-       (should-error
-        (che-subagent-start-external
-         "External" '("missing") nil
-         (expand-file-name "subagent.log" temp-dir)
-         0 nil nil id)
-        :type 'error))
+       (let ((agent (che-subagent-start-external
+                     "External" '("missing") nil
+                     (expand-file-name "subagent.log" temp-dir)
+                     0 nil nil id)))
+         (che-test-await (lambda () (eq (che-subagent-status agent) 'failed)))
+         (che-test-await (lambda () (not (che-execution-record-pending-finish
+                                        (che-subagent-execution agent)))))))
      (should (eq (che-subagent-status
                   (gethash id che-subagent--registry))
                  'failed))

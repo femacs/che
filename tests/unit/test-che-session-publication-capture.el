@@ -1,6 +1,7 @@
 ;;; test-che-session-publication-capture.el --- Private source capture -*- lexical-binding: t -*-
 (require 'ert)
 (require 'che-session-publication-capture)
+(require 'che-session-publication-json)
 
 (defun che-test-publication-source ()
   "Return a fresh mutable source with durable and transient fields."
@@ -159,6 +160,79 @@
         ('occurrences (setf (che-session-publication-capture-string-count capture) 65536)))
       (should-error (che-test-publication-drive capture))
       (should (che-session-publication-capture-closed capture)))))
+
+(ert-deftest che-publication-capture-value-preserves-sealed-records-and-refuses-late-drift ()
+  (let* ((text (copy-sequence "sealed中😀"))
+         (empty (make-hash-table :test #'equal))
+         (records (list (list (cons 'type "header") (cons 'id text))
+                        (list (cons 'type "state") (cons 'metadata empty))))
+         (capture (che-session-publication-capture-create-value records)))
+    (unwind-protect
+        (progn
+          (should-not (che-session-publication-capture-matches-value-p capture records))
+          (che-test-publication-drive capture)
+          (let* ((snapshot (che-session-publication-capture-snapshot capture))
+                 (before (json-encode snapshot)))
+            (should (che-session-publication-capture-matches-value-p capture records))
+            (should-not (eq snapshot records))
+            (should-not (eq (cdr (assq 'id (car snapshot))) text))
+            ;; The caller replaces its current root without touching the old one.
+            (should-not (che-session-publication-capture-matches-value-p
+                         capture (append records (list '((type . "extra"))))))
+            (aset text 0 ?X)
+            (should-not (che-session-publication-capture-matches-value-p capture records))
+            (should (equal before (json-encode snapshot)))
+            (aset text 0 ?s)
+            (should (che-session-publication-capture-matches-value-p capture records))
+            (puthash "late" t empty)
+            (should-not (che-session-publication-capture-matches-value-p capture records))
+            (should (equal before (json-encode snapshot)))))
+      (che-session-publication-capture-close capture))))
+
+(ert-deftest che-publication-capture-value-rechecks-sources-after-stream-equality ()
+  (let* ((left (list (list (cons 'content (make-string 7000 ?a)))))
+         (right (list (list :content (make-string 7000 ?a))))
+         (left-capture (che-session-publication-capture-create-value left))
+         (right-capture (che-session-publication-capture-create-value right))
+         pair)
+    (unwind-protect
+        (progn
+          (che-test-publication-drive left-capture)
+          (che-test-publication-drive right-capture)
+          (setq pair (che-session-publication-json-pair-create
+                      (che-session-publication-capture-snapshot left-capture)
+                      (che-session-publication-capture-snapshot right-capture)))
+          (should (eq 'pending (che-session-publication-json-pair-step pair)))
+          ;; Equality of private snapshots must not bless this later source edit.
+          (aset (plist-get (car right) :content) 6999 ?b)
+          (let ((steps 0) (outcome 'pending))
+            (while (eq outcome 'pending)
+              (setq outcome (che-session-publication-json-pair-step pair))
+              (when (> (cl-incf steps) 10000) (ert-fail "Pair did not settle")))
+            (should (eq outcome 'equal)))
+          (should (che-session-publication-capture-matches-value-p left-capture left))
+          (should-not (che-session-publication-capture-matches-value-p right-capture right)))
+      (when pair (che-session-publication-json-pair-close pair))
+      (che-session-publication-capture-close left-capture)
+      (che-session-publication-capture-close right-capture))))
+
+(ert-deftest che-publication-capture-value-keeps-no-excluded-fields-or-refusal-data ()
+  (let* ((value (list :authorizations (list (copy-sequence "observation"))))
+         (capture (che-session-publication-capture-create-value value)))
+    (che-test-publication-drive capture)
+    (should (equal value (che-session-publication-capture-snapshot capture)))
+    (setcar (plist-get value :authorizations) "changed")
+    (should-not (che-session-publication-capture-matches-value-p capture value))
+    (che-session-publication-capture-close capture)
+    (should-not (che-session-publication-capture-matches-value-p capture value)))
+  (let* ((value (list 'cycle))
+         (_ (setcdr value value))
+         (capture (che-session-publication-capture-create-value value)))
+    (should-error (che-test-publication-drive capture))
+    (should (che-session-publication-capture-closed capture))
+    (should-not (che-session-publication-capture-work capture))
+    (should-not (che-session-publication-capture-check capture))
+    (should-not (che-session-publication-capture-snapshot capture))))
 
 (provide 'test-che-session-publication-capture)
 ;;; test-che-session-publication-capture.el ends here

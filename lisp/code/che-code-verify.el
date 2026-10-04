@@ -738,6 +738,7 @@ decisions keep the build sandbox."
                   :name (format "che-verify-%s"
                                 (che-verification-step-id step))
                   :buffer buffer
+                  :on-error (lambda (_execution reason) (finish 'blocked nil reason))
                   :filter
                   (lambda (process chunk)
                     (unless done

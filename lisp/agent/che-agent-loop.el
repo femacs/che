@@ -374,15 +374,37 @@
      (failureState . ,(che-agent-failure-state-to-alist
                        (che-agent--failure-state run))))))
 
-(defun che-agent--persist-execution-context (run)
-  "Refresh RUN's durable executable context and return its record."
-  (when (che-agent--durable-intervention-p run)
+(defun che-agent--persist-execution-context (run &optional continuation)
+  "Commit RUN's executable context, then settle optional CONTINUATION safely."
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid executable context continuation"))
+  (if (not (che-agent--durable-intervention-p run))
+      (when (and continuation
+                 (not (che-agent-run-state-cancelled run))
+                 (not (che-agent-ending-p run)))
+        (funcall continuation))
     (let* ((session (che-agent-run-state-session run))
            (run-id (che-agent-run-state-run-id run))
-           (record (che-run-intervention-current session run-id)))
-      (che-run-intervention-set-execution-context
+           (record (che-run-intervention--require-prepared session run-id))
+           (base-id (format "%s:%d:context-commit"
+                            run-id (che-agent-run-state-step run))))
+      (when continuation
+        (setf (che-agent-run-state-intervention-continuation run) continuation
+              (che-agent-run-state-intervention-boundary-id run) base-id))
+      (che-agent--observe-storage
+       run (che-run-intervention-set-execution-context
        session run-id (che-run-intervention-revision record)
-       (che-agent--execution-context run)))))
+       (che-agent--execution-context run)
+       :committed-continuation
+       (when continuation
+         (lambda (_committed)
+           (che-agent--settle-intervention-boundary
+            run (che-run-intervention-reached-phase record)
+            (che-run-intervention-reached-boundary record)
+            'dispatch-model continuation base-id
+            :response-ref (che-run-intervention-response-ref record)
+            :effect-plan-ref (che-run-intervention-effect-plan-ref record)
+            :tool-batch-id (che-run-intervention-tool-batch-id record))))) 'context))))
 
 (defun che-agent--intervention-boundary-id (run boundary)
   "Return a stable execution boundary id for RUN and BOUNDARY."
@@ -391,77 +413,99 @@
           (che-agent-run-state-step run)
           boundary))
 
+(cl-defun che-agent--settle-intervention-boundary
+    (run phase boundary next-action continuation base-id
+         &key response-ref effect-plan-ref tool-batch-id)
+  "Settle RUN's owned boundary after pending controls and publication."
+  (when (and (not (che-agent-ending-p run))
+             (not (che-agent-run-state-cancelled run))
+             (eq continuation (che-agent-run-state-intervention-continuation run))
+             (equal base-id (che-agent-run-state-intervention-boundary-id run)))
+    (let* ((session (che-agent-run-state-session run))
+           (run-id (che-agent-run-state-run-id run))
+           (store (che-session-storage session))
+           (again (lambda (&rest _notification)
+                    (che-agent--settle-intervention-boundary
+                     run phase boundary next-action continuation base-id
+                     :response-ref response-ref :effect-plan-ref effect-plan-ref
+                     :tool-batch-id tool-batch-id))))
+      (unless (or (che-session-store-frozen-p store)
+                  (che-session-store--chain-continuation store again))
+        (let ((record (che-run-intervention-current session run-id)))
+          (pcase (che-run-intervention-state record)
+            ((or 'paused 'held)
+             (che-agent--set-phase run (che-run-intervention-state record)))
+            ((or 'stopping 'stopped 'closed) nil)
+            ((or 'running 'pause-pending 'hold-pending)
+             (if (or (eq 'pause-pending (che-run-intervention-state record))
+                     (and (eq 'hold-pending (che-run-intervention-state record))
+                          (eq boundary 'before-model-request)))
+                 (che-agent--observe-storage
+                  run
+                  (che-run-intervention-reach-boundary
+                   session run-id (che-run-intervention-revision record)
+                   phase boundary
+                   (format "%s:%d" base-id (che-run-intervention-revision record))
+                   :response-ref response-ref :effect-plan-ref effect-plan-ref
+                   :tool-batch-id tool-batch-id :next-action next-action
+                   :execution-context (che-agent--execution-context run)
+                   :agent-continuation again)
+                  'boundary)
+               ;; Remove ownership before invocation, including reentrant calls.
+               (setf (che-agent-run-state-intervention-continuation run) nil
+                     (che-agent-run-state-intervention-boundary-id run) nil)
+               (funcall continuation)
+               t))))))))
+
 (cl-defun che-agent--reach-intervention-boundary
     (run phase boundary next-action continuation
          &key response-ref effect-plan-ref tool-batch-id boundary-id)
-  "Persist RUN at BOUNDARY, invoking or retaining CONTINUATION."
+  "Persist RUN at BOUNDARY and settle observer controls before CONTINUATION."
   (if (not (che-agent--durable-intervention-p run))
-      (funcall continuation)
+      (unless (or (che-agent-ending-p run)
+                  (che-agent-run-state-cancelled run))
+        (funcall continuation))
     (let* ((session (che-agent-run-state-session run))
            (run-id (che-agent-run-state-run-id run))
            (base-id (or boundary-id
                         (che-agent--intervention-boundary-id run boundary)))
-           (record (che-run-intervention-current session run-id)))
+           (record (che-run-intervention--require-prepared session run-id))
+           (callback
+            (lambda (&rest _notification)
+              (che-agent--settle-intervention-boundary
+               run phase boundary next-action continuation base-id
+               :response-ref response-ref :effect-plan-ref effect-plan-ref
+               :tool-batch-id tool-batch-id))))
       (setf (che-agent-run-state-intervention-continuation run) continuation
             (che-agent-run-state-intervention-boundary-id run) base-id)
-      (when (memq (che-run-intervention-state record)
-                  '(running pause-pending hold-pending))
-        (setq record
-              (che-run-intervention-reach-boundary
-               session run-id (che-run-intervention-revision record)
-               phase boundary base-id
-               :response-ref response-ref
-               :effect-plan-ref effect-plan-ref
-               :tool-batch-id tool-batch-id
-               :next-action next-action
-               :execution-context (che-agent--execution-context run))))
-      ;; Boundary observers may request pause synchronously.  Materialize that
-      ;; request at this same safe point before any continuation can run.
-      (setq record (che-run-intervention-current session run-id))
-      (when (or (eq 'pause-pending (che-run-intervention-state record))
-                (and (eq boundary 'before-model-request)
-                     (eq 'hold-pending
-                         (che-run-intervention-state record))))
-        (setq record
-              (che-run-intervention-reach-boundary
-               session run-id (che-run-intervention-revision record)
-               phase boundary
-               (format "%s:%d" base-id
-                       (che-run-intervention-revision record))
-               :response-ref response-ref
-               :effect-plan-ref effect-plan-ref
-               :tool-batch-id tool-batch-id
-               :next-action next-action
-               :execution-context (che-agent--execution-context run))))
-      (pcase (che-run-intervention-state record)
-        ('running
-         (setf (che-agent-run-state-intervention-continuation run) nil
-               (che-agent-run-state-intervention-boundary-id run) nil)
-         (funcall continuation))
-        ((or 'paused 'held)
-         (che-agent--set-phase run (che-run-intervention-state record)))
-        ((or 'stopping 'stopped 'closed) nil)
-        ;; A hold requested before an earlier boundary remains armed while the
-        ;; current continuation advances toward before-model-request.
-        ('hold-pending
-         (setf (che-agent-run-state-intervention-continuation run) nil
-               (che-agent-run-state-intervention-boundary-id run) nil)
-         (funcall continuation))))))
+      (if (memq (che-run-intervention-state record)
+                '(running pause-pending hold-pending))
+          (che-agent--observe-storage
+           run (che-run-intervention-reach-boundary
+           session run-id (che-run-intervention-revision record)
+           phase boundary base-id :response-ref response-ref
+           :effect-plan-ref effect-plan-ref :tool-batch-id tool-batch-id
+           :next-action next-action
+           :execution-context (che-agent--execution-context run)
+           :agent-continuation callback) 'boundary)
+        (funcall callback)))))
 
 (defun che-agent-continue-intervention (run)
-  "Continue RUN after its durable intervention was resumed."
+  "Continue resumed RUN once, after all owned observer controls are committed."
   (let* ((session (che-agent-run-state-session run))
          (record (and session
                       (che-run-intervention-current
                        session (che-agent-run-state-run-id run))))
-         (continuation
-          (che-agent-run-state-intervention-continuation run)))
-    (when (and record (eq 'running (che-run-intervention-state record))
-               continuation (not (che-agent-run-state-done run)))
-      (setf (che-agent-run-state-intervention-continuation run) nil
-            (che-agent-run-state-intervention-boundary-id run) nil)
-      (funcall continuation)
-      t)))
+         (continuation (che-agent-run-state-intervention-continuation run)))
+    (when (and record continuation)
+      (che-agent--settle-intervention-boundary
+       run (che-run-intervention-reached-phase record)
+       (che-run-intervention-reached-boundary record)
+       (che-run-intervention-next-action record)
+       continuation (che-agent-run-state-intervention-boundary-id run)
+       :response-ref (che-run-intervention-response-ref record)
+       :effect-plan-ref (che-run-intervention-effect-plan-ref record)
+       :tool-batch-id (che-run-intervention-tool-batch-id record)))))
 
 (defcustom che-agent-work-plan-finalization-max-attempts 2
   "Maximum prompted attempts to close an active work plan before stopping."
@@ -529,19 +573,100 @@ watching a run must not be able to change what the run does.")
    :reason (che-requirement-intake-rationale blocker))
   (che-agent--finish run 'stopped 'requirement-blocked))
 
-(defun che-agent--recover-work-plan-before-capability-freeze (run)
-  "Recover RUN's interrupted work plan before freezing executable facts.
-
-The recovery may advance the durable plan revision.  When RUN already owns a
-snapshot, declare that exact transition so restart recovery can replace the
-snapshot instead of being mistaken for external drift."
+(defun che-agent--recover-work-plan-before-capability-freeze (run continuation)
+  "Retain CONTINUATION while RUN commits recovery before capability freezing."
+  (unless (functionp continuation)
+    (error "Invalid Plan recovery continuation"))
   (when-let* ((session (che-agent-run-state-session run))
               (before (che-work-plan-current session)))
-    (let ((before-revision (che-work-plan-revision before))
-          (plan (che-work-plan-recover-current session)))
-      (when (/= before-revision (che-work-plan-revision plan))
-        (che-agent--request-capability-refresh run 'run-recovery '(plan)))
-      plan)))
+    (let* ((before-revision (che-work-plan-revision before))
+           (durable (che-agent--durable-intervention-p run))
+           (base-id (format "%s:plan-recovery:%d"
+                            (che-agent--intervention-boundary-id
+                             run 'before-model-request)
+                            before-revision)))
+      (when durable
+        (setf (che-agent-run-state-intervention-continuation run) continuation
+              (che-agent-run-state-intervention-boundary-id run) base-id))
+      (let ((handle
+             (che-work-plan-recover-current
+              session
+              (lambda (plan)
+                (unless (or (che-agent-ending-p run)
+                            (che-agent-run-state-cancelled run))
+                  (when (/= before-revision (che-work-plan-revision plan))
+                    (che-agent--request-capability-refresh run 'run-recovery '(plan)))
+                  (if durable
+                      (che-agent--settle-intervention-boundary
+                       run 'next-request 'before-model-request 'dispatch-model
+                       continuation base-id)
+                    (funcall continuation)))))))
+        (when (and (null handle) durable
+                   (eq continuation (che-agent-run-state-intervention-continuation run))
+                   (equal base-id (che-agent-run-state-intervention-boundary-id run)))
+          (setf (che-agent-run-state-intervention-continuation run) nil
+                (che-agent-run-state-intervention-boundary-id run) nil))
+        (che-agent--observe-storage run handle 'plan-recovery)))))
+
+(defun che-agent--initialize-work-target-before-capability-freeze (run continuation)
+  "Retain CONTINUATION while RUN commits its explicit root target."
+  (when-let* ((session (che-agent-run-state-session run)))
+    (let* ((durable (che-agent--durable-intervention-p run))
+           (base-id (format "%s:target-initialization"
+                            (che-agent--intervention-boundary-id
+                             run 'before-model-request))))
+      (when durable
+        (setf (che-agent-run-state-intervention-continuation run) continuation
+              (che-agent-run-state-intervention-boundary-id run) base-id))
+      (let ((handle
+             (che-work-target-ensure-active
+              session
+              (lambda (_target)
+                (unless (or (che-agent-ending-p run)
+                            (che-agent-run-state-cancelled run))
+                  (if durable
+                      (che-agent--settle-intervention-boundary
+                       run 'next-request 'before-model-request 'dispatch-model
+                       continuation base-id)
+                    (funcall continuation)))))))
+        (if handle
+            (che-agent--observe-storage run handle 'work-target-initialization)
+          (if durable
+              (che-agent--settle-intervention-boundary
+               run 'next-request 'before-model-request 'dispatch-model
+               continuation base-id)
+            (funcall continuation)))
+        t))))
+
+(defun che-agent--prepare-turn-after-plan-recovery (run)
+  "Initialize RUN's root before freezing its capability snapshot."
+  (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+    (let ((continuation
+           (lambda () (che-agent--prepare-turn-after-target-initialization run))))
+      (unless (che-agent--initialize-work-target-before-capability-freeze run continuation)
+        (funcall continuation)))))
+
+(defun che-agent--prepare-turn-after-target-initialization (run)
+  "Prepare RUN once after initialization and the owned safe boundary settle."
+  (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+    (let ((blocker (che-agent--requirement-blocker run)))
+      (if blocker
+          (che-agent--block-for-requirement run blocker)
+        (che-log-timing-mark "plan-recovery")
+        (when (che-agent--synchronize-capability-snapshot run)
+          (che-log-timing-mark "capability")
+          (setf (che-agent-run-state-step run)
+                (1+ (che-agent-run-state-step run)))
+          (che-agent--apply-incorporation run)
+          (che-agent--hook-all 'che-plugin-pre-step-functions run)
+          (che-log-timing-mark "incorporate")
+          (che-agent--transform-context run)
+          (che-log-timing-mark "transform")
+          (setf (che-agent-run-state-turn-open run) t)
+          (che-agent--persist-execution-context
+           run (lambda ()
+                 (che-agent--emit run 'turn-start)
+                 (che-agent--dispatch run))))))))
 
 (defun che-agent--turn (run)
   "Run one agent turn for RUN."
@@ -555,28 +680,18 @@ snapshot instead of being mistaken for external drift."
      ((che-agent-budget-exhausted-p
        (che-agent-run-state-max-steps run)
        (che-agent-run-state-step run))
-     (che-agent--finish run 'stopped 'max-steps))
+      (che-agent--finish run 'stopped 'max-steps))
      (t
       (che-agent--reach-intervention-boundary
        run 'next-request 'before-model-request 'dispatch-model
        (lambda ()
          (che-agent--apply-pending-model-switch run)
          (che-log-timing-mark "model-switch")
-         (che-agent--recover-work-plan-before-capability-freeze run)
-         (che-log-timing-mark "plan-recovery")
-         (when (che-agent--synchronize-capability-snapshot run)
-           (che-log-timing-mark "capability")
-           (setf (che-agent-run-state-step run)
-                 (1+ (che-agent-run-state-step run)))
-           (che-agent--apply-incorporation run)
-           (che-agent--hook-all 'che-plugin-pre-step-functions run)
-           (che-log-timing-mark "incorporate")
-           (che-agent--transform-context run)
-           (che-log-timing-mark "transform")
-           (setf (che-agent-run-state-turn-open run) t)
-           (che-agent--persist-execution-context run)
-           (che-agent--emit run 'turn-start)
-           (che-agent--dispatch run))))))))
+         (let ((continuation
+                (lambda () (che-agent--prepare-turn-after-plan-recovery run))))
+           (unless (che-agent--recover-work-plan-before-capability-freeze
+                    run continuation)
+             (funcall continuation)))))))))
 
 (defun che-agent--apply-pending-model-switch (run)
   "Atomically apply RUN's pending model switch before a request starts."
@@ -677,8 +792,6 @@ snapshot instead of being mistaken for external drift."
            state-session))
          (che-tool-caller-current-session execution-session)
          (tools (che-agent--provider-tools)))
-    (when state-session
-      (che-work-target-ensure-active state-session))
     (setf (che-agent-run-state-connection-profile run) connection)
     (che-run-capability-capture
      :revision revision
@@ -943,60 +1056,97 @@ digest to the next request."
                                     provider model options overhead))))))
 
 (defun che-agent--finish (run status reason)
-  "Finish RUN once with STATUS and REASON and emit the final event."
+  "Fence RUN now and report STATUS only after its terminal storage settlement."
+  (unless (che-agent-ending-p run)
+    (setf (che-agent-run-state-status run) 'closing)
+    (let ((session (che-agent-run-state-session run)))
+      (if (not (and session (che-session-id session)
+                    (che-session-created-at session) (che-session-updated-at session)))
+          (che-agent--publish-finish run status reason)
+        (condition-case err
+            (progn
+              (when-let ((response-ref (che-agent-run-state-pending-response-ref run)))
+                (che-run-intervention-clear-response session response-ref))
+              (let* ((run-id (che-agent-run-state-run-id run))
+                     (record (che-run-intervention--require-prepared session run-id))
+                     (completion-id (format "%s:finished:%s" run-id status))
+                     (settled
+                      (lambda (_record)
+                        (when (eq 'closing (che-agent-run-state-status run))
+                          (setf (che-agent-run-state-pending-response-ref run) nil)
+                          (che-agent--publish-finish run status reason))))
+                     (handle
+                      (if (eq 'stopping (che-run-intervention-state record))
+                          (che-run-intervention-complete-stop
+                           session run-id (che-run-intervention-revision record)
+                           completion-id
+                           (and (listp reason)
+                                (plist-get reason :uncancelled-operation-ids)
+                                'effect-reconciliation-required)
+                           :committed-continuation settled)
+                        (che-run-intervention-close
+                         session run-id (che-run-intervention-revision record)
+                         completion-id status :committed-continuation settled))))
+                (unless (che-session-store-handle-p handle)
+                  (error "Terminal admission returned no owned settlement"))
+                (che-session-store-handle-then
+                 handle
+                 (lambda (result)
+                   (when (eq 'closing (che-agent-run-state-status run))
+                     (che-agent--publish-finish
+                      run 'error
+                      (list :storage-status (che-session-store-handle-status result)
+                            :storage-reason (or (che-session-store-handle-reason result)
+                                                (che-session-store-handle-value result))
+                            :storage-operation-id (che-session-store-handle-id result)
+                            :requested-status status
+                            :requested-reason reason)))))))
+          (error
+           (che-agent--publish-finish
+            run 'error (list :storage-status 'refused
+                             :storage-reason (error-message-string err)
+                             :requested-status status
+                             :requested-reason reason))))))))
+
+(defun che-agent--publish-finish (run status reason)
+  "Settle RUN's runtime once, after commit or a reported storage failure."
   (unless (che-agent-run-state-done run)
-    (che-agent--close-turn run status reason)
-    (when-let* ((response-ref
-                 (che-agent-run-state-pending-response-ref run))
-                (session (che-agent-run-state-session run)))
-      (che-run-intervention-clear-response session response-ref)
-      (setf (che-agent-run-state-pending-response-ref run) nil))
-    (when (che-agent--durable-intervention-p run)
-      (let* ((session (che-agent-run-state-session run))
-             (run-id (che-agent-run-state-run-id run))
-             (record (che-run-intervention-current session run-id))
-             (completion-id
-              (format "%s:finished:%s" run-id status)))
-        (if (eq 'stopping (che-run-intervention-state record))
-            (che-run-intervention-complete-stop
-             session run-id (che-run-intervention-revision record)
-             completion-id
-             (and (listp reason)
-                  (plist-get reason :uncancelled-operation-ids)
-                  'effect-reconciliation-required))
-          (che-run-intervention-close
-           session run-id (che-run-intervention-revision record)
-           completion-id status))))
+    (condition-case err
+        (progn
+          (che-agent--close-turn run status reason)
+          (che-agent--set-phase run 'finished)
+          (when-let ((session (che-agent-run-state-session run)))
+            (che-run-intervention-unregister-runtime
+             session (che-agent-run-state-run-id run) run))
+          (che-agent--clear-overflow-recovery run))
+      (error
+       (setq reason (list :kind 'runtime-settlement-failed
+                          :requested-status status
+                          :cause (error-message-string err))
+             status 'error)))
     (setf (che-agent-run-state-done run) t
           (che-agent-run-state-status run) status
           (che-agent-run-state-reason run) reason)
-    (che-agent--set-phase run 'finished)
-    (che-agent--clear-overflow-recovery run)
-    ;; Between turns, with no request in flight, is where a summary can be
-    ;; written without racing the turn it describes.
-    (when (eq status 'completed)
-      (che-agent--maybe-auto-compact run))
-
-    (when-let* ((session (che-agent-run-state-session run)))
-      (che-run-intervention-unregister-runtime
-       session (che-agent-run-state-run-id run) run))
     (let ((successor-inputs
            (che-agent--queue-order
             run (che-agent-run-state-successor-incorporation-queue run))))
       (setf (che-agent-run-state-successor-incorporation-queue run) nil)
       (che-agent--emit
-     run 'agent-end
-     :status status
-     :reason reason
-     :content (che-agent-run-state-content run)
-     :tool-calls (che-agent-run-state-tool-calls run)
-     :tool-results (che-agent-run-state-tool-results run)
-     :tool-events (che-agent-run-state-tool-events run)
-     :raw-request (che-agent-run-state-raw-request run)
-     :raw-response (che-agent-run-state-raw-response run)
-     :steps (che-agent-run-state-step run)
-     :run-stage (che-agent-run-state-run-stage run)
-     :successor-incorporations successor-inputs))))
+       run 'agent-end
+       :status status
+       :reason reason
+       :content (che-agent-run-state-content run)
+       :tool-calls (che-agent-run-state-tool-calls run)
+       :tool-results (che-agent-run-state-tool-results run)
+       :tool-events (che-agent-run-state-tool-events run)
+       :raw-request (che-agent-run-state-raw-request run)
+       :raw-response (che-agent-run-state-raw-response run)
+       :steps (che-agent-run-state-step run)
+       :run-stage (che-agent-run-state-run-stage run)
+       :successor-incorporations successor-inputs))
+    ;; Only a known successful publication may start compaction.
+    (when (eq status 'completed)
+      (che-agent--maybe-auto-compact run))))
 
 (defun che-agent--close-turn (run status &optional reason)
   "Close RUN's current turn once with STATUS and REASON."
@@ -1382,7 +1532,8 @@ state and are rebuilt after compaction instead of entering the transcript."
       (che-log-timing-mark "budget-final")
       (che-context-budget-record-snapshot
        (che-agent-run-state-session run) request-state
-       (che-agent-run-state-provider run) (che-agent-run-state-model run))
+       (che-agent-run-state-provider run) (che-agent-run-state-model run)
+       :storage-observer (lambda (handle) (che-agent--observe-storage run handle 'budget)))
       (che-log-timing-mark "budget-record")
       (when (> (plist-get request-state :used)
                (plist-get request-state :usable))
@@ -1563,7 +1714,8 @@ A request timeout has unknown computation cost and never triggers replay."
          (che-agent-run-state-provider run)
          (che-agent-run-state-model run)
          (or (plist-get payload :usage)
-             (plist-get result :usage)))
+             (plist-get result :usage))
+         :storage-observer (lambda (handle) (che-agent--observe-storage run handle 'provider-usage)))
         (che-agent--set-phase run 'result-ready)
         (when stream
           (che-agent--stream-all stream-content)
@@ -1580,39 +1732,43 @@ A request timeout has unknown computation cost and never triggers replay."
           (setf (che-agent-run-state-raw-response run)
                 (plist-get result :raw-response)))
         (if (che-agent--durable-intervention-p run)
-            (let* ((response-ref
-                    (format "response-%s-%d"
-                            (che-agent-run-state-run-id run)
-                            (che-agent-run-state-step run)))
-                   (_stored
-                    (che-run-intervention-persist-response
-                     (che-agent-run-state-session run)
-                     (che-agent-run-state-run-id run)
-                     (che-agent-run-state-step run)
-                     response-ref request-id
-                     (che-agent-run-state-provider run)
-                     (che-agent-run-state-model run) result)))
-              (setf (che-agent-run-state-pending-response-ref run)
-                    response-ref)
-              (che-agent--reach-intervention-boundary
-               run 'response-ready
-               'response-persisted-before-parse 'parse-response
-               (lambda ()
-                 (let ((rebuilt
-                        (che-run-intervention-response-result
-                         (che-agent-run-state-session run)
-                         response-ref)))
-                   (unless rebuilt
-                     (error "Pending Agent response is missing: %s"
-                            response-ref))
-                   (setq rebuilt
-                         (plist-put
-                          (plist-put rebuilt :raw-request
-                                     (che-agent-run-state-raw-request run))
-                          :raw-response
-                          (che-agent-run-state-raw-response run)))
-                   (che-agent--handle-result run rebuilt)))
-               :response-ref response-ref))
+            (let ((response-ref
+                   (format "response-%s-%d"
+                           (che-agent-run-state-run-id run)
+                           (che-agent-run-state-step run))))
+              ;; The full result content is committed once by the owned result
+              ;; payload job, then this Run's checkpoint is committed in the same
+              ;; Session write order, and only then may this Run parse the
+              ;; response or dispatch any effect.
+              (che-run-intervention-persist-response-async
+               (che-agent-run-state-session run)
+               (che-agent-run-state-run-id run)
+               (che-agent-run-state-step run)
+               response-ref request-id
+               (che-agent-run-state-provider run)
+               (che-agent-run-state-model run) result
+               (lambda (_descriptor &rest _settled)
+                 (setf (che-agent-run-state-pending-response-ref run)
+                       response-ref)
+                 (che-agent--reach-intervention-boundary
+                  run 'response-ready
+                  'response-persisted-before-parse 'parse-response
+                  (lambda ()
+                    (let ((rebuilt
+                           (che-run-intervention-response-result
+                            (che-agent-run-state-session run)
+                            response-ref)))
+                      (unless rebuilt
+                        (error "Pending Agent response is missing: %s"
+                               response-ref))
+                      (setq rebuilt
+                            (plist-put
+                             (plist-put rebuilt :raw-request
+                                        (che-agent-run-state-raw-request run))
+                             :raw-response
+                             (che-agent-run-state-raw-response run)))
+                      (che-agent--handle-result run rebuilt)))
+                  :response-ref response-ref))))
           (che-agent--handle-result run result)))
     (error
      (let ((message (error-message-string err)))
@@ -1620,176 +1776,193 @@ A request timeout has unknown computation cost and never triggers replay."
        (che-agent--finish run 'error message)))))
 
 (cl-defun che-agent--dispatch-model (run stream &optional retry-attempt)
-  "Dispatch RUN through the unified model runtime using STREAM when non-nil.
+	  "Dispatch RUN through the unified model runtime using STREAM when non-nil.
 RETRY-ATTEMPT counts transport retries for this one model turn."
-  (when-let ((blocker (che-agent--requirement-blocker run)))
-    (che-agent--block-for-requirement run blocker)
-    (cl-return-from che-agent--dispatch-model nil))
-  (let* ((options (plist-put (che-agent--options-for-turn run) :stream stream))
-         (timeout (che-llm--request-timeout
-                   (list :connection-profile (plist-get options :connection-profile))
-                   options))
-         (content (che-agent--stream-text-create))
-         (reasoning (che-agent--stream-text-create))
-         (received-payload nil)
-         (request-id nil)
-         (attempt (or retry-attempt 0))
-         (tool-overhead
-          (che-context-budget-measure-tool-schemas
-           (plist-get options :tools)))
-         (request-messages
-          (prog1 (che-agent--request-messages run tool-overhead)
-            (che-log-timing-mark "budget"))))
-    (setf (che-agent-run-state-handle run) nil)
-    (che-agent--set-phase
-     run 'model-request
-     (and (numberp timeout) (> timeout 0)
-          (<= (* 1000 timeout)
-              che-requirement-safe-checkpoint-max-horizon-ms)
-          (+ (round (* 1000 (float-time))) (round (* 1000 timeout))))
-     (and (numberp timeout) (> timeout 0)
-          (<= (* 1000 timeout)
-              che-requirement-safe-checkpoint-max-horizon-ms)
-          'model-timeout))
-    (let ((request-handle
-           (che-model-request-events
-            (che-agent-run-state-provider run)
-            request-messages
-            (lambda (event)
-        (unless (che-agent-run-state-cancelled run)
-          (let ((payload (che-model-event-payload event)))
-            (pcase (che-model-event-type event)
-              ('started
-               (setq request-id (che-model-event-request-id event))
-               (che-agent--emit
-                run 'model-request-started
-                :provider (che-model-event-provider event)
-                :model (che-model-event-model event)
-                :request-id (che-model-event-request-id event)
-                :snapshot-id
-                (when-let* ((snapshot
-                             (che-agent-run-state-capability-snapshot run)))
-                  (che-run-capability-snapshot-id snapshot))))
-              ('text-delta
-               (setq received-payload t)
-               (when stream
-                 (che-agent--publish-model-delta
-                  run 'stream-chunk content (plist-get payload :delta))))
-              ('reasoning-delta
-               (setq received-payload t)
-               (when stream
-                 (che-agent--publish-model-delta
-                  run 'stream-reasoning reasoning
-                  (plist-get payload :delta))))
-              ('tool-call-delta
-               (setq received-payload t)
-               (che-agent--emit run 'model-tool-call-delta
-                                 :delta payload))
-              ('usage
-               (setq received-payload t)
-               (che-agent--emit run 'model-usage :usage payload))
-              ('completed
-               (che-agent--accept-completed-model-result
-                run stream content reasoning payload request-id))
-              ('error
-               (let ((message (plist-get payload :message))
-                     (class (plist-get payload :class)))
-                 (cond
-                  ((and (not received-payload)
-                        che-agent-overflow-recovery
-                        (che-context-overflow-error-p message)
-                        (not (che-agent-overflow-recovered-p run)))
-                   ;; The request was inside our estimate but not inside the
-                   ;; model's window, and nothing was executed.  Compaction is
-                   ;; local state, so it is still available: make the request
-                   ;; small enough and send it once more.
-                   (che-agent--mark-overflow-recovered run)
-                   (che-agent--emit
-                    run 'model-retry
-                    :attempt (1+ attempt)
-                    :reason 'context-overflow
-                    :message (truncate-string-to-width message 256 nil nil t))
-                   (che-agent-recover-context-overflow
-                    run
-                    (lambda ()
-                      (unless (or (che-agent-run-state-cancelled run)
-                                  (che-agent-run-state-done run))
-                        (che-agent--dispatch-model run stream (1+ attempt))))
-                    (lambda (why)
-                      (unless (or (che-agent-run-state-cancelled run)
-                                  (che-agent-run-state-done run))
-                        (che-agent--finish
-                         run 'error
-                         (format "%s (%s)" message why))))))
-                  ((and (not received-payload)
-                        (< attempt che-agent-model-transport-retries)
-                        (che-agent--transient-model-error-p message class))
-                   (let* ((retry (1+ attempt))
-                          (delay (che-agent--transport-retry-delay attempt)))
-                     (che-agent--set-phase
-                      run 'retry-wait
-                      (+ (round (* 1000 (float-time)))
-                         (round (* 1000 delay)))
-                      'retry-delay)
-                     (che-agent--emit
-                      run 'model-retry :attempt retry
-                      :delay-seconds delay
-                      :message (truncate-string-to-width
-                                message 256 nil nil t))
-                     (setf
-                      (che-agent-run-state-handle run)
-                      (run-at-time
-                       delay nil
-                       (lambda ()
-                         (unless (or (che-agent-run-state-cancelled run)
-                                     (che-agent-run-state-done run))
-                           (che-agent--dispatch-model
-                            run stream retry)))))))
-                  ((and received-payload
-                        (< (che-agent-run-state-stream-resume-attempts run)
-                           che-agent-model-stream-resume-retries)
-                        (che-agent--transient-model-error-p message class))
-                   ;; The turn already streamed partial content, so the
-                   ;; no-payload retry above no longer applies.  Re-send
-                   ;; the turn from scratch instead: nothing was recorded
-                   ;; and tools only run after a turn completes, so the
-                   ;; only cost of the second attempt is its tokens.
-                   (setf (che-agent-run-state-stream-resume-attempts run)
-                         (1+ (che-agent-run-state-stream-resume-attempts
-                              run)))
-                   (let ((delay (che-agent--transport-retry-delay
-                                 (che-agent-run-state-stream-resume-attempts
-                                  run))))
-                     (che-agent--set-phase
-                      run 'retry-wait
-                      (+ (round (* 1000 (float-time)))
-                         (round (* 1000 delay)))
-                      'retry-delay)
-                     (che-agent--emit
-                      run 'model-retry
-                      :attempt (che-agent-run-state-stream-resume-attempts
-                                run)
-                      :resume t
-                      :delay-seconds delay
-                      :message (truncate-string-to-width
-                                message 256 nil nil t))
-                     (setf
-                      (che-agent-run-state-handle run)
-                      (run-at-time
-                       delay nil
-                       (lambda ()
-                         (unless (or (che-agent-run-state-cancelled run)
-                                     (che-agent-run-state-done run))
-                           (che-agent--dispatch-model
-                            run stream attempt)))))))
-                  (t
-                   (che-agent--emit run 'error :message message)
-                   (che-agent--finish run 'error message)))))))))
-            options)))
-      ;; A synchronous error callback may already have installed a retry timer.
-      (when (and (null (che-agent-run-state-handle run))
-                 (not (che-agent-run-state-done run)))
-        (setf (che-agent-run-state-handle run) request-handle)))))
+	  (when-let ((blocker (che-agent--requirement-blocker run)))
+	    (che-agent--block-for-requirement run blocker)
+	    (cl-return-from che-agent--dispatch-model nil))
+	  (let* ((options (plist-put (che-agent--options-for-turn run) :stream stream))
+		 (timeout (che-llm--request-timeout
+			   (list :connection-profile (plist-get options :connection-profile))
+			   options))
+		 (content (che-agent--stream-text-create))
+		 (reasoning (che-agent--stream-text-create))
+		 (received-payload nil)
+		 (request-id nil)
+		 (attempt (or retry-attempt 0))
+		 (tool-overhead
+		  (che-context-budget-measure-tool-schemas
+		   (plist-get options :tools)))
+		 (request-messages
+		  (prog1 (che-agent--request-messages run tool-overhead)
+		    (che-log-timing-mark "budget"))))
+	    (let ((dispatch (lambda ()
+			      (setf (che-agent-run-state-handle run) nil)
+			      (che-agent--set-phase
+			       run 'model-request
+			       (and (numberp timeout) (> timeout 0)
+				    (<= (* 1000 timeout)
+					che-requirement-safe-checkpoint-max-horizon-ms)
+				    (+ (round (* 1000 (float-time))) (round (* 1000 timeout))))
+			       (and (numberp timeout) (> timeout 0)
+				    (<= (* 1000 timeout)
+					che-requirement-safe-checkpoint-max-horizon-ms)
+				    'model-timeout))
+			      (let ((request-handle
+				     (che-model-request-events
+				      (che-agent-run-state-provider run)
+				      request-messages
+				      (lambda (event)
+					(unless (che-agent-run-state-cancelled run)
+					  (let ((payload (che-model-event-payload event)))
+					    (pcase (che-model-event-type event)
+					      ('started
+					       (setq request-id (che-model-event-request-id event))
+					       (che-agent--emit
+						run 'model-request-started
+						:provider (che-model-event-provider event)
+						:model (che-model-event-model event)
+						:request-id (che-model-event-request-id event)
+						:snapshot-id
+						(when-let* ((snapshot
+							     (che-agent-run-state-capability-snapshot run)))
+						  (che-run-capability-snapshot-id snapshot))))
+					      ('text-delta
+					       (setq received-payload t)
+					       (when stream
+						 (che-agent--publish-model-delta
+						  run 'stream-chunk content (plist-get payload :delta))))
+					      ('reasoning-delta
+					       (setq received-payload t)
+					       (when stream
+						 (che-agent--publish-model-delta
+						  run 'stream-reasoning reasoning
+						  (plist-get payload :delta))))
+					      ('tool-call-delta
+					       (setq received-payload t)
+					       (che-agent--emit run 'model-tool-call-delta
+								:delta payload))
+					      ('usage
+					       (setq received-payload t)
+					       (che-agent--emit run 'model-usage :usage payload))
+					      ('completed
+					       (che-agent--accept-completed-model-result
+						run stream content reasoning payload request-id))
+					      ('error
+					       (let ((message (plist-get payload :message))
+						     (class (plist-get payload :class)))
+						 (cond
+						  ((and (not received-payload)
+							che-agent-overflow-recovery
+							(che-context-overflow-error-p message)
+							(not (che-agent-overflow-recovered-p run)))
+						   ;; The request was inside our estimate but not inside the
+						   ;; model's window, and nothing was executed.  Compaction is
+						   ;; local state, so it is still available: make the request
+						   ;; small enough and send it once more.
+						   (che-agent--mark-overflow-recovered run)
+						   (che-agent--emit
+						    run 'model-retry
+						    :attempt (1+ attempt)
+						    :reason 'context-overflow
+						    :message (truncate-string-to-width message 256 nil nil t))
+						   (che-agent-recover-context-overflow
+						    run
+						    (lambda ()
+						      (unless (or (che-agent-run-state-cancelled run)
+								  (che-agent-ending-p run))
+							(che-agent--dispatch-model run stream (1+ attempt))))
+						    (lambda (why)
+						      (unless (or (che-agent-run-state-cancelled run)
+								  (che-agent-ending-p run))
+							(che-agent--finish
+							 run 'error
+							 (format "%s (%s)" message why))))))
+						  ((and (not received-payload)
+							(< attempt che-agent-model-transport-retries)
+							(che-agent--transient-model-error-p message class))
+						   (let* ((retry (1+ attempt))
+							  (delay (che-agent--transport-retry-delay attempt)))
+						     (che-agent--set-phase
+						      run 'retry-wait
+						      (+ (round (* 1000 (float-time)))
+							 (round (* 1000 delay)))
+						      'retry-delay)
+						     (che-agent--emit
+						      run 'model-retry :attempt retry
+						      :delay-seconds delay
+						      :message (truncate-string-to-width
+								message 256 nil nil t))
+						     (setf
+						      (che-agent-run-state-handle run)
+						      (run-at-time
+						       delay nil
+						       (lambda ()
+							 (unless (or (che-agent-run-state-cancelled run)
+								     (che-agent-ending-p run))
+							   (che-agent--dispatch-model
+							    run stream retry)))))))
+						  ((and received-payload
+							(< (che-agent-run-state-stream-resume-attempts run)
+							   che-agent-model-stream-resume-retries)
+							(che-agent--transient-model-error-p message class))
+						   ;; The turn already streamed partial content, so the
+						   ;; no-payload retry above no longer applies.  Re-send
+						   ;; the turn from scratch instead: nothing was recorded
+						   ;; and tools only run after a turn completes, so the
+						   ;; only cost of the second attempt is its tokens.
+						   (setf (che-agent-run-state-stream-resume-attempts run)
+							 (1+ (che-agent-run-state-stream-resume-attempts
+							      run)))
+						   (let ((delay (che-agent--transport-retry-delay
+								 (che-agent-run-state-stream-resume-attempts
+								  run))))
+						     (che-agent--set-phase
+						      run 'retry-wait
+						      (+ (round (* 1000 (float-time)))
+							 (round (* 1000 delay)))
+						      'retry-delay)
+						     (che-agent--emit
+						      run 'model-retry
+						      :attempt (che-agent-run-state-stream-resume-attempts
+								run)
+						      :resume t
+						      :delay-seconds delay
+						      :message (truncate-string-to-width
+								message 256 nil nil t))
+						     (setf
+						      (che-agent-run-state-handle run)
+						      (run-at-time
+						       delay nil
+						       (lambda ()
+							 (unless (or (che-agent-run-state-cancelled run)
+								     (che-agent-ending-p run))
+							   (che-agent--dispatch-model
+							    run stream attempt)))))))
+						  (t
+						   (che-agent--emit run 'error :message message)
+						   (che-agent--finish run 'error message)))))))))
+				      options)))
+				;; A synchronous error callback may already have installed a retry timer.
+				(when (and (null (che-agent-run-state-handle run))
+					   (not (che-agent-ending-p run)))
+				  (setf (che-agent-run-state-handle run) request-handle)))
+			      )))
+	      (if (not (che-agent--durable-intervention-p run))
+		  (funcall dispatch)
+		(let* ((session (che-agent-run-state-session run))
+		       (record (che-run-intervention-current
+				session (che-agent-run-state-run-id run)))
+		       (base-id (format "%s:%d:transport:%d"
+					(che-agent-run-state-run-id run)
+					(che-agent-run-state-step run) attempt)))
+		  (setf (che-agent-run-state-intervention-continuation run) dispatch
+			(che-agent-run-state-intervention-boundary-id run) base-id)
+		  (che-agent--settle-intervention-boundary
+		   run 'model-request 'before-model-request 'dispatch-model dispatch base-id
+		   :response-ref (che-run-intervention-response-ref record)
+		   :effect-plan-ref (che-run-intervention-effect-plan-ref record)
+		   :tool-batch-id (che-run-intervention-tool-batch-id record)))))))
 
 (defun che-agent--collect-tool-calls (result content)
   "Return tool calls from native RESULT or MDP CONTENT."
@@ -1932,6 +2105,25 @@ When PREFLIGHT is non-nil, reject live capability drift as well."
       (che-tool-caller-inspect-call
        call context execution-session state-session))))
 
+(defun che-agent--observe-storage (run handle &optional stage)
+  "Observe Agent-owned HANDLE failures without authorizing an external effect."
+  (when (che-session-store-handle-p handle)
+    (che-session-store-handle-then
+     handle
+     (lambda (result)
+       (when (and (not (che-agent-ending-p run))
+                  (or (not (che-session-store-handle-committed-p result))
+                      (che-session-store-handle-reason result)))
+         (che-agent--finish
+          run 'error
+          (list :kind 'storage-failed
+                :storage-stage stage
+                :storage-status (che-session-store-handle-status result)
+                :storage-reason (or (che-session-store-handle-reason result)
+                                    (che-session-store-handle-value result))
+                :storage-operation-id (che-session-store-handle-id result)))))))
+  handle)
+
 (defun che-agent--execute-calls-async
     (run calls observer callback &optional continuation)
   "Schedule CALLS for RUN and invoke CALLBACK with ordered results.
@@ -1977,22 +2169,10 @@ need approval carry exclusive accesses and therefore remain serialized."
          (conflict-fn nil)
          (complete-fn nil)
          (launch-fn nil)
+         (ready-dispatches nil)
+         (dispatch-boundary-pending nil)
+         (begin-fn nil)
          (pump-fn nil))
-    (when (and durable-batch (null continuation))
-      (che-run-intervention-plan-tool-batch
-       (che-agent-run-state-session run)
-       (che-agent-run-state-run-id run)
-       batch-id
-       (che-agent-run-state-pending-response-ref run)
-       (che-agent-run-state-step run)
-       (mapcar
-        (lambda (call)
-          (let ((inspection (che-agent--inspect-tool-call run call)))
-            (list :call call
-                  :idempotency
-                  (che-tool-caller-inspection-idempotency inspection))))
-        calls)))
-    (che-agent--emit run 'tool-batch-start :count count)
     (setq
      report-fn
      (lambda ()
@@ -2026,7 +2206,8 @@ need approval carry exclusive accesses and therefore remain serialized."
          conflict))
      complete-fn
      (lambda (index call result &optional refusal reported-error retry-refused)
-       (let* ((completed-job (gethash index running))
+       (condition-case err
+           (let* ((completed-job (gethash index running))
               ;; `failed' is the display and failure-ledger outcome: it covers a
               ;; refusal and an execution outcome alike.  Only `refusal' counts
               ;; toward stagnation, and it is structured, never matched from
@@ -2069,8 +2250,6 @@ need approval carry exclusive accesses and therefore remain serialized."
            (aset results index result)
            (aset refusals index refusal)
            (aset failures index (and failed t))
-           (remhash index running)
-           (cl-incf finished)
            (unless failed
              (che-agent--synchronize-execution-session run))
            (unless failed
@@ -2097,18 +2276,6 @@ need approval carry exclusive accesses and therefore remain serialized."
                       (unless (eq (che-agent--progress-tool-kind call nil
                                    (aref progresses index)) 'neutral)
                         (che-agent-tool-call-id call)))))
-             (when durable-batch
-               (che-run-intervention-finish-tool-call
-                (che-agent-run-state-session run)
-                (che-agent-run-state-run-id run)
-                batch-id
-                (che-agent-tool-call-id call)
-                (if failed 'failed 'succeeded)
-                (aref results index)
-                :execution-id
-                (when-let* ((handle (plist-get completed-job :handle)))
-                  (che-tool-caller-handle-execution-id handle))
-                :content-parts (aref content-parts index)))
              (when (and failed (not retry-refused))
                (let ((tool (or (plist-get completed-job :tool)
                                (che-tool-caller-call-tool call)))
@@ -2123,13 +2290,32 @@ need approval carry exclusive accesses and therefore remain serialized."
                   (and snapshot (che-run-capability-snapshot-id snapshot))))))
            (che-agent--hook-all
             'che-plugin-after-tool-call-functions run call result)
-           (setq boundary-required t)))
-       (cond
-        ((or cancelled (che-agent-run-state-cancelled run))
-         (setq cancelled t)
-         (funcall report-fn))
-        ((not pumping)
-         (funcall pump-fn))))
+           (let ((advance
+                  (lambda (_call)
+                    (unless (or cancelled (che-agent-ending-p run)
+                                (che-agent-run-state-cancelled run))
+                      (remhash index running)
+                      (cl-incf finished)
+                      (setq boundary-required t)
+                      (unless pumping (funcall pump-fn))))))
+             (if durable-batch
+                 (che-agent--observe-storage
+                  run
+                  (che-run-intervention-finish-tool-call
+                   (che-agent-run-state-session run)
+                   (che-agent-run-state-run-id run)
+                   batch-id (che-agent-tool-call-id call)
+                   (if failed 'failed 'succeeded) (aref results index)
+                   :execution-id
+                   (when-let ((handle (plist-get completed-job :handle)))
+                     (che-tool-caller-handle-execution-id handle))
+                   :content-parts (aref content-parts index)
+                   :committed-continuation advance))
+               (funcall advance nil)))))
+         (error
+          (che-agent--finish
+           run 'error (list :kind 'tool-result-admission-failed
+                            :cause (error-message-string err))))))
      launch-fn
      (lambda (entry initial-inspection)
        (let* ((index (car entry))
@@ -2217,14 +2403,10 @@ need approval carry exclusive accesses and therefore remain serialized."
                     t))
           (t
            (condition-case err
-               (progn
-                 (when durable-batch
-                   (che-run-intervention-start-tool-call
-                    (che-agent-run-state-session run)
-                    (che-agent-run-state-run-id run)
-                    batch-id
-                    (che-agent-tool-call-id call)
-                    idempotency))
+               (let ((dispatch
+                      (lambda ()
+                        (unless (or cancelled (che-agent-ending-p run)
+                                    (che-agent-run-state-cancelled run))
                  (when (che-agent-run-state-session run)
                    (che-checkpoint-before-tool
                     (che-agent-run-state-session run)
@@ -2235,7 +2417,8 @@ need approval carry exclusive accesses and therefore remain serialized."
                          call
                          (che-agent-run-execution-session run)
                          (lambda (event)
-                           (unless (che-agent-run-state-done run)
+                           (unless (or (che-agent-ending-p run)
+                                       (che-agent-run-state-cancelled run))
                              (let ((indexed (copy-tree event)))
                                (setq indexed
                                      (plist-put indexed :index display-index))
@@ -2250,12 +2433,14 @@ need approval carry exclusive accesses and therefore remain serialized."
                                  (aset refusals index refusal))
                                (funcall observer indexed))))
                          (lambda (result)
-                           (unless (che-agent-run-state-done run)
+                           (unless (or (che-agent-ending-p run)
+                                       (che-agent-run-state-cancelled run))
                              (funcall complete-fn
                                       index call result
                                       (aref refusals index))))
                          (lambda (result)
-                           (unless (che-agent-run-state-done run)
+                           (unless (or (che-agent-ending-p run)
+                                       (che-agent-run-state-cancelled run))
                              (funcall complete-fn
                                       index call result
                                       (aref refusals index) t)))
@@ -2267,12 +2452,27 @@ need approval carry exclusive accesses and therefore remain serialized."
                                 (and durable-batch
                                      (che-tool-caller-handle-execution-id
                                       handle))))
-                     (che-run-intervention-attach-tool-execution
+                     (che-agent--observe-storage
+                      run (che-run-intervention-attach-tool-execution
                       (che-agent-run-state-session run)
                       (che-agent-run-state-run-id run)
                       batch-id
                       (che-agent-tool-call-id call)
-                      execution-id))))
+                      execution-id))))))))
+                 (if durable-batch
+                     (che-agent--observe-storage
+                      run
+                      (che-run-intervention-start-tool-call
+                       (che-agent-run-state-session run)
+                       (che-agent-run-state-run-id run) batch-id
+                       (che-agent-tool-call-id call) idempotency nil
+                       :committed-continuation
+                       (lambda (_call)
+                         (unless (or cancelled (che-agent-ending-p run)
+                                     (che-agent-run-state-cancelled run))
+                           (push dispatch ready-dispatches)
+                           (unless pumping (funcall pump-fn))))))
+                   (funcall dispatch)))
              (error
               (funcall complete-fn index call
                        (format "Tool checkpoint failed: %s"
@@ -2283,12 +2483,29 @@ need approval carry exclusive accesses and therefore remain serialized."
                        t)))))))
      pump-fn
      (lambda ()
-       (unless (or reported cancelled)
+       (unless (or reported cancelled (che-agent-ending-p run)
+                   (che-agent-run-state-cancelled run))
          (cond
+          (dispatch-boundary-pending nil)
+          (ready-dispatches
+           (setq dispatch-boundary-pending t)
+           (cl-incf wave)
+           (che-agent--observe-storage
+            run (che-agent--reach-intervention-boundary
+            run 'tool-batch 'response-parsed-before-effects 'continue-tool-batch
+            (lambda ()
+              (let ((dispatches (nreverse ready-dispatches)))
+                (setq ready-dispatches nil dispatch-boundary-pending nil)
+                (dolist (dispatch dispatches) (funcall dispatch))
+                (unless pumping (funcall pump-fn))))
+            :response-ref (che-agent-run-state-pending-response-ref run)
+            :tool-batch-id batch-id
+            :boundary-id (format "%s:dispatch-ready:%d" batch-id wave))))
           ((and boundary-required (zerop (hash-table-count running)))
            (setq boundary-required nil)
            (cl-incf wave)
-           (che-agent--reach-intervention-boundary
+           (che-agent--observe-storage
+            run (che-agent--reach-intervention-boundary
             run 'tool-batch 'tool-wave-complete 'continue-tool-batch
             pump-fn
             :response-ref (che-agent-run-state-pending-response-ref run)
@@ -2297,7 +2514,7 @@ need approval carry exclusive accesses and therefore remain serialized."
             :boundary-id
             (format "%s:%d:tool-wave-complete:%d"
                     (che-agent-run-state-run-id run)
-                    (che-agent-run-state-step run) wave)))
+                    (che-agent-run-state-step run) wave))))
           ((zerop (hash-table-count running))
            (setq pumping t)
            (unwind-protect
@@ -2357,16 +2574,33 @@ need approval carry exclusive accesses and therefore remain serialized."
                  (and session
                       (che-run-intervention-current
                        session (che-agent-run-state-run-id run)))))
-           (unless (or (che-agent-run-state-done run)
+           (unless (or (che-agent-ending-p run)
+                       (che-agent-run-state-cancelled run)
                        (and record
                             (eq 'stopping
                                 (che-run-intervention-state record))))
              (funcall report-fn)))
          (and uncancelled
               (list :uncancelled-call-ids (nreverse uncancelled))))))
-    (if (zerop count)
-        (funcall report-fn)
-      (funcall pump-fn))))
+    (setq begin-fn
+          (lambda (_batch)
+            (unless (or cancelled (che-agent-ending-p run)
+                        (che-agent-run-state-cancelled run))
+              (che-agent--emit run 'tool-batch-start :count count)
+              (if (zerop count) (funcall report-fn) (funcall pump-fn)))))
+    (if (and durable-batch (null continuation) (> count 0))
+        (che-agent--observe-storage
+         run
+         (che-run-intervention-plan-tool-batch
+          (che-agent-run-state-session run) (che-agent-run-state-run-id run)
+          batch-id (che-agent-run-state-pending-response-ref run)
+          (che-agent-run-state-step run)
+          (mapcar (lambda (call)
+                    (let ((inspection (che-agent--inspect-tool-call run call)))
+                      (list :call call :idempotency
+                            (che-tool-caller-inspection-idempotency inspection)))) calls)
+          :committed-continuation begin-fn))
+      (funcall begin-fn nil))))
 
 (defun che-agent--progress-refusal-key (call refusal)
   "Return the counting key for refused CALL and its structural REFUSAL.
@@ -2579,76 +2813,88 @@ progress, and remains subject to inspection review and unchanged-retry policy."
               progresses (cdr progresses))))
     state))
 (cl-defun che-agent--complete-result (run result processed truncated)
-  "Commit PROCESSED transport RESULT for RUN.
+	  "Commit PROCESSED transport RESULT for RUN.
 TRUNCATED is non-nil when tool calls were refused for length."
-  (when (plist-get processed :cancelled)
-    (che-agent--finish run 'cancelled nil)
-    (cl-return-from che-agent--complete-result nil))
-  (when truncated
-    (let ((calls (plist-get processed :tool-calls)))
-      (che-agent--emit run 'truncated :count (length calls))
-      (dolist (call calls)
-        (che-agent--emit run 'tool-event
-                          :event (list :type 'tool-error
-                                       :tool (plist-get call :name)
-                                       :result-summary
-                                       che-agent-truncated-tool-result-text)))))
-  (when (and (null (plist-get processed :tool-calls))
-             (fboundp 'che-code-verify-latest-for-session)
-             (fboundp 'che-code-verify-summary))
-    (when-let* ((session-id (che-agent--event-session-id run))
-                (verification
-                 (che-code-verify-latest-for-session
-                  session-id (che-agent--turn-number run))))
-      (setq processed
-            (plist-put
-             processed :content
-             (concat
-              (string-trim-right (or (plist-get processed :content) ""))
-              "\n\n"
-              (che-code-verify-summary verification))))))
-  (che-agent--append-message
-   run
-   ;; Reasoning rides on the step that produced it, so it is on the record
-   ;; and foldable without ever becoming a message the next request would
-   ;; send back.  The transport had it all along and it was discarded here.
-   (che-transcript-set-reasoning
-    (che-agent--make-assistant-message
-     run
-     (plist-get processed :content)
-     (plist-get processed :tool-calls)
-     (or (plist-get result :raw-request)
-         (che-agent-run-state-raw-request run))
-     (or (plist-get result :raw-response)
-         (che-agent-run-state-raw-response run))
-     (and (null (plist-get processed :tool-calls))
-          (let ((plan (che-agent--applicable-open-work-plan run)))
-            (and plan (eq (che-work-plan-status plan) 'active))))
-     (plist-get result :content-parts))
-    (plist-get result :reasoning)))
-  (let ((calls (plist-get processed :tool-calls))
-        (results (plist-get processed :tool-results))
-        (content-parts (plist-get processed :tool-content-parts))
-        (refusals (or (plist-get processed :tool-refusals)
-                      (make-list
-                       (length (plist-get processed :tool-calls)) nil)))
-        (failures (or (plist-get processed :tool-failures)
-                      (make-list
-                       (length (plist-get processed :tool-calls)) nil)))
-        (progresses (or (plist-get processed :tool-progresses)
-                        (make-list
-                         (length (plist-get processed :tool-calls))
-                         'untracked))))
-    (che-agent--observe-progress
-     run calls results refusals failures progresses)
-    (while (and calls results)
-      (che-agent--append-message
-       run
-       (che-agent--make-tool-message
-        run (car calls) (car results) (car content-parts)))
-      (setq calls (cdr calls)
-            results (cdr results)
-            content-parts (cdr content-parts))))
+	  (when (plist-get processed :cancelled)
+	    (che-agent--finish run 'cancelled nil)
+	    (cl-return-from che-agent--complete-result nil))
+	  (when truncated
+	    (let ((calls (plist-get processed :tool-calls)))
+	      (che-agent--emit run 'truncated :count (length calls))
+	      (dolist (call calls)
+		(che-agent--emit run 'tool-event
+				 :event (list :type 'tool-error
+					      :tool (plist-get call :name)
+					      :result-summary
+					      che-agent-truncated-tool-result-text)))))
+	  (when (and (null (plist-get processed :tool-calls))
+		     (fboundp 'che-code-verify-latest-for-session)
+		     (fboundp 'che-code-verify-summary))
+	    (when-let* ((session-id (che-agent--event-session-id run))
+			(verification
+			 (che-code-verify-latest-for-session
+			  session-id (che-agent--turn-number run))))
+	      (setq processed
+		    (plist-put
+		     processed :content
+		     (concat
+		      (string-trim-right (or (plist-get processed :content) ""))
+		      "\n\n"
+		      (che-code-verify-summary verification))))))
+	  (let ((messages (list
+			   (che-transcript-set-reasoning
+			    (che-agent--make-assistant-message
+			     run
+			     (plist-get processed :content)
+			     (plist-get processed :tool-calls)
+			     (or (plist-get result :raw-request)
+				 (che-agent-run-state-raw-request run))
+			     (or (plist-get result :raw-response)
+				 (che-agent-run-state-raw-response run))
+			     (and (null (plist-get processed :tool-calls))
+				  (let ((plan (che-agent--applicable-open-work-plan run)))
+				    (and plan (eq (che-work-plan-status plan) 'active))))
+			     (plist-get result :content-parts))
+			    (plist-get result :reasoning)))))
+	    (let ((calls (plist-get processed :tool-calls))
+		  (results (plist-get processed :tool-results))
+		  (parts (plist-get processed :tool-content-parts)))
+	      (while (and calls results)
+		(push (che-agent--make-tool-message run (car calls) (car results) (car parts)) messages)
+		(setq calls (cdr calls) results (cdr results) parts (cdr parts))))
+	    (che-agent--commit-transcript
+	     run (nreverse messages)
+	     (lambda () (che-agent--conclude-result run processed)))))
+
+(defun che-agent--commit-transcript (run messages continuation)
+  "Publish MESSAGES once before response closeout CONTINUATION."
+  (let ((publish
+         (lambda (&rest _settled)
+           (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+             (dolist (message messages) (che-agent--append-message run message))
+             (funcall continuation)))))
+    (if (not (che-agent--durable-intervention-p run))
+        (funcall publish)
+      (let ((handle (che-session-append-messages-async
+                     (che-agent-run-state-session run) messages publish
+                     (list :run-id (che-agent-run-state-run-id run)
+                           :task-id (che-agent-run-state-task-id run)
+                           :profile (when-let* ((profile (che-agent-run-state-profile run)))
+                                      (symbol-name (che-agent-profile-id profile)))))))
+        (if handle
+            (che-agent--observe-storage run handle 'transcript)
+          (che-agent--finish run 'error 'transcript-reconciliation-required))))))
+
+(defun che-agent--conclude-result (run processed)
+  "Close out PROCESSED after its transcript is committed."
+  (che-agent--observe-progress
+   run (plist-get processed :tool-calls) (plist-get processed :tool-results)
+   (or (plist-get processed :tool-refusals)
+       (make-list (length (plist-get processed :tool-calls)) nil))
+   (or (plist-get processed :tool-failures)
+       (make-list (length (plist-get processed :tool-calls)) nil))
+   (or (plist-get processed :tool-progresses)
+       (make-list (length (plist-get processed :tool-calls)) 'untracked)))
   (che-agent--remember-tool-history
    run (plist-get processed :tool-calls) (plist-get processed :tool-results))
   (setf (che-agent-run-state-content run) (plist-get processed :content)
@@ -2665,7 +2911,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
   (che-agent--hook-all 'che-plugin-post-turn-functions run processed)
   (che-agent--prepare-next-turn run processed)
   (cond
-   ((che-agent-run-state-done run)
+   ((che-agent-ending-p run)
     nil)
    ((or (che-agent-failure-state-stop-reason
          (che-agent--failure-state run))
@@ -2846,7 +3092,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
            (push event tool-events)
            (che-agent--emit run 'tool-event :event event))
          (lambda (execution)
-           (unless (che-agent-run-state-done run)
+           (unless (or (che-agent-ending-p run)
+                                       (che-agent-run-state-cancelled run))
              (cond
               ((plist-get execution :cancelled)
                (che-agent--finish run 'cancelled nil))
@@ -2880,34 +3127,45 @@ TRUNCATED is non-nil when tool calls were refused for length."
 
 (defun che-agent--handle-result (run result)
   "Parse transport RESULT for RUN, then stop before any effects if requested."
-  (setf (che-agent-run-state-raw-request run) (plist-get result :raw-request)
-        (che-agent-run-state-raw-response run) (plist-get result :raw-response))
-  (let* ((content (or (plist-get result :content) ""))
-         (calls (che-agent--collect-tool-calls result content))
-         (blocker (che-agent--requirement-blocker run))
-         (truncated (and (equal (plist-get result :finish-reason) "length")
-                         calls)))
-    (when (che-agent--durable-intervention-p run)
-      (che-run-intervention-set-response-tool-calls
-       (che-agent-run-state-session run)
-       (che-agent-run-state-pending-response-ref run)
-       calls))
-    (che-agent--reach-intervention-boundary
-     run 'response-parsed 'response-parsed-before-effects 'execute-effects
-     (lambda ()
-       (che-agent--execute-result-plan
-        run result content calls blocker truncated))
-     :response-ref (che-agent-run-state-pending-response-ref run))))
+  (unless (or (che-agent-ending-p run)
+              (che-agent-run-state-cancelled run))
+    (setf (che-agent-run-state-raw-request run) (plist-get result :raw-request)
+          (che-agent-run-state-raw-response run) (plist-get result :raw-response))
+    (let* ((content (or (plist-get result :content) ""))
+           (calls (che-agent--collect-tool-calls result content))
+           (blocker (che-agent--requirement-blocker run))
+           (truncated (and (equal (plist-get result :finish-reason) "length")
+                           calls)))
+      (let ((advance
+             (lambda (&rest _committed)
+               (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+                 (che-agent--reach-intervention-boundary
+                  run 'response-parsed 'response-parsed-before-effects 'execute-effects
+                  (lambda ()
+                    (che-agent--execute-result-plan run result content calls blocker truncated))
+                  :response-ref (che-agent-run-state-pending-response-ref run))))))
+        (if (not (che-agent--durable-intervention-p run))
+            (funcall advance)
+          (let ((handle
+                 (che-run-intervention-set-response-tool-calls
+                  (che-agent-run-state-session run)
+                  (che-agent-run-state-pending-response-ref run) calls
+                  :committed-continuation advance)))
+            (if handle
+                (che-agent--observe-storage run handle 'parsed-tool-calls)
+              (funcall advance))))))))
 
 (defun che-agent--resume-response-effects (run result &optional continuation)
   "Resume already parsed RESULT effects for RUN from durable CONTINUATION."
-  (let* ((content (or (plist-get result :content) ""))
-         (calls (che-agent--collect-tool-calls result content))
-         (blocker (che-agent--requirement-blocker run))
-         (truncated (and (equal (plist-get result :finish-reason) "length")
-                         calls)))
-    (che-agent--execute-result-plan
-     run result content calls blocker truncated continuation)))
+  (unless (or (che-agent-ending-p run)
+              (che-agent-run-state-cancelled run))
+    (let* ((content (or (plist-get result :content) ""))
+           (calls (che-agent--collect-tool-calls result content))
+           (blocker (che-agent--requirement-blocker run))
+           (truncated (and (equal (plist-get result :finish-reason) "length")
+                           calls)))
+      (che-agent--execute-result-plan
+       run result content calls blocker truncated continuation))))
 
 (defun che-agent--restore-pending-model-switch (stored)
   "Rebuild a pending model switch from durable STORED data."

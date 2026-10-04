@@ -32,6 +32,12 @@
 (require 'che-run-intervention)
 (require 'che-context)
 
+(defun che-agent-ending-p (run)
+  "Return non-nil when RUN is settled or fenced by a pending terminal operation."
+  (and (che-agent-run-state-p run)
+       (or (che-agent-run-state-done run)
+           (eq 'closing (che-agent-run-state-status run)))))
+
 (defun che-agent-active-p (run)
   "Return non-nil while RUN is still in flight."
   (and (che-agent-run-state-p run)
@@ -42,7 +48,7 @@
 The result is runtime-authored evidence suitable for requirement admission."
   (let ((at-ms (and (che-agent-run-state-p run)
                     (che-agent-run-state-safe-checkpoint-at-ms run))))
-    (when (and (che-agent-active-p run)
+    (when (and (not (che-agent-ending-p run))
                (integerp at-ms)
                (>= at-ms (round (* 1000 (float-time))))
                (symbolp (che-agent-run-state-safe-checkpoint-basis run))
@@ -708,7 +714,7 @@ Events are delivered synchronously through :on-event.  The final
                                    (che-task-id task)))
       (setf (che-task-cancel-function task)
             (lambda (_task _reason)
-              (when (che-agent-active-p run)
+              (when (and (che-agent-run-state-p run) (not (che-agent-ending-p run)))
                 (che-agent-cancel run)))))
     (condition-case err
         (progn
@@ -723,20 +729,30 @@ Events are delivered synchronously through :on-event.  The final
                  session run-id (che-run-intervention-revision attach-record)
                  run)
                 (che-agent--install-restart-continuation run attach-plan))
-            (when (and session
-                     (che-session-id session)
-                     (che-session-created-at session)
-                     (che-session-updated-at session))
-            (che-run-intervention-open
-             session run-id :task-id (che-agent-run-state-task-id run)
-             :phase 'preparing :next-action 'dispatch-model
-             :execution-context (che-agent--execution-context run))
-              (che-run-intervention-register-runtime session run-id run))
-            (che-agent--emit run 'agent-start)
-            (when (che-agent-run-state-profile run)
-              (che-agent--emit run 'profile-resolved
-                                :profile (che-agent-run-state-profile run)))
-            (che-agent--turn run))
+            (let ((start
+                   (lambda ()
+                     (unless (or (che-agent-ending-p run)
+                                 (che-agent-run-state-cancelled run))
+                       (che-agent--emit run 'agent-start)
+                       (when (che-agent-run-state-profile run)
+                         (che-agent--emit
+                          run 'profile-resolved
+                          :profile (che-agent-run-state-profile run)))
+                       (che-agent--turn run)))))
+              (if (and session (che-session-id session)
+                       (che-session-created-at session) (che-session-updated-at session))
+                  (che-agent--observe-storage
+                   run (che-run-intervention-open
+                   session run-id :task-id (che-agent-run-state-task-id run)
+                   :phase 'preparing :next-action 'dispatch-model
+                   :execution-context (che-agent--execution-context run)
+                   :committed-continuation
+                   (lambda (_record)
+                     (unless (or (che-agent-ending-p run)
+                                 (che-agent-run-state-cancelled run))
+                       (che-run-intervention-register-runtime session run-id run)
+                       (funcall start)))) 'open)
+                (funcall start))))
           run)
       (error
        (when session
@@ -822,7 +838,7 @@ Events are delivered synchronously through :on-event.  The final
 
 (defun che-agent-cancel (run)
   "Cancel RUN and return non-nil when a live run was cancelled."
-  (when (che-agent-active-p run)
+  (when (and (che-agent-run-state-p run) (not (che-agent-ending-p run)))
     (setf (che-agent-run-state-cancelled run) t)
     (che-agent--cancel-owned-work run)
     (che-agent--finish run 'cancelled nil)
@@ -833,13 +849,15 @@ Events are delivered synchronously through :on-event.  The final
   (che-session-new-message-id
    (format "%s-%s" (che-agent-run-state-run-id run) operation)))
 
-(defun che-agent--request-intervention (run operation &optional operation-id)
-  "Request OPERATION for live RUN through its durable state machine."
-  (when (che-agent-active-p run)
+(defun che-agent--request-intervention (run operation &optional operation-id continuation)
+  "Request OPERATION for RUN; call CONTINUATION only after committed publication."
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid committed control continuation"))
+  (when (and (che-agent-run-state-p run) (not (che-agent-ending-p run)))
     (let* ((session (che-agent-run-state-session run))
            (run-id (che-agent-run-state-run-id run))
            (record (and session
-                        (che-run-intervention-current session run-id)))
+                        (che-run-intervention--require-prepared session run-id)))
            (state (and record (che-run-intervention-state record))))
       (unless record
         (user-error "This run has no durable intervention record"))
@@ -848,26 +866,32 @@ Events are delivered synchronously through :on-event.  The final
             (and (eq operation 'hold) (memq state '(hold-pending held)))
             (and (eq operation 'resume) (eq state 'running))
             (and (eq operation 'stop) (memq state '(stopping stopped))))
-        record)
+        nil)
        (t
-        (che-run-intervention-request
-         session run-id (che-run-intervention-revision record) operation
-         (or operation-id
-             (che-agent--intervention-operation-id run operation))))))))
+        (che-agent--observe-storage
+         run
+         (che-run-intervention-request
+          session run-id (che-run-intervention-revision record) operation
+          (or operation-id
+              (che-agent--intervention-operation-id run operation))
+          :committed-continuation
+          (lambda (committed)
+            (when (eq operation 'resume)
+              (che-agent-continue-intervention run))
+            (when continuation (funcall continuation committed))))
+         operation))))))
 
-(defun che-agent-pause (run &optional operation-id)
+(defun che-agent-pause (run &optional operation-id continuation)
   "Pause RUN at its next safe boundary without cancelling current work."
-  (che-agent--request-intervention run 'pause operation-id))
+  (che-agent--request-intervention run 'pause operation-id continuation))
 
-(defun che-agent-hold (run &optional operation-id)
+(defun che-agent-hold (run &optional operation-id continuation)
   "Hold RUN immediately before its next model request boundary."
-  (che-agent--request-intervention run 'hold operation-id))
+  (che-agent--request-intervention run 'hold operation-id continuation))
 
-(defun che-agent-resume (run &optional operation-id)
+(defun che-agent-resume (run &optional operation-id continuation)
   "Resume paused or held RUN exactly once."
-  (when-let* ((record
-               (che-agent--request-intervention run 'resume operation-id)))
-    (or (che-agent-continue-intervention run) record)))
+  (che-agent--request-intervention run 'resume operation-id continuation))
 
 (defun che-agent-add-cancel-function (run function)
   "Register FUNCTION to run when RUN is cancelled."
@@ -921,29 +945,32 @@ alone.  This keeps UI supersession from cancelling intent it did not create."
         (setf (che-agent-run-state-pending-model-switch run) nil)
         t))))
 
-(defun che-agent-stop (run &optional reason operation-id)
+(defun che-agent-stop (run &optional reason operation-id continuation)
   "Force-stop RUN and all work it owns without starting later effects."
-  (when (che-agent-active-p run)
+  (when (and (che-agent-run-state-p run) (not (che-agent-ending-p run)))
+    ;; Cancellation precedes any admission that could fail or notify observers.
+    (setf (che-agent-run-state-cancelled run) t)
     (let* ((session (che-agent-run-state-session run))
-           (run-id (che-agent-run-state-run-id run)))
-      (when (and session
-                 (che-run-intervention-current session run-id))
-        (che-agent--request-intervention run 'stop operation-id))
-      ;; Set first so transport and tool callbacks racing cancellation are
-      ;; observational only and cannot schedule another request or effect.
-      (setf (che-agent-run-state-cancelled run) t)
-      (let ((unresolved (che-agent--cancel-owned-work run)))
-        (when (and session
-                   (che-run-intervention-current session run-id))
-          (che-run-intervention-cancel-open-tool-calls
-           session run-id (format "%s" (or reason 'force-stopped))
-           unresolved))
-        (che-agent--finish
-         run 'stopped
-         (if unresolved
-             (list :kind (or reason 'force-stopped)
-                   :uncancelled-operation-ids unresolved)
-           (or reason 'force-stopped))))
+           (run-id (che-agent-run-state-run-id run))
+           (unresolved (che-agent--cancel-owned-work run))
+           (terminal-reason
+            (if unresolved
+                (list :kind (or reason 'force-stopped)
+                      :uncancelled-operation-ids unresolved)
+              (or reason 'force-stopped))))
+      (condition-case err
+          (progn
+            (when (and session (che-session-id session)
+                       (che-session-created-at session) (che-session-updated-at session))
+              (che-agent--request-intervention run 'stop operation-id continuation)
+              (che-run-intervention-cancel-open-tool-calls
+               session run-id (format "%s" (or reason 'force-stopped)) unresolved))
+            (che-agent--finish run 'stopped terminal-reason))
+        (error
+         (che-agent--finish
+          run 'error (list :kind 'stop-admission-failed
+                           :cause (error-message-string err)
+                           :uncancelled-operation-ids unresolved))))
       t)))
 
 (defun che-agent--queue-message (run queue message)
@@ -1006,13 +1033,13 @@ request.  `successor-run' is retained for the scheduler after RUN settles."
                   (record (che-run-intervention-current session run-id)))
         (if (and (eq kind 'next-step)
                  (eq 'held (che-run-intervention-state record)))
-            (progn
-              (che-run-intervention-request
-               session run-id (che-run-intervention-revision record)
-               'resume
-               (che-agent--intervention-operation-id run 'incorporate-resume)
-               :execution-context (che-agent--execution-context run))
-              (che-agent-continue-intervention run))
+            (che-run-intervention-request
+             session run-id (che-run-intervention-revision record)
+             'resume
+             (che-agent--intervention-operation-id run 'incorporate-resume)
+             :execution-context (che-agent--execution-context run)
+             :committed-continuation
+             (lambda (_record) (che-agent-continue-intervention run)))
           (che-agent--persist-execution-context run)))
       message)))
 

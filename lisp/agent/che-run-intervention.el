@@ -555,14 +555,15 @@ cancellation."
             t)
        :stop-enabled (not (eq state 'stopping))))))
 
-(defun che-run-intervention--save (session records)
-  "Persist bounded RECORDS in SESSION."
+(defun che-run-intervention--stage-records (session records)
+  "Stage validated bounded RECORDS in SESSION without performing I/O.
+Callers preparing a commit must supply their own detached candidate Session."
   (unless (and (integerp che-run-intervention-max-records)
                (> che-run-intervention-max-records 0))
     (signal 'che-run-intervention-invalid
             '("intervention retention must be positive")))
   (let* ((ordered
-          (sort records
+          (sort (mapcar #'che-run-intervention--clone records)
                 (lambda (left right)
                   (let ((left-time
                          (che-run-intervention-updated-at left))
@@ -597,12 +598,82 @@ cancellation."
      session che-run-intervention-metadata-key
      (vconcat (mapcar #'che-run-intervention-to-alist records)))
     (setf (che-session-updated-at session) (current-time))
-    (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-      (che-session-save-state session))
     records))
 
+(defun che-run-intervention--save (session records)
+  "Persist bounded RECORDS in SESSION."
+  (let ((staged (che-run-intervention--stage-records session records)))
+    (when (and (boundp 'che-session-auto-save) che-session-auto-save)
+      (che-session-save-state session))
+    staged))
+
+(defun che-run-intervention--stage-intervention-async
+    (session record continuation &optional context)
+  "Stage RECORD as sealed candidate, commit through ordered storage, then continue.
+
+The intervention checkpoint is sealed before admission.  The live Session is read
+only for publication CAS, never to choose the bytes written after a delay.  A
+changed live state refuses publication and leaves continuation closed.
+
+Returns the owned asynchronous handle.  CONTINUATION runs at most once, after
+the commit is published.  A refused, failed, cancelled or indeterminate
+candidate never continues."
+  (require 'che-session-store)
+  (require 'che-session)
+  (unless (and (che-run-intervention-p record)
+               (functionp continuation))
+    (signal 'che-run-intervention-invalid '("invalid intervention staging")))
+  (let* ((store (che-session-storage session))
+         (record (che-run-intervention--clone record))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (baseline (che-session--view-bytes (che-session--logical-view source)))
+         (candidate (che-session--detached-session source))
+         (context (che-session-store--copy-detached context))
+         (run-id (che-run-intervention-run-id record)))
+    (when (and (plist-get context :run-id)
+               (not (equal run-id (plist-get context :run-id))))
+      (signal 'che-run-intervention-invalid
+              '("intervention Run context disagrees")))
+    (setq context (plist-put context :run-id (copy-sequence run-id)))
+    (setf (che-run-intervention-runtime-instance-id record)
+          che-run-intervention-runtime-instance-id)
+    (let* ((rest
+            (cl-remove run-id
+                       (che-run-intervention-list candidate)
+                       :key #'che-run-intervention-run-id :test #'equal))
+           (records (cons record rest)))
+      (che-run-intervention--stage-records candidate records))
+    (let* ((kind (if (che-session-store-established-p store)
+                     'append-jsonl 'replace-jsonl))
+           (seal (che-session--seal-candidate
+                  candidate kind
+                  (list (che-session--storage-state-entry candidate context))
+                  context)))
+      (che-session--commit-seal
+       store seal
+       (lambda (_value &rest _settled)
+         (funcall continuation))
+       (lambda (committed _handle)
+         ;; The only live read after staging is this CAS.  Do not
+         ;; overwrite input or an interruption admitted during the write.
+         (unless (equal baseline
+                        (che-session--view-bytes
+                         (che-session--logical-view session)))
+           (signal 'che-run-intervention-invalid
+                   '("live Session changed before intervention publication")))
+         (setf (che-session-metadata session)
+               (che-session-store--copy-detached
+                (che-session-metadata committed))
+               (che-session-updated-at session)
+               (che-session-store--copy-detached
+                (che-session-updated-at committed))))))))
+
 (defun che-run-intervention--replace (session record)
-  "Persist RECORD as RUN-ID's sole value in SESSION."
+  "Persist RECORD as RUN-ID's sole value in SESSION.
+This producer remains synchronous until coordinated Spec059 activation."
   (setf (che-run-intervention-runtime-instance-id record)
         che-run-intervention-runtime-instance-id)
   (let ((rest
@@ -657,6 +728,17 @@ cancellation."
   (or (che-run-intervention-current session run-id)
       (signal 'che-run-intervention-not-found (list run-id))))
 
+(defun che-run-intervention--require-prepared (session run-id)
+  "Return RUN-ID from the owned preparation head, never as effect authority."
+  (require 'che-session)
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor)
+                                :session)
+                   session)))
+    (che-run-intervention--require source run-id)))
+
 (defun che-run-intervention--assert-revision (record expected)
   "Require RECORD to have EXPECTED revision."
   (unless (and (integerp expected)
@@ -668,21 +750,11 @@ cancellation."
 
 (cl-defun che-run-intervention-open
     (session run-id &key turn-id task-id goal-id plan-id phase next-action
-             execution-context)
-  "Open and persist RUN-ID's intervention state in SESSION."
-  (when-let* ((existing (che-run-intervention-current session run-id)))
-    (unless (and (equal (che-session-id session)
-                        (che-run-intervention-session-id existing))
-                 (equal turn-id (che-run-intervention-turn-id existing))
-                 (equal task-id (che-run-intervention-task-id existing))
-                 (equal goal-id (che-run-intervention-goal-id existing))
-                 (equal plan-id (che-run-intervention-plan-id existing))
-                 (or (null execution-context)
-                     (equal execution-context
-                            (che-run-intervention-execution-context
-                             existing))))
-      (signal 'che-run-intervention-operation-conflict (list run-id)))
-    (cl-return-from che-run-intervention-open existing))
+             execution-context committed-continuation)
+  "Commit RUN-ID's initial state, returning an owned asynchronous handle.
+Exact duplicate binding returns nil and never replays COMMITTED-CONTINUATION."
+  (unless (or (null committed-continuation) (functionp committed-continuation))
+    (signal 'che-run-intervention-invalid '("invalid open continuation")))
   (let* ((now (che-run-intervention--now))
          (record
           (che-run-intervention-validate
@@ -692,11 +764,38 @@ cancellation."
             :state 'running :reached-phase phase :reached-boundary 'opened
             :next-action (or next-action 'dispatch-model)
             :execution-context execution-context
-            :created-at now :updated-at now))))
-    (setq record (che-run-intervention--replace session record))
-    (che-run-intervention--emit
-     'run-intervention-opened record nil nil t nil nil)
-    record))
+            :created-at now :updated-at now)))
+         (store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (existing (che-run-intervention-current source run-id)))
+    (when existing
+      (unless (and (equal (che-session-id session)
+                          (che-run-intervention-session-id existing))
+                   (equal turn-id (che-run-intervention-turn-id existing))
+                   (equal task-id (che-run-intervention-task-id existing))
+                   (equal goal-id (che-run-intervention-goal-id existing))
+                   (equal plan-id (che-run-intervention-plan-id existing))
+                   (or (null execution-context)
+                       (equal (json-encode (che-run-intervention-execution-context record))
+                              (json-encode (che-run-intervention-execution-context existing)))))
+        (signal 'che-run-intervention-operation-conflict (list run-id)))
+      (cl-return-from che-run-intervention-open nil))
+    (che-run-intervention--stage-intervention-async
+     session record
+     (lambda ()
+       (che-run-intervention--emit
+        'run-intervention-opened
+        (che-run-intervention-current session run-id) nil nil t nil nil)
+       (when committed-continuation
+         (funcall committed-continuation
+                  (che-run-intervention-current session run-id))))
+     (list :run-id run-id :task-id task-id
+           :profile (and execution-context
+                         (che-run-intervention-execution-context-get
+                          execution-context 'profileId))))))
 
 (defun che-run-intervention--target-state (state operation)
   "Return target state for STATE and OPERATION, or nil."
@@ -718,14 +817,19 @@ cancellation."
 
 (cl-defun che-run-intervention-request
     (session run-id expected-revision operation operation-id
-             &key execution-context)
+             &key execution-context committed-continuation)
   "Request OPERATION for RUN-ID using EXPECTED-REVISION and OPERATION-ID.
-When EXECUTION-CONTEXT is non-nil, validate and persist it in the same revision."
-  (unless (and (memq operation che-run-intervention-operations)
+When EXECUTION-CONTEXT is non-nil, validate and persist it in the same revision.
+Return an owned storage handle for new admission, nil for exact duplicate delivery.
+COMMITTED-CONTINUATION receives committed state after ACK and transition observers;
+it is never invoked on duplicate delivery or unsuccessful publication."
+  (unless (and (or (null committed-continuation)
+                   (functionp committed-continuation))
+               (memq operation che-run-intervention-operations)
                (che-run-intervention--optional-id-p operation-id)
                operation-id)
     (signal 'che-run-intervention-invalid '("invalid control operation")))
-  (let ((record (che-run-intervention--require session run-id)))
+  (let ((record (che-run-intervention--require-prepared session run-id)))
     (when execution-context
       (unless (che-run-intervention-execution-context-valid-p
                execution-context (che-session-id session) run-id
@@ -748,9 +852,10 @@ When EXECUTION-CONTEXT is non-nil, validate and persist it in the same revision.
          "operation-id-reused-with-different-context")
         (signal 'che-run-intervention-operation-conflict
                 (list operation-id)))
-      (che-run-intervention--emit
-       'run-intervention-transitioned record operation operation-id t t nil)
-      (cl-return-from che-run-intervention-request record))
+      (when (equal record (che-run-intervention-current session run-id))
+        (che-run-intervention--emit
+         'run-intervention-transitioned record operation operation-id t t nil))
+      (cl-return-from che-run-intervention-request nil))
     (che-run-intervention--assert-revision record expected-revision)
     (let ((target
            (che-run-intervention--target-state
@@ -792,10 +897,17 @@ When EXECUTION-CONTEXT is non-nil, validate and persist it in the same revision.
               (che-run-intervention-updated-at record) now
               (che-run-intervention-terminal-at record) nil
               (che-run-intervention-restart-classification record) nil))
-      (setq record (che-run-intervention--replace session record))
-      (che-run-intervention--emit
-       'run-intervention-transitioned record operation operation-id t nil nil)
-      record)))
+      (che-run-intervention--stage-intervention-async
+       session record
+       (lambda ()
+         (che-run-intervention--emit
+          'run-intervention-transitioned
+          (che-run-intervention-current session run-id)
+          operation operation-id t nil nil)
+         (when committed-continuation
+           (funcall committed-continuation
+                    (che-run-intervention-current session run-id))))
+       execution-context))))
 
 (defun che-run-intervention--boundary-target-state (state boundary)
   "Return STATE after reaching BOUNDARY."
@@ -815,10 +927,13 @@ When EXECUTION-CONTEXT is non-nil, validate and persist it in the same revision.
 (cl-defun che-run-intervention-reach-boundary
     (session run-id expected-revision phase boundary boundary-id
              &key response-ref effect-plan-ref tool-batch-id next-action
-             execution-context)
+             execution-context agent-continuation)
   "Persist RUN-ID reaching a safe PHASE and BOUNDARY.
+AGENT-CONTINUATION receives the committed record after ACK and observers.
+It reports all committed states; only the Agent caller can authorize effects.
 
-BOUNDARY-ID makes repeated delivery idempotent."
+BOUNDARY-ID makes repeated delivery idempotent. New admission returns a handle;
+exact duplicate delivery returns nil without a write or continuation."
   (unless (and (memq phase che-run-intervention-phases)
                (memq boundary che-run-intervention-boundaries)
                (che-run-intervention--optional-id-p boundary-id)
@@ -826,7 +941,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
                (or (null next-action)
                    (memq next-action che-run-intervention-next-actions)))
     (signal 'che-run-intervention-invalid '("invalid safe boundary")))
-  (let ((record (che-run-intervention--require session run-id)))
+  (let ((record (che-run-intervention--require-prepared session run-id)))
     (when (equal boundary-id (che-run-intervention-boundary-id record))
       (unless (and (eq phase (che-run-intervention-reached-phase record))
                    (eq boundary
@@ -838,7 +953,7 @@ BOUNDARY-ID makes repeated delivery idempotent."
                 (list boundary-id)))
       (che-run-intervention--emit
        'run-intervention-boundary-reached record nil nil t t nil boundary-id)
-      (cl-return-from che-run-intervention-reach-boundary record))
+      (cl-return-from che-run-intervention-reach-boundary nil))
     (che-run-intervention--assert-revision record expected-revision)
     (when (memq (che-run-intervention-state record)
                 '(paused held stopped closed))
@@ -871,30 +986,40 @@ BOUNDARY-ID makes repeated delivery idempotent."
             (or execution-context
                 (che-run-intervention-execution-context record))
             (che-run-intervention-updated-at record) now))
-    (setq record (che-run-intervention--replace session record))
-    (che-run-intervention--emit
-     'run-intervention-boundary-reached record nil nil t nil nil boundary-id)
-    record))
+    ;; Publish before observer notification.  The Agent caller settles any
+    ;; observer controls before deciding whether an effect remains eligible.
+    (che-run-intervention--stage-intervention-async
+     session record
+     (lambda ()
+       (let ((committed-record (che-run-intervention-current session run-id)))
+         (che-run-intervention--emit
+          'run-intervention-boundary-reached
+          committed-record nil nil t nil nil boundary-id)
+         (when (functionp agent-continuation)
+           (funcall agent-continuation
+                    (che-run-intervention-current session run-id)))))
+     execution-context)))
 
 (cl-defun che-run-intervention-complete-stop
     (session run-id expected-revision completion-id
-             &optional restart-classification)
-  "Mark a stopping RUN-ID stopped using COMPLETION-ID."
-  (unless (and (che-run-intervention--optional-id-p completion-id)
+             &optional restart-classification &key committed-continuation)
+  "Commit a stopping RUN-ID as stopped using COMPLETION-ID.
+Return an owned handle; notify COMMITTED-CONTINUATION only after publication."
+  (unless (and (or (null committed-continuation) (functionp committed-continuation))
+               (che-run-intervention--optional-id-p completion-id)
                completion-id
                (or (null restart-classification)
                    (memq restart-classification
                          che-run-intervention-restart-classifications)))
     (signal 'che-run-intervention-invalid '("invalid stop completion")))
-  (let ((record (che-run-intervention--require session run-id)))
+  (let ((record (che-run-intervention--require-prepared session run-id)))
     (when (equal completion-id (che-run-intervention-boundary-id record))
-      (unless (eq 'stopped (che-run-intervention-state record))
+      (unless (and (eq 'stopped (che-run-intervention-state record))
+                   (eq restart-classification
+                       (che-run-intervention-restart-classification record)))
         (signal 'che-run-intervention-operation-conflict
                 (list completion-id)))
-      (che-run-intervention--emit
-       'run-intervention-stopped record 'stop
-       (che-run-intervention-operation-id record) t t nil completion-id)
-      (cl-return-from che-run-intervention-complete-stop record))
+      (cl-return-from che-run-intervention-complete-stop nil))
     (che-run-intervention--assert-revision record expected-revision)
     (unless (eq 'stopping (che-run-intervention-state record))
       (che-run-intervention--emit
@@ -917,27 +1042,38 @@ BOUNDARY-ID makes repeated delivery idempotent."
             (che-run-intervention-terminal-outcome record) 'stopped
             (che-run-intervention-terminal-at record) now
             (che-run-intervention-updated-at record) now))
-    (setq record (che-run-intervention--replace session record))
-    (che-run-intervention--emit
-     'run-intervention-stopped record 'stop
-     (che-run-intervention-operation-id record) t nil nil completion-id)
-    record))
+    (che-run-intervention--stage-intervention-async
+     session record
+     (lambda ()
+       (let ((committed (che-run-intervention-current session run-id)))
+         (che-run-intervention--emit
+          'run-intervention-stopped committed 'stop
+          (che-run-intervention-operation-id committed) t nil nil completion-id)
+         (when committed-continuation
+           (funcall committed-continuation
+                    (che-run-intervention-current session run-id)))))
+     (list :run-id run-id :task-id (che-run-intervention-task-id record)
+           :profile (che-run-intervention-execution-context-get
+                     (che-run-intervention-execution-context record) 'profileId)))))
 
 (cl-defun che-run-intervention-close
-    (session run-id expected-revision completion-id outcome)
-  "Close RUN-ID normally with terminal OUTCOME using COMPLETION-ID."
-  (unless (and (che-run-intervention--optional-id-p completion-id)
+    (session run-id expected-revision completion-id outcome
+             &key committed-continuation)
+  "Commit terminal OUTCOME for RUN-ID using COMPLETION-ID.
+Return an owned handle; notify COMMITTED-CONTINUATION only after publication."
+  (unless (and (or (null committed-continuation) (functionp committed-continuation))
+               (che-run-intervention--optional-id-p completion-id)
                completion-id
                (memq outcome che-run-intervention-terminal-outcomes))
     (signal 'che-run-intervention-invalid '("invalid run close")))
-  (let ((record (che-run-intervention--require session run-id)))
+  (let ((record (che-run-intervention--require-prepared session run-id)))
     (when (equal completion-id (che-run-intervention-boundary-id record))
       (unless (and (eq 'closed (che-run-intervention-state record))
                    (eq outcome
                        (che-run-intervention-terminal-outcome record)))
         (signal 'che-run-intervention-operation-conflict
                 (list completion-id)))
-      (cl-return-from che-run-intervention-close record))
+      (cl-return-from che-run-intervention-close nil))
     (che-run-intervention--assert-revision record expected-revision)
     (when (memq (che-run-intervention-state record)
                 che-run-intervention-terminal-states)
@@ -955,10 +1091,18 @@ BOUNDARY-ID makes repeated delivery idempotent."
             (che-run-intervention-terminal-outcome record) outcome
             (che-run-intervention-terminal-at record) now
             (che-run-intervention-updated-at record) now))
-    (setq record (che-run-intervention--replace session record))
-    (che-run-intervention--emit
-     'run-intervention-closed record nil nil t nil nil completion-id)
-    record))
+    (che-run-intervention--stage-intervention-async
+     session record
+     (lambda ()
+       (che-run-intervention--emit
+        'run-intervention-closed
+        (che-run-intervention-current session run-id) nil nil t nil nil completion-id)
+       (when committed-continuation
+         (funcall committed-continuation
+                  (che-run-intervention-current session run-id))))
+     (list :run-id run-id :task-id (che-run-intervention-task-id record)
+           :profile (che-run-intervention-execution-context-get
+                     (che-run-intervention-execution-context record) 'profileId)))))
 
 (defun che-run-intervention--json-object-entry-p (entry)
   "Return non-nil when ENTRY has a JSON object key."
@@ -1236,28 +1380,67 @@ Callers must normalize their input before calling this internal helper."
                     (che-run-intervention--normalized-digest normalized "digest"))))
     (error nil)))
 
-(defun che-run-intervention-set-execution-context
-    (session run-id expected-revision execution-context)
-  "Replace RUN-ID's sealed EXECUTION-CONTEXT using EXPECTED-REVISION."
-  (let ((record (che-run-intervention--require session run-id)))
+(cl-defun che-run-intervention-set-execution-context
+    (session run-id expected-revision execution-context
+             &key committed-continuation)
+  "Commit RUN-ID's sealed EXECUTION-CONTEXT using EXPECTED-REVISION.
+Return an owned handle, or nil for identical proven committed context.
+COMMITTED-CONTINUATION receives published state once for this call."
+  (unless (or (null committed-continuation) (functionp committed-continuation))
+    (signal 'che-run-intervention-invalid '("invalid context continuation")))
+  (let ((record (che-run-intervention--require-prepared session run-id)))
     (che-run-intervention--assert-revision record expected-revision)
     (unless (che-run-intervention-execution-context-valid-p
              execution-context (che-session-id session) run-id
              (che-run-intervention-task-id record))
       (signal 'che-run-intervention-invalid
               '("invalid Agent execution context")))
-    (if (equal (che-run-intervention--get execution-context 'digest)
-               (che-run-intervention--get
-                (che-run-intervention-execution-context record) 'digest))
-        record
-      ;; `--require' returns detached authority; only a changed context publishes.
-      (setf (che-run-intervention-revision record)
-            (1+ (che-run-intervention-revision record))
-            (che-run-intervention-execution-context record)
-            (che-run-intervention--deep-copy execution-context)
-            (che-run-intervention-updated-at record)
-            (che-run-intervention--now))
-      (che-run-intervention--replace session record))))
+    (let* ((store (che-session-store-get
+                   (car (che-session--authority-key session)) (che-session-id session)))
+           (committed-view (gethash (che-session--authority-key session)
+                                    che-session--committed-views))
+           (committed
+            (seq-find
+             (lambda (item) (equal run-id (che-run-intervention--get item 'runId)))
+             (alist-get che-run-intervention-metadata-key
+                        (alist-get 'metadata (plist-get committed-view :state)))))
+           (digest (che-run-intervention--get execution-context 'digest)))
+      (when (and store (not (che-session-store-frozen-p store))
+                 (zerop (che-session-store-pending store))
+                 (not (che-session-store-publication store))
+                 (equal (che-session-committed-revision session)
+                        (che-session-store-revision store))
+                 (= expected-revision (or (che-run-intervention--get committed 'revision) -1))
+                 (equal (che-run-intervention-task-id record)
+                        (che-run-intervention--get committed 'taskId))
+                 (equal digest
+                        (che-run-intervention--get
+                         (che-run-intervention--get committed 'executionContext) 'digest))
+                 (equal digest
+                        (che-run-intervention--get
+                         (che-run-intervention-execution-context record) 'digest)))
+        (che-session-store--assert-owner store)
+        (when committed-continuation
+          (funcall committed-continuation (che-run-intervention--clone record)))
+        (cl-return-from che-run-intervention-set-execution-context nil)))
+    ;; `--require' already returns a detached, fully validated record.
+    ;; Its old context is about to be replaced; copying and validating that
+    ;; payload again only allocates work that cannot reach persistence.
+    (setf (che-run-intervention-revision record)
+          (1+ (che-run-intervention-revision record))
+          (che-run-intervention-execution-context record)
+          (che-run-intervention--deep-copy execution-context)
+          (che-run-intervention-updated-at record)
+          (che-run-intervention--now))
+    (che-run-intervention--stage-intervention-async
+     session record
+     (lambda ()
+       (when committed-continuation
+         (funcall committed-continuation
+                  (che-run-intervention-current session run-id))))
+     (list :run-id run-id :task-id (che-run-intervention-task-id record)
+           :profile (che-run-intervention-execution-context-get
+                     execution-context 'profileId)))))
 
 (defun che-run-intervention-attach-runtime
     (session run-id expected-revision run)
@@ -1502,9 +1685,13 @@ Callers must normalize their input before calling this internal helper."
     calls))
 
 (cl-defun che-run-intervention-plan-tool-batch
-    (session run-id batch-id response-ref step call-facts)
-  "Persist CALL-FACTS as RUN-ID's ordered BATCH-ID before execution."
-  (let* ((record (che-run-intervention--require session run-id))
+	  (session run-id batch-id response-ref step call-facts
+		   &key committed-continuation)
+  "Commit CALL-FACTS as RUN-ID's BATCH-ID and return its owned handle.
+Notify COMMITTED-CONTINUATION with the published batch after ACK."
+  (unless (or (null committed-continuation) (functionp committed-continuation))
+    (signal 'che-run-intervention-invalid '("invalid batch continuation")))
+  (let* ((record (che-run-intervention--require-prepared session run-id))
          (existing (che-run-intervention-tool-batch record)))
     (when existing
       (if (equal batch-id (che-run-intervention-tool-batch-id record))
@@ -1514,7 +1701,7 @@ Callers must normalize their input before calling this internal helper."
              (che-run-intervention--list
               (che-run-intervention--get existing 'calls)))
             (cl-return-from che-run-intervention-plan-tool-batch
-              (che-run-intervention--deep-copy existing)))
+              nil))
         (when (eq 'active
                   (che-run-intervention--symbol
                    (che-run-intervention--get existing 'state)))
@@ -1581,15 +1768,25 @@ Callers must normalize their input before calling this internal helper."
               (che-run-intervention-next-action updated) 'continue-tool-batch
               (che-run-intervention-updated-at updated)
               (che-run-intervention--now))
-        (setq updated (che-run-intervention--replace session updated))
-        (che-run-intervention--emit-tool-transition
-         'run-tool-batch-planned updated batch nil)
-        (che-run-intervention--deep-copy batch)))))
+        (che-run-intervention--stage-intervention-async
+         session updated
+         (lambda ()
+           (let* ((committed (che-run-intervention-current session run-id))
+                  (published (che-run-intervention-tool-batch committed)))
+             (che-run-intervention--emit-tool-transition
+              'run-tool-batch-planned committed published nil)
+             (when committed-continuation
+               (funcall committed-continuation (che-run-intervention--deep-copy published)))))
+         (list :run-id run-id :task-id (che-run-intervention-task-id record)
+               :profile (che-run-intervention-execution-context-get
+                         (che-run-intervention-execution-context record) 'profileId)))))))
 
-(defun che-run-intervention--mutate-tool-call
-    (session run-id batch-id call-id mutator event-type &optional reason)
+(cl-defun che-run-intervention--mutate-tool-call
+	  (session run-id batch-id call-id mutator event-type &optional reason committed-continuation)
   "Apply MUTATOR to CALL-ID in BATCH-ID and persist EVENT-TYPE."
-  (let* ((record (che-run-intervention--require session run-id))
+  (unless (or (null committed-continuation) (functionp committed-continuation))
+    (signal 'che-run-intervention-invalid '("invalid tool continuation")))
+  (let* ((record (che-run-intervention--require-prepared session run-id))
          (batch (che-run-intervention--deep-copy
                  (che-run-intervention-tool-batch record))))
     (unless (and batch
@@ -1604,7 +1801,10 @@ Callers must normalize their input before calling this internal helper."
                   calls)))
       (unless call
         (signal 'che-run-intervention-not-found (list call-id)))
-      (funcall mutator call)
+      (let ((before (che-run-intervention--deep-copy call)))
+        (funcall mutator call)
+        (when (equal before call)
+          (cl-return-from che-run-intervention--mutate-tool-call nil)))
       (setq batch (che-run-intervention--tool-batch-with-digest batch))
       (let ((updated (che-run-intervention--clone record)))
         (setf (che-run-intervention-revision updated)
@@ -1612,20 +1812,28 @@ Callers must normalize their input before calling this internal helper."
               (che-run-intervention-tool-batch updated) batch
               (che-run-intervention-updated-at updated)
               (che-run-intervention--now))
-        (setq updated (che-run-intervention--replace session updated))
-        (setq call
-              (seq-find
-               (lambda (entry)
-                 (equal call-id
-                        (che-run-intervention--get entry 'callId)))
-               (che-run-intervention--list
-                (che-run-intervention--get batch 'calls))))
-        (che-run-intervention--emit-tool-transition
-         event-type updated batch call reason)
-        (che-run-intervention--deep-copy call)))))
+        (che-run-intervention--stage-intervention-async
+         session updated
+         (lambda ()
+           (let* ((committed (che-run-intervention-current session run-id))
+                  (published (che-run-intervention-tool-batch committed))
+                  (published-call
+                   (seq-find (lambda (entry)
+                               (equal call-id (che-run-intervention--get entry 'callId)))
+                             (che-run-intervention--list
+                              (che-run-intervention--get published 'calls)))))
+             (che-run-intervention--emit-tool-transition
+              event-type committed published published-call reason)
+             (when committed-continuation
+               (funcall committed-continuation
+                        (che-run-intervention--deep-copy published-call)))))
+         (list :run-id run-id :task-id (che-run-intervention-task-id record)
+               :profile (che-run-intervention-execution-context-get
+                         (che-run-intervention-execution-context record) 'profileId)))))))
 
-(defun che-run-intervention-start-tool-call
-    (session run-id batch-id call-id idempotency &optional execution-id)
+(cl-defun che-run-intervention-start-tool-call
+	  (session run-id batch-id call-id idempotency &optional execution-id
+		   &key committed-continuation)
   "Persist CALL-ID as running before dispatching it to an executor."
   (che-run-intervention--mutate-tool-call
    session run-id batch-id call-id
@@ -1644,10 +1852,10 @@ Callers must normalize their input before calling this internal helper."
        (setcdr (assq 'executionId call) execution-id)
        (unless (che-run-intervention--get call 'startedAt)
          (setcdr (assq 'startedAt call) (che-run-intervention--now)))))
-   'run-tool-call-transitioned))
+   'run-tool-call-transitioned nil committed-continuation))
 
-(defun che-run-intervention-attach-tool-execution
-    (session run-id batch-id call-id execution-id)
+(cl-defun che-run-intervention-attach-tool-execution
+	  (session run-id batch-id call-id execution-id &key committed-continuation)
   "Attach durable EXECUTION-ID to CALL-ID without changing its status."
   (unless (and (che-run-intervention--optional-id-p execution-id)
                execution-id)
@@ -1660,11 +1868,11 @@ Callers must normalize their input before calling this internal helper."
          (signal 'che-run-intervention-operation-conflict
                  (list existing execution-id)))
        (setcdr (assq 'executionId call) execution-id)))
-   'run-tool-call-transitioned))
+   'run-tool-call-transitioned nil committed-continuation))
 
 (cl-defun che-run-intervention-finish-tool-call
-    (session run-id batch-id call-id status result
-             &key execution-id content-parts)
+	  (session run-id batch-id call-id status result
+		   &key execution-id content-parts committed-continuation)
   "Persist CALL-ID's terminal STATUS and bounded model-visible RESULT."
   (unless (memq status '(succeeded failed cancelled))
     (signal 'che-run-intervention-invalid '("invalid terminal tool status")))
@@ -1694,55 +1902,67 @@ Callers must normalize their input before calling this internal helper."
          (unless (che-run-intervention--get call 'completedAt)
            (setcdr (assq 'completedAt call)
                    (che-run-intervention--now)))))
-     'run-tool-call-transitioned)))
+     'run-tool-call-transitioned nil committed-continuation)))
 
-(defun che-run-intervention-cancel-open-tool-calls
-    (session run-id reason &optional unresolved-call-ids)
-  "Mark RUN-ID's planned and running tool calls cancelled for REASON.
+(cl-defun che-run-intervention-cancel-open-tool-calls
+	  (session run-id reason &optional unresolved-call-ids
+		   &key committed-continuation)
+	  "Mark RUN-ID's planned and running tool calls cancelled for REASON.
 
 Unknown-after-restart calls stay unknown because cancellation cannot prove
 whether their effects happened.  Calls named by UNRESOLVED-CALL-IDS also stay
-open so the durable record does not claim a cancellation that failed.  Return
-the number of calls changed."
-  (let* ((record (che-run-intervention--require session run-id))
-         (batch (che-run-intervention--deep-copy
-                 (che-run-intervention-tool-batch record)))
-         (calls (che-run-intervention--list
-                 (and batch (che-run-intervention--get batch 'calls))))
-         (now (che-run-intervention--now))
-         changed)
-    (dolist (call calls)
-      (when (and (memq (che-run-intervention--symbol
-                        (che-run-intervention--get call 'status))
-                       '(planned running))
-                 (not (member (che-run-intervention--get call 'callId)
-                              unresolved-call-ids)))
-        (setcdr (assq 'status call) "cancelled")
-        (setcdr (assq 'result call)
-                (che-run-intervention--bounded-tool-result reason))
-        (setcdr (assq 'contentParts call) [])
-        (setcdr (assq 'restartDisposition call) nil)
-        (setcdr (assq 'completedAt call) now)
-        (push (che-run-intervention--get call 'callId) changed)))
-    (when changed
-      (setq batch (che-run-intervention--tool-batch-with-digest batch))
-      (let ((updated (che-run-intervention--clone record)))
-        (setf (che-run-intervention-revision updated)
-              (1+ (che-run-intervention-revision updated))
-              (che-run-intervention-tool-batch updated) batch
-              (che-run-intervention-updated-at updated) now)
-        (setq updated (che-run-intervention--replace session updated))
-        (setq changed (nreverse changed))
-        (dolist (call-id changed)
-          (che-run-intervention--emit-tool-transition
-           'run-tool-call-transitioned updated batch
-           (seq-find
-            (lambda (call)
-              (equal call-id
-                     (che-run-intervention--get call 'callId)))
-            calls)
-           reason))))
-    (length changed)))
+open so the durable record does not claim a cancellation that failed. Return
+an owned handle, or nil when no calls changed. Notify COMMITTED-CONTINUATION
+with the committed record and changed call IDs only after ACK."
+	  (unless (or (null committed-continuation) (functionp committed-continuation))
+	    (signal 'che-run-intervention-invalid '("invalid cancellation continuation")))
+	  (let* ((record (che-run-intervention--require-prepared session run-id))
+		 (batch (che-run-intervention--deep-copy
+			 (che-run-intervention-tool-batch record)))
+		 (calls (che-run-intervention--list
+			 (and batch (che-run-intervention--get batch 'calls))))
+		 (now (che-run-intervention--now))
+		 changed)
+	    (dolist (call calls)
+	      (when (and (memq (che-run-intervention--symbol
+				(che-run-intervention--get call 'status))
+			       '(planned running))
+			 (not (member (che-run-intervention--get call 'callId)
+				      unresolved-call-ids)))
+		(setcdr (assq 'status call) "cancelled")
+		(setcdr (assq 'result call)
+			(che-run-intervention--bounded-tool-result reason))
+		(setcdr (assq 'contentParts call) [])
+		(setcdr (assq 'restartDisposition call) nil)
+		(setcdr (assq 'completedAt call) now)
+		(push (che-run-intervention--get call 'callId) changed)))
+	    (when changed
+	      (setq batch (che-run-intervention--tool-batch-with-digest batch))
+	      (let ((updated (che-run-intervention--clone record)))
+		(setf (che-run-intervention-revision updated)
+		      (1+ (che-run-intervention-revision updated))
+		      (che-run-intervention-tool-batch updated) batch
+		      (che-run-intervention-updated-at updated) now)
+		(setq changed (nreverse changed))
+		(che-run-intervention--stage-intervention-async
+		 session updated
+		 (lambda ()
+		   (let* ((committed (che-run-intervention-current session run-id))
+			  (committed-batch (che-run-intervention-tool-batch committed)))
+		     (dolist (call-id changed)
+		       (che-run-intervention--emit-tool-transition
+			'run-tool-call-transitioned committed committed-batch
+			(seq-find
+			 (lambda (call)
+			   (equal call-id (che-run-intervention--get call 'callId)))
+			 (che-run-intervention--list
+			  (che-run-intervention--get committed-batch 'calls)))
+			reason))
+		     (when committed-continuation
+		       (funcall committed-continuation committed changed))))
+		 (list :run-id run-id :task-id (che-run-intervention-task-id record)
+		       :profile (che-run-intervention-execution-context-get
+				 (che-run-intervention-execution-context record) 'profileId)))))))
 
 (cl-defun che-run-intervention-reconcile-tool-call
     (session run-id batch-id call-id action
@@ -1965,16 +2185,14 @@ the number of calls changed."
            (che-run-intervention--response-content-parts-normalize
             parts content session-id run-id))))
 
-(defun che-run-intervention-persist-response
+(defun che-run-intervention--response-record
     (session run-id step response-ref request-id provider model result)
-  "Persist normalized RESULT for RUN-ID at STEP and return RESPONSE-REF."
-  (unless (and (che-run-intervention--optional-id-p run-id) run-id
-               (integerp step) (> step 0)
-               (che-run-intervention--optional-id-p response-ref) response-ref
-               (che-run-intervention--optional-id-p request-id)
-               (symbolp provider)
-               (stringp model) (not (string-empty-p model)))
-    (signal 'che-run-intervention-invalid '("invalid pending response")))
+  "Return the detached pending response record carrying RESULT's full content.
+
+The record is computed from these arguments alone: it reads no live Session
+state beyond that Session's identity, so the same value is the exact content the
+owned result payload job commits and the exact Run checkpoint the Session write
+order then commits."
   (let* ((calls
           (che-run-intervention--response-tool-calls
            (plist-get result :tool-calls)))
@@ -1996,22 +2214,134 @@ the number of calls changed."
             (contentParts . ,content-parts)
             (reasoning . ,(plist-get result :reasoning))
             (toolCalls . ,calls)
-            (createdAt . ,(che-run-intervention--now))))
-         (digest (che-run-intervention--response-digest record))
-         (records
-          (cl-remove response-ref
-                     (che-run-intervention--response-records session)
-                     :key (lambda (item)
-                            (che-run-intervention--get item 'responseRef))
-                     :test #'equal)))
-    (setq record (append record `((digest . ,digest))))
-    (che-run-intervention--save-responses session (cons record records))
+            (createdAt . ,(che-run-intervention--now)))))
+    (append record
+            `((digest . ,(che-run-intervention--response-digest record))))))
+
+(defun che-run-intervention--response-payload-bytes (record)
+  "Return the exact detached UTF-8 bytes of RECORD's full committed content."
+  (require 'json)
+  (encode-coding-string
+   (json-encode (che-run-intervention--json-value record)) 'utf-8-unix))
+
+(defun che-run-intervention--response-records-without (session response-ref)
+  "Return SESSION's pending response records with RESPONSE-REF removed."
+  (cl-remove response-ref (che-run-intervention--response-records session)
+             :key (lambda (item) (che-run-intervention--get item 'responseRef))
+             :test #'equal))
+
+(defun che-run-intervention--stage-response (session record response-ref)
+  "Stage RECORD as pending response state of SESSION, replacing RESPONSE-REF."
+  (che-session-metadata-set
+   session che-run-intervention-response-metadata-key
+   (vconcat (cons record
+                  (che-run-intervention--response-records-without
+                   session response-ref))))
+  (setf (che-session-updated-at session) (current-time))
+  record)
+
+(defun che-run-intervention-persist-response
+    (session run-id step response-ref request-id provider model result)
+  "Persist normalized RESULT for RUN-ID at STEP and return RESPONSE-REF."
+  (unless (and (che-run-intervention--optional-id-p run-id) run-id
+               (integerp step) (> step 0)
+               (che-run-intervention--optional-id-p response-ref) response-ref
+               (che-run-intervention--optional-id-p request-id)
+               (symbolp provider)
+               (stringp model) (not (string-empty-p model)))
+    (signal 'che-run-intervention-invalid '("invalid pending response")))
+  (let ((record
+         (che-run-intervention--response-record
+          session run-id step response-ref request-id provider model result)))
+    (che-run-intervention--save-responses
+     session (cons record (che-run-intervention--response-records-without
+                           session response-ref)))
     response-ref))
 
-(defun che-run-intervention-set-response-tool-calls
-    (session response-ref calls)
-  "Persist parsed CALLS for RESPONSE-REF before any effect is scheduled."
-  (let* ((records (che-run-intervention--response-records session))
+(defun che-run-intervention-persist-response-async
+    (session run-id step response-ref request-id provider model result
+             continuation &optional context)
+  "Commit RESULT for RUN-ID through SESSION's ordered storage, then continue.
+
+The full normalized record is produced exactly once by the owned result payload
+job, so its bytes are committed before anything may reference them.  Only after
+that producer is acknowledged is the Run checkpoint staged and committed as the
+next Session journal candidate in the same Session write order, and CONTINUATION
+runs at most once, after that commit is published.  A refused, failed,
+cancelled or indeterminate candidate never continues, so no parse, model request
+or tool effect can be reached before the exact commit acknowledgement.
+
+The checkpoint is sealed before admission.  The live Session is read only for
+publication CAS, never to choose the bytes written after a delay.  A changed
+live state refuses publication and leaves continuation closed.  It returns the immutable payload descriptor, or signals when the
+owned payload producer was refused."
+  (require 'che-session-store)
+  (require 'che-session)
+  (unless (and (che-run-intervention--optional-id-p run-id) run-id
+               (integerp step) (> step 0)
+               (che-run-intervention--optional-id-p response-ref) response-ref
+               (che-run-intervention--optional-id-p request-id)
+               (symbolp provider)
+               (stringp model) (not (string-empty-p model))
+               (functionp continuation))
+    (signal 'che-run-intervention-invalid '("invalid pending response")))
+  (let* ((store (che-session-storage session))
+         (baseline (che-session--view-bytes (che-session--logical-view session)))
+         (candidate (che-session--detached-session session))
+         (context (che-session-store--copy-detached context))
+         (record
+          (che-run-intervention--response-record
+           candidate run-id step response-ref request-id provider model result))
+         (bytes (che-run-intervention--response-payload-bytes record)))
+    (when (and (plist-get context :run-id)
+               (not (equal run-id (plist-get context :run-id))))
+      (signal 'che-run-intervention-invalid '("response Run context disagrees")))
+    (setq context (plist-put context :run-id (copy-sequence run-id)))
+    (che-run-intervention--stage-response candidate record response-ref)
+    (let* ((kind (if (che-session-store-established-p store)
+                     'append-jsonl 'replace-jsonl))
+           (seal (che-session--seal-candidate
+                  candidate kind
+                  (list (che-session--storage-state-entry candidate context))
+                  context))
+           (reference
+            (che-session-store-admit-result
+             store run-id bytes
+             (lambda (descriptor &rest _settled)
+               ;; Neither live state nor candidate bytes are rebuilt at payload
+               ;; ACK.  A changed candidate chain refuses this sealed checkpoint.
+               (che-session--commit-seal
+                store seal
+                (lambda (_value &rest _settled)
+                  (funcall continuation descriptor))
+                (lambda (committed _handle)
+                  ;; The only live read after admission is this CAS.  Do not
+                  ;; overwrite input or an interruption admitted during the write.
+                  (unless (equal baseline
+                                 (che-session--view-bytes
+                                  (che-session--logical-view session)))
+                    (signal 'che-run-intervention-invalid
+                            '("live Session changed before response publication")))
+                  (setf (che-session-metadata session)
+                        (che-session-store--copy-detached
+                         (che-session-metadata committed))
+                        (che-session-updated-at session)
+                        (che-session-store--copy-detached
+                         (che-session-updated-at committed)))))))))
+      (unless reference
+        (signal 'che-run-intervention-invalid
+                '("Session result payload producer was refused")))
+      reference)))
+
+(cl-defun che-run-intervention-set-response-tool-calls
+    (session response-ref calls &key committed-continuation)
+  "Commit parsed CALLS before effects; return handle, or nil for an exact duplicate."
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (records (che-run-intervention--response-records source))
          (record
           (seq-find
            (lambda (item)
@@ -2044,8 +2374,10 @@ the number of calls changed."
                      record
                    item))
                records))
-        (che-run-intervention--save-responses session records)))
-    response-ref))
+        (che-session-set-metadata-async
+         session che-run-intervention-response-metadata-key (vconcat records)
+         (and committed-continuation
+              (lambda (&rest _settled) (funcall committed-continuation response-ref))))))))
 
 (defun che-run-intervention-response-result (session response-ref)
   "Return reconstructed transport result for RESPONSE-REF in SESSION."
@@ -2075,16 +2407,22 @@ the number of calls changed."
        (che-run-intervention--get record 'toolCalls))))))
 
 (defun che-run-intervention-clear-response (session response-ref)
-  "Remove RESPONSE-REF from SESSION and return non-nil when it existed."
-  (let* ((records (che-run-intervention--response-records session))
+  "Stage removal of RESPONSE-REF and return its owned handle, or nil."
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor)
+                                :session)
+                   session))
+         (records (che-run-intervention--response-records source))
          (remaining
           (cl-remove response-ref records
                      :key (lambda (item)
                             (che-run-intervention--get item 'responseRef))
                      :test #'equal)))
     (when (< (length remaining) (length records))
-      (che-run-intervention--save-responses session remaining)
-      t)))
+      (che-session-set-metadata-async
+       session che-run-intervention-response-metadata-key (vconcat remaining)))))
 
 (defun che-run-intervention--recover-tool-batch (batch)
   "Return recovered BATCH and count of calls made unknown after restart."
@@ -2121,10 +2459,18 @@ the number of calls changed."
     ('stopping
      '(stopped stop stop-reconciliation-required reconcile-effects))))
 
-(defun che-run-intervention-recover-after-restart (session)
-  "Normalize interrupted records in SESSION and return changed records."
-  (let ((records (che-run-intervention-list session))
-        changed)
+(defun che-run-intervention-recover-after-restart (session &optional continuation)
+  "Commit interrupted records atomically, returning an owned handle or nil.
+CONTINUATION receives changed records only after their recovered events and ACK."
+  (unless (or (null continuation) (functionp continuation))
+    (signal 'che-run-intervention-invalid '("invalid recovery continuation")))
+  (let* ((store (che-session-store-get (car (che-session--authority-key session)) (che-session-id session)))
+         (predecessor (and store (che-session--owned-predecessor store)))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (records (che-run-intervention-list source))
+         changed)
     (dolist (record records)
       (unless (equal che-run-intervention-runtime-instance-id
                      (che-run-intervention-runtime-instance-id record))
@@ -2179,21 +2525,29 @@ the number of calls changed."
                     (and (eq (nth 0 facts) 'stopped) now)
                     (che-run-intervention-updated-at record) now)
               (push record changed))))))
-    (when changed
-      (setq changed (nreverse changed))
-      (che-run-intervention--save session records)
-      (dolist (record changed)
-        (che-run-intervention--emit
-         'run-intervention-recovered record
-         (che-run-intervention-requested-operation record)
-         (che-run-intervention-operation-id record) t nil nil)
-        (when (eq 'effect-reconciliation-required
-                  (che-run-intervention-restart-classification record))
-          (che-run-intervention--emit-tool-transition
-           'run-tool-batch-recovered record
-           (che-run-intervention-tool-batch record) nil
-           "unresolved running calls require reconciliation"))))
-    (mapcar #'che-run-intervention--clone changed)))
+    (when (or changed (che-session-metadata-get source che-run-intervention-recovery-error-key))
+      (setq changed (mapcar #'che-run-intervention--clone (nreverse changed)))
+      (let ((candidate (che-session--detached-session source)))
+        (che-run-intervention--stage-records candidate records)
+        (che-session-update-metadata-async
+         session
+         (list (cons che-run-intervention-metadata-key
+                     (che-session-metadata-get candidate che-run-intervention-metadata-key)))
+         (list che-run-intervention-recovery-error-key)
+         (lambda (&rest _args)
+           (dolist (record changed)
+             (che-run-intervention--emit
+              'run-intervention-recovered record
+              (che-run-intervention-requested-operation record)
+              (che-run-intervention-operation-id record) t nil nil)
+             (when (eq 'effect-reconciliation-required
+                       (che-run-intervention-restart-classification record))
+               (che-run-intervention--emit-tool-transition
+                'run-tool-batch-recovered record
+                (che-run-intervention-tool-batch record) nil
+                "unresolved running calls require reconciliation")))
+           (when continuation
+             (funcall continuation (mapcar #'che-run-intervention--clone changed)))))))))
 
 (defun che-run-intervention-recover-session-state (session)
   "Recover current run-control records in SESSION.
@@ -2202,9 +2556,7 @@ Run-control snapshots are rebuildable execution state, not conversation
 history.  A malformed current record remains stored and unusable, but cannot
 prevent the conversation itself from loading."
   (condition-case error-data
-      (prog1 (che-run-intervention-recover-after-restart session)
-        (che-session-metadata-remove
-         session che-run-intervention-recovery-error-key))
+      (che-run-intervention-recover-after-restart session)
     (che-run-intervention-invalid
      (che-session-metadata-set
       session che-run-intervention-recovery-error-key

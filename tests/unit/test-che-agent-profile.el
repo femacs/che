@@ -289,7 +289,7 @@
                   (funcall success '(:content "done"))
                   'stub)))
        (setq run
-             (che-agent-start
+             (che-agent-test--start-and-settle
               (list :profile 'review :provider 'kimi-code :session session
                     :messages (list user) :max-steps 10
                     :on-event (lambda (event) (push event events))))))
@@ -297,7 +297,14 @@
      (should (che-agent-profile-p (che-agent-run-state-profile run)))
      (should (eq (che-message-role (car calls)) :system))
      (should (equal (che-message-content (car calls)) "Review objectively"))
-     (should (equal (che-session-messages session) (list user)))
+     ;; The ordered transcript now publishes the completed answer.  Profile
+     ;; instructions remain request-only; neither a system prompt nor a changed
+     ;; user message may enter the committed history.
+     (should (equal (mapcar #'che-message-role (che-session-messages session))
+                    '(:user :assistant)))
+     (should (equal (car (che-session-messages session)) user))
+     (should (equal (che-message-content (cadr (che-session-messages session)))
+                    "done"))
      (let ((event (seq-find (lambda (item)
                               (eq (plist-get item :type) 'profile-resolved))
                             events)))

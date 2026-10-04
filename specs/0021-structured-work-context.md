@@ -224,7 +224,7 @@ general rule fragments, but both continue through this context authority/scope
 graph and cannot become a second prompt-concatenation path.
 
 The UI projection reads only `contextBudgetSnapshot` from session metadata. The
-strict versioned snapshot is written at the final request boundary and revised
+strict single-shape snapshot is written at the final request boundary and revised
 when normalized provider usage arrives. It stores local estimate and reported
 input/output separately, excludes raw provider data, survives restart and emits
 one content-free `context-budget-updated` event. Rendering never scans transcript,
@@ -250,6 +250,14 @@ start a separate identity rather than reusing another model's multiplier.
 The record survives restart with Session metadata. When a calibration record is
 absent, a matching existing provider-reported snapshot supplies an initial ratio.
 All values remain content-free; no credentials, prompts or raw response data.
+
+Spec 059 replaces this snapshot's persistence ordering: measurements prepare
+against the owned candidate head and metadata plus the update event publish only
+after asynchronous commit ACK. Provider usage may extend a pending measurement;
+it must not be silently lost before that measurement commits. Transport waits for
+snapshot and observer controls before dispatch. Snapshot measurement revisions,
+all value/shape validation, budget thresholds and content-free UI projection are
+unchanged. A returned measurement draft is not the committed UI snapshot.
 
 ## Compaction And Recovery
 
@@ -321,3 +329,8 @@ cycles, truncations and note query/hit/conflict counts.
 - two compactions create two immutable recall snapshots and do not enlarge the
   resident prompt projection;
 - canonical tests pass with zero unexpected results.
+
+Calibration and its corresponding measurement are one detached metadata candidate.
+Neither changes the canonical Session before commit acknowledgement and publication
+verification. Queued measurements derive calibration from the owned candidate head;
+a later pending measurement cannot invalidate its predecessor's live-source check.

@@ -418,60 +418,82 @@ only after the window has filled."
 
 (ert-deftest che-context-budget-calibration-retains-request-scale-on-repeated-usage ()
   "Repeated and lighter receipts do not compound or reduce learned estimates."
-  (let* ((che-session-auto-save nil)
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-session-directory temp-dir)
          (session (make-che-session :id "calibration"))
          (state '(:window 1000 :usable 850 :used 100 :protected 20
                   :protected-cap 300 :compactable 80)))
     (che-context-budget-record-snapshot session state 'kimi "model")
+    (che-test-budget-wait-committed session)
     (dotimes (_ 3)
       (che-context-budget-record-provider-usage
        session 'kimi "model" '(:input-tokens 200 :output-tokens 10))
+      (che-test-budget-wait-committed session)
       (should (= 2.0 (che-context-budget-estimate-scale session 'kimi "model"))))
     (let ((che-context-token-estimate-scale 2.0))
       (che-context-budget-record-snapshot
        session (plist-put (copy-sequence state) :used 200) 'kimi "model"))
+    (che-test-budget-wait-committed session)
     (che-context-budget-record-provider-usage
      session 'kimi "model" '(:input-tokens 240 :output-tokens 10))
+    (che-test-budget-wait-committed session)
     (should (= 2.4 (che-context-budget-estimate-scale session 'kimi "model")))
     (che-context-budget-record-provider-usage
      session 'kimi "model" '(:input-tokens 120 :output-tokens 10))
+    (che-test-budget-wait-committed session)
     (should (= 2.4 (che-context-budget-estimate-scale session 'kimi "model")))
     (should (= 1.0 (che-context-budget-estimate-scale session 'kimi "other")))
-    (should (= 1.0 (che-context-budget-estimate-scale session 'deepseek "model")))))
+    (should (= 1.0 (che-context-budget-estimate-scale session 'deepseek "model")))))))
 
 (ert-deftest che-context-budget-calibration-survives-restart-without-raw-data ()
   "Calibration is restored from bounded metadata without storing raw usage."
   (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
+   (che-test-store-isolated
+    (let* ((che-session-directory temp-dir)
           (session (che-session-create "Calibration" 'kimi "k3-256k"))
           (state '(:window 1000 :usable 850 :used 100 :protected 20
                    :protected-cap 300 :compactable 80)))
      (che-context-budget-record-snapshot session state 'kimi "k3-256k")
+     (che-test-budget-wait-committed session)
      (che-context-budget-record-provider-usage
       session 'kimi "k3-256k"
       '(:input-tokens 200 :raw ((secret . "never-retain"))))
+     (che-test-budget-wait-committed session)
      (let* ((loaded (che-session-load (che-session-id session)))
             (record (che-session-metadata-get loaded 'contextBudgetCalibration)))
        (should (= 2.0 (che-context-budget-estimate-scale loaded 'kimi "k3-256k")))
        (should (= 5 (length record)))
-       (should-not (string-match-p "never-retain" (prin1-to-string record)))))))
+       (should-not (string-match-p "never-retain" (prin1-to-string record))))))))
 
 (ert-deftest che-context-budget-calibration-seeds-matching-historical-snapshot ()
   "A retained actual usage snapshot seeds calibration before a new request."
-  (let* ((che-session-auto-save nil)
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-session-directory temp-dir)
          (session (make-che-session :id "historical-calibration"))
          (state '(:window 1000 :usable 850 :used 100 :protected 20
                   :protected-cap 300 :compactable 80)))
     (che-context-budget-record-snapshot session state 'kimi "model"
                                         :provider-input 200)
-    (che-session-metadata-set session 'contextBudgetCalibration nil)
+    (che-test-budget-wait-committed session)
+    (che-session-set-metadata-async session 'contextBudgetCalibration nil)
+    (che-test-budget-wait-committed session)
     (should (= 2.0 (che-context-budget-estimate-scale session 'kimi "model")))
-    (should (= 1.0 (che-context-budget-estimate-scale session 'kimi "other")))))
+    (should (= 1.0 (che-context-budget-estimate-scale session 'kimi "other")))))))
+
+(defun che-test-budget-wait-committed (session)
+  "Wait only in batch tests for SESSION's actual snapshot commit."
+  (let ((store (che-session-storage session)))
+    (che-test-store-wait (lambda () (zerop (che-session-store-pending store))))
+    (should-not (che-session-store-frozen-p store))
+    (should (che-session-committed-revision session))))
 
 (ert-deftest che-context-budget-snapshot-persists-estimate-and-provider-usage ()
   "The latest estimate and provider report survive a complete reload."
   (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
+   (che-test-store-isolated
+    (let* ((che-session-directory temp-dir)
           (che-session-wire--sequences (make-hash-table :test 'equal))
           (che-session-wire--sizes (make-hash-table :test 'equal))
           (session (che-session-create "Budget snapshot" 'kimi "k3-256k"))
@@ -479,6 +501,7 @@ only after the window has filled."
                    :protected-cap 297 :compactable 300
                    :should-compact nil)))
      (che-context-budget-record-snapshot session state 'kimi "k3-256k")
+    (che-test-budget-wait-committed session)
      (let ((estimated (che-context-budget-current-snapshot session)))
        (should (= 1 (che-context-budget-snapshot-revision estimated)))
        (should (eq 'estimated
@@ -489,6 +512,7 @@ only after the window has filled."
      (che-context-budget-record-provider-usage
       session 'kimi "k3-256k"
       '(:input-tokens 425 :output-tokens 73 :raw ((secret . "ignored"))))
+    (che-test-budget-wait-committed session)
      (let* ((loaded (che-session-load (che-session-id session)))
             (reported (che-context-budget-current-snapshot loaded)))
        (should (= 2 (che-context-budget-snapshot-revision reported)))
@@ -506,12 +530,13 @@ only after the window has filled."
          "ignored"
          (prin1-to-string
          (che-session-metadata-get
-           loaded che-context-budget-snapshot-metadata-key))))))))
+           loaded che-context-budget-snapshot-metadata-key)))))))))
 
 (ert-deftest che-context-budget-provider-usage-can-cross-compaction-threshold ()
   "Exact provider input, not the earlier estimate, owns displayed pressure."
   (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
+   (che-test-store-isolated
+    (let* ((che-session-directory temp-dir)
           (che-session-wire--sequences (make-hash-table :test 'equal))
           (che-session-wire--sizes (make-hash-table :test 'equal))
           (session (che-session-create "Exact pressure" 'kimi "k3-256k")))
@@ -521,15 +546,17 @@ only after the window has filled."
       'kimi "k3-256k")
      (che-context-budget-record-provider-usage
       session 'kimi "k3-256k" '(:input-tokens 700 :output-tokens 20))
+    (che-test-budget-wait-committed session)
      (let ((snapshot (che-context-budget-current-snapshot session)))
        (should (eq 'required
                    (che-context-budget-snapshot-compaction-state snapshot)))
-       (should (= 82 (che-context-budget-snapshot-percent snapshot)))))))
+       (should (= 82 (che-context-budget-snapshot-percent snapshot))))))))
 
 (ert-deftest che-context-budget-snapshot-tracks-model-and-compaction-state ()
   "A new request replaces model facts and records the current pressure state."
   (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
+   (che-test-store-isolated
+    (let* ((che-session-directory temp-dir)
           (che-session-wire--sequences (make-hash-table :test 'equal))
           (che-session-wire--sizes (make-hash-table :test 'equal))
           (session (che-session-create "Budget switch" 'kimi "k3-256k")))
@@ -541,6 +568,7 @@ only after the window has filled."
       session '(:window 2000 :usable 1700 :used 1500 :protected 100
                 :protected-cap 595 :compactable 1400 :should-compact t)
       'deepseek "deepseek-flash")
+    (che-test-budget-wait-committed session)
      (let ((snapshot (che-context-budget-current-snapshot session)))
        (should-not
         (assq 'schemaVersion
@@ -553,16 +581,18 @@ only after the window has filled."
                       (che-context-budget-snapshot-model snapshot)))
        (should (= 2000 (che-context-budget-snapshot-window snapshot)))
        (should (eq 'required
-                   (che-context-budget-snapshot-compaction-state snapshot)))))))
+                   (che-context-budget-snapshot-compaction-state snapshot))))))))
 
 (ert-deftest che-context-budget-snapshot-rejects-versioned-and-inexact-shapes ()
   "A pre-1.0 clean break accepts only one exact snapshot shape."
-  (let* ((che-session-auto-save nil)
-         (session (make-che-session
-                   :id "bad-budget" :model-id 'kimi :model-name "k3-256k"))
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-session-auto-save nil)
+         (session (che-session-create "Invalid snapshot shape" 'kimi "k3-256k"))
          (state '(:window 1000 :usable 850 :used 100 :protected 10
                   :protected-cap 297 :compactable 90 :should-compact nil)))
     (che-context-budget-record-snapshot session state 'kimi "k3-256k")
+    (che-test-budget-wait-committed session)
     (let ((record (che-session-metadata-get
                    session che-context-budget-snapshot-metadata-key)))
       (dolist (invalid
@@ -573,15 +603,18 @@ only after the window has filled."
         (che-session-metadata-set
          session che-context-budget-snapshot-metadata-key invalid)
         (should-error (che-context-budget-current-snapshot session)
-                      :type 'che-context-budget-invalid-snapshot)))))
+                      :type 'che-context-budget-invalid-snapshot)))))))
 
 (ert-deftest che-context-budget-snapshot-rejects-unbounded-allocation-input ()
   "Forged metadata cannot make one shelf refresh walk an unbounded array."
-  (let* ((session (make-che-session :id "large-budget"))
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "Bounded snapshot input" 'kimi "k3-256k"))
          (state '(:window 1000 :usable 850 :used 100 :protected 10
                   :protected-cap 297 :compactable 90 :should-compact nil))
          (che-session-auto-save nil))
     (che-context-budget-record-snapshot session state 'kimi "k3-256k")
+    (che-test-budget-wait-committed session)
     (let* ((record (che-session-metadata-get
                     session che-context-budget-snapshot-metadata-key))
            (row (aref (cdr (assq 'allocations record)) 0)))
@@ -589,7 +622,7 @@ only after the window has filled."
               (make-vector (1+ che-context-budget-snapshot-max-allocations)
                            row))
       (should-error (che-context-budget-current-snapshot session)
-                    :type 'che-context-budget-invalid-snapshot))))
+                    :type 'che-context-budget-invalid-snapshot))))))
 
 (provide 'test-che-context-budget)
 ;;; test-che-context-budget.el ends here

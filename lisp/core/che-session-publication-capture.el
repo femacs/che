@@ -27,13 +27,22 @@
       (setq config (cddr config)))
     (setf (che-session-tool-config root) head
           (che-session-prompt-stack root) nil (che-session-context-window root) nil
-          (che-session-recovery-state root) nil (che-session-authorizations root) nil)
+          (che-session-recovery-state root) nil (che-session-authorizations root) nil
+          (che-session-storage-root root) nil)
     root))
 
 (defun che-session-publication-capture-create (session)
   "Prepare private capture of canonical SESSION; no registry or I/O effects."
+  (che-session-publication-capture-create-value
+   (che-session-publication-capture--root session)))
+
+(defun che-session-publication-capture-create-value (value)
+  "Prepare bounded private capture of canonical VALUE without normalization.
+Unlike Session capture this excludes no fields. The owning publisher retains
+the original root and rechecks it before using the independent snapshot.
+Readiness alone grants no storage, publication or continuation authority."
   (che-session-publication-capture--create
-   :work (list (vector 'visit (che-session-publication-capture--root session) nil nil nil 0))))
+   :work (list (vector 'visit value nil nil nil 0))))
 
 (defun che-session-publication-capture-close (capture)
   "Revoke CAPTURE and drop all private capture/check data."
@@ -187,10 +196,18 @@ Readiness is data capture only; serialized predecessor verification is separate.
 This synchronous diagnostic is not serialized CAS or permission to publish.
 Its native whole-graph/cohort latency still requires workload acceptance."
   (condition-case nil
+      (che-session-publication-capture-matches-value-p
+       capture (che-session-publication-capture--root session))
+    (error nil)))
+
+(defun che-session-publication-capture-matches-value-p (capture value)
+  "Recheck VALUE against CAPTURE including in-place string/object mutations.
+The owner must supply its current authoritative root, not the captured root.
+This synchronous structural check is not serialized comparison or authority."
+  (condition-case nil
       (and (che-session-publication-capture-ready capture)
            (not (che-session-publication-capture-closed capture))
-           (equal (che-session-publication-capture--root session)
-                  (che-session-publication-capture-check capture))
+           (equal value (che-session-publication-capture-check capture))
            (equal (che-session-publication-capture-originals capture)
                   (che-session-publication-capture-copies capture))
            (equal (json-serialize (che-session-publication-capture-hash-vector capture))

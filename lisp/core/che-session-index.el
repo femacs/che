@@ -153,7 +153,7 @@ updated session appears again rather than in place."
                            (or (alist-get 'updated_at b) 0))))))
 
 (defvar che-session-index--written (make-hash-table :test 'equal)
-  "Session id to the last summary written, so unchanged ones are skipped.")
+  "Index path and Session id to the last confirmed written summary.")
 
 (defun che-session-index--summary (entry)
   "Return the part of ENTRY a session list actually shows.
@@ -178,11 +178,13 @@ into a cost."
     (condition-case err
         (let* ((entry (che-session-index-entry session))
                (id (alist-get 'session_id entry))
+               (key (cons (che-session-index-file) id))
                (summary (che-session-index--summary entry)))
-          (if (equal summary (gethash id che-session-index--written))
+          (if (equal summary (gethash key che-session-index--written))
               t
-            (puthash id summary che-session-index--written)
-            (che-session-index--append entry)))
+            (when (che-session-index--append entry)
+              (puthash key summary che-session-index--written)
+              t)))
       (error
        (che-log "[INDEX] Could not update: %s" (error-message-string err))
        nil))))

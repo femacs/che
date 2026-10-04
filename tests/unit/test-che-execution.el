@@ -13,6 +13,30 @@
   (should-not (memq (che-execution-record-status record) '(pending running)))
   record)
 
+(defun che-execution-test--settled (record)
+  "Await only this batch fixture's pending persistence continuation."
+  (let ((deadline (+ (float-time) 5)))
+    (while (and (or (che-execution-record-pending-start record)
+                    (che-execution-record-pending-finish record))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.01)))
+  (should-not (che-execution-record-pending-start record))
+  (should-not (che-execution-record-pending-finish record))
+  (should-not (che-execution-record-settlement-error record)))
+
+(defun che-execution-test--save ()
+  "Commit fixture records through the sole real per-record writer."
+  (let ((pending 0) outcomes)
+    (maphash (lambda (_id record)
+               (cl-incf pending)
+               (che-execution-save record (lambda (status)
+                                            (cl-decf pending) (push status outcomes))))
+             che-execution--records)
+    (let ((deadline (+ (float-time) 5)))
+      (while (and (> pending 0) (< (float-time) deadline)) (accept-process-output nil 0.01)))
+    (should (= pending 0))
+    (should (cl-every (lambda (status) (eq status 'committed)) outcomes))))
+
 (ert-deftest che-execution-wait-observes-terminal-publication-after-process-exit ()
   "An exited handle does not substitute for the asynchronous durable outcome."
   (let* ((process (make-pipe-process :name "execution-wait-fixture" :noquery t))
@@ -93,6 +117,162 @@
       (should (= calls 2))
       (should-not che-execution--initialized-context)
       (should (zerop (hash-table-count che-execution--records))))))
+
+(ert-deftest che-execution-error-notification-settles-once-without-native-handle ()
+  "A failed backend notifies once and preserves the original synchronous error."
+  (let ((che-execution-auto-save nil)
+        (che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq))
+        (calls 0) record reason)
+    (che-execution-install-local-backend)
+    (let ((options (list :on-error
+                         (lambda (failed message)
+                           (cl-incf calls) (setq record failed reason message)))))
+      (cl-letf (((symbol-function 'che-execution--local-start)
+                 (lambda (&rest _) (error "native start refused"))))
+        (should-error (apply #'che-execution-start
+                             (che-execution-request-create :command '("/bin/cat")) options)))
+      (should (= calls 1))
+      (should (equal reason "native start refused"))
+      (should (eq (che-execution-record-status record) 'failed))
+      (should-not (che-execution-record-native-handle record))
+      (che-execution--notify-error record options "duplicate failure")
+      (should (= calls 1)))))
+
+(ert-deftest che-execution-persistence-rejection-notifies-before-native-effects ()
+  "A failed pre-effect save cannot create a backend or strand its caller."
+  (let ((che-execution-auto-save t)
+        (che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq))
+        started record reason (calls 0))
+    (che-execution-install-local-backend)
+    (cl-letf (((symbol-function 'che-execution--maybe-save)
+               (lambda (&rest _) (error "durability unavailable")))
+              ((symbol-function 'che-execution--local-start)
+               (lambda (&rest _) (setq started t))))
+      (should-error
+       (che-execution-start (che-execution-request-create :command '("/bin/cat"))
+                            :on-error (lambda (failed message)
+                                        (cl-incf calls) (setq record failed reason message)))))
+    (should-not started)
+    (should (= calls 1))
+    (should (eq (che-execution-record-status record) 'failed))
+    (should (string-match-p "durability unavailable" reason))))
+
+(ert-deftest che-execution-error-callback-cannot-replace-backend-error ()
+  "A consumer callback exception neither changes the error nor record outcome."
+  (let ((che-execution-auto-save nil)
+        (che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq)))
+    (che-execution-install-local-backend)
+    (cl-letf (((symbol-function 'che-execution--local-start)
+               (lambda (&rest _) (error "backend failure"))))
+      (should (equal
+               (cadr (should-error
+                      (che-execution-start
+                       (che-execution-request-create :id "error-owned" :command '("/bin/cat"))
+                       :on-error (lambda (&rest _) (error "consumer failure")))))
+               "backend failure")))
+    (should (eq (che-execution-record-status (che-execution-get "error-owned")) 'failed))))
+
+
+(ert-deftest che-execution-terminal-save-failure-notifies-without-success ()
+  "Native exit followed by failed persistence never delivers a success sentinel."
+  (let ((che-execution-auto-save t)
+        (che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq))
+        (saves 0) (errors 0) (successes 0) reason record)
+    (che-execution-install-local-backend)
+    (cl-letf (((symbol-function 'che-execution--maybe-save)
+               (lambda (_record callback)
+                 (if (> (cl-incf saves) 1) (error "terminal write rejected")
+                   (funcall callback 'committed)))))
+      (setq record (che-execution-start
+                    (che-execution-request-create :command '("/usr/bin/true") :idempotency 'read-only)
+                    :on-error (lambda (_record message) (cl-incf errors) (setq reason message))
+                    :sentinel (lambda (&rest _) (cl-incf successes))))
+      (let ((deadline (+ (float-time) 3)))
+        (while (and (= errors 0) (< (float-time) deadline)) (accept-process-output nil 0.01)))
+      (should (= errors 1))
+      (should (= successes 0))
+      (should (equal reason "terminal write rejected"))
+      (should (che-execution-record-settlement-error record))
+      (should-not (che-execution-record-start-options record))
+      (should-not (che-execution-live-p record))
+      (should-error (che-execution-retry record)))))
+
+(ert-deftest che-execution-cancel-save-failure-still-closes-native ()
+  "Cancellation closes its actual owner despite a rejected terminal write."
+  (let ((che-execution-auto-save t)
+        (che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq))
+        (saves 0) (errors 0) (sentinels 0) record native)
+    (che-execution-install-local-backend)
+    (cl-letf (((symbol-function 'che-execution--maybe-save)
+               (lambda (_record callback)
+                 (if (> (cl-incf saves) 1) (error "cancel write rejected")
+                   (funcall callback 'committed)))))
+      (unwind-protect
+          (progn
+            (setq record (che-execution-start
+                          (che-execution-request-create :command '("/bin/cat"))
+                          :on-error (lambda (&rest _) (cl-incf errors))
+                          :sentinel (lambda (&rest _) (cl-incf sentinels)))
+                  native (che-execution-native-handle record))
+            (should-error (che-execution-cancel record))
+            (should-not (process-live-p native))
+            (should (= errors 1))
+            (should (= sentinels 0))
+            (should (che-execution-record-settlement-error record))
+            (should-error (che-execution-retry record :renewed-permission t)))
+        (when (and native (process-live-p native)) (delete-process native))))))
+
+(ert-deftest che-execution-start-publication-failure-closes-created-native ()
+  "A post-creation publication failure cannot strand the live backend."
+  (let ((che-execution-auto-save nil)
+        (che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq))
+        (errors 0) (ready 0) (sentinels 0) record native)
+    (che-execution-install-local-backend)
+    (cl-letf (((symbol-function 'che-execution--event)
+               (lambda (value type &rest _)
+                 (when (eq type 'execution-started)
+                   (setq native (che-execution-native-handle value))
+                   (error "start publication rejected")))))
+      (should-error
+       (che-execution-start
+        (che-execution-request-create :id "publication-failed" :command '("/bin/cat"))
+        :on-start (lambda (&rest _) (cl-incf ready))
+        :on-error (lambda (value _message)
+                    (cl-incf errors) (setq record value))
+        :sentinel (lambda (&rest _) (cl-incf sentinels))))
+      (should (processp native))
+      (should (= errors 1))
+      (should (= ready 0))
+      (should (= sentinels 0))
+      (should-not (and native (process-live-p native)))
+      (should (eq (che-execution-record-status record) 'failed))
+      (should-not (che-execution-record-start-options record)))))
+
+(ert-deftest che-execution-cancel-cleanup-failure-retains-native-owner ()
+  "A cleanup exception retains the handle and permits another owned cancellation."
+  (let ((che-execution-auto-save nil)
+        (che-execution--records (make-hash-table :test 'equal))
+        (che-execution--backends (make-hash-table :test 'eq)) record native)
+    (che-execution-install-local-backend)
+    (unwind-protect
+        (progn
+          (setq record (che-execution-start (che-execution-request-create :command '("/bin/cat")))
+                native (che-execution-native-handle record))
+          (cl-letf (((symbol-function 'che-execution--local-cancel)
+                     (lambda (_native) (error "cleanup rejected"))))
+            (should-error (che-execution-cancel record)))
+          (should (eq native (che-execution-native-handle record)))
+          (should (che-execution-live-p record))
+          (should-error (che-execution-retry record :renewed-permission t))
+          (che-execution-cancel record)
+          (should-not (process-live-p native)))
+      (when (and native (process-live-p native)) (delete-process native)))))
 
 (ert-deftest che-execution-start-notification-preserves-native-ownership ()
   "Readiness is published once; consumer errors do not fail a live backend."
@@ -312,7 +492,7 @@
                              :exit-code)
                   0))
        (with-temp-buffer
-         (insert-file-contents (che-execution--state-file))
+         (insert-file-contents (che-execution--record-file (che-execution-record-id record)))
          (should (search-forward "VISIBLE_NAME" nil t))
          (should-not (search-forward "secret-value" nil t)))))))
 
@@ -337,14 +517,15 @@
                      :attempts (list (list :number 1 :status 'running
                                           :started-at 1)))))
        (puthash "execution-stale" record che-execution--records)
-       (che-execution-save)
+       (che-execution-test--save)
        (clrhash che-execution--records)
        (let ((started nil))
          (cl-letf (((symbol-function 'make-process)
                     (lambda (&rest _args)
                       (setq started t)
                       (error "must not start"))))
-           (should (= (che-execution-load) 1)))
+           (should (= (che-execution-load) 1))
+           (che-execution-test--settled (che-execution-get "execution-stale")))
          (should-not started))
        (let ((loaded (che-execution-get "execution-stale")))
          (should (eq (che-execution-record-status loaded) 'unknown-after-restart))
@@ -356,7 +537,7 @@
          (should-not (che-execution-record-native-handle loaded))
          (let ((attempts (copy-tree (che-execution-record-attempts loaded)))
                (saved (with-temp-buffer
-                        (insert-file-contents-literally (che-execution--state-file))
+                        (insert-file-contents-literally (che-execution--record-file "execution-stale"))
                         (buffer-string))))
            (cl-letf (((symbol-function 'make-process)
                       (lambda (&rest _args) (error "must not replay")))
@@ -366,7 +547,7 @@
            (should (equal attempts (che-execution-record-attempts
                                    (che-execution-get "execution-stale"))))
            (should (equal saved (with-temp-buffer
-                                 (insert-file-contents-literally (che-execution--state-file))
+                                 (insert-file-contents-literally (che-execution--record-file "execution-stale"))
                                  (buffer-string))))))))))
 
 (ert-deftest che-execution-restart-preserves-known-completion-and-event-uncertainty ()
@@ -388,13 +569,14 @@
                       :id id :request request :status status :created-at 1
                       :updated-at 2 :attempts (list attempt))
                   che-execution--records)))
-     (che-execution-save)
+     (che-execution-test--save)
      (clrhash che-execution--records)
      (cl-letf (((symbol-function 'che-event-emit)
                 (lambda (type &rest fields) (push (cons type fields) events)))
                ((symbol-function 'make-process)
                 (lambda (&rest _args) (error "must not start"))))
-       (should (= (che-execution-load) 2)))
+       (should (= (che-execution-load) 2))
+       (che-execution-test--settled (che-execution-get "running")))
      (let ((known (che-execution-get "completed")))
        (should (eq (che-execution-record-status known) 'completed))
        (should (= (plist-get (che-execution--last-attempt known) :ended-at) 2))
@@ -424,7 +606,7 @@
               (current (che-execution-record-create :id "current")))
          (clrhash che-execution--records)
          (puthash "stale" record che-execution--records)
-         (che-execution-save)
+         (che-execution-test--save)
          (clrhash che-execution--records)
          (puthash "current" current che-execution--records)
          (should (equal
@@ -442,12 +624,12 @@
          (live (che-execution-record-create :id "live")))
      (puthash "live" live che-execution--records)
      (make-directory che-execution-directory t)
-     (with-temp-file (che-execution--state-file)
+     (with-temp-file (expand-file-name "records.json" che-execution-directory)
        (insert "{\"records\":[],\"unexpected\":true}"))
      (should-error (che-execution-load)
                    :type 'che-execution-invalid-request)
      (should (eq live (gethash "live" che-execution--records)))
-     (should (file-exists-p (che-execution--state-file))))))
+     (should (file-exists-p (expand-file-name "records.json" che-execution-directory))))))
 
 (ert-deftest che-execution-decoders-reject-unknown-durable-fields ()
   "Nested execution structures cannot silently discard unknown data."
@@ -520,7 +702,12 @@
               :directory temp-dir
               :idempotency 'idempotent))))
        (should (che-execution-live-p record))
-       (che-execution-cancel record "test cancellation")
+       (che-execution-test--settled record)
+       (let ((native (che-execution-native-handle record)))
+         (should (process-live-p native))
+         (che-execution-cancel record "test cancellation")
+         (should-not (process-live-p native)))
+       (che-execution-test--settled record)
        (should (eq (che-execution-record-status record) 'canceled))
        (should-not (che-execution-live-p record))))))
 

@@ -9,6 +9,13 @@
   "Return one isolated test session."
   (che-session-create "Run intervention" 'kimi-code "k3-256k"))
 
+(defun che-run-intervention-test--settle (session run-id handle)
+  "Await HANDLE in the batch fixture, then read its committed Run record."
+  (should (che-session-store-handle-p handle))
+  (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+  (should (che-session-store-handle-committed-p handle))
+  (che-run-intervention-current session run-id))
+
 (defun che-run-intervention-test--mutate (operation session run-id &rest arguments)
   "Await an owned mutation in the batch fixture and return committed authority."
   (let ((handle (apply operation session run-id arguments)))
@@ -33,9 +40,11 @@
   (che-test-with-temp-dir
    (let* ((session (che-run-intervention-test--session))
           (record
-           (che-run-intervention-open
-            session "run-1" :turn-id "turn-1" :task-id "task-1"
-            :goal-id "goal-1" :plan-id "plan-1" :phase 'preparing)))
+           (che-run-intervention-test--settle
+            session "run-1"
+            (che-run-intervention-open
+             session "run-1" :turn-id "turn-1" :task-id "task-1"
+             :goal-id "goal-1" :plan-id "plan-1" :phase 'preparing))))
      (should (eq 'running (che-run-intervention-state record)))
      (should (= 1 (che-run-intervention-revision record)))
      (should (eq 'opened (che-run-intervention-reached-boundary record)))
@@ -46,99 +55,110 @@
        (should (equal "plan-1" (che-run-intervention-plan-id stored)))))))
 
 (ert-deftest che-run-intervention-pause-boundary-and-resume-use-cas ()
-  "Pause reaches one safe boundary and resumes without duplicate mutation."
+  "Pause reaches one committed boundary and resumes without duplicate mutation."
   (che-test-with-temp-dir
    (let* ((session (che-run-intervention-test--session))
-          (record (che-run-intervention-open session "run-pause")))
+          (record (che-run-intervention-test--settle
+                   session "run-pause" (che-run-intervention-open session "run-pause"))))
      (setq record
-           (che-run-intervention-request
-            session "run-pause" 1 'pause "operation-pause"))
+           (che-run-intervention-test--settle
+            session "run-pause"
+            (che-run-intervention-request session "run-pause" 1 'pause "operation-pause")))
      (should (eq 'pause-pending (che-run-intervention-state record)))
      (should (= 2 (che-run-intervention-revision record)))
-     (let ((duplicate
-            (che-run-intervention-request
-             session "run-pause" 1 'pause "operation-pause")))
-       (should (= 2 (che-run-intervention-revision duplicate))))
+     (should-not (che-run-intervention-request session "run-pause" 1 'pause "operation-pause"))
+     (should (= 2 (che-run-intervention-revision
+                   (che-run-intervention-current session "run-pause"))))
      (should-error
-      (che-run-intervention-request
-       session "run-pause" 1 'resume "operation-stale")
+      (che-run-intervention-request session "run-pause" 1 'resume "operation-stale")
       :type 'che-run-intervention-stale-revision)
      (setq record
-           (che-run-intervention-reach-boundary
-            session "run-pause" 2 'response-ready
-            'response-persisted-before-parse "boundary-response"
-            :response-ref "response-1" :next-action 'parse-response))
-     (should (eq 'paused (che-run-intervention-state record)))
-     (should (eq 'resume-or-stop
-                 (che-run-intervention-next-action record)))
-     (should (= 3 (che-run-intervention-revision record)))
-     (let ((duplicate
+           (che-run-intervention-test--settle
+            session "run-pause"
             (che-run-intervention-reach-boundary
              session "run-pause" 2 'response-ready
-             'response-persisted-before-parse "boundary-response")))
-       (should (= 3 (che-run-intervention-revision duplicate))))
+             'response-persisted-before-parse "boundary-response"
+             :response-ref "response-1" :next-action 'parse-response)))
+     (should (eq 'paused (che-run-intervention-state record)))
+     (should (eq 'resume-or-stop (che-run-intervention-next-action record)))
+     (should (= 3 (che-run-intervention-revision record)))
+     (should-not
+      (che-run-intervention-reach-boundary
+       session "run-pause" 2 'response-ready 'response-persisted-before-parse "boundary-response"))
+     (should (= 3 (che-run-intervention-revision
+                   (che-run-intervention-current session "run-pause"))))
      (setq record
-           (che-run-intervention-request
-            session "run-pause" 3 'resume "operation-resume"))
+           (che-run-intervention-test--settle
+            session "run-pause"
+            (che-run-intervention-request session "run-pause" 3 'resume "operation-resume")))
      (should (eq 'running (che-run-intervention-state record)))
-     (should (eq 'parse-response
-                 (che-run-intervention-next-action record)))
+     (should (eq 'parse-response (che-run-intervention-next-action record)))
      (should (= 4 (che-run-intervention-revision record))))))
 
 (ert-deftest che-run-intervention-hold-waits-for-model-boundary ()
   "Hold remains pending until immediately before the next model request."
   (che-test-with-temp-dir
    (let* ((session (che-run-intervention-test--session))
-          (record (che-run-intervention-open session "run-hold")))
+          (record (che-run-intervention-test--settle
+                   session "run-hold" (che-run-intervention-open session "run-hold"))))
      (setq record
-           (che-run-intervention-request
-            session "run-hold" 1 'hold "operation-hold"))
+           (che-run-intervention-test--settle
+            session "run-hold"
+            (che-run-intervention-request session "run-hold" 1 'hold "operation-hold")))
      (setq record
-           (che-run-intervention-reach-boundary
-            session "run-hold" 2 'tool-batch 'tool-wave-complete
-            "boundary-tool" :tool-batch-id "batch-1"
-            :next-action 'prepare-next-request))
+           (che-run-intervention-test--settle
+            session "run-hold"
+            (che-run-intervention-reach-boundary
+             session "run-hold" 2 'tool-batch 'tool-wave-complete "boundary-tool"
+             :tool-batch-id "batch-1" :next-action 'prepare-next-request)))
      (should (eq 'hold-pending (che-run-intervention-state record)))
      (setq record
-           (che-run-intervention-reach-boundary
-            session "run-hold" 3 'next-request 'before-model-request
-            "boundary-model" :next-action 'dispatch-model))
+           (che-run-intervention-test--settle
+            session "run-hold"
+            (che-run-intervention-reach-boundary
+             session "run-hold" 3 'next-request 'before-model-request
+             "boundary-model" :next-action 'dispatch-model)))
      (should (eq 'held (che-run-intervention-state record)))
-     (should (eq 'incorporate-resume-or-stop
-                 (che-run-intervention-next-action record))))))
+     (should (eq 'incorporate-resume-or-stop (che-run-intervention-next-action record))))))
 
 (ert-deftest che-run-intervention-stop-has-one-terminal-transition ()
   "Stop is requested and completed through distinct durable CAS updates."
   (che-test-with-temp-dir
-   (let* ((session (che-run-intervention-test--session))
-          (record (che-run-intervention-open session "run-stop")))
-     (setq record
-           (che-run-intervention-request
-            session "run-stop" 1 'stop "operation-stop"))
-     (should (eq 'stopping (che-run-intervention-state record)))
-     (setq record
-           (che-run-intervention-complete-stop
-            session "run-stop" 2 "completion-stop"))
-     (should (eq 'stopped (che-run-intervention-state record)))
-     (should (numberp (che-run-intervention-terminal-at record)))
-     (let ((duplicate
-            (che-run-intervention-complete-stop
-             session "run-stop" 2 "completion-stop")))
-       (should (= 3 (che-run-intervention-revision duplicate))))
-     (should-error
-      (che-run-intervention-request
-       session "run-stop" 3 'resume "operation-after-stop")
-      :type 'che-run-intervention-transition-invalid))))
+   (che-test-store-isolated
+    (let* ((session (che-run-intervention-test--session))
+           (record (che-test-response-open session "run-stop"))
+           (store (che-session-storage session)))
+      (unwind-protect
+          (progn
+            (let ((handle (che-run-intervention-request session "run-stop" 1 'stop "operation-stop")))
+              (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+              (should (che-session-store-handle-committed-p handle)))
+            (setq record (che-run-intervention-current session "run-stop"))
+            (should (eq 'stopping (che-run-intervention-state record)))
+            (let ((handle (che-run-intervention-complete-stop session "run-stop" 2 "completion-stop")))
+              (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+              (should (che-session-store-handle-committed-p handle)))
+            (setq record (che-run-intervention-current session "run-stop"))
+            (should (eq 'stopped (che-run-intervention-state record)))
+            (should (numberp (che-run-intervention-terminal-at record)))
+            (should-not (che-run-intervention-complete-stop session "run-stop" 2 "completion-stop"))
+            (should (= 3 (che-run-intervention-revision (che-run-intervention-current session "run-stop"))))
+            (should-error (che-run-intervention-request session "run-stop" 3 'resume "operation-after-stop")
+                          :type 'che-run-intervention-transition-invalid))
+        (che-test-store-close store))))))
 
 (ert-deftest che-run-intervention-terminal-record-drops-execution-context ()
   "Terminal history keeps bounded tool audit facts without restart context."
   (che-test-with-temp-dir
    (let* ((session (che-run-intervention-test--session))
-          (record (che-run-intervention-open session "run-terminal")))
+          (record (che-run-intervention-test--settle
+                   session "run-terminal" (che-run-intervention-open session "run-terminal"))))
      (setq record
-           (che-run-intervention-close
-            session "run-terminal" (che-run-intervention-revision record)
-            "completion-terminal" 'completed))
+           (che-run-intervention-test--settle
+            session "run-terminal"
+            (che-run-intervention-close
+             session "run-terminal" (che-run-intervention-revision record)
+             "completion-terminal" 'completed)))
      ;; Exercise the compactor with deliberately opaque restart payload.  The
      ;; lifecycle transition above is separately validated and persisted; this
      ;; helper must not mutate its input while dropping the context terminal
@@ -201,17 +221,27 @@
             "request-force-stop" 'kimi-code "k3-256k"
             (list :content "" :finish-reason "tool_calls"
                   :tool-calls calls))))
-     (che-run-intervention-open session "run-force-stop")
-     (che-run-intervention-plan-tool-batch
-      session "run-force-stop" "batch-force-stop" response-ref 1
-      (list (list :call (nth 0 calls) :idempotency 'read-only)
-            (list :call (nth 1 calls) :idempotency 'non-idempotent)))
-     (che-run-intervention-start-tool-call
-      session "run-force-stop" "batch-force-stop" "running" 'read-only
-      "execution-running")
-     (should
-      (= 2 (che-run-intervention-cancel-open-tool-calls
-            session "run-force-stop" "force-stopped")))
+     (che-test-response-open session "run-force-stop")
+     (let ((handle (che-run-intervention-plan-tool-batch
+                    session "run-force-stop" "batch-force-stop" response-ref 1
+                    (list (list :call (nth 0 calls) :idempotency 'read-only)
+                          (list :call (nth 1 calls) :idempotency 'non-idempotent)))))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle)))
+     (let ((handle (che-run-intervention-start-tool-call
+                    session "run-force-stop" "batch-force-stop" "running" 'read-only
+                    "execution-running")))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle)))
+     (let ((changed nil)
+           (handle nil))
+       (setq handle
+             (che-run-intervention-cancel-open-tool-calls
+              session "run-force-stop" "force-stopped" nil
+              :committed-continuation (lambda (_record ids) (setq changed ids))))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle))
+       (should (= 2 (length changed))))
      (let* ((batch (che-run-intervention-current-tool-batch
                     session "run-force-stop"))
             (stored (append (alist-get 'calls batch) nil)))
@@ -222,35 +252,41 @@
        (should (equal '("force-stopped" "force-stopped")
                       (mapcar (lambda (call) (alist-get 'result call))
                               stored)))
-       (should (= 0 (che-run-intervention-cancel-open-tool-calls
-                     session "run-force-stop" "force-stopped")))))))
+       (should-not (che-run-intervention-cancel-open-tool-calls
+                    session "run-force-stop" "force-stopped"))
+       (che-test-store-close (che-session-storage session))))))
 
 (ert-deftest che-run-intervention-restart-normalizes-only-unsafe-states ()
   "Restart closes active execution while preserving stable pause and hold."
   (che-test-with-temp-dir
    (let ((session (che-run-intervention-test--session)))
-     (che-run-intervention-open session "run-running")
-     (che-run-intervention-open session "run-pause")
-     (che-run-intervention-request
-      session "run-pause" 1 'pause "pause-1")
-     (che-run-intervention-open session "run-hold")
-     (che-run-intervention-request
-      session "run-hold" 1 'hold "hold-1")
-     (che-run-intervention-open session "run-stop")
-     (che-run-intervention-request
-      session "run-stop" 1 'stop "stop-1")
-     (che-run-intervention-open session "run-stable")
-     (che-run-intervention-request
-      session "run-stable" 1 'pause "pause-stable")
-     (che-run-intervention-reach-boundary
-      session "run-stable" 2 'response-ready
-      'response-persisted-before-parse "stable-boundary")
+     (che-test-response-open session "run-running")
+     (che-test-response-open session "run-pause")
+     (che-run-intervention-test--settle session "run-pause" (che-run-intervention-request
+							     session "run-pause" 1 'pause "pause-1"))
+     (che-test-response-open session "run-hold")
+     (che-run-intervention-test--settle session "run-hold" (che-run-intervention-request
+							    session "run-hold" 1 'hold "hold-1"))
+     (che-test-response-open session "run-stop")
+     (che-run-intervention-test--settle session "run-stop" (che-run-intervention-request
+							    session "run-stop" 1 'stop "stop-1"))
+     (che-test-response-open session "run-stable")
+     (che-run-intervention-test--settle session "run-stable" (che-run-intervention-request
+							      session "run-stable" 1 'pause "pause-stable"))
+     (che-run-intervention-test--settle session "run-stable" (che-run-intervention-reach-boundary
+							      session "run-stable" 2 'response-ready
+							      'response-persisted-before-parse "stable-boundary"))
      (let* ((stable-revision
              (che-run-intervention-revision
               (che-run-intervention-current session "run-stable")))
             (che-run-intervention-runtime-instance-id
              "runtime-after-restart")
-            (changed (che-run-intervention-recover-after-restart session)))
+            changed
+            (handle (che-run-intervention-recover-after-restart
+                     session (lambda (records) (setq changed records)))))
+       (should (che-session-store-handle-p handle))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle))
        (should (= 4 (length changed)))
        (should (eq 'paused
                    (che-run-intervention-state
@@ -410,19 +446,22 @@
 (ert-deftest che-run-intervention-closes-a-normally-finished-run ()
   "A run that ends without stop no longer occupies active retention."
   (che-test-with-temp-dir
-   (let* ((session (che-run-intervention-test--session))
-          (record (che-run-intervention-open session "run-complete")))
-     (setq record
-           (che-run-intervention-close
-            session "run-complete" 1 "complete-boundary" 'completed))
-     (should (eq 'closed (che-run-intervention-state record)))
-     (should (eq 'completed
-                 (che-run-intervention-terminal-outcome record)))
-     (should (numberp (che-run-intervention-terminal-at record)))
-     (let ((duplicate
-            (che-run-intervention-close
-             session "run-complete" 1 "complete-boundary" 'completed)))
-       (should (= 2 (che-run-intervention-revision duplicate)))))))
+   (che-test-store-isolated
+    (let* ((session (che-run-intervention-test--session))
+           (record (che-test-response-open session "run-complete"))
+           (store (che-session-storage session)))
+      (unwind-protect
+          (progn
+            (let ((handle (che-run-intervention-close session "run-complete" 1 "complete-boundary" 'completed)))
+              (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+              (should (che-session-store-handle-committed-p handle)))
+            (setq record (che-run-intervention-current session "run-complete"))
+            (should (eq 'closed (che-run-intervention-state record)))
+            (should (eq 'completed (che-run-intervention-terminal-outcome record)))
+            (should (numberp (che-run-intervention-terminal-at record)))
+            (should-not (che-run-intervention-close session "run-complete" 1 "complete-boundary" 'completed))
+            (should (= 2 (che-run-intervention-revision (che-run-intervention-current session "run-complete")))))
+        (che-test-store-close store))))))
 
 (ert-deftest che-run-intervention-persists-and-rebuilds-pending-response ()
   "A pre-parse response survives a session reload without raw transport data."
@@ -453,8 +492,15 @@
                                :arguments)))
      (should-not (plist-get rebuilt :raw-request))
      (should-not (plist-get rebuilt :raw-response))
-     (should (che-run-intervention-clear-response loaded reference))
-     (should-not (che-run-intervention-response-result loaded reference)))))
+     (let* ((store (che-session-storage loaded))
+            (handle (che-run-intervention-clear-response loaded reference)))
+       (unwind-protect
+           (progn
+             (should (che-session-store-handle-p handle))
+             (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+             (should (che-session-store-handle-committed-p handle))
+             (should-not (che-run-intervention-response-result loaded reference)))
+         (che-test-store-close store))))))
 
 (ert-deftest che-run-intervention-persists-assistant-artifact-references ()
   "Pending provider artifacts survive reload without embedding their bytes."
@@ -517,21 +563,24 @@
             session "run-parsed" 1 "response-parsed" "request-parsed"
             'kimi-code "k3-256k"
             '(:content "text encoded call" :finish-reason "stop"))))
-     (che-run-intervention-set-response-tool-calls
-      session reference (list call))
+     (let ((handle (che-run-intervention-set-response-tool-calls
+                    session reference (list call))))
+       (should (che-session-store-handle-p handle))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+       (should (che-session-store-handle-committed-p handle)))
      (should (equal (list call)
                     (plist-get
                      (che-run-intervention-response-result session reference)
                      :tool-calls)))
-     (should (equal reference
-                    (che-run-intervention-set-response-tool-calls
-                     session reference (list call))))
+     (should-not (che-run-intervention-set-response-tool-calls
+                  session reference (list call)))
      (should-error
       (che-run-intervention-set-response-tool-calls
        session reference
        '((:id "parsed-2" :name "shell_execute"
           :arguments (("command" . "publish")))))
-      :type 'che-run-intervention-operation-conflict))))
+      :type 'che-run-intervention-operation-conflict)
+     (che-test-store-close (che-session-storage session)))))
 
 (ert-deftest che-run-intervention-persists-ordered-tool-call-lifecycle ()
   "One durable batch retains call order, classifications and bounded results."

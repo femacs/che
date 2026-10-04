@@ -778,14 +778,16 @@ same command registry used by typed input."
       (che-session-set-working-directory resolved canonical))))
 
 ;;;###autoload
-(defun che-add-session-target (directory &optional session)
-  "Detect and register DIRECTORY as a work target of SESSION."
+(defun che-add-session-target (directory &optional session continuation)
+  "Commit DIRECTORY's registration asynchronously and return its owned handle.
+Optional CONTINUATION receives the target only after committed publication."
   (interactive (list (read-directory-name "Add work target: " default-directory nil t)))
-  (che-work-target-register (che-resolve-session session) directory))
+  (che-work-target-register (che-resolve-session session) directory continuation))
 
 ;;;###autoload
-(defun che-switch-session-target (target &optional session)
-  "Select TARGET by exact id or unambiguous name in SESSION."
+(defun che-switch-session-target (target &optional session continuation)
+  "Commit TARGET selection asynchronously and return its owned handle.
+Optional CONTINUATION receives the target only after committed publication."
   (interactive
    (let* ((resolved (che-resolve-session nil))
           (choices
@@ -797,7 +799,7 @@ same command registry used by typed input."
                    (che-work-target-list resolved)))
           (choice (completing-read "Work target: " choices nil t)))
      (list (or (cdr (assoc choice choices)) choice) resolved)))
-  (che-work-target-select (che-resolve-session session) target))
+  (che-work-target-select (che-resolve-session session) target continuation))
 
 ;; ------------------------------------------------------------------
 ;; Internal Functions

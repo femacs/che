@@ -64,6 +64,8 @@ and a second step that answers."
                            :content "Use a tool"
                            :timestamp (current-time))
         :turn 1 :step 0 :category 'user))
+      ;; Initial input must be committed before the UI freezes its turn.
+      (che-test-store-wait (lambda () (che-session-messages session)))
       (with-temp-buffer
         (setq-local che--current-session session)
         (che-ui-setup-buffer session)
@@ -71,8 +73,68 @@ and a second step that answers."
                    (lambda (_model _messages success _error _options)
                      (funcall success (pop responses))
                      'request-handle)))
-          (che-ui--get-response-sync))
+          (che-ui--get-response-sync)
+          ;; Keep transport stubs and the owning UI buffer alive through all
+          ;; native ACK callbacks. Only this batch harness pumps the loop.
+          (che-test-store-wait
+           (lambda ()
+             (and (null responses)
+                  (null che-ui--active-agent-run)
+                  (zerop (che-session-store-pending
+                          (che-session-storage session)))))))
         ,@body))))
+
+(defun che-ui-transcript-test--save-and-close (session root)
+  "Await SESSION's committed save and close only fixture workers in ROOT."
+  (let ((handle (che-session-save-async session)))
+    (should handle)
+    (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+    (should (che-session-store-handle-committed-p handle)))
+  (che-test-close-owned-session-writers (list root)))
+
+(ert-deftest che-ui-transcript-terminal-marker-waits-for-native-ack ()
+  "Terminal rows join the native ordered writer and appear only after ACK."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "terminal" 'kimi))
+          (marker (make-che-message :id "terminal-test" :role :system
+                                    :content "Done" :timestamp (current-time))))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (che-ui-setup-buffer session)
+       (let ((handle (che-ui--record-terminal-marker marker session)))
+         (should-not (che-session-messages session))
+         (should-not che-ui--last-outcome)
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-committed-p handle))
+         (should (equal "Done" che-ui--last-outcome))
+         (should (= 1 (length (che-session-messages session)))))))))
+
+(ert-deftest che-ui-transcript-terminal-ack-respects-buffer-and-successor ()
+  "A late terminal ACK neither switches Sessions nor owns a successor status."
+  (let ((session (make-che-session :id "old"))
+        (other (make-che-session :id "other"))
+        (marker (make-che-message :id "end" :content "old outcome"))
+        continuation rendered)
+    (with-temp-buffer
+      (setq-local che--current-session session)
+      (setq-local che-ui--last-outcome "successor")
+      (cl-letf (((symbol-function 'che-session-append-messages-async)
+                 (lambda (_session _messages callback &rest _)
+                   (setq continuation callback) 'owned-handle))
+                ((symbol-function 'che-ui--response-active-p) (lambda () t))
+                ((symbol-function 'che-ui--render-status-line)
+                 (lambda () (ert-fail "Old ACK replaced successor status")))
+                ((symbol-function 'che-ui--redraw-conversation)
+                 (lambda (&rest _) (setq rendered t))))
+        (should (eq 'owned-handle (che-ui--record-terminal-marker marker session)))
+        (should-not rendered)
+        (funcall continuation)
+        (should rendered)
+        (should (equal "successor" che-ui--last-outcome))
+        (setq rendered nil che--current-session other)
+        (funcall continuation)
+        (should-not rendered)))))
 
 (defun che-ui-transcript-test--visible ()
   "Return the conversation area as a string."
@@ -159,7 +221,7 @@ buffer region and the record was never read back."
       ;; steps in the first place.
       (should (string-match-p "Looking that up now" live))
       (should (string-match-p "The answer is 42" live))
-      (che-session-save che--current-session)
+      (che-ui-transcript-test--save-and-close che--current-session temp-dir)
       ;; A reopen is a fresh buffer over a session read back from disk,
       ;; not a redraw of the buffer that still holds the run's state.
       (with-temp-buffer
@@ -412,9 +474,11 @@ leaves the result folded until its own row is opened."
         (cl-letf (((symbol-function 'che-ui--open-attachment-part)
                    (lambda (part) (setq opened part))))
           (che-ui-open-attachment-at-point))
-        (should (eq artifact opened)))
+        ;; ACK publication detaches Session records; identity is the full
+        ;; artifact value, not the address of a previously rendered struct.
+        (should (equal artifact opened)))
       (let ((before-reload visible))
-        (che-session-save session)
+        (che-ui-transcript-test--save-and-close session temp-dir)
         (let ((reloaded (che-session-load (che-session-id session))))
           (should reloaded)
           (setq-local che--current-session reloaded)

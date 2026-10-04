@@ -2,13 +2,6 @@
 
 Status: active; native node codec implemented; owned reader integration pending
 
-The unintegrated source loader is being corrected to scan bounded byte chunks
-and retain only the current record and logical Session projection. That memory
-fix is a staging implementation change, not owned `read-journal` admission or
-a synchronous fallback. It grants no production acceptance of this contract;
-captured integrity, worker ownership, asynchronous transfer and effect gating
-below remain required before integration.
-
 ## Replacement Boundary
 
 This replaces Spec059's closed job inventory and journal-read result/transfer
@@ -52,6 +45,11 @@ complete JSONL termination, strictly increasing recorded state revisions and val
 Session/Task/Run/profile/capability/observer context. Neither record count nor a
 monotone chain substitutes for captured integrity. Valid-prefix truncation and
 body mutation with unchanged revisions must conflict with the captured baseline.
+
+Read outcomes retain closed, non-sensitive reasons distinguishing captured byte,
+revision and context conflicts, missing durable revisions and a non-increasing
+revision chain. Unexpected parse/resource errors remain sanitized refusals; raw
+record contents and arbitrary exception text must not enter diagnostic reasons.
 
 The worker must hash the exact byte sequence it validates and refuse changes
 throughout its observation. Hashing a second, independently reread file is
@@ -118,10 +116,7 @@ health decide the next observation, without starting a duplicate reader.
 The projection contains the one immutable header, last committed state and every
 message in original order with complete metadata/content parts/raw request/raw
 response/tool-call fields. Empty object, empty array, null, false, true, Unicode,
-NUL and trailing spaces retain their JSON types and values. Message metadata
-conversion preserves nil, :json-false and t as JSON primitives before formatting
-ordinary symbolic enumeration values. Literal strings named nil, t or :json-false
-remain strings; restoration must not infer primitive types from their spelling. Recovery derives from
+NUL and trailing spaces retain their JSON types and values. Recovery derives from
 all messages, preserving pending calls and completed result order. Full referenced
 results are resolved in the same owned job against content-addressed size/hash/
 encoding/owner descriptors; missing, foreign or tampered references refuse admission.
@@ -261,61 +256,6 @@ and earlier committed data remain unchanged. Ordinary cleanup is separately test
 from process-crash, lost-completion and ownership-retirement behavior.
 
 ## Implementation And Acceptance
-
-`che-session-publication-json.el` compares private JSON-ready values or JSONL
-records against independently owned unibyte UTF8 baseline bytes. It classifies
-lists one member per advance and encodes at most1024string characters per fragment;
-short strings use one bounded quoted fragment. Exact comparison preserves key
-order, escaping and final record newlines and refuses missing/extra bytes. It
-uses the fixed compact Emacs JSON profile, including canonical null/false,
-unsorted object order, standard escaping and default numeric formatting. Depth,
-node/member/string/numeric and byte quotas precede the relevant encoding work.
-Nonempty raw hashes remain unsupported; producer normalization is not assumed.
-
-Its scheduled entry retains exactly one owned one-shot timer, scheduled after
-the previous bounded slice, and rotates its callback generation each time.
-Repeating timer catch-up is not an accepted publication comparison scheduler.
-Cancellation, timeout, scheduling failure and stale duplicate callbacks release
-private data and deliver at most one terminal data outcome. Foreign timers survive.
-Private inputs must remain immutable for comparison; equality itself does not
-prove schema, independently committed provenance, live source stability or owner/
-control authority. The private typed-to-wire mapper below supplies data conversion;
-independent baseline production without whole-view parent encoding and the full
-atomic publication composition remain owning-caller work. This component is not
-live Session CAS or restoration activation.
-
-`che-session-publication-view.el` converts a ready immutable private typed capture
-into the actual header/state/message wire ordering. Variable message, part,
-metadata, config-symbol and tool-call collections advance one member at a time;
-no full message serializer or graph copy is admitted. Content parts accept the
-same typed/list/vector/raw-object forms; fixed closed fields and provenance are
-checked before canonical helpers. Attachment display strings validate at most
-1024characters per advance. Ordinary text projection excludes nontext parts,
-retains segment order, and admits only a quota-bounded1MiB native final concat.
-Config vectors allocate only after a counted65536member bound and fill per member.
-Collections append with head/tail cursors, never a final whole-history reversal.
-The64advance/soft2ms budget is not a hard latency guarantee; native atom allocation,
-GC, worst-case memory and actual GUI behavior require workload acceptance.
-
-Capture revocation, malformed fields, work/collection quotas and timestamp
-formatting environment drift revoke all private work. Take transfers a completed
-private view once; no registry, observer, file/process I/O or publication occurs.
-Captured graphs remain immutable through conversion and subsequent comparison.
-This converter is data only, not source stability, predecessor association,
-schema/provenance admission, runtime ownership or effect permission. The complete
-live-source/control/owner-fenced atomic publication and actual consumers remain
-required; no synchronous logical-view caller is replaced by this component alone.
-
-`che-session-publication-capture.el` implements bounded private data capture of
-canonical typed Sessions, with independent string bytes and structural copies.
-It excludes only transient Session fields and advertised tool menus. Unknown
-nonempty hash-table representations refuse instead of being silently normalized.
-Array and string-occurrence quotas precede copying/reference-vector allocation.
-Its synchronous source diagnostic supplements structural comparison with captured
-string bytes and empty-object content; it is not exact serialized CAS, ownership,
-permission or publication authority. Independently captured serialized predecessor
-association, supported producer representations, owner fences and actual graphical
-allocation/GC latency remain required before any runtime caller can adopt it.
 
 `che-session-restore-codec.el` implements the native data grammar, bounded packet
 hash/ordered chain, declared member/string/depth/wire limits, private reconstruction

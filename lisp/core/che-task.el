@@ -81,13 +81,13 @@
             created-at updated-at started-at ended-at (attempt 0)
             (priority 0) resources payload result error checkpoint metadata
             (child-policy 'cancel) child-ids runner cancel-function
-            cancellation-token terminal-event-p)))
+            cancellation-token terminal-event-p runner-token)))
   "One durable task plus optional live adapter fields."
   id parent-id kind title status session-id source
   created-at updated-at started-at ended-at attempt priority resources payload
   result error checkpoint metadata child-policy child-ids
   ;; Live fields below this point are never serialized.
-  runner cancel-function cancellation-token terminal-event-p)
+  runner cancel-function cancellation-token terminal-event-p runner-token)
 
 (defvar che-task--registry (make-hash-table :test 'equal)
   "All known tasks keyed by stable id.")
@@ -672,34 +672,39 @@ When SESSION-ID is non-nil, return only tasks for that session."
              running))))
 
 (defun che-task--start (task)
-  "Start scheduler-owned TASK through its live runner."
-  (che-task-transition task 'running :error nil :checkpoint nil)
-  (let ((runner (che-task-runner task)))
-    (condition-case err
-        (let ((value
-               (funcall
-                runner task
-                (lambda (&optional result session)
-                  (when (eq (che-task-status task) 'running)
-                    (che-task-transition task 'completed :result result :session session)))
-                (lambda (error &optional session)
-                  (when (eq (che-task-status task) 'running)
-                    (che-task-transition task 'failed :error error :session session)))
-                (lambda (status &optional checkpoint)
-                  (when (eq (che-task-status task) 'running)
-                    (che-task-transition
-                     task
-                     (if (eq status 'waiting-approval)
-                         'waiting-approval
-                       'needs-attention)
-                     :checkpoint checkpoint))))))
-          (unless (or (eq value :async)
-                      (not (eq (che-task-status task) 'running)))
-            (che-task-transition task 'completed :result value)))
-      (error
-       (when (eq (che-task-status task) 'running)
-         (che-task-transition task 'failed
-                               :error (error-message-string err)))))))
+  "Start one queued TASK with exact transient callback ownership."
+  (unless (eq task (gethash (che-task-id task) che-task--registry))
+    (error "Task admission owner is not current: %s" (che-task-id task)))
+  (unless (eq (che-task-status task) 'queued)
+    (signal 'che-task-invalid-transition (list (che-task-id task) (che-task-status task) 'running)))
+  (let ((token (make-symbol "che-task-runner"))
+        (registry che-task--registry)
+        (runner (che-task-runner task)))
+    (setf (che-task-runner-token task) token)
+    (che-task-transition task 'running :error nil :checkpoint nil)
+    (cl-labels ((owns ()
+                 (and (eq registry che-task--registry)
+                      (eq task (gethash (che-task-id task) registry))
+                      (eq token (che-task-runner-token task))
+                      (eq (che-task-status task) 'running))))
+      (when (owns)
+        (condition-case err
+            (let ((value
+                   (funcall
+                    runner task
+                    (lambda (&optional result session)
+                      (when (owns) (che-task-transition task 'completed :result result :session session)))
+                    (lambda (error &optional session)
+                      (when (owns) (che-task-transition task 'failed :error error :session session)))
+                    (lambda (status &optional checkpoint)
+                      (when (owns)
+                        (che-task-transition task
+                                             (if (eq status 'waiting-approval) 'waiting-approval 'needs-attention)
+                                             :checkpoint checkpoint))))))
+              (when (and (not (eq value :async)) (owns))
+                (che-task-transition task 'completed :result value)))
+          (error
+           (when (owns) (che-task-transition task 'failed :error (error-message-string err)))))))))
 
 (defun che-task-schedule ()
   "Start as many queued, non-conflicting tasks as the bound permits."
@@ -728,6 +733,9 @@ When SESSION-ID is non-nil, return only tasks for that session."
 
 (defun che-task-submit (task runner &optional cancel-function)
   "Register queued TASK with RUNNER and optional CANCEL-FUNCTION."
+  (che-task-ensure-loaded)
+  (when (gethash (che-task-id task) che-task--registry)
+    (error "Task already exists: %s" (che-task-id task)))
   (setf (che-task-status task) 'queued
         (che-task-runner task) runner
         (che-task-cancel-function task) cancel-function)

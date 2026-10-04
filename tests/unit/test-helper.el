@@ -15,6 +15,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'seq)
 
 ;; Share the same module lookup rules across all tests.
 (load (expand-file-name "../test-paths.el" (file-name-directory load-file-name)) nil t)
@@ -65,12 +66,41 @@
          (che-authorization-persist nil))
      ,@body))
 
+(require 'che-execution-store)
+(defvar che-execution-directory)
+
+(defun che-test-await (predicate &optional seconds)
+  "Pump the isolated batch event loop until PREDICATE, bounded by SECONDS."
+  (let ((deadline (+ (float-time) (or seconds 5))))
+    (while (and (not (funcall predicate)) (< (float-time) deadline))
+      (accept-process-output nil 0.01)))
+  (should (funcall predicate)))
+
+(defun che-test-close-owned-session-writers (roots)
+  "Close only Session workers below this fixture's ROOTS before removing files."
+  (when (boundp 'che-session-store--stores)
+    (let (stores writers)
+      (maphash
+       (lambda (key store)
+         (when (seq-some (lambda (root) (file-in-directory-p (car key) root)) roots)
+           (push store stores)
+           (push (che-session-store-writer store) writers)))
+       che-session-store--stores)
+      (dolist (store stores) (che-session-store-close store))
+      (with-timeout (5 (ert-fail "Fixture Session worker cleanup timed out"))
+        (while (seq-some (lambda (writer)
+                          (let ((process (che-session-writer-process writer)))
+                            (and process (process-live-p process)))) writers)
+          (accept-process-output nil 0.01))))))
+
 ;; Create temporary test directory
 (defmacro che-test-with-temp-dir (&rest body)
   "Execute BODY with a temporary directory that is cleaned up afterwards."
   `(let ((temp-dir (make-temp-file "che-test-" t)))
      (unwind-protect
          (let* ((che-state-dir (make-temp-file "che-state-" t))
+                (che-execution-directory (expand-file-name "executions/" che-state-dir))
+                (che-execution-store--owners (make-hash-table :test 'equal))
                 (che-session-directory (expand-file-name "sessions/" che-state-dir))
                 (che-task-directory (expand-file-name "tasks/" che-state-dir))
                 (che-notes-directory (expand-file-name "notes/" che-state-dir))
@@ -96,6 +126,9 @@
            (make-directory che-code-intel-index-directory t)
            (unwind-protect
                (progn ,@body)
+             (maphash (lambda (_root store) (che-execution-store-abort store))
+                      che-execution-store--owners)
+             (che-test-close-owned-session-writers (list che-state-dir temp-dir))
              (when (file-directory-p che-state-dir)
                (delete-directory che-state-dir t))))
        (when (file-directory-p temp-dir)
@@ -130,6 +163,15 @@
       (should (che-session-store-handle-committed-p handle))
       (should-not (che-session-store-handle-reason handle)))
     (che-work-plan-current session)))
+
+(defun che-test-mode-mutate (operation session &rest arguments)
+  "Await Mode publication in the fixture and return its committed record."
+  (let ((handle (apply operation session arguments)))
+    (should (che-session-store-handle-p handle))
+    (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+    (should (che-session-store-handle-committed-p handle))
+    (should-not (che-session-store-handle-reason handle))
+    (che-plan-mode-current session)))
 
 (provide 'test-helper)
 ;;; test-helper.el ends here

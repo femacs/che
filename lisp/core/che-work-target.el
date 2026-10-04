@@ -303,44 +303,113 @@ session is persisted."
       (che-session-save session))
     target))
 
-(defun che-work-target-ensure-active (session)
-  "Return SESSION's active target, establishing its explicit root when absent.
+(defvar che-work-target--prepared-changes nil
+  "Registry changes retained by the current detached preparation scope.")
 
-Capability capture calls this before freezing a run.  Only the Session root is
-an identity anchor; a working directory never creates a work target implicitly."
-  (or (che-work-target-active session)
-      (let* ((directory (che-session-root-directory session))
-             (candidate
-              (and directory
-                   (che-work-target-detect-directory directory)))
-             (targets (che-work-target-list session))
-             (target
-              (and candidate
-                   (or (seq-find
-                        (lambda (existing)
-                          (equal (che-work-target-root existing)
-                                 (che-work-target-root candidate)))
-                        targets)
-                       candidate))))
-        (when target
-          (unless (memq target targets)
-            (when (>= (length targets) che-work-target-max-targets)
-              (signal 'che-work-target-error '("session target registry is full")))
-            (setq targets
-                  (sort (cons target targets)
-                        (lambda (left right)
-                          (string< (che-work-target-id left)
-                                   (che-work-target-id right))))))
-          (che-work-target--save
-           session targets (che-work-target-id target)
-           'work-target-selected
-           `((targetId . ,(che-work-target-id target))
-             (root . ,(che-work-target-root target))
-             (kind . ,(symbol-name (che-work-target-kind target)))
-             (source . "capability-capture")))
-          target))))
+(defun che-work-target--preparation-session (session)
+  "Return SESSION's owned preparation head without starting an idle writer."
+  (let* ((store (che-session-store-get (car (che-session--authority-key session)) (che-session-id session)))
+         (predecessor (and store (che-session--owned-predecessor store))))
+    (if predecessor
+        (plist-get (che-session-store-candidate-sealed predecessor) :session)
+      session)))
 
-(defun che-work-target-register (session directory)
+(defun che-work-target--prepare-save (session targets active-id event payload)
+  "Prepare registry fields and retain EVENT in the detached mutation scope."
+  (let ((revision (1+ (che-work-target-registry-revision session))))
+    (che-session-metadata-set session 'workTargets
+                              (vconcat (mapcar #'che-work-target-to-alist targets)))
+    (che-session-metadata-set session 'activeWorkTargetId active-id)
+    (che-session-metadata-set session 'workTargetRegistryRevision revision)
+    (push (list event revision active-id
+                (che-session-store--copy-detached payload))
+          che-work-target--prepared-changes)))
+
+(defun che-work-target--commit-mutation (session prepare continuation)
+  "Validate PREPARE on the owned head, then publish target CONTINUATION after ACK."
+  (unless (or (null continuation) (functionp continuation))
+    (signal 'che-work-target-error '("invalid target continuation")))
+  (let* ((source (che-work-target--preparation-session session))
+         (candidate (che-session--detached-session source))
+         (che-work-target--prepared-changes nil)
+         (target (funcall prepare candidate)))
+    (when che-work-target--prepared-changes
+      (let ((changes (nreverse che-work-target--prepared-changes))
+            (record (and target (che-session-store--copy-detached
+                                 (che-work-target-to-alist target)))))
+        (dolist (change changes)
+          (run-hook-with-args 'che-work-target-before-change-functions
+                              session (nth 0 change) (nth 3 change)))
+        (che-session-update-metadata-async
+         session
+         (mapcar (lambda (key) (cons key (che-session-metadata-get candidate key)))
+                 '(workTargets activeWorkTargetId workTargetRegistryRevision))
+         nil
+         (lambda (&rest _args)
+           (dolist (change changes)
+             (che-session-wire-record
+              (che-session-id session) (nth 0 change)
+              (append `((registryRevision . ,(nth 1 change))
+                        (activeTargetId . ,(nth 2 change))) (nth 3 change))))
+           (when continuation
+             (funcall continuation (and record (che-work-target-from-alist
+                                               (che-session-store--copy-detached record)))))))))))
+
+(defun che-work-target-ensure-active (session &optional continuation)
+  "Commit SESSION's explicit root target and return its owned handle, or nil.
+An existing active target or missing root causes no write or callback."
+  (unless (or (null continuation) (functionp continuation))
+    (signal 'che-work-target-error '("invalid target continuation")))
+  (let ((source (che-work-target--preparation-session session)))
+    (unless (or (che-work-target-active source)
+                (null (che-session-root-directory source)))
+      (che-work-target--commit-mutation
+       session #'che-work-target--prepare-ensure-active continuation))))
+
+(defun che-work-target--prepare-ensure-active (session)
+  "Prepare SESSION's explicit root target without publishing it."
+  (unless (che-work-target-active session)
+    (when-let* ((directory (che-session-root-directory session))
+                (candidate (che-work-target-detect-directory directory)))
+      (let* ((targets (che-work-target-list session))
+             (target (or (seq-find (lambda (existing)
+                                    (equal (che-work-target-root existing)
+                                           (che-work-target-root candidate))) targets)
+                         candidate))
+             (id (che-work-target-id target)))
+        (unless (memq target targets)
+          (when (>= (length targets) che-work-target-max-targets)
+            (signal 'che-work-target-error '("session target registry is full")))
+          (setq targets (sort (cons target targets)
+                              (lambda (left right)
+                                (string< (che-work-target-id left)
+                                         (che-work-target-id right))))))
+        (che-work-target--prepare-save
+         session targets id 'work-target-selected
+         `((targetId . ,id) (root . ,(che-work-target-root target))
+           (kind . ,(symbol-name (che-work-target-kind target)))
+           (source . "capability-capture")))
+        target))))
+
+(defun che-work-target-register (session directory &optional continuation)
+  "Commit DIRECTORY's registration and return its owned handle, or nil unchanged."
+  (che-work-target--commit-mutation
+   session (lambda (candidate) (che-work-target--prepare-register candidate directory))
+   continuation))
+
+(defun che-work-target-select (session reference &optional continuation)
+  "Commit REFERENCE's selection and return its owned handle, or nil unchanged."
+  (che-work-target--commit-mutation
+   session (lambda (candidate) (che-work-target--prepare-select candidate reference))
+   continuation))
+
+(defun che-work-target-remove (session reference &optional continuation)
+  "Commit exact REFERENCE removal and report its target only after ACK."
+  (che-work-target--commit-mutation
+   session (lambda (candidate) (che-work-target--prepare-remove candidate reference))
+   continuation))
+
+(defun che-work-target--prepare-register (session directory)
   "Detect and register DIRECTORY in SESSION, returning its target.
 Repeated registration of the same canonical root is idempotent."
   (let* ((candidate (che-work-target-detect-directory directory))
@@ -368,7 +437,7 @@ Repeated registration of the same canonical root is idempotent."
                           (lambda (left right)
                             (string< (che-work-target-id left)
                                      (che-work-target-id right)))))
-      (che-work-target--save
+      (che-work-target--prepare-save
        session targets
        (che-session-metadata-get session 'activeWorkTargetId)
        'work-target-registered
@@ -409,12 +478,12 @@ Repeated registration of the same canonical root is idempotent."
   (when-let* ((target (che-work-target-active session)))
     (che-work-target-root target)))
 
-(defun che-work-target-select (session reference)
+(defun che-work-target--prepare-select (session reference)
   "Select REFERENCE as SESSION's active work target."
   (let* ((target (che-work-target-resolve session reference))
          (id (che-work-target-id target)))
     (unless (equal id (che-session-metadata-get session 'activeWorkTargetId))
-      (che-work-target--save
+      (che-work-target--prepare-save
        session (che-work-target-list session) id 'work-target-selected
        `((targetId . ,id) (root . ,(che-work-target-root target)))))
     target))
@@ -453,7 +522,7 @@ Repeated registration of the same canonical root is idempotent."
                   (che-work-plan-metadata plan) 'workTargetId))))
    (che-work-plan-list session)))
 
-(defun che-work-target-remove (session reference)
+(defun che-work-target--prepare-remove (session reference)
   "Remove exact target id REFERENCE without deleting files or workspaces."
   (let* ((targets (che-work-target-list session))
          (target (seq-find (lambda (candidate)
@@ -476,7 +545,7 @@ Repeated registration of the same canonical root is idempotent."
         (signal 'che-work-target-in-use
                 (list "cannot remove a target used by an open plan"
                       (che-work-plan-id plan))))
-      (che-work-target--save
+      (che-work-target--prepare-save
        session
        (seq-remove (lambda (candidate)
                      (equal id (che-work-target-id candidate)))

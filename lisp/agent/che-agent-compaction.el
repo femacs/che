@@ -29,6 +29,7 @@
 (require 'che-event)
 (require 'che-log)
 (require 'che-session)
+(require 'che-agent-types)
 
 
 (declare-function che-agent-start "che-agent" (config))
@@ -42,6 +43,15 @@
 (declare-function che-context-budget-compaction-limit
                   "che-context-budget" (provider &optional model options overhead))
 (declare-function che-context-budget--measure-tools "che-context-budget" ())
+
+(declare-function che-agent--durable-intervention-p "che-agent-loop" (run))
+(declare-function che-agent--observe-storage "che-agent-loop" (run handle stage))
+(declare-function che-agent--intervention-boundary-id "che-agent-loop" (run boundary))
+(declare-function che-agent--settle-intervention-boundary "che-agent-loop"
+                  (run phase boundary next-action continuation base-id &rest references))
+(declare-function che-agent-ending-p "che-agent" (run))
+(declare-function che-agent-cancel "che-agent" (run))
+(declare-function che-agent-add-cancel-function "che-agent" (run function))
 
 (defgroup che-agent-compaction nil
   "Recovery from a request larger than the model window."
@@ -141,6 +151,29 @@ reachability are one requirement here, not two."
   (make-che-message :id id :role role :content content
                      :timestamp (current-time)))
 
+(defun che-agent--commit-overflow-summary (run plan text kind report continuation)
+  "Commit RUN's summary, then settle controls before CONTINUATION."
+  (let* ((durable (che-agent--durable-intervention-p run))
+         (base-id (format "%s:summary:%s"
+                          (che-agent--intervention-boundary-id run 'before-model-request)
+                          kind)))
+    (when durable
+      (setf (che-agent-run-state-intervention-continuation run) continuation
+            (che-agent-run-state-intervention-boundary-id run) base-id))
+    (che-agent--observe-storage
+     run
+     (che-context-persist-compaction
+      (che-agent-run-state-session run) plan text kind
+      (lambda (_entry)
+        (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+          (when report (funcall report))
+          (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+            (if durable
+                (che-agent--settle-intervention-boundary
+                 run 'next-request 'before-model-request 'dispatch-model continuation base-id)
+              (funcall continuation))))))
+     'compaction)))
+
 (defun che-agent--precise-compaction (run plan dump digest on-done on-error)
   "Summarize PLAN for RUN's session while reading DUMP.
 
@@ -156,7 +189,7 @@ collects one answer, so nothing reaches the user's transcript."
                    (setq finished t)
                    (funcall on-error why)))))
     (condition-case err
-        (che-agent-start
+        (let ((child (che-agent-start
          (list :provider (che-agent-run-state-provider run)
                :model (che-agent-run-state-model run)
                :messages
@@ -190,57 +223,61 @@ collects one answer, so nothing reaches the user's transcript."
                        (if (null text)
                            (funcall fail
                                     "the summarizer returned no summary in the required shape")
-                         (setq finished t)
-                         (che-context-persist-compaction
-                          session plan text "overflow-precise")
-                         (funcall on-done text))))
+                         (che-agent--commit-overflow-summary
+                          run plan text "overflow-precise"
+                          (lambda ()
+                            (che-agent--emit run 'compaction :stage 'overflow
+                                             :repair "model-summary" :summary-chars (length text)))
+                          (lambda ()
+                            (unless finished
+                              (setq finished t)
+                              (funcall on-done text)))))))
                     (t (funcall fail
                                 (format "the summarizer stopped: %s"
                                         (or (plist-get event :reason)
-                                            "unknown")))))))))
+                                            "unknown")))))))))))
+          (che-agent-add-cancel-function run (lambda () (che-agent-cancel child)))
+          child)
       (error (funcall fail (error-message-string err))))))
 
 (defun che-agent-recover-context-overflow (run on-retry on-fail)
-  "Compact RUN's session for an over-window request, then call ON-RETRY.
-
-ON-RETRY is called once a summary is in place, precise or crude.  ON-FAIL is
-called when nothing could be compacted at all, in which case a retry would
-repeat the same refusal and the caller must fail the turn instead."
+  "Commit RUN's overflow digest before summarizing or requesting a retry."
   (let* ((session (che-agent-run-state-session run))
          (limit (and session (ignore-errors (che-agent--compaction-limit run))))
          (plan (and limit (che-context-compaction-plan session limit))))
-    (cond
-     ((null plan)
-      (funcall on-fail "there is no compactable prefix left")
-      nil)
-     (t
+    (if (null plan)
+        (progn (funcall on-fail "there is no compactable prefix left") nil)
       (let* ((digest (che-context-digest-for-plan plan))
-             (dump (che-context-dump-messages session
-                                               (plist-get plan :messages))))
-        ;; Crude first: from here the retry cannot be refused the same way.
-        (che-context-persist-compaction session plan digest "overflow")
-        (che-agent--emit run 'compaction
-                          :stage 'overflow
-                          :repair "deterministic-digest"
-                          :dump dump
-                          :dropped (length (plist-get plan :messages)))
-        (che-agent--precise-compaction
-         run plan dump digest
-         (lambda (text)
-           (che-agent--emit run 'compaction
-                             :stage 'overflow
-                             :repair "model-summary"
-                             :summary-chars (length text))
-           (funcall on-retry))
-         (lambda (why)
-           (che-log "[AGENT] Precise compaction failed: %s" why)
-           (che-agent--emit run 'compaction
-                             :stage 'overflow
-                             :repair "deterministic-digest"
-                             :detail (truncate-string-to-width
-                                      (format "%s" why) 200 nil nil t))
-           (funcall on-retry)))
-        t)))))
+             (dump (che-context-dump-messages session (plist-get plan :messages))))
+        (che-agent--commit-overflow-summary
+         run plan digest "overflow"
+         (lambda ()
+           (che-agent--emit run 'compaction :stage 'overflow
+                            :repair "deterministic-digest" :dump dump
+                            :dropped (length (plist-get plan :messages))))
+         (lambda ()
+           (che-agent--precise-compaction
+            run plan dump digest
+            (lambda (_text)
+              (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+                (funcall on-retry)))
+            (lambda (why)
+              (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+                (let ((base-id (format "%s:summary:fallback"
+                                       (che-agent--intervention-boundary-id run 'before-model-request))))
+                  (when (che-agent--durable-intervention-p run)
+                    (setf (che-agent-run-state-intervention-continuation run) on-retry
+                          (che-agent-run-state-intervention-boundary-id run) base-id))
+                  (che-log "[AGENT] Precise compaction failed: %s" why)
+                  (che-agent--emit run 'compaction :stage 'overflow
+                                   :repair "deterministic-digest"
+                                   :detail (truncate-string-to-width (format "%s" why) 200 nil nil t))
+                  (unless (or (che-agent-ending-p run) (che-agent-run-state-cancelled run))
+                    (if (che-agent--durable-intervention-p run)
+                        (che-agent--settle-intervention-boundary
+                         run 'next-request 'before-model-request 'dispatch-model on-retry base-id)
+                      (funcall on-retry)))))))))
+        t))))
 
 (provide 'che-agent-compaction)
 ;;; che-agent-compaction.el ends here

@@ -348,8 +348,6 @@
    session 'workPlans (vconcat (mapcar #'che-work-plan-to-alist plans)))
   (che-session-metadata-set session 'activeWorkPlanId active-id)
   (setf (che-session-updated-at session) (current-time))
-  (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-    (che-session-save-state session))
   plans)
 
 (defun che-work-plan--replace (session plan)
@@ -406,7 +404,101 @@
             :acceptance (che-work-plan--get data 'acceptance)
             :evidence nil :metadata (che-work-plan--get data 'metadata))))
 
+(defvar che-work-plan--evidence-session nil
+  "Canonical evidence owner while a detached Plan candidate is prepared.")
+
+(defun che-work-plan--commit-mutation (session prepare continuation)
+  "Prepare a detached Plan mutation, publish its events after ACK, then continue."
+  (unless (or (null continuation) (functionp continuation))
+    (signal 'che-work-plan-invalid '("invalid plan continuation")))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (candidate (che-session--detached-session source))
+         (emit (symbol-function 'che-event-emit))
+         events plan)
+    (let ((che-session-auto-save nil)
+          (che-work-plan--evidence-session session))
+      (cl-letf (((symbol-function 'che-event-emit)
+                 (lambda (&rest arguments)
+                   (push (che-session-store--copy-detached arguments) events))))
+        (setq plan (funcall prepare candidate))))
+    (unless (equal (che-session--view-bytes (che-session--logical-view source))
+                   (che-session--view-bytes (che-session--logical-view candidate)))
+      (setq plan (and plan (che-work-plan--clone plan))
+            events (nreverse events))
+      (che-session-update-metadata-async
+       session (che-session-metadata candidate)
+       (seq-remove (lambda (key) (assq key (che-session-metadata candidate)))
+                   (mapcar #'car (che-session-metadata source)))
+       (lambda (&rest _args)
+         (dolist (event events) (apply emit event))
+         (when continuation
+           (funcall continuation (and plan (che-work-plan--clone plan)))))))))
+
 (cl-defun che-work-plan-create
+    (session objective items &key task-id
+             (work-target-id nil supplied-target-p) metadata
+             start-first-ready committed-continuation)
+  "Commit a new Plan, optionally activating its first item in the same transaction."
+  (che-work-plan--commit-mutation
+   session
+   (lambda (candidate)
+     (let ((plan (apply #'che-work-plan--prepare-create candidate objective items
+                        :task-id task-id :metadata metadata
+                        (when supplied-target-p (list :work-target-id work-target-id)))))
+       (if start-first-ready
+           (che-work-plan--prepare-start-first-ready
+            candidate (che-work-plan-id plan) (che-work-plan-revision plan))
+         plan)))
+   committed-continuation))
+
+(cl-defun che-work-plan-transition-item
+    (session plan-id revision item-id status &key evidence blocker-reason committed-continuation)
+  "Commit an item transition, returning an owned storage handle."
+  (che-work-plan--commit-mutation
+   session (lambda (candidate)
+             (che-work-plan--prepare-transition-item
+              candidate plan-id revision item-id status :evidence evidence :blocker-reason blocker-reason))
+   committed-continuation))
+
+(defun che-work-plan-start-first-ready (session plan-id revision &optional continuation)
+  "Commit the earliest ready item activation."
+  (che-work-plan--commit-mutation
+   session (lambda (candidate) (che-work-plan--prepare-start-first-ready candidate plan-id revision))
+   continuation))
+
+(defun che-work-plan-resume (session plan-id revision &optional continuation)
+  "Commit a blocked Plan's resumption."
+  (che-work-plan--commit-mutation
+   session (lambda (candidate) (che-work-plan--prepare-resume candidate plan-id revision)) continuation))
+
+(defun che-work-plan-cancel (session plan-id revision &optional continuation)
+  "Commit Plan cancellation."
+  (che-work-plan--commit-mutation
+   session (lambda (candidate) (che-work-plan--prepare-cancel candidate plan-id revision)) continuation))
+
+(defun che-work-plan-append-requirement (session plan-id revision intake &optional continuation)
+  "Commit an admitted requirement, or return nil for an exact unchanged retry."
+  (che-work-plan--commit-mutation
+   session (lambda (candidate) (che-work-plan--prepare-append-requirement candidate plan-id revision intake))
+   continuation))
+
+(cl-defun che-work-plan-update-future
+    (session plan-id revision items &key objective committed-continuation)
+  "Commit a replacement of unstarted Plan items."
+  (che-work-plan--commit-mutation
+   session (lambda (candidate) (che-work-plan--prepare-update-future
+                               candidate plan-id revision items :objective objective))
+   committed-continuation))
+
+(defun che-work-plan-recover-current (session &optional continuation)
+  "Commit interrupted Plan recovery, or return nil when no mutation is needed."
+  (che-work-plan--commit-mutation session #'che-work-plan--prepare-recover-current continuation))
+
+(cl-defun che-work-plan--prepare-create
     (session objective items
              &key task-id
              (work-target-id nil work-target-id-supplied-p)
@@ -488,7 +580,7 @@
               (plan (che-work-plan-find session id)))
     plan))
 
-(defun che-work-plan-recover-current (session)
+(defun che-work-plan--prepare-recover-current (session)
   "Apply restart recovery to SESSION's selected plan and return it.
 
 Recovery is an explicit lifecycle mutation.  Read paths such as context and UI
@@ -602,7 +694,7 @@ projection must never change the plan revision as a side effect."
           (che-work-plan-completed-at plan) (che-work-plan--now)))
   plan)
 
-(cl-defun che-work-plan-transition-item
+(cl-defun che-work-plan--prepare-transition-item
     (session plan-id expected-revision item-id status
              &key evidence blocker-reason)
   "Transition ITEM-ID in PLAN-ID using EXPECTED-REVISION."
@@ -639,7 +731,8 @@ projection must never change the plan revision as a side effect."
                 (seq-remove
                  (lambda (id)
                    (che-work-plan-evidence-known-p
-                    session (che-work-plan-task-id plan) id))
+                    (or che-work-plan--evidence-session session)
+                    (che-work-plan-task-id plan) id))
                  evidence)))
            (unless (and evidence (null unknown))
              (signal
@@ -701,7 +794,7 @@ projection must never change the plan revision as a side effect."
       (che-work-plan--notify-goal session plan status)
       plan)))
 
-(defun che-work-plan-start-first-ready
+(defun che-work-plan--prepare-start-first-ready
     (session plan-id expected-revision)
   "Start the earliest dependency-ready pending item in PLAN-ID.
 
@@ -720,11 +813,11 @@ optimistic concurrency contract as every explicit item transition."
             (che-work-plan-items plan))))
       (unless item
         (signal 'che-work-plan-invalid '("no dependency-ready item")))
-      (che-work-plan-transition-item
+      (che-work-plan--prepare-transition-item
        session plan-id expected-revision (che-work-plan-item-id item)
        'in-progress))))
 
-(defun che-work-plan-resume (session plan-id expected-revision)
+(defun che-work-plan--prepare-resume (session plan-id expected-revision)
   "Resume blocked PLAN-ID at EXPECTED-REVISION."
   (let* ((original (or (che-work-plan-find session plan-id)
                        (signal 'che-work-plan-invalid '("unknown plan"))))
@@ -747,7 +840,7 @@ optimistic concurrency contract as every explicit item transition."
     (che-work-plan--notify-goal session plan 'resumed)
     plan))
 
-(defun che-work-plan-cancel (session plan-id expected-revision)
+(defun che-work-plan--prepare-cancel (session plan-id expected-revision)
   "Cancel PLAN-ID at EXPECTED-REVISION."
   (let* ((original (or (che-work-plan-find session plan-id)
                        (signal 'che-work-plan-invalid '("unknown plan"))))
@@ -790,7 +883,7 @@ optimistic concurrency contract as every explicit item transition."
       (che-requirement-intake-id intake)))
    (che-work-plan-items plan)))
 
-(defun che-work-plan-append-requirement
+(defun che-work-plan--prepare-append-requirement
     (session plan-id expected-revision intake)
   "Append INTAKE after PLAN-ID's existing future tail.
 
@@ -852,7 +945,7 @@ when EXPECTED-REVISION names the revision before the successful append."
           (che-work-plan--notify-goal session plan 'requirement-appended)
           plan)))))
 
-(cl-defun che-work-plan-update-future
+(cl-defun che-work-plan--prepare-update-future
     (session plan-id expected-revision items &key objective)
   "Replace the unstarted future ITEMS in PLAN-ID at EXPECTED-REVISION.
 Started, completed, blocked and skipped items are immutable history."

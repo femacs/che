@@ -711,6 +711,25 @@ purely automatic decisions keep the build sandbox."
         (cons 'local 'local)
       (cons (che-execution-backend-for-policy 'build) 'build))))
 
+(defun che-repl--execution-error (session execution-id reason)
+  "Fail current SESSION execution before publishing any consumer callback."
+  (when (and (equal execution-id (che-repl-session-execution-id session))
+             (not (memq (che-repl-session-status session) '(closed failed))))
+    (let ((transaction (che-repl-session-active-transaction session)) fail)
+      (when transaction
+        (setq fail (che-repl-transaction-fail-function transaction))
+        (setf (che-repl-transaction-status transaction) 'interrupted
+              (che-repl-transaction-ended-at transaction) (che-repl--timestamp-ms)
+              (che-repl-transaction-done-function transaction) nil
+              (che-repl-transaction-fail-function transaction) nil))
+      (setf (che-repl-session-active-transaction session) nil
+            (che-repl-session-status session) 'failed
+            (che-repl-session-updated-at session) (che-repl--timestamp-ms))
+      (che-repl-save)
+      (che-repl--emit session 'repl-process-ended nil
+                      `((reason . ,(truncate-string-to-width reason 256 nil nil t))))
+      (when fail (funcall fail reason)))))
+
 (defun che-repl--start-process (session)
   "Start SESSION through a capability-proven execution backend."
   (let* ((adapter (che-repl-adapter (che-repl-session-adapter-id session)))
@@ -772,15 +791,24 @@ purely automatic decisions keep the build sandbox."
              :connection-type 'pipe
              :coding 'utf-8-unix
              :noquery t
+             :on-error (lambda (_record reason)
+                         (che-repl--execution-error session execution-id reason))
+             :on-start
+             (lambda (record _process)
+               (if (and (equal execution-id (che-repl-session-execution-id session))
+                        (eq (che-repl-session-status session) 'starting))
+                   (progn
+                     (setf (che-repl-session-status session) 'idle
+                           (che-repl-session-updated-at session) (che-repl--timestamp-ms))
+                     (che-repl-save)
+                     (che-repl--emit session 'repl-started))
+                 (che-execution-cancel record "REPL admission superseded")))
              :filter (lambda (_process chunk)
-                       (che-repl--parse-output session chunk))
+                       (when (equal execution-id (che-repl-session-execution-id session))
+                         (che-repl--parse-output session chunk)))
              :sentinel (lambda (process event)
                          (unless (process-live-p process)
                            (che-repl--process-ended session process event))))
-            (setf (che-repl-session-status session) 'idle
-                  (che-repl-session-updated-at session) (che-repl--timestamp-ms))
-            (che-repl-save)
-            (che-repl--emit session 'repl-started)
             session)
         (error
          (setf (che-repl-session-status session) 'failed

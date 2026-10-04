@@ -24,6 +24,49 @@
       (che-repl-install-default-adapters)
       ,@body)))
 
+(ert-deftest che-repl-native-readiness-fences-old-generation-and-premature-idle ()
+  "Admission is starting; only current native readiness may publish idle."
+  (che-repl-test--isolated
+   (let* ((che-execution-auto-save nil)
+          (original (symbol-function 'che-execution-start))
+          (adapter (che-repl-adapter-create
+                    :id 'ready-fixture :label "Readiness fixture"
+                    :availability-function (lambda () t)
+                    :command-function (lambda (_) '("/bin/cat"))
+                    :submit-function (lambda (_session _transaction code) code)))
+          (session (che-repl-session-create :id "readiness" :adapter-id 'ready-fixture
+                                             :directory temp-dir :generation 1 :status 'starting))
+          notifications starts first)
+     (che-repl-register-adapter adapter)
+     (che-execution-install-local-backend)
+     (puthash "readiness" session che-repl--sessions)
+     (unwind-protect
+         (cl-letf (((symbol-function 'che-repl--execution-boundary) (lambda (_) '(local . local)))
+                   ((symbol-function 'che-repl--emit)
+                    (lambda (_session kind &rest _) (when (eq kind 'repl-started) (push kind starts))))
+                   ((symbol-function 'che-execution-start)
+                    (lambda (request &rest options)
+                      (let ((ready (plist-get options :on-start)))
+                        (apply original request
+                               (plist-put options :on-start
+                                          (lambda (record process)
+                                            (push (lambda () (funcall ready record process)) notifications)))))))
+                   ((symbol-function 'che-execution-native-handle)
+                    (lambda (&rest _) (ert-fail "Immediate readiness lookup"))))
+           (che-repl--start-process session)
+           (setq first (che-execution-get (che-repl-session-execution-id session)))
+           (should (eq (che-repl-session-status session) 'starting))
+           (should-not starts)
+           (che-repl-reset session)
+           (should-not (che-execution-live-p first))
+           (funcall (cadr notifications))
+           (should (eq (che-repl-session-status session) 'starting))
+           (should-not starts)
+           (funcall (car notifications))
+           (should (eq (che-repl-session-status session) 'idle))
+           (should (equal starts '(repl-started))))
+       (che-repl-close session)))))
+
 (ert-deftest che-repl-registers-shell-and-official-clojure-adapters ()
   "The initial registry has no second Clojure toolchain path."
   (che-repl-test--isolated

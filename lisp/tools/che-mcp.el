@@ -191,6 +191,13 @@ user or agent invokes the connect tool."
                              (clientId . ,(che-mcp-client-id client))))
                 :name (format "che-mcp-%s" (che-mcp-client-id client))
                 :buffer nil :connection-type 'pipe :noquery t
+                :on-error
+                (lambda (execution reason)
+                  (when (= generation (che-mcp-client-generation client))
+                    (setf (che-mcp-client-execution client) execution
+                          (che-mcp-client-start-error client) nil)
+                    (che-mcp-stop client)
+                    (when error-callback (funcall error-callback reason))))
                 :on-start
                 (lambda (execution process)
                   (if (and (= generation (che-mcp-client-generation client))

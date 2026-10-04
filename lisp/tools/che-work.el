@@ -106,7 +106,8 @@ something is missing, so the gap says how to close itself."
   ended-at
   exit-code
   log-file
-  process)
+  process
+  execution)
 
 (defvar che-work--tasks (make-hash-table :test 'equal)
   "Known background tasks keyed by id.")
@@ -397,6 +398,15 @@ automatic decisions keep the build sandbox: project roots only, no network."
        :idempotency 'non-idempotent
        :metadata '((kind . "background-task"))))))
 
+(defun che-work--fail-process-task (task fail session reason)
+  "Fail TASK once with REASON, preserving any prior terminal outcome."
+  (unless (memq (che-work-task-status task) '(cancelled failed succeeded))
+    (setf (che-work-task-status task) 'failed
+          (che-work-task-ended-at task) (che-work--timestamp))
+    (che-work-save-tasks)
+    (che-work--notify-task-finished task)
+    (funcall fail reason session)))
+
 (defun che-work--run-process-task (task _runtime-task complete fail request session)
   "Start TASK with its submission-owned REQUEST and finish through callbacks."
   (let* ((id (che-work-task-id task))
@@ -407,12 +417,16 @@ automatic decisions keep the build sandbox: project roots only, no network."
           (che-work-task-started-at task) (che-work--timestamp))
     (condition-case err
         (progn
-          (che-execution-start
+          (setf (che-work-task-execution task)
+                (che-execution-start
                   request
                   :name (concat "che-work-" id)
                   :buffer nil
                   :noquery t
                   :connection-type 'pipe
+                  :on-error (lambda (record reason)
+                              (setf (che-work-task-execution task) record)
+                              (che-work--fail-process-task task fail session reason))
                   :on-start
                   (lambda (record process)
                     (if (memq (che-work-task-status task) '(cancelled failed succeeded))
@@ -437,26 +451,19 @@ automatic decisions keep the build sandbox: project roots only, no network."
                             (funcall fail
                                      (format "Process exited with %d"
                                              exit-code) session))
-                          (che-work--notify-task-finished task))))))
+                          (che-work--notify-task-finished task)))))))
           (che-work-save-tasks)
           :async)
       (error
-       (setf (che-work-task-status task) 'failed
-             (che-work-task-ended-at task) (che-work--timestamp))
-       (che-work-save-tasks)
-       (che-work--notify-task-finished task)
-       (funcall fail (error-message-string err) session)
+       (che-work--fail-process-task task fail session (error-message-string err))
        (signal (car err) (cdr err))))))
 
 (defun che-work--cancel-process-task (task _runtime-task reason)
   "Cancel process adapter TASK with REASON."
   (setf (che-work-task-status task) 'cancelled
         (che-work-task-ended-at task) (che-work--timestamp))
-  (when-let* ((process (che-work-task-process task)))
-    (when (process-live-p process)
-      (if-let* ((record (che-execution-record-for-native process)))
-          (che-execution-cancel record reason)
-        (delete-process process))))
+  (when-let* ((record (che-work-task-execution task)))
+    (che-execution-cancel record reason))
   (che-work-save-tasks)
   (che-work--notify-task-finished task)
   reason)

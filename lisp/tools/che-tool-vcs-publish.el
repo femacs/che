@@ -275,6 +275,11 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                (che-execution-start
                                 request :name "che-vcs-publication" :stderr stderr
                                 :connection-type 'pipe :coding '(no-conversion . no-conversion)
+                                :on-error
+                                (lambda (execution _reason)
+                                  (setq step-record execution record execution)
+                                  (cl-pushnew (che-execution-record-id execution) ids :test #'equal)
+                                  (fail phase "execution-unconfirmed"))
                                 :filter (lambda (_process chunk)
                                           (setq size (+ size (string-bytes chunk)))
                                           (if (> size che-tool-vcs-output-max-bytes)
@@ -304,7 +309,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                       (che-tool-vcs-head-changed (fail phase "head-changed"))
                                       (error (fail phase "postcondition-refused")))))))
                          (setq record step-record)
-                         (push (che-execution-record-id record) ids))
+                         (cl-pushnew (che-execution-record-id record) ids :test #'equal))
                      (error (fail phase "start-refused")))))))))
       (next)
       (list :cancel (lambda ()

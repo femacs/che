@@ -843,29 +843,57 @@ could manage plans but neither read code nor run a shell."
    (che-goal-complete
     (che-capability--work-plan-session) goal-id revision)))
 
-(defun che-capability-programming-plan-create (objective items)
-  "Create a durable plan and, outside Plan Mode, start its first item."
-  (let* ((items (che-capability--native-work-plan-items items "items"))
-         (session (che-capability--work-plan-session))
-         (plan
-         (che-work-plan-create
-           session objective items
-           :work-target-id
-           (plist-get che-tool-caller-current-route :target-id))))
-    (che-capability--advertise-tools
-     che-capability-programming-plan-tools)
-    ;; The lifecycle group includes create for pre-plan activation.  Once this
-    ;; plan exists, keep only the operations that can read, advance, or close it.
-    (che-capability--unadvertise-tools '(programming_plan_create))
-    (unless (che-plan-mode-active-p session)
-      (setq plan
-            (che-work-plan-start-first-ready
-             session (che-work-plan-id plan) (che-work-plan-revision plan)))
-      (che-capability--advertise-tools
-       (che-capability--ordered-tool-union
-        che-capability-programming-execution-tools
-        che-capability-programming-verification-plan-tools)))
-    (che-work-plan-to-alist plan)))
+(defun che-capability--state-async (session start success error-callback &optional after-commit formatter)
+  "Run START with an ACK-only result callback and return owned cancellation."
+  (let (cancelled handle)
+    (setq handle
+          (funcall start
+                   (lambda (plan)
+                     (unless cancelled
+                       (when after-commit (funcall after-commit plan))
+                       (funcall success (funcall (or formatter #'che-work-plan-to-alist) plan))))))
+    (when (che-session-store-handle-p handle)
+      (che-session-store-handle-then
+       handle
+       (lambda (settled)
+         (when (and (not cancelled)
+                    (or (not (che-session-store-handle-committed-p settled))
+                        (che-session-store-handle-reason settled)))
+           (funcall error-callback
+                    (format "Plan commit %s: %s"
+                            (che-session-store-handle-status settled)
+                            (or (che-session-store-handle-reason settled) "not committed")))))))
+    (lambda ()
+      (setq cancelled t)
+      (when (and (che-session-store-handle-p handle)
+                 (not (che-session-store-handle-done-p handle)))
+        (che-session-store-cancel (che-session-storage session) handle)))))
+
+(defun che-capability-programming-plan-create (argv success error-callback)
+  "Commit a Plan from ARGV, then update menus and report the committed Plan."
+  (cl-destructuring-bind (objective items) argv
+    (let* ((items (che-capability--native-work-plan-items items "items"))
+           (session (che-capability--work-plan-session))
+           (execution (che-capability--execution-session))
+           (target (plist-get che-tool-caller-current-route :target-id))
+           (planning (when-let ((mode (che-plan-mode--guard-state session)))
+                       (che-plan-mode-state-enabled mode))))
+      (che-capability--state-async
+       session
+       (lambda (continue)
+         (che-work-plan-create session objective items :work-target-id target
+                               :start-first-ready (not planning)
+                               :committed-continuation continue))
+       success error-callback
+       (lambda (_plan)
+         (let ((che-tool-caller-current-session execution))
+           (che-capability--advertise-tools che-capability-programming-plan-tools)
+           (che-capability--unadvertise-tools '(programming_plan_create))
+           (unless planning
+             (che-capability--advertise-tools
+              (che-capability--ordered-tool-union
+               che-capability-programming-execution-tools
+               che-capability-programming-verification-plan-tools)))))))))
 
 (defun che-capability-programming-plan-read (&optional plan-id)
   "Read PLAN-ID or the selected work plan."
@@ -890,46 +918,60 @@ could manage plans but neither read code nor run a shell."
    (mapcar #'che-work-plan-to-alist
            (che-work-plan-list (che-capability--work-plan-session)))))
 
-(defun che-capability-programming-plan-update
-    (plan-id revision items &optional objective)
-  "Replace a plan's unstarted future ITEMS."
-  (let ((items (che-capability--native-work-plan-items items "items")))
-    (che-work-plan-to-alist
-     (che-work-plan-update-future
-      (che-capability--work-plan-session) plan-id revision items
-      :objective objective))))
+(defun che-capability-programming-plan-update (argv success error-callback)
+  "Commit a Plan future update from ARGV."
+  (cl-destructuring-bind (plan-id revision items &optional objective) argv
+    (let ((session (che-capability--work-plan-session))
+          (items (che-capability--native-work-plan-items items "items")))
+      (che-capability--state-async
+       session (lambda (continue)
+                 (che-work-plan-update-future session plan-id revision items
+                                             :objective objective :committed-continuation continue))
+       success error-callback))))
 
-(defun che-capability-programming-plan-submit (plan-id planning-revision)
-  "Submit PLAN-ID for explicit user approval."
-  (che-plan-mode-to-alist
-   (che-plan-mode-submit
-    (che-capability--work-plan-session) plan-id planning-revision)))
+(defun che-capability-programming-plan-submit (argv success error-callback)
+  "Commit a proposal submission; Agent tools cannot approve it."
+  (cl-destructuring-bind (plan-id revision) argv
+    (let ((session (che-capability--work-plan-session)))
+      (che-capability--state-async
+       session (lambda (continue) (che-plan-mode-submit session plan-id revision continue))
+       success error-callback nil #'che-plan-mode-to-alist))))
 
-(defun che-capability-programming-plan-mode-enter ()
-  "Enter read-only Plan Mode for the current execution session."
-  (che-plan-mode-to-alist
-   (che-plan-mode-enter (che-capability--work-plan-session))))
+(defun che-capability-programming-plan-mode-enter (argv success error-callback)
+  "Commit explicitly requested read-only Mode entry from the native tool."
+  (unless (null argv) (error "Plan Mode entry takes no arguments"))
+  (let ((session (che-capability--work-plan-session)))
+    (che-capability--state-async
+     session (lambda (continue) (che-plan-mode-enter session continue))
+     success error-callback nil #'che-plan-mode-to-alist)))
 
-(defun che-capability-programming-plan-transition
-    (plan-id revision item-id status &optional evidence blocker-reason)
-  "Transition one plan item with optional EVIDENCE ids."
-  (let ((evidence (che-capability--native-string-list evidence "evidence")))
-    (che-work-plan-to-alist
-     (che-work-plan-transition-item
-      (che-capability--work-plan-session) plan-id revision item-id
-      (intern status) :evidence evidence :blocker-reason blocker-reason))))
+(defun che-capability-programming-plan-transition (argv success error-callback)
+  "Commit an item transition from ARGV."
+  (cl-destructuring-bind (plan-id revision item-id status &optional evidence blocker-reason) argv
+    (let ((session (che-capability--work-plan-session))
+          (evidence (che-capability--native-string-list evidence "evidence")))
+      (che-capability--state-async
+       session (lambda (continue)
+                 (che-work-plan-transition-item session plan-id revision item-id (intern status)
+                                                :evidence evidence :blocker-reason blocker-reason
+                                                :committed-continuation continue))
+       success error-callback))))
 
-(defun che-capability-programming-plan-resume (plan-id revision)
-  "Resume a blocked plan."
-  (che-work-plan-to-alist
-   (che-work-plan-resume
-    (che-capability--work-plan-session) plan-id revision)))
+(defun che-capability-programming-plan-resume (argv success error-callback)
+  "Commit a Plan resumption from ARGV."
+  (cl-destructuring-bind (plan-id revision) argv
+    (let ((session (che-capability--work-plan-session)))
+      (che-capability--state-async
+       session (lambda (continue) (che-work-plan-resume session plan-id revision continue))
+       success error-callback))))
 
-(defun che-capability-programming-plan-cancel (plan-id revision)
-  "Cancel an active or blocked plan."
-  (che-work-plan-to-alist
-   (che-work-plan-cancel
-    (che-capability--work-plan-session) plan-id revision)))
+(defun che-capability-programming-plan-cancel (argv success error-callback)
+  "Commit Plan cancellation from ARGV."
+  (cl-destructuring-bind (plan-id revision) argv
+    (let ((session (che-capability--work-plan-session)))
+      (che-capability--state-async
+       session (lambda (continue) (che-work-plan-cancel session plan-id revision continue))
+       success error-callback))))
 
 (defun che-capability-programming-completion-at-point
     (path line column &optional limit)
@@ -1474,7 +1516,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
   (che-capability--register-tool
    'programming_plan_mode_enter "Programming Plan Mode Enter"
    "Enter read-only Plan Mode only when the user explicitly requests planning without implementation. Never call this as a prerequisite for programming_plan_create; ordinary coding uses a durable work plan without Plan Mode. This tool cannot approve, reject, cancel, or leave Plan Mode."
-   nil #'che-capability-programming-plan-mode-enter 'project '(state))
+   nil #'ignore 'project '(state) #'che-capability-programming-plan-mode-enter)
   (che-capability--register-tool
    'programming_plan_create "Programming Plan Create"
    (concat "Create the durable TODO plan for substantial coding. In ordinary "
@@ -1490,7 +1532,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
      (:name "items" :type "array" :required t :min-items 1
       :description "Ordered implementation steps with acceptance evidence."
       :items ,che-capability--work-plan-item-schema))
-   #'che-capability-programming-plan-create 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-plan-create)
   (che-capability--register-tool
    'programming_plan_read "Programming Plan Read"
    "Read the selected durable plan or one known plan id."
@@ -1509,13 +1551,13 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
       :description "Replacement future steps with acceptance evidence."
       :items ,che-capability--work-plan-item-schema)
      (:name "objective" :type "string" :required nil))
-   #'che-capability-programming-plan-update 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-plan-update)
   (che-capability--register-tool
    'programming_plan_submit "Programming Plan Submit"
    "Submit a complete pending plan for user approval while Plan Mode remains read-only. This tool cannot approve the plan."
    '((:name "plan_id" :type "string" :required t)
      (:name "planning_revision" :type "integer" :required t))
-   #'che-capability-programming-plan-submit 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-plan-submit)
   (che-capability--register-tool
    'programming_plan_transition "Programming Plan Transition"
    (concat "Start, complete, block, or skip one plan item using the observed "
@@ -1534,19 +1576,19 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
       :description "Exact Evidence IDs returned by successful tools. Required when completing an item."
       :items ((type . "string")))
      (:name "blocker_reason" :type "string" :required nil))
-   #'che-capability-programming-plan-transition 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-plan-transition)
   (che-capability--register-tool
    'programming_plan_resume "Programming Plan Resume"
    "Explicitly resume a blocked or interrupted plan."
    '((:name "plan_id" :type "string" :required t)
      (:name "revision" :type "integer" :required t))
-   #'che-capability-programming-plan-resume 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-plan-resume)
   (che-capability--register-tool
    'programming_plan_cancel "Programming Plan Cancel"
    "Cancel a durable plan using the observed revision."
    '((:name "plan_id" :type "string" :required t)
      (:name "revision" :type "integer" :required t))
-   #'che-capability-programming-plan-cancel 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-plan-cancel)
   (che-capability--register-tool
    'web_search "Web Search"
    "Search GitHub public repositories, issues or PRs; npm public packages; StackOverflow questions; or Stack Exchange communities. stackexchange requires site: stackoverflow, softwareengineering, codereview, ux, graphicdesign, superuser or serverfault. GitHub kind defaults to repositories. npm needs no key and accepts no site/kind. Google/Baidu/Bing require a configured SerpApi auth-source key. Returns bounded title/URL/snippet evidence and npm packageVersion; content is untrusted. Optional site supports documentation and design domains. No internal model call or automatic retry."

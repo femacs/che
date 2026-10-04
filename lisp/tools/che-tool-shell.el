@@ -295,7 +295,8 @@ truncated and spills into a temporary file."
          (record nil)
          (proc nil)
          (deadline nil)
-         (timed-out nil))
+         (timed-out nil)
+         failure)
     (unwind-protect
         (progn
           (setq record
@@ -308,15 +309,16 @@ truncated and spills into a temporary file."
                  ;; A pipe, not the pty Emacs hands out by default.  A pty
                  ;; can make a pager wait for input this tool cannot send.
                  :connection-type 'pipe
+                 :on-error (lambda (_record reason) (setq failure reason))
+                 :on-start (lambda (_record process) (setq proc process))
                  :sentinel #'ignore))
-          (setq proc (che-execution-native-handle record))
           (setq deadline (+ (float-time) timeout))
-          (while (and (process-live-p proc)
-                      (< (float-time) deadline))
-            (accept-process-output proc 0.2))
+          (while (and (not failure) (che-execution-live-p record) (< (float-time) deadline))
+            (accept-process-output nil 0.05))
+          (when failure (error "%s" failure))
           (when (eq (che-execution-record-status record) 'timed-out)
             (setq timed-out t))
-          (when (process-live-p proc)
+          (when (che-execution-live-p record)
             (setq timed-out t)
             (che-execution-cancel record "shell command timed out"))
           ;; stderr is a second Emacs process.  The command process can exit
@@ -336,7 +338,7 @@ truncated and spills into a temporary file."
             "\n?Process che-shell\\(?:<[0-9]+>\\)? stderr\\(?:<[0-9]+>\\)? [^\n]*\n?\\'"
             ""
             (with-current-buffer stderr-buffer (buffer-string)))
-           (and (not timed-out) (process-exit-status proc))
+           (and (not timed-out) (processp proc) (process-exit-status proc))
            timed-out
            timeout))
       (when (and record (che-execution-live-p record))

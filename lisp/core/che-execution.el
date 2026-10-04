@@ -17,6 +17,7 @@
 (require 'subr-x)
 (require 'che-authorization)
 (require 'che-event)
+(require 'che-execution-store)
 
 (defgroup che-execution nil
   "Execution backend requests and attempts."
@@ -73,9 +74,12 @@
     (che-execution-record
      (:constructor che-execution-record-create
                    (&key id request (status 'queued) attempts
-                         created-at updated-at native-handle)))
+                         created-at updated-at native-handle error-notified-attempt
+                         start-options settlement-error pending-start pending-finish finish-callbacks
+                         storage-root durable-p)))
   "Durable execution state plus an optional live backend handle."
-  id request status attempts created-at updated-at native-handle)
+  id request status attempts created-at updated-at native-handle error-notified-attempt
+  start-options settlement-error pending-start pending-finish finish-callbacks storage-root durable-p)
 
 (cl-defstruct
     (che-execution-capabilities
@@ -506,8 +510,6 @@ consumes that token before any process starts; retries need a new outer call."
   '(id status createdAt updatedAt request attempts)
   "Exact fields in one durable execution record.")
 
-(defconst che-execution--state-json-keys '(records)
-  "Exact fields in the durable execution state root.")
 
 (defun che-execution--assert-json-keys (data expected label)
   "Require DATA to contain exactly EXPECTED field names for LABEL."
@@ -643,40 +645,42 @@ consumes that token before any process starts; retries need a new outer call."
      :created-at (alist-get 'createdAt data)
      :updated-at (alist-get 'updatedAt data))))
 
-(defun che-execution--state-file ()
-  "Return the durable execution state file."
-  (expand-file-name "records.json" che-execution-directory))
+(defun che-execution--record-file (id)
+  "Return the sole canonical record destination for ID."
+  (expand-file-name
+   (concat "records/" (secure-hash 'sha256 (encode-coding-string id 'utf-8-unix)) ".json")
+   che-execution-directory))
 
-(defun che-execution-save ()
-  "Atomically persist all execution records."
-  (make-directory che-execution-directory t)
-  (let* ((target (che-execution--state-file))
-         (temp (make-temp-file
-                (expand-file-name ".executions-" che-execution-directory)))
-         records)
-    (unwind-protect
-        (progn
-          (maphash (lambda (_id record) (push record records))
-                   che-execution--records)
-          (setq records
-                (sort records
-                      (lambda (left right)
-                        (string< (che-execution-record-id left)
-                                 (che-execution-record-id right)))))
-          (with-temp-file temp
-            (insert
-             (json-encode
-              `((records . ,(mapcar #'che-execution--record-to-json
-                                    records))))))
-          (rename-file temp target t))
-      (when (file-exists-p temp)
-        (delete-file temp))))
-  t)
+(defun che-execution-save (record callback)
+  "Admit one bounded RECORD snapshot; CALLBACK receives its storage outcome."
+  (unless (che-execution-record-storage-root record)
+    (setf (che-execution-record-storage-root record) (expand-file-name che-execution-directory)))
+  (che-execution-store-put
+   (che-execution-store-open (che-execution-record-storage-root record))
+   (che-execution-record-id record)
+   (json-encode (che-execution--record-to-json record)) callback))
 
-(defun che-execution--maybe-save ()
-  "Persist execution records when automatic saving is enabled."
-  (when che-execution-auto-save
-    (che-execution-save)))
+(defun che-execution--maybe-save (record callback)
+  "Persist RECORD asynchronously, or explicitly acknowledge non-durable mode."
+  (if (che-execution-record-durable-p record) (che-execution-save record callback)
+    (funcall callback 'committed)))
+
+(defun che-execution--storage-error (record options reason)
+  "Fence unconfirmed RECORD settlement and notify its owner once."
+  (setf (che-execution-record-pending-start record) nil
+        (che-execution-record-pending-finish record) nil
+        (che-execution-record-finish-callbacks record) nil
+        (che-execution-record-start-options record) nil
+        (che-execution-record-settlement-error record) reason)
+  (when (eq (che-execution-record-status record) 'running)
+    (setf (che-execution-record-status record) 'failed))
+  (che-execution--notify-error record options reason))
+
+(defun che-execution--call-finished (callback)
+  "Publish a confirmed outcome without changing it for consumer exceptions."
+  (when callback
+    (condition-case nil (funcall callback)
+      (error (message "Execution sentinel callback failed")))))
 
 (defun che-execution--event (record type &optional attempt reason)
   "Publish TYPE for RECORD, ATTEMPT and optional REASON."
@@ -726,21 +730,55 @@ consumes that token before any process starts; retries need a new outer call."
     (setf (che-execution-record-attempts record)
           (append (butlast attempts) (list attempt)))))
 
-(defun che-execution--finish (record status &optional exit-code reason)
-  "Finish RECORD once with STATUS, EXIT-CODE and REASON."
-  (when (eq (che-execution-record-status record) 'running)
-    (let ((attempt (copy-sequence (che-execution--last-attempt record)))
-          (now (che-execution--timestamp-ms)))
-      (setq attempt (plist-put attempt :status status))
-      (setq attempt (plist-put attempt :ended-at now))
-      (setq attempt (plist-put attempt :exit-code exit-code))
-      (setq attempt (plist-put attempt :reason reason))
-      (che-execution--set-last-attempt record attempt)
-      (setf (che-execution-record-status record) status
-            (che-execution-record-updated-at record) now
-            (che-execution-record-native-handle record) nil)
-      (che-execution--maybe-save)
-      (che-execution--event record 'execution-ended attempt reason)))
+(defun che-execution--finish (record status &optional exit-code reason callback)
+  "Commit RECORD's terminal snapshot before publishing STATUS and CALLBACK."
+  (cond
+   ((che-execution-record-settlement-error record) nil)
+   ((che-execution-record-pending-finish record)
+    (when callback (push callback (che-execution-record-finish-callbacks record))))
+   ((eq (che-execution-record-status record) 'running)
+    (let* ((snapshot (copy-che-execution-record record))
+           (attempt (copy-sequence (che-execution--last-attempt record)))
+           (number (plist-get attempt :number))
+           (options (che-execution-record-start-options record))
+           (now (che-execution--timestamp-ms)))
+      (setq attempt (plist-put attempt :status status)
+            attempt (plist-put attempt :ended-at now)
+            attempt (plist-put attempt :exit-code exit-code)
+            attempt (plist-put attempt :reason reason))
+      (che-execution--set-last-attempt snapshot attempt)
+      (setf (che-execution-record-status snapshot) status
+            (che-execution-record-updated-at snapshot) now
+            (che-execution-record-native-handle snapshot) nil
+            (che-execution-record-pending-start record) nil
+            (che-execution-record-pending-finish record) t
+            (che-execution-record-finish-callbacks record) (and callback (list callback)))
+      (condition-case err
+          (che-execution--maybe-save
+           snapshot
+           (lambda (outcome)
+             (when (and (che-execution-record-pending-finish record)
+                        (= number (plist-get (che-execution--last-attempt record) :number)))
+               (if (not (eq outcome 'committed))
+                   (che-execution--storage-error record options "execution terminal state could not be confirmed")
+                 (let ((callbacks (nreverse (che-execution-record-finish-callbacks record))))
+                   (che-execution--set-last-attempt record attempt)
+                   (setf (che-execution-record-status record) status
+                         (che-execution-record-updated-at record) now
+                         (che-execution-record-native-handle record) nil
+                         (che-execution-record-pending-finish record) nil
+                         (che-execution-record-finish-callbacks record) nil
+                         (che-execution-record-start-options record) nil)
+                   (condition-case event-error
+                       (progn
+                         (che-execution--event record 'execution-ended attempt reason)
+                         (dolist (done callbacks) (che-execution--call-finished done)))
+                     (error (che-execution--storage-error
+                             record options (error-message-string event-error)))))))))
+        (error
+         (che-execution--storage-error record options (error-message-string err))
+         (signal (car err) (cdr err))))))
+   (t (che-execution--call-finished callback)))
   record)
 
 (defun che-execution--own-process-group (process)
@@ -841,62 +879,131 @@ consumes that token before any process starts; retries need a new outer call."
     :cancel-function #'che-execution--local-cancel
     :live-p-function #'che-execution--local-live-p)))
 
+(defun che-execution--notify-error (record options reason)
+  "Notify RECORD's OPTIONS of REASON once per numbered attempt."
+  (let ((number (length (che-execution-record-attempts record))))
+    (unless (equal number (che-execution-record-error-notified-attempt record))
+      (setf (che-execution-record-error-notified-attempt record) number)
+      (when-let* ((callback (plist-get options :on-error)))
+        (condition-case nil (funcall callback record reason)
+          (error (message "Execution error notification callback failed")))))))
+
 (defun che-execution--start-record (record options)
-  "Start a new attempt for RECORD with transient process OPTIONS."
+  "Admit RECORD's attempt and create its backend only after a matching commit."
   (let* ((request (che-execution-record-request record))
-         (backend (che-execution-get-backend
-                   (che-execution-request-backend request)))
+         (backend (che-execution-get-backend (che-execution-request-backend request)))
          (attempt-number (1+ (length (che-execution-record-attempts record))))
-         (attempt (list :number attempt-number
-                        :status 'running
+         (attempt (list :number attempt-number :status 'running
                         :started-at (che-execution--timestamp-ms)))
          (user-sentinel (plist-get options :sentinel))
-         native)
-    (setf (che-execution-record-status record) 'running
-          (che-execution-record-updated-at record)
-          (che-execution--timestamp-ms)
+         (spawn-environment (copy-sequence process-environment))
+         native suppress-sentinel terminal-delivered)
+    (unless (che-execution-record-storage-root record)
+      (setf (che-execution-record-storage-root record) (expand-file-name che-execution-directory)))
+    (setf (che-execution-record-durable-p record) che-execution-auto-save
+          (che-execution-record-start-options record) options
+          (che-execution-record-settlement-error record) nil
+          (che-execution-record-pending-start record) t
+          (che-execution-record-status record) 'running
+          (che-execution-record-updated-at record) (che-execution--timestamp-ms)
           (che-execution-record-attempts record)
           (append (che-execution-record-attempts record) (list attempt)))
     (puthash (che-execution-record-id record) record che-execution--records)
-    (che-execution--maybe-save)
-    (condition-case err
-        (progn
-          (setq native
-                (funcall
-                 (che-execution-backend-start-function backend)
-                 request options
-                 (lambda (process event)
-                   (unless (process-live-p process)
-                     (let ((forced-status
-                            (process-get process
-                                         'che-execution-terminal-status))
-                           (forced-reason
-                            (process-get process
-                                         'che-execution-terminal-reason)))
-                       (che-execution--finish
-                        record
-                        (or forced-status
-                            (if (zerop (process-exit-status process))
-                                'completed
-                              'failed))
-                        (process-exit-status process)
-                        (or forced-reason
-                            (unless (zerop (process-exit-status process))
-                              event)))))
-                   (when user-sentinel
-                     (funcall user-sentinel process event)))))
-          (setf (che-execution-record-native-handle record) native)
-          (when (processp native)
-            (process-put native 'che-execution-record record))
-          (che-execution--event record 'execution-started attempt)
-          (when-let* ((on-start (plist-get options :on-start)))
-            (condition-case nil
-                (funcall on-start record native)
-              (error (message "Execution start notification callback failed"))))
-          record)
-      (error
-       (che-execution--finish record 'failed nil (error-message-string err))
-       (signal (car err) (cdr err))))))
+    (cl-labels
+        ((failed (err)
+           (setq suppress-sentinel t spawn-environment nil)
+           (let ((message (error-message-string err))
+                 (already-notified (equal attempt-number (che-execution-record-error-notified-attempt record))))
+             ;; Reserve the original failure before a secondary storage failure can notify.
+             (setf (che-execution-record-error-notified-attempt record) attempt-number)
+             (unwind-protect
+                 (condition-case nil (che-execution--finish record 'failed nil message)
+                   (error (setq message (concat message "; execution state could not be persisted"))))
+               (when (and native (funcall (che-execution-backend-live-p-function backend) native))
+                 (condition-case nil (funcall (che-execution-backend-cancel-function backend) native)
+                   (error
+                    (setq message (concat message "; native cleanup failed"))
+                    (che-execution--storage-error record options message)
+                    (setf (che-execution-record-native-handle record) native)))))
+             (setf (che-execution-record-pending-start record) nil)
+             (unless already-notified
+               (setf (che-execution-record-error-notified-attempt record) nil)
+               (che-execution--notify-error record options message))))
+         (admitted (outcome)
+           (when (= attempt-number (plist-get (che-execution--last-attempt record) :number))
+             (cond
+              ((not (eq outcome 'committed))
+               (setq spawn-environment nil)
+               (che-execution--storage-error record options "execution admission could not be confirmed"))
+              ((and (che-execution-record-pending-start record)
+                    (not (che-execution-record-settlement-error record)))
+               (setf (che-execution-record-pending-start record) nil)
+               (condition-case err
+                   (progn
+                     (let ((process-environment spawn-environment))
+                       (setq native
+                           (funcall
+                            (che-execution-backend-start-function backend) request options
+                            (lambda (process event)
+                              (when (and (not suppress-sentinel)
+                                         (= attempt-number (plist-get (che-execution--last-attempt record) :number)))
+                                (if (process-live-p process)
+                                    (when user-sentinel
+                                      (che-execution--call-finished (lambda () (funcall user-sentinel process event))))
+                                  (condition-case terminal-error
+                                      (che-execution--finish
+                                       record
+                                       (or (process-get process 'che-execution-terminal-status)
+                                           (if (zerop (process-exit-status process)) 'completed 'failed))
+                                       (process-exit-status process)
+                                       (or (process-get process 'che-execution-terminal-reason)
+                                           (unless (zerop (process-exit-status process)) event))
+                                       (lambda ()
+                                         (unless terminal-delivered
+                                           (setq terminal-delivered t)
+                                           (when user-sentinel (funcall user-sentinel process event)))))
+                                    (error (setq suppress-sentinel t)
+                                           (che-execution--notify-error record options
+                                                                        (error-message-string terminal-error))))))))))
+                     (setq spawn-environment nil)
+                     (setf (che-execution-record-native-handle record) native)
+                     (when (processp native) (process-put native 'che-execution-record record))
+                     (che-execution--event record 'execution-started attempt)
+                     (when-let* ((on-start (plist-get options :on-start)))
+                       (condition-case nil (funcall on-start record native)
+                         (error (message "Execution start notification callback failed")))))
+                 (error (failed err)
+                        (unless (che-execution-record-durable-p record) (signal (car err) (cdr err))))))))))
+      (condition-case err (che-execution--maybe-save record #'admitted)
+        (error (failed err) (signal (car err) (cdr err)))))
+    record))
+
+(defun che-execution--freeze-value (value)
+  "Copy transient request VALUE so caller mutation cannot change admitted input."
+  (cond ((stringp value) (copy-sequence value))
+        ((consp value) (cons (che-execution--freeze-value (car value))
+                            (che-execution--freeze-value (cdr value))))
+        ((vectorp value) (apply #'vector (mapcar #'che-execution--freeze-value value)))
+        (t value)))
+
+(defun che-execution--freeze-request (request)
+  "Copy REQUEST's mutable fields at its admission boundary."
+  (let ((copy (copy-che-execution-request request)))
+    (setf (che-execution-request-id copy) (che-execution--freeze-value (che-execution-request-id request))
+          (che-execution-request-command copy) (che-execution--freeze-value (che-execution-request-command request))
+          (che-execution-request-directory copy) (che-execution--freeze-value (che-execution-request-directory request))
+          (che-execution-request-environment copy) (che-execution--freeze-value (che-execution-request-environment request))
+          (che-execution-request-session-id copy) (che-execution--freeze-value (che-execution-request-session-id request))
+          (che-execution-request-task-id copy) (che-execution--freeze-value (che-execution-request-task-id request))
+          (che-execution-request-parent-id copy) (che-execution--freeze-value (che-execution-request-parent-id request))
+          (che-execution-request-turn-id copy) (che-execution--freeze-value (che-execution-request-turn-id request))
+          (che-execution-request-metadata copy) (che-execution--freeze-value (che-execution-request-metadata request))
+          (che-execution-request-read-roots copy) (che-execution--freeze-value (che-execution-request-read-roots request))
+          (che-execution-request-write-roots copy) (che-execution--freeze-value (che-execution-request-write-roots request))
+          (che-execution-request-environment-keys copy) (che-execution--freeze-value (che-execution-request-environment-keys request))
+          (che-execution-request-network-authorization-id copy)
+          (che-execution--freeze-value (che-execution-request-network-authorization-id request)))
+    copy))
 
 (cl-defun che-execution-start (request &rest options)
   "Start REQUEST through its backend with transient process OPTIONS.
@@ -904,7 +1011,8 @@ consumes that token before any process starts; retries need a new outer call."
 Supported OPTIONS mirror the local process needs: :name, :buffer, :stderr,
 :filter, :sentinel, :connection-type, :coding and :noquery.  :on-start receives
 RECORD and native handle after backend creation and started publication; its
-errors cannot change backend outcome.  Options are not persisted.  Return a
+errors cannot change backend outcome.  :on-error receives RECORD and reason once
+per attempt without implying effect reversal.  Options are not persisted.  Return a
 backend-neutral `che-execution-record'."
   (condition-case err
       (progn
@@ -913,7 +1021,8 @@ backend-neutral `che-execution-record'."
     (error
      (che-execution--discard-network-authorization request)
      (signal (car err) (cdr err))))
-  (let* ((id (che-execution-request-id request))
+  (let* ((request (che-execution--freeze-request request))
+         (id (che-execution-request-id request))
          (existing (gethash id che-execution--records)))
     (when existing
       (error "Execution request already exists: %s" id))
@@ -957,13 +1066,11 @@ backend-neutral `che-execution-record'."
          (request (and record (che-execution-record-request record)))
          (native (and record (che-execution-record-native-handle record))))
     (and record
-         (eq (che-execution-record-status record) 'running)
-         native
-         (funcall
-          (che-execution-backend-live-p-function
-           (che-execution-get-backend
-            (che-execution-request-backend request)))
-          native))))
+         (or (che-execution-record-pending-start record)
+             (and native
+                  (funcall (che-execution-backend-live-p-function
+                            (che-execution-get-backend (che-execution-request-backend request)))
+                           native))))))
 
 (defun che-execution-cancel (record-or-id &optional reason)
   "Cancel RECORD-OR-ID and durably record optional REASON."
@@ -974,16 +1081,18 @@ backend-neutral `che-execution-record'."
     (unless record
       (error "Unknown execution record: %s" record-or-id))
     (let ((native (che-execution-record-native-handle record))
-          (backend (che-execution-get-backend
-                    (che-execution-request-backend request))))
-      ;; Close the durable attempt before deleting the process.  A local
-      ;; sentinel may run synchronously during `delete-process'; seeing the
-      ;; terminal record keeps it from racing cancellation into `failed'.
-      (che-execution--finish record 'canceled nil (or reason "cancelled"))
-      (when (and native
-                 (funcall (che-execution-backend-live-p-function backend)
-                          native))
-        (funcall (che-execution-backend-cancel-function backend) native)))
+          (options (che-execution-record-start-options record))
+          (backend (che-execution-get-backend (che-execution-request-backend request))))
+      (condition-case err
+          (unwind-protect
+              (che-execution--finish record 'canceled nil (or reason "cancelled"))
+            (when (and native (funcall (che-execution-backend-live-p-function backend) native))
+              (funcall (che-execution-backend-cancel-function backend) native)))
+        (error
+         (che-execution--storage-error record options (error-message-string err))
+         (when (and native (funcall (che-execution-backend-live-p-function backend) native))
+           (setf (che-execution-record-native-handle record) native))
+         (signal (car err) (cdr err)))))
     record))
 
 (cl-defun che-execution-retry
@@ -999,6 +1108,10 @@ contains the transient start options accepted by `che-execution-start'."
          (request (and record (che-execution-record-request record))))
     (unless record
       (error "Unknown execution record: %s" record-or-id))
+    (when (or (che-execution-record-pending-start record)
+              (che-execution-record-pending-finish record)
+              (che-execution-record-settlement-error record))
+      (error "Execution settlement is unconfirmed: %s" (che-execution-record-id record)))
     (when (che-execution-live-p record)
       (error "Execution is already running: %s"
              (che-execution-record-id record)))
@@ -1009,56 +1122,86 @@ contains the transient start options accepted by `che-execution-start'."
                              "renewed permission required")
       (signal 'che-execution-renewal-required
               (list (che-execution-record-id record))))
-    (setf (che-execution-request-environment request) environment)
+    (setf (che-execution-request-environment request) (che-execution--freeze-value environment))
     (che-execution-prepare-request request)
     (che-execution--start-record record options)))
 
 (defun che-execution-load ()
-  "Load records, marking stale running outcomes unknown without restarting."
-  (let ((file (che-execution--state-file))
-        interrupted
-        parsed
+  "Validate canonical records and restore uncertainty without starting effects."
+  (let ((directory (expand-file-name "records/" che-execution-directory)) parsed interrupted
         (seen (make-hash-table :test 'equal)))
-    (when (file-exists-p file)
-      (let* ((json-array-type 'list)
-             (data (with-temp-buffer
-                     (insert-file-contents file)
-                     (json-read-from-string (buffer-string)))))
-        (che-execution--assert-json-keys
-         data che-execution--state-json-keys "execution state")
-        (dolist (entry (alist-get 'records data))
-          (let ((record (che-execution--record-from-json entry)))
-            (when (gethash (che-execution-record-id record) seen)
-              (signal 'che-execution-invalid-request
-                      (list "duplicate execution record"
-                            (che-execution-record-id record))))
-            (puthash (che-execution-record-id record) t seen)
-            (when (eq (che-execution-record-status record) 'running)
-              (let ((attempt (copy-sequence
-                              (che-execution--last-attempt record)))
-                    (now (che-execution--timestamp-ms)))
-                (unless (and (eq (plist-get attempt :status) 'running)
-                             (null (plist-get attempt :ended-at))
-                             (null (plist-get attempt :exit-code)))
-                  (signal 'che-execution-invalid-request
-                          '("running execution requires a running latest attempt without terminal evidence")))
-                (setq attempt (plist-put attempt :status 'unknown-after-restart))
-                (setq attempt (plist-put attempt :reason "runtime restarted"))
-                (che-execution--set-last-attempt record attempt)
-                (setf (che-execution-record-status record) 'unknown-after-restart
-                      (che-execution-record-updated-at record) now)
-                (push (cons record attempt) interrupted)))
-            (push record parsed)))))
+    (when (file-symlink-p (directory-file-name (expand-file-name che-execution-directory)))
+      (signal 'che-execution-invalid-request '("Invalid execution storage root")))
+    (when (file-exists-p (expand-file-name "records.json" che-execution-directory))
+      (signal 'che-execution-invalid-request '("Noncanonical execution state is preserved but refused")))
+    (maphash
+     (lambda (_id record)
+       (when (or (che-execution-live-p record) (che-execution-record-pending-finish record))
+         (signal 'che-execution-invalid-request '("Restore cannot replace owned execution state"))))
+     che-execution--records)
+    (when (file-symlink-p directory)
+      (signal 'che-execution-invalid-request '("Invalid execution record directory")))
+    (when (file-directory-p directory)
+      (dolist (file (directory-files directory t "\\.json\\'"))
+        (unless (and (string-match-p "\\`[0-9a-f]\\{64\\}\\.json\\'" (file-name-nondirectory file))
+                     (file-regular-p file) (not (file-symlink-p file))
+                     (<= (file-attribute-size (file-attributes file)) (* 128 1024)))
+          (signal 'che-execution-invalid-request '("Invalid canonical execution record file")))
+        (let* ((json-array-type 'list)
+               (record (che-execution--record-from-json
+                        (with-temp-buffer (insert-file-contents file)
+                                          (json-read-from-string (buffer-string)))))
+               (id (che-execution-record-id record)))
+          (unless (equal file (che-execution--record-file id))
+            (signal 'che-execution-invalid-request '("Execution record identity does not match its destination")))
+          (when (gethash id seen) (signal 'che-execution-invalid-request '("duplicate execution record")))
+          (puthash id t seen)
+          (setf (che-execution-record-storage-root record) (expand-file-name che-execution-directory)
+                (che-execution-record-durable-p record) che-execution-auto-save)
+          (when (eq (che-execution-record-status record) 'running)
+            (let ((attempt (copy-sequence (che-execution--last-attempt record))))
+              (unless (and (eq (plist-get attempt :status) 'running)
+                           (null (plist-get attempt :ended-at)) (null (plist-get attempt :exit-code)))
+                (signal 'che-execution-invalid-request
+                        '("running execution requires a running latest attempt without terminal evidence")))
+              (setq attempt (plist-put attempt :status 'unknown-after-restart)
+                    attempt (plist-put attempt :reason "runtime restarted"))
+              (che-execution--set-last-attempt record attempt)
+              (setf (che-execution-record-status record) 'unknown-after-restart
+                    (che-execution-record-updated-at record) (che-execution--timestamp-ms))
+              (push (cons record attempt) interrupted)))
+          (push record parsed))))
     (clrhash che-execution--records)
-    (dolist (record parsed)
-      (puthash (che-execution-record-id record)
-               record che-execution--records))
-    (when interrupted
-      (che-execution-save)
-      (dolist (entry interrupted)
-        (che-execution--event (car entry) 'execution-interrupted
-                               (cdr entry) "runtime restarted"))))
+    (dolist (record parsed) (puthash (che-execution-record-id record) record che-execution--records))
+    (dolist (entry interrupted)
+      (let* ((record (car entry)) (attempt (cdr entry)))
+        (setf (che-execution-record-pending-finish record) t)
+        (condition-case err
+            (che-execution--maybe-save
+             record
+             (lambda (outcome)
+               (if (eq outcome 'committed)
+                   (progn
+                     (setf (che-execution-record-pending-finish record) nil)
+                     (che-execution--event record 'execution-interrupted attempt "runtime restarted"))
+                 (che-execution--storage-error record nil "execution recovery could not be confirmed"))))
+          (error (che-execution--storage-error record nil (error-message-string err)))))))
   (hash-table-count che-execution--records))
+
+(defun che-execution-close (callback)
+  "Drain this runtime's terminal writes asynchronously and notify CALLBACK."
+  (maphash (lambda (_id record)
+             (when (che-execution-live-p record) (error "Cannot close a live execution owner")))
+           che-execution--records)
+  (let ((store (gethash (directory-file-name (expand-file-name che-execution-directory))
+                        che-execution-store--owners)))
+    (if store (che-execution-store-close store callback) (funcall callback 'closed))))
+
+(defun che-execution--abort-stores ()
+  "Abort only this Emacs instance's storage workers without waiting at exit."
+  (maphash (lambda (_root store) (che-execution-store-abort store)) che-execution-store--owners))
+
+(add-hook 'kill-emacs-hook #'che-execution--abort-stores)
 
 (defun che-execution-initialize ()
   "Initialize an empty runtime scope once without replacing existing records."

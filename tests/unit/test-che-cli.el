@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'test-helper)
 (require 'che-cli)
 
 (defun test-che-cli--session (name content)
@@ -66,14 +67,13 @@
         (cl-letf (((symbol-function 'che-agent-start)
                    (lambda (config)
                      (let ((session (plist-get config :session)))
-                       (funcall (plist-get config :on-event)
-                                (list :type 'message-appended
-                                      :message
-                                      (make-che-message
+                       (let ((message (make-che-message
                                        :id (che-session-new-message-id)
-                                       :role :assistant
-                                       :content "saved reply"
+                                       :role :assistant :content "saved reply"
                                        :timestamp (current-time))))
+                         (che-session-add-message session message)
+                         (funcall (plist-get config :on-event)
+                                  (list :type 'message-appended :message message)))
                        (funcall (plist-get config :on-event)
                                 (list :type 'agent-end
                                       :status 'completed
@@ -164,6 +164,7 @@
        (should (eq 'completed
                    (plist-get (che-cli--run-agent session) :status))))
      (should (= 2 (length requests)))
+     (che-test-store-close (che-session-storage session))
      (let* ((loaded (che-session-load (che-session-id session)))
             (tool-message
              (seq-find (lambda (message) (eq :tool (che-message-role message)))
@@ -225,7 +226,8 @@
                     :messages (list (che-agent-test--user-message))
                     :on-event (lambda (event)
                                 (when (eq (plist-get event :type) 'agent-end)
-                                  (setq end event)))))))
+                                  (setq end event))))))
+       (che-test-store-wait (lambda () (che-agent-run-state-done run))))
      (let* ((task (che-task-get (che-agent-run-state-task-id run)))
             (captured (test-che-cli--capture-result session end "json"))
             (record (json-parse-string (plist-get captured :stdout)
@@ -239,7 +241,8 @@
        (should (equal "partial" (alist-get 'taskOutcome record)))
        (should (equal (che-task-error task) (alist-get 'reason record)))
        (should (string-match-p "without a final answer"
-                               (plist-get captured :stderr)))))))
+                               (plist-get captured :stderr))))
+     (che-test-store-close (che-session-storage session)))))
 
 (ert-deftest che-cli-tracked-missing-outcome-is-not-success ()
   "Missing Task outcome is unknown even if the runtime and text look complete."
@@ -283,7 +286,10 @@
           (owned (che-agent--run-create :session session))
           (che-cli--turn-timeout nil)
           (clock 0) (waits 0) callback)
-     (cl-letf (((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
+     (cl-letf (((symbol-function 'che-session-storage) (lambda (_) 'fixture-store))
+               ((symbol-function 'che-session-store-pending) (lambda (_) 0))
+               ((symbol-function 'che-session-store-frozen-p) (lambda (_) nil))
+               ((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
                ((symbol-function 'float-time)
                 (lambda (&rest _) (cl-incf clock 10000)))
                ((symbol-function 'che-agent-start)
@@ -308,7 +314,10 @@
           (che-cli--turn-timeout 0.01)
           (kill-emacs-hook (list #'ignore))
           callback stopped)
-     (cl-letf (((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
+     (cl-letf (((symbol-function 'che-session-storage) (lambda (_) 'fixture-store))
+               ((symbol-function 'che-session-store-pending) (lambda (_) 0))
+               ((symbol-function 'che-session-store-frozen-p) (lambda (_) nil))
+               ((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
                ((symbol-function 'che-agent-start)
                 (lambda (config)
                   (setq callback (plist-get config :on-event))
@@ -331,7 +340,10 @@
           (owned (che-agent--run-create :session session))
           (kill-emacs-hook (list #'ignore))
           stopped)
-     (cl-letf (((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
+     (cl-letf (((symbol-function 'che-session-storage) (lambda (_) 'fixture-store))
+               ((symbol-function 'che-session-store-pending) (lambda (_) 0))
+               ((symbol-function 'che-session-store-frozen-p) (lambda (_) nil))
+               ((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
                ((symbol-function 'che-agent-start) (lambda (_config) owned))
                ((symbol-function 'accept-process-output)
                 (lambda (&rest _) (error "wait fixture failed")))
@@ -350,7 +362,10 @@
           (owned (che-agent--run-create :session session))
           (kill-emacs-hook (list #'ignore))
           stopped exits)
-     (cl-letf (((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
+     (cl-letf (((symbol-function 'che-session-storage) (lambda (_) 'fixture-store))
+               ((symbol-function 'che-session-store-pending) (lambda (_) 0))
+               ((symbol-function 'che-session-store-frozen-p) (lambda (_) nil))
+               ((symbol-function 'che-ui--prepare-messages-with-tools) #'identity)
                ((symbol-function 'che-agent-start) (lambda (_config) owned))
                ((symbol-function 'accept-process-output)
                 (lambda (&rest _)
@@ -369,6 +384,7 @@
      (should (equal stopped (list owned)))
      (should (equal exits '(1)))
      (should (equal kill-emacs-hook (list #'ignore))))))
+
 
 (ert-deftest che-cli-shutdown-never-exits-success-when-cleanup-fails ()
   (che-test-with-temp-dir

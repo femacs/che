@@ -220,7 +220,7 @@ car collects the messages of every request."
                (lambda (result)
                  (should (eq result 'verification-evidence))
                  "Verification: failed (0/1 steps passed)")))
-      (che-agent-start
+      (che-agent-test--start-and-settle
        (list :provider 'kimi-code :session session
              :messages (list (che-agent-test--user-message))
              :on-event (lambda (event) (push event events)))))
@@ -622,7 +622,7 @@ car collects the messages of every request."
                 (che-agent-test--stub-transport
                  '((:content "done")) (list nil))))
        (setq run
-             (che-agent-start
+             (che-agent-test--start-and-settle
               (list :provider 'kimi-code
                     :messages (list (che-agent-test--user-message))
                     :session session
@@ -671,16 +671,16 @@ car collects the messages of every request."
             (che-task--registry (make-hash-table :test 'equal))
             (che-task--loaded-p nil)
             (session (che-session-create "Independent review" 'kimi-code))
-            (plan (che-work-plan-create
+            (plan (che-test-plan-mutate #'che-work-plan-create
                    session "Existing work"
                    '(((id . "verify") (title . "Verify existing work")))
                    :task-id "other-task"))
             original run)
        (when blocked
-         (setq plan (che-work-plan-transition-item
+         (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                      session (che-work-plan-id plan) (che-work-plan-revision plan)
                      "verify" 'in-progress))
-         (setq plan (che-work-plan-transition-item
+         (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                      session (che-work-plan-id plan) (che-work-plan-revision plan)
                      "verify" 'blocked :blocker-reason "Pending external decision")))
        (setq original (che-work-plan-to-alist plan))
@@ -715,14 +715,14 @@ car collects the messages of every request."
             (che-task--registry (make-hash-table :test 'equal))
             (che-task--loaded-p nil)
             (session (che-session-create "Owned blocked plan" 'kimi-code))
-            (plan (che-work-plan-create
+            (plan (che-test-plan-mutate #'che-work-plan-create
                    session "Pending work" '(((id . "verify") (title . "Verify")))
                    :task-id owner))
             run)
-       (setq plan (che-work-plan-transition-item
+       (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                    session (che-work-plan-id plan) (che-work-plan-revision plan)
                    "verify" 'in-progress))
-       (setq plan (che-work-plan-transition-item
+       (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                    session (che-work-plan-id plan) (che-work-plan-revision plan)
                    "verify" 'blocked :blocker-reason "Not yet verified"))
        (cl-letf (((symbol-function 'che-llm-request-async)
@@ -746,7 +746,7 @@ car collects the messages of every request."
             (che-task--registry (make-hash-table :test 'equal))
             (che-task--loaded-p nil)
             (session (che-session-create "Invalid plan binding" 'kimi-code))
-            (plan (che-work-plan-create
+            (plan (che-test-plan-mutate #'che-work-plan-create
                    session "Other work" '(((id . "verify") (title . "Verify")))
                    :task-id "other-task"))
             (id (if (equal binding "foreign") (che-work-plan-id plan) binding))
@@ -1160,6 +1160,7 @@ car collects the messages of every request."
                     :session session
                     :track-task t))))
      (che-task-cancel (che-agent-run-state-task-id run) "stop")
+     (che-test-store-wait (lambda () (che-agent-run-state-done run)))
      (should (che-agent-run-state-done run))
      (should (eq (che-agent-run-state-status run) 'cancelled))
      (should (eq (che-task-status
@@ -1186,7 +1187,7 @@ car collects the messages of every request."
                        '(:content "done"))
                  calls)))
        (setq run
-             (che-agent-start
+             (che-agent-test--start-and-settle
               (list :provider 'kimi-code
                     :messages (list (che-agent-test--user-message))
                     :session session
@@ -1814,7 +1815,7 @@ steps spent on the question left the correction two."
       (cl-letf (((symbol-function 'che-llm-request-async)
                  (che-agent-test--stub-transport responses transport-calls)))
         (setq run
-              (che-agent-start
+              (che-agent-test--start-and-settle
                (list :provider 'kimi-code
                      :session session
                      :messages (list (che-agent-test--user-message))
@@ -3388,7 +3389,9 @@ steps spent on the question left the correction two."
                 (lambda (&rest _args) "model-handle")))
        (setq run (che-agent-start
                   (list :provider 'kimi-code :model "k3-256k" :session session
-                        :messages (list message) :track-task t))))
+                        :messages (list message) :track-task t)))
+       (che-test-store-wait
+        (lambda () (equal "model-handle" (che-agent-run-state-handle run)))))
      (unwind-protect
          (let* ((run-id (che-agent-run-state-run-id run))
                 (record (che-run-intervention-current session run-id))
@@ -3403,14 +3406,19 @@ steps spent on the question left the correction two."
                                  (secure-hash 'sha256 (current-buffer)))))
                 (digest-before (funcall file-digest))
                 (before (che-run-intervention-to-alist record))
+                (observed 0)
                 (duplicate (che-run-intervention-set-execution-context
-                            session run-id revision context)))
+                            session run-id revision context
+                            :committed-continuation (lambda (_record) (cl-incf observed)))))
            ;; Native schemas include empty JSON objects. Their detached hash
            ;; tables compare unequal with `equal', despite identical content.
            (should-not (equal context
                               (che-run-intervention-execution-context record)))
+           (should-not duplicate)
+           (should (= 1 observed))
            (should (equal (json-encode before)
-                          (json-encode (che-run-intervention-to-alist duplicate))))
+                          (json-encode (che-run-intervention-to-alist
+                                        (che-run-intervention-current session run-id)))))
            (should (= bytes (file-attribute-size (file-attributes file))))
            (should (equal digest-before (funcall file-digest)))
            (should-error
@@ -3425,20 +3433,32 @@ steps spent on the question left the correction two."
               :type 'che-run-intervention-invalid))
            (should (= bytes (file-attribute-size (file-attributes file))))
            (should (equal digest-before (funcall file-digest)))
+           (setq duplicate (che-run-intervention-current session run-id))
            (setf (che-run-intervention-next-action duplicate) 'mutated-copy)
            (should (equal (json-encode before)
                           (json-encode (che-run-intervention-to-alist
                                         (che-run-intervention-current session run-id)))))
            (setcdr (assoc "toolResults" context) ["real new result"])
            (setq context (che-run-intervention-seal-execution-context context))
-           (let ((updated (che-run-intervention-set-execution-context
-                           session run-id revision context)))
-             (should (= (1+ revision) (che-run-intervention-revision updated)))
+           (let* ((handle (che-run-intervention-set-execution-context
+                           session run-id revision context))
+                  (pending-observed 0)
+                  (successor (che-run-intervention-set-execution-context
+                              session run-id (1+ revision) context
+                              :committed-continuation
+                              (lambda (_record) (cl-incf pending-observed)))))
+             (should (che-session-store-handle-p successor))
+             (should (zerop pending-observed))
+             (che-model-storage-test--settle handle)
+             (che-model-storage-test--settle successor)
+             (should (= 1 pending-observed))
+             (let ((updated (che-run-intervention-current session run-id)))
+             (should (= (+ 2 revision) (che-run-intervention-revision updated)))
              (should (> (file-attribute-size (file-attributes file)) bytes))
              (let ((reloaded (che-session-load (che-session-id session))))
                (should (equal (json-encode context)
                               (json-encode (che-run-intervention-execution-context
-                                            (che-run-intervention-current reloaded run-id))))))))
+                                            (che-run-intervention-current reloaded run-id)))))))))
        (che-agent-stop run)))))
 
 (ert-deftest che-agent-context-refresh-preserves-isolation-and-rejection ()
@@ -4214,7 +4234,7 @@ nothing to call."
                 :messages (list (che-agent-test--user-message))
                 :step 2 :max-steps 6))
           continued events)
-     (che-work-plan-create
+     (che-test-plan-mutate #'che-work-plan-create
       session "Finish the task"
       '(((id . "verify") (title . "Verify the change")
          (acceptance . "Focused test passes"))))
@@ -4248,7 +4268,7 @@ nothing to call."
                 :provider 'kimi-code :session session :execution-session session
                 :messages (list (che-agent-test--user-message))
                 :step 4 :max-steps 5)))
-     (che-work-plan-create
+     (che-test-plan-mutate #'che-work-plan-create
       session "Finish the task"
       '(((id . "verify") (title . "Verify")
          (acceptance . "Test passes"))))
@@ -4270,15 +4290,15 @@ nothing to call."
                 :step 2 :max-steps 8))
           plan)
      (setq plan
-           (che-work-plan-create
+           (che-test-plan-mutate #'che-work-plan-create
             session "Finish the task"
             '(((id . "verify") (title . "Verify")
                (acceptance . "Test passes")))))
      (setq plan
-           (che-work-plan-transition-item
+           (che-test-plan-mutate #'che-work-plan-transition-item
             session (che-work-plan-id plan) (che-work-plan-revision plan)
             "verify" 'in-progress))
-     (che-work-plan-transition-item
+     (che-test-plan-mutate #'che-work-plan-transition-item
       session (che-work-plan-id plan) (che-work-plan-revision plan)
       "verify" 'blocked :blocker-reason "Dependency unavailable")
      (che-agent-test--open-terminal-fixture run)
@@ -4303,15 +4323,15 @@ nothing to call."
                         (equal evidence-id "test:passed")))))
           plan)
      (setq plan
-           (che-work-plan-create
+           (che-test-plan-mutate #'che-work-plan-create
             session "Finish the task"
             '(((id . "verify") (title . "Verify")
                (acceptance . "Test passes")))))
      (setq plan
-           (che-work-plan-transition-item
+           (che-test-plan-mutate #'che-work-plan-transition-item
             session (che-work-plan-id plan) (che-work-plan-revision plan)
             "verify" 'in-progress))
-     (che-work-plan-transition-item
+     (che-test-plan-mutate #'che-work-plan-transition-item
       session (che-work-plan-id plan) (che-work-plan-revision plan)
       "verify" 'completed :evidence '("test:passed"))
      (che-agent-test--open-terminal-fixture run)
@@ -4353,14 +4373,20 @@ nothing to call."
      (che-test-register-tool
       (make-che-forged-tool
        :id 'create-test-plan :name "Create test plan" :language 'elisp
-       :compiled-function
-       (lambda ()
-         (che-work-plan-create
-          che-tool-caller-current-state-session
-          "Finish the task"
-          '(((id . "verify") (title . "Verify")
-             (acceptance . "Focused test passes"))))
-         "created")
+       :async-function
+       (lambda (_argv success error-callback)
+         (let* ((session che-tool-caller-current-state-session)
+                (handle (che-work-plan-create
+                         session "Finish the task"
+                         '(((id . "verify") (title . "Verify")
+                            (acceptance . "Focused test passes")))
+                         :committed-continuation
+                         (lambda (_plan) (funcall success "created")))))
+           (che-session-store-handle-then
+            handle (lambda (settled)
+                     (unless (che-session-store-handle-committed-p settled)
+                       (funcall error-callback "plan commit failed"))))
+           #'ignore))
        :capability-fields '(plan)
        :is-active t :usage-count 0))
      (cl-letf (((symbol-function 'che-llm-request-async)
@@ -4371,7 +4397,7 @@ nothing to call."
                    (:content "done"))
                  calls)))
        (setq run
-             (che-agent-start
+             (che-agent-test--start-and-settle
               (list :provider 'kimi-code :session session
                     :execution-session execution
                     :messages (list (che-agent-test--user-message))
@@ -4380,9 +4406,10 @@ nothing to call."
      (ert-info ((format "status=%S reason=%S results=%S events=%S"
                         (che-agent-run-state-status run)
                         (che-agent-run-state-reason run)
-                        (che-agent-run-state-tool-results run) events))
-       (should (che-work-plan-recover-current session))
-       (should (che-work-plan-recover-current execution))
+                        (che-agent-run-state-tool-results run)
+                        (mapcar (lambda (event) (plist-get event :type)) events)))
+       (should (che-work-plan-current session))
+       (should (che-work-plan-current execution))
        (should (eq (che-agent-run-state-status run) 'stopped))
        (should (eq (che-agent-run-state-reason run) 'active-plan-unclosed))
        (should
@@ -4437,7 +4464,7 @@ budget chatter in the saved history."
      (cl-letf (((symbol-function 'che-llm-request-async)
                 (che-agent-test--stub-transport '((:content "done")) calls)))
        (setq run
-             (che-agent-start
+             (che-agent-test--start-and-settle
               (list :provider 'kimi-code :session session
                     :messages (list (che-agent-test--user-message))
                     :project-root temp-dir :context-target-path temp-dir
@@ -4494,7 +4521,7 @@ budget chatter in the saved history."
      (cl-letf (((symbol-function 'che-llm-request-async)
                 (che-agent-test--stub-transport '((:content "done")) calls)))
        (setq run
-             (che-agent-start
+             (che-agent-test--start-and-settle
               (list :provider 'kimi-code :session session
                     :messages (list (che-agent-test--user-message))
                     :project-root temp-dir :context-target-path temp-dir))))
@@ -4713,7 +4740,9 @@ per piece for that to stop being true."
   "Denied results never claim file ownership; successful results do."
   (dolist (case '(("Denied: policy refused" . 0)
                   ("written" . 1)))
-    (let ((classify (symbol-function 'che-agent--progress-tool-kind))
+    (che-test-with-temp-dir
+     (let ((che-session-directory temp-dir)
+           (classify (symbol-function 'che-agent--progress-tool-kind))
           (che-tool-forge--registry (make-hash-table :test 'eq))
           (session (make-che-session :id "checkpoint-agent"
                                       :name "Checkpoint agent"
@@ -4747,7 +4776,7 @@ per piece for that to stop being true."
                           &optional _context _state-session)
                    (funcall success tool-result)
                    'done)))
-        (che-agent-start
+        (che-agent-test--start-and-settle
          (list :provider 'kimi-code
                :session session
                :messages (list (che-agent-test--user-message)))))
@@ -4755,7 +4784,7 @@ per piece for that to stop being true."
       (should (= complete-count (cdr case)))
       (should (= progress-count (cdr case)))
       (should (equal observed-status
-                     (if (zerop (cdr case)) '(untracked) '(changed changed)))))))
+                     (if (zerop (cdr case)) '(untracked) '(changed changed))))))))
 
 (ert-deftest che-agent-plan-mode-refuses-write-before-plan-and-checkpoint-gates ()
   "Plan Mode is an execution boundary even when a work-plan item is active."
@@ -4767,15 +4796,15 @@ per piece for that to stop being true."
          (executions 0)
          run)
      (che-session-metadata-set session 'code-enabled t)
-     (che-work-plan-create
+     (che-test-plan-mutate #'che-work-plan-create
       session "Plan"
       '(((id . "change") (title . "Change")
          (acceptance . "Focused test passes"))))
      (let ((plan (che-work-plan-current session)))
-       (che-work-plan-transition-item
+       (che-test-plan-mutate #'che-work-plan-transition-item
         session (che-work-plan-id plan) (che-work-plan-revision plan)
         "change" 'in-progress))
-     (che-plan-mode-enter session)
+     (che-test-mode-mutate #'che-plan-mode-enter session)
      (che-test-register-tool
       (make-che-forged-tool
        :id 'mutating-demo :name "Mutating Demo" :language 'elisp
@@ -4820,12 +4849,12 @@ per piece for that to stop being true."
          (executions 0)
          run)
      (che-session-metadata-set session 'code-enabled t)
-     (che-work-plan-create
+     (che-test-plan-mutate #'che-work-plan-create
       session "Make the requested change"
       '(((id . "change") (title . "Change behavior")
          (acceptance . "Focused test passes"))))
      (let ((plan (che-work-plan-current session)))
-       (che-work-plan-transition-item
+       (che-test-plan-mutate #'che-work-plan-transition-item
         session (che-work-plan-id plan) (che-work-plan-revision plan)
         "change" 'in-progress))
      (che-test-register-tool

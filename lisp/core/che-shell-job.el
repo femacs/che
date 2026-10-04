@@ -79,6 +79,11 @@
                  :name "che-human-shell" :buffer (che-shell-job-stdout job)
                  :stderr (che-shell-job-stderr-process job) :noquery t
                  :coding 'utf-8-unix :connection-type 'pipe
+                 :on-error (lambda (record reason)
+                             (setf (che-shell-job-record job) record)
+                             (unless (che-shell-job-done job)
+                               (with-current-buffer (che-shell-job-stderr job) (insert reason))
+                               (che-shell-job--finish job 'failed)))
                  :on-start (lambda (record process)
                              (if (che-shell-job-done job)
                                  (che-execution-cancel record "shell job already settled")
@@ -92,9 +97,10 @@
                 (run-at-time timeout nil (lambda () (che-shell-job--finish job 'timed-out))))
           (che-shell-job--observe job))
       (error
-       (with-current-buffer (che-shell-job-stderr job)
-         (insert (error-message-string err)))
-       (che-shell-job--finish job 'failed)))
+       (unless (che-shell-job-done job)
+         (with-current-buffer (che-shell-job-stderr job)
+           (insert (error-message-string err)))
+         (che-shell-job--finish job 'failed))))
     job))
 
 (defun che-shell-job-cancel (job)

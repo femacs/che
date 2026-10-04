@@ -294,5 +294,104 @@
      (che-task-cancel "parent" "duplicate" owner)
      (should (= (length observed) 3)))))
 
+
+(ert-deftest che-task-resumed-admission-rejects-stale-runner-callbacks ()
+  "Old completion, failure and attention cannot mutate a resumed admission."
+  (che-task-test--isolated
+   (let (calls events)
+     (che-event-add-observer (lambda (event) (push event events)))
+     (let ((task (che-task-submit
+                  (che-task-test--task "resumed")
+                  (lambda (_task complete fail attention)
+                    (push (list complete fail attention) calls) :async))))
+       (let ((old (car calls)))
+         (funcall (nth 2 old) 'needs-attention '((reason . "pause")))
+         (che-task-resume "resumed")
+         (should (= (length calls) 2))
+         (should (= (che-task-attempt task) 2))
+         (funcall (nth 0 old) "stale success")
+         (funcall (nth 1 old) "stale failure")
+         (funcall (nth 2 old) 'needs-attention '((reason . "stale pause")))
+         (should (eq (che-task-status task) 'running))
+         (should-not (che-task-result task))
+         (should-not (che-task-error task))
+         (should-not (che-task-checkpoint task))
+         (funcall (caar calls) "current success")
+         (should (eq (che-task-status task) 'completed))
+         (should (equal (che-task-result task) "current success"))
+         (should (= (length (seq-filter (lambda (event) (eq (che-event-type event) 'task-ended)) events)) 1)))))))
+
+(ert-deftest che-task-replaced-registry-object-rejects-old-runner-callback ()
+  "A same-ID replacement cannot be completed or announced by its predecessor."
+  (che-task-test--isolated
+   (let (old-complete new-complete events)
+     (che-event-add-observer (lambda (event) (push event events)))
+     (let* ((old (che-task-submit (che-task-test--task "replaced")
+                                  (lambda (_task complete _fail _attention)
+                                    (setq old-complete complete) :async)))
+            (new (che-task-test--task "replaced")))
+       (che-task-transition old 'needs-attention)
+       (setf (che-task-runner new)
+             (lambda (_task complete _fail _attention) (setq new-complete complete) :async))
+       (che-task-register new t)
+       (che-task-schedule)
+       ;; An obsolete transport can still hold and change its old object locally.
+       (setf (che-task-status old) 'running)
+       (let ((before (length events)))
+         (funcall old-complete "obsolete result")
+         (should (= before (length events))))
+       (should (eq (che-task-get "replaced") new))
+       (should (eq (che-task-status new) 'running))
+       (should-not (che-task-result new))
+       (funcall new-complete "new result")
+       (should (equal (che-task-result new) "new result"))))))
+
+(ert-deftest che-task-duplicate-submission-preserves-running-owner ()
+  "Rejecting the same live object must not queue it again or replace its adapter."
+  (che-task-test--isolated
+   (let ((starts 0) (duplicates 0) complete
+         (cancel (lambda (&rest _) nil)))
+     (let* ((runner (lambda (_task done _fail _attention)
+                      (cl-incf starts) (setq complete done) :async))
+            (task (che-task-submit (che-task-test--task "duplicate") runner cancel)))
+       (should-error (che-task-submit task (lambda (&rest _) (cl-incf duplicates)) #'ignore))
+       (should (eq (che-task-status task) 'running))
+       (should (eq (che-task-runner task) runner))
+       (should (eq (che-task-cancel-function task) cancel))
+       (che-task-schedule)
+       (should (= starts 1))
+       (should (= duplicates 0))
+       (should-error (che-task--start task) :type 'che-task-invalid-transition)
+       (funcall complete "original completion")
+       (should (equal (che-task-result task) "original completion"))))))
+
+(ert-deftest che-task-reentrant-start-publication-cancel-prevents-runner ()
+  "Cancellation during running publication cannot be followed by new effects."
+  (che-task-test--isolated
+   (let ((starts 0))
+     (che-event-add-observer
+      (lambda (event)
+        (when (eq (che-event-type event) 'task-started)
+          (che-task-cancel "cancel-at-start" "reentrant cancellation"))))
+     (let ((task (che-task-submit (che-task-test--task "cancel-at-start")
+                                  (lambda (&rest _) (cl-incf starts) :async))))
+       (should (= starts 0))
+       (should (eq (che-task-status task) 'cancelled))))))
+
+(ert-deftest che-task-waiting-continuation-retains-runner-ownership ()
+  "Ordinary waiting resumes its original admission rather than starting another."
+  (che-task-test--isolated
+   (let ((starts 0) complete)
+     (let ((task (che-task-submit (che-task-test--task "waiting-owner")
+                                  (lambda (_task done _fail _attention)
+                                    (cl-incf starts) (setq complete done) :async))))
+       (che-task-transition task 'waiting)
+       (che-task-transition task 'running)
+       (funcall complete "same attempt")
+       (should (= starts 1))
+       (should (= (che-task-attempt task) 1))
+       (should (eq (che-task-status task) 'completed))
+       (should (equal (che-task-result task) "same attempt"))))))
+
 (provide 'test-che-task)
 ;;; test-che-task.el ends here

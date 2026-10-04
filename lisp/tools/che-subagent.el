@@ -59,6 +59,7 @@ Native modeled Runs default to unlimited turns."
   summary
   log-file
   process
+  execution
   run
   events
   started-at
@@ -200,13 +201,9 @@ Native modeled Runs default to unlimited turns."
      ((and (che-subagent-run subagent)
            (che-agent-active-p (che-subagent-run subagent)))
       (che-agent-cancel (che-subagent-run subagent)))
-     ((and (che-subagent-process subagent)
-           (process-live-p (che-subagent-process subagent)))
-      (let ((process (che-subagent-process subagent)))
-        (if-let* ((record (che-execution-record-for-native process)))
-            (che-execution-cancel record reason)
-          (delete-process process)))
-      (che-subagent--finish subagent 'cancelled reason))
+     ((che-subagent-execution subagent)
+      (che-subagent--finish subagent 'cancelled reason)
+      (che-execution-cancel (che-subagent-execution subagent) reason))
      (t
       (che-subagent--finish subagent 'cancelled reason))))
   subagent)
@@ -427,7 +424,8 @@ captured in LOG-FILE."
       (with-temp-file log-file)
       (condition-case err
           (progn
-            (che-execution-start
+            (setf (che-subagent-execution subagent)
+                  (che-execution-start
                     (che-execution-request-from-context
                      command
                      :session-id (and parent-session
@@ -441,6 +439,9 @@ captured in LOG-FILE."
                     :buffer nil
                     :connection-type 'pipe
                     :noquery t
+                    :on-error (lambda (record reason)
+                                (setf (che-subagent-execution subagent) record)
+                                (che-subagent--finish subagent 'failed reason))
                     :on-start
                     (lambda (record process)
                       (if (che-subagent--terminal-p subagent)
@@ -463,7 +464,7 @@ captured in LOG-FILE."
                                        'completed
                                      'failed)
                                    (che-subagent--external-summary
-                                    log-file)))))
+                                    log-file))))))
             subagent)
         (error
          (che-subagent--finish

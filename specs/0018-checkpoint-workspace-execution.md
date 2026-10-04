@@ -189,14 +189,32 @@ not durable. Callback exceptions must not misclassify a live backend as a failed
 start or erase ownership. Adapters capture handles from this notification, not
 from an assumption that every returned record already has a native process.
 
+Terminal persistence/publication failure suppresses the consumer success sentinel,
+notifies on-error once and retains a transient settlement-error fence. Automatic
+or explicit retry in the same runtime refuses an unconfirmed settlement. Cancellation
+always closes its captured owned native handle even if persistence fails. Failure
+after native creation also closes that handle before reporting start rejection.
+Transient callback options are retained only while an attempt owns its lifecycle.
+
+Transient :on-error(record, reason) reports an unconfirmed or failed execution
+attempt once per numbered attempt; it does not prove an external effect was undone.
+Callback errors cannot alter the execution outcome. Every asynchronous consumer
+must settle or fail owned work from this notification, without needing a native
+handle or waiting for a nonexistent sentinel. Synchronous start rejection still
+signals its original error; consumers fence duplicate outer catches.
+Background/external tasks retain their logical execution record before native
+notification, so cancellation closes owned admission even without a process.
+REPL publishes idle/start only on current execution-id readiness, never merely
+because admission returned. Old callbacks cannot publish a replacement generation.
+
 Background process tasks attach their native process only on readiness; a
 cancelled/terminal task rejects a late notification by cancelling the owned
 execution rather than restoring running state. External subprocess agents also
 send request input and EOF only on readiness. A late notification cannot revive
 a terminal external agent; input-send errors settle it once and cancel its owned
 execution. These adapters do not infer readiness from returned-record handles.
-Pending admission cancellation before backend effects remains part of the full
-persistence integration requirement.
+Pending admission cancellation before backend effects follows the canonical
+persistence contract below.
 
 Stdio extension clients own an execution record and connection generation before
 native readiness. Their asynchronous connect handshake starts only from the
@@ -212,14 +230,76 @@ is sent only after stage zero readiness. Returned records are captured separatel
 from native handles. Cancellation settles once, suppresses unstarted upstream
 admission, closes owned pipes and cancels known executions; a late readiness
 notification cannot resume the pipeline. Repeated terminal notifications cannot
-decrement completion twice. Deferred persistence admission itself remains gated
-on the full execution cancellation and acknowledgement contract below.
+decrement completion twice. Deferred persistence admission follows
+the full execution cancellation and acknowledgement contract below.
 
-This readiness interface prepares asynchronous persistence admission; it does
-not by itself defer backend creation or remove synchronous saving. The complete
-persistence transition must retain pre-effect commit acknowledgement, pending
-cancellation, terminal acknowledgement and unknown-outcome reconciliation. All
-immediate-handle adapters must be converted before deferred admission is enabled.
+### Canonical incremental execution persistence
+
+The execution record storage engine accepts only one bounded record body per
+commit, correlated by a fresh writer token, monotonic sequence and SHA256 digest.
+A native batch worker performs filesystem operations; the producer performs no
+history scan or filesystem write when submitting a transition. Each record is
+stored atomically under records/<SHA256(record-id)>.json, with private permissions
+and fsync enabled before rename. File sync is not proof of directory durability
+under power loss. An exclusive writer lease prohibits competing writers.
+
+The writer lease contains an exact owner manifest: token, worker/parent PIDs,
+sequence, record id, digest and phase. The worker publishes intent before received
+and committed metadata after atomic record replacement. A new cold owner may
+retire a retained lease only after positive local liveness-inspection availability,
+both previous PIDs absent, exact manifest validation and reconciliation against
+record bytes. A claimed committed digest must match disk; corrupt or live owners
+refuse untouched. Receiving/ready uncertainty is preserved in an owned archived
+lease with a bounded reconciliation receipt. No record body is replayed. A frozen
+in-process owner is not automatically replaced. Closed leases are atomically
+archived before close acknowledgement, preserving identity evidence without an
+empty-lease crash window. Cold reconciliation holds an exclusive reconciliation
+lock across validation and retirement; a pre-existing lock is never removed by a
+competing worker, and ambiguous ownership refuses admission.
+
+Startup/readiness, received data, successful worker exit and close are not commit
+acknowledgements. Only an exact token/sequence/digest committed reply settles a
+write. Ordered bounded admission retains at most one active write. Timeout,
+protocol error, broken transport or uncertain exit freezes the owner, preserves
+its lease, fails unsent work without sending it and reports the sent write unknown.
+No automatic replay, worker replacement, retained-lease deletion or format guess
+is permitted. Explicit close drains admitted writes and releases the lease only
+after a closed acknowledgement; abort preserves uncertainty. Callback errors
+cannot change storage outcomes or prevent other queued callbacks from settling.
+
+Execution transitions use this single per-record storage path. The aggregate
+records.json representation is not accepted or rewritten; noncanonical history is
+preserved and explicitly refused, without migration, dual writes or format guessing.
+Cold restore reads and validates canonical bounded hash-named records before replacing
+the registry. Cold history parsing is still synchronous; ordinary transitions never
+scan history or write files in the Emacs event loop.
+
+Start returns a logical running record with transient pending admission. It creates
+no backend until the exact pre-effect running snapshot is committed. Pending admission
+is live and cancellable: cancellation invalidates backend admission immediately and
+orders a canceled snapshot after the pending write. Terminal state and completion
+callbacks are published only after the exact terminal snapshot commit. Native exit,
+stdout and received frames alone do not confirm terminal state. Callbacks arriving
+during cancellation attach to its pending settlement, rather than racing it into a
+failed result. Callbacks from a prior numbered attempt cannot mutate a new attempt. Caller-owned mutable request fields are copied at admission. Storage root,
+durability selection and inherited process environment are frozen at admission;
+intervening dynamic bindings cannot redirect terminal storage or change spawn inputs.
+Environment values remain transient and are never serialized.
+
+A failed or unknown transition clears pending continuations, reports on-error once,
+retains an unconfirmed settlement fence and refuses retry; no effect replay occurs.
+Owned native cancellation remains immediate even when terminal storage is pending or
+fails. Known terminal transitions release transient callback closures. Recovery marks
+stale running state unknown without inventing exit evidence, then stores that record
+asynchronously; recovery events follow commit and failures remain fenced. Direct reload
+cannot replace records while native effects or persistence continuations are owned.
+
+Explicit asynchronous close drains pending terminal writes, but refuses while backend
+admission or native effects are live. Emacs exit aborts only owned storage workers,
+preserving retained leases and uncertainty instead of waiting in the UI. Exclusive
+ownership spans the whole runtime, including idle periods between record writes.
+The explicit auto-save-disabled mode is non-durable and does not silently replace
+a failing persistent owner. Consumers must use on-start/on-error and logical ownership.
 
 This is the sole current execution contract, with explicit environment and
 process-tree cleanup requirements. Inexact records are rejected without field

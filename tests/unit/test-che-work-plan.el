@@ -25,6 +25,7 @@
      '(((id . "verify") (title . "Verify") (dependencies . ["change"])
         (acceptance . "Tests pass"))))))
 
+
 (ert-deftest che-work-plan-persists-and-reloads-with-task-scope ()
   "A plan is session durable and retains its foreground task identity."
   (che-test-with-temp-dir
@@ -32,7 +33,7 @@
           (session (che-work-plan-test--session))
           (_target
            (che-session-metadata-set session 'activeWorkTargetId "target-1"))
-          (plan (che-work-plan-create
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Implement reliable plans"
                  (che-work-plan-test--items))))
      (should (= 1 (che-work-plan-revision plan)))
@@ -54,16 +55,16 @@
   "Plan construction rejects states that cannot guide execution."
   (che-test-with-temp-dir
    (let ((session (che-work-plan-test--session)))
-     (should-error (che-work-plan-create session "Empty" nil)
+     (should-error (che-test-plan-mutate #'che-work-plan-create session "Empty" nil)
                    :type 'che-work-plan-invalid)
      (should-error
-      (che-work-plan-create
+      (che-test-plan-mutate #'che-work-plan-create
        session "Duplicate"
        '(((id . "same") (title . "One"))
          ((id . "same") (title . "Two"))))
       :type 'che-work-plan-invalid)
      (should-error
-      (che-work-plan-create
+      (che-test-plan-mutate #'che-work-plan-create
        session "Cycle"
        '(((id . "a") (title . "A") (dependencies . ["b"]))
          ((id . "b") (title . "B") (dependencies . ["a"]))))
@@ -79,15 +80,18 @@
                                     :content "Keep the original history"
                                     :timestamp (current-time))))
      (che-session-add-message session message)
+     (let ((baseline (che-session-save-async session)))
+       (che-test-store-wait (lambda () (che-session-store-handle-done-p baseline)))
+       (should (che-session-store-handle-committed-p baseline)))
      (let* ((file (che-session--file-name (che-session-id session)))
             (before (with-temp-buffer (insert-file-contents file)
                                       (buffer-string)))
             plan)
        (cl-letf (((symbol-function 'che-session-save)
                   (lambda (&rest _) (error "Plan rewrote message history"))))
-         (setq plan (che-work-plan-create session "Persist state"
+         (setq plan (che-test-plan-mutate #'che-work-plan-create session "Persist state"
                                           (che-work-plan-test--items)))
-         (setq plan (che-work-plan-transition-item
+         (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                      session (che-work-plan-id plan) (che-work-plan-revision plan)
                      "inspect" 'in-progress)))
        (let* ((after (with-temp-buffer (insert-file-contents file)
@@ -106,16 +110,16 @@
   "Only one dependency-ready item may be in progress."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create session "Ordered"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "Ordered"
                                        (che-work-plan-test--items))))
      (should-error
-      (che-work-plan-transition-item
+      (che-test-plan-mutate #'che-work-plan-transition-item
        session (che-work-plan-id plan) 1 "change" 'in-progress)
       :type 'che-work-plan-invalid)
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 1 "inspect" 'in-progress))
      (should-error
-      (che-work-plan-transition-item
+      (che-test-plan-mutate #'che-work-plan-transition-item
        session (che-work-plan-id plan) 2 "change" 'in-progress)
       :type 'che-work-plan-invalid)
      (should (eq 'in-progress
@@ -127,13 +131,13 @@
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
           (plan
-           (che-work-plan-create
+           (che-test-plan-mutate #'che-work-plan-create
             session "Start ready"
             '(((id . "dependent") (title . "Dependent")
                (dependencies . ["root"]))
               ((id . "root") (title . "Root"))))))
      (setq plan
-           (che-work-plan-start-first-ready
+           (che-test-plan-mutate #'che-work-plan-start-first-ready
             session (che-work-plan-id plan) 1))
      (should (= 2 (che-work-plan-revision plan)))
      (should (eq 'pending
@@ -147,7 +151,7 @@
   "Terminal success is backed by a known runtime evidence id."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Evidence"
                  '(((id . "first") (title . "First"))
                    ((id . "next") (title . "Next")
@@ -157,11 +161,11 @@
                    (and (eq candidate session)
                         (equal task-id "task-1")
                         (equal evidence-id "test:passed"))))))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 1 "first" 'in-progress))
      (let ((err
             (should-error
-             (che-work-plan-transition-item
+             (che-test-plan-mutate #'che-work-plan-transition-item
               session (che-work-plan-id plan) 2 "first" 'completed
               :evidence '("unknown:evidence"))
              :type 'che-work-plan-invalid)))
@@ -171,7 +175,7 @@
        (should (string-match-p
                 "successful tool result"
                 (error-message-string err))))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 2 "first" 'completed
                  :evidence '("test:passed")))
      (should (eq 'active (che-work-plan-status plan)))
@@ -233,11 +237,11 @@
   "A stale writer fails before touching the persisted projection."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create session "Lock"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "Lock"
                                        (che-work-plan-test--items)))
           (before (copy-tree (che-session-metadata session))))
      (should-error
-      (che-work-plan-transition-item
+      (che-test-plan-mutate #'che-work-plan-transition-item
        session (che-work-plan-id plan) 0 "inspect" 'in-progress)
       :type 'che-work-plan-stale-revision)
      (should (equal before (che-session-metadata session))))))
@@ -248,10 +252,10 @@
    (let* ((che-session-wire--sequences (make-hash-table :test 'equal))
           (che-session-wire--sizes (make-hash-table :test 'equal))
           (session (che-work-plan-test--session))
-          (plan (che-work-plan-create
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Sensitive objective body"
                  '(((id . "audit") (title . "Audit"))))))
-     (che-work-plan-transition-item
+     (che-test-plan-mutate #'che-work-plan-transition-item
       session (che-work-plan-id plan) 1 "audit" 'in-progress)
      (let* ((records (che-session-wire-read-all (che-session-id session)))
             (kinds (mapcar (lambda (record) (alist-get 'kind record)) records)))
@@ -267,11 +271,11 @@
   "Plan updates preserve started history and validate the new future DAG."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create session "Adapt"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "Adapt"
                                        (che-work-plan-test--items t))))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 1 "inspect" 'in-progress))
-     (setq plan (che-work-plan-update-future
+     (setq plan (che-test-plan-mutate #'che-work-plan-update-future
                  session (che-work-plan-id plan) 2
                  '(((id . "replacement") (title . "Replacement")
                     (dependencies . ["inspect"])))
@@ -285,7 +289,7 @@
                  (che-work-plan-item-status
                   (car (che-work-plan-items plan)))))
      (should-error
-      (che-work-plan-update-future
+      (che-test-plan-mutate #'che-work-plan-update-future
        session (che-work-plan-id plan) 2
        '(((id . "stale") (title . "Stale"))))
       :type 'che-work-plan-stale-revision))))
@@ -294,9 +298,9 @@
   "A normal follow-up extends the DAG without rewriting existing work."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create session "Adapt"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "Adapt"
                                        (che-work-plan-test--items t))))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 1 "inspect" 'in-progress))
      (let* ((before
              (mapcar #'che-work-plan--item-to-alist
@@ -310,7 +314,7 @@
                      :plan-id (che-work-plan-id plan)
                      :acceptance-description "The guide is updated")))
        (setq plan
-             (che-work-plan-append-requirement
+             (che-test-plan-mutate #'che-work-plan-append-requirement
               session (che-work-plan-id plan) 2 intake))
        (should (= 3 (che-work-plan-revision plan)))
        (should (equal before
@@ -327,7 +331,7 @@
                  (alist-get 'requirementIntakeId
                             (che-work-plan-item-metadata appended)))))
        (let ((retried
-              (che-work-plan-append-requirement
+              (che-test-plan-mutate #'che-work-plan-append-requirement
                session (che-work-plan-id plan) 2 intake)))
          (should (= 3 (che-work-plan-revision retried)))
          (should (= 4 (length (che-work-plan-items retried)))))))))
@@ -336,7 +340,7 @@
   "A plan tail cannot absorb an intake owned by another task."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create session "Scoped"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "Scoped"
                                        (che-work-plan-test--items)))
           (input (che-user-input-record
                   session "foreign" :message-id "msg-foreign"
@@ -346,7 +350,7 @@
                    :model-dispatch-p t :task-id "task-2"
                    :plan-id (che-work-plan-id plan))))
      (should-error
-      (che-work-plan-append-requirement
+      (che-test-plan-mutate #'che-work-plan-append-requirement
        session (che-work-plan-id plan) 1 intake)
       :type 'che-work-plan-invalid)
      (should (= 1 (che-work-plan-revision
@@ -356,10 +360,10 @@
   "History listing cannot mutate the authoritative session projection."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (first (che-work-plan-create
+          (first (che-test-plan-mutate #'che-work-plan-create
                   session "First" '(((id . "one") (title . "One"))))))
-     (che-work-plan-cancel session (che-work-plan-id first) 1)
-     (let* ((second (che-work-plan-create
+     (che-test-plan-mutate #'che-work-plan-cancel session (che-work-plan-id first) 1)
+     (let* ((second (che-test-plan-mutate #'che-work-plan-create
                      session "Second" '(((id . "two") (title . "Two")))))
             (listed (che-work-plan-list session)))
        (should (equal (che-work-plan-id second)
@@ -374,10 +378,10 @@
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
           (che-work-plan--runtime-id "runtime-a")
-          (plan (che-work-plan-create
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Restart"
                  '(((id . "item") (title . "Item"))))))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 1 "item" 'in-progress))
      (let ((che-work-plan--runtime-id "runtime-b"))
        (should (che-work-plan-context-fragment session "task-1"))
@@ -385,18 +389,18 @@
        (setq plan (che-work-plan-current session))
        (should (= 2 (che-work-plan-revision plan)))
        (should (eq 'active (che-work-plan-status plan)))
-       (setq plan (che-work-plan-recover-current session))
+       (setq plan (che-test-plan-mutate #'che-work-plan-recover-current session))
        (should (eq 'blocked (che-work-plan-status plan)))
        (should (= 3 (che-work-plan-revision plan)))
        (should (equal "interrupted"
                       (che-work-plan-item-blocker-reason
                        (car (che-work-plan-items plan)))))
        (should-error
-        (che-work-plan-transition-item
+        (che-test-plan-mutate #'che-work-plan-transition-item
          session (che-work-plan-id plan) (che-work-plan-revision plan)
          "item" 'in-progress)
         :type 'che-work-plan-invalid)
-       (setq plan (che-work-plan-resume
+       (setq plan (che-test-plan-mutate #'che-work-plan-resume
                    session (che-work-plan-id plan)
                    (che-work-plan-revision plan)))
        (should (eq 'active (che-work-plan-status plan)))
@@ -441,9 +445,9 @@
   "A plan for one foreground task does not project into another."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Scoped" '(((id . "item") (title . "Item"))))))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 1 "item" 'in-progress))
      (che-session-metadata-set session 'activeTaskId "task-2")
      (should-not (che-work-plan-context-fragment session "task-2")))))
@@ -452,7 +456,7 @@
   "Only a compact active slice enters model context."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create session "上下文计划"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "上下文计划"
                                        (che-work-plan-test--items t)))
           (fragment (che-work-plan-context-fragment session "task-1")))
      (should fragment)
@@ -471,7 +475,7 @@
    (let* ((session (che-work-plan-test--session))
           (che-work-plan-max-projection-chars 512)
           (_plan
-           (che-work-plan-create
+           (che-test-plan-mutate #'che-work-plan-create
             session (make-string 4000 ?o)
             `(((id . "large") (title . ,(make-string 2000 ?t))
                (acceptance . ,(make-string 3000 ?a))))))
@@ -481,7 +485,7 @@
 (ert-deftest che-work-plan-refuses-unknown-record-fields ()
   "Work-plan persistence accepts only its sole current structure."
   (let* ((session (che-work-plan-test--session))
-         (plan (che-work-plan-create
+         (plan (che-test-plan-mutate #'che-work-plan-create
                 session "Current" '(((id . "item") (title . "Item")))))
          (record (append (che-work-plan-to-alist plan) '((unexpected . t))))
          (item (append (car (append (alist-get 'items record) nil))
@@ -494,7 +498,7 @@
 (ert-deftest che-work-plan-rejects-obsolete-and-inferred-record-state ()
   "Durable plans reject old fields, missing values and unknown states."
   (let* ((session (che-work-plan-test--session))
-         (plan (che-work-plan-create
+         (plan (che-test-plan-mutate #'che-work-plan-create
                 session "Current" '(((id . "item") (title . "Item")))))
          (record (che-work-plan-to-alist plan))
          (item (car (append (alist-get 'items record) nil))))

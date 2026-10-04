@@ -8,8 +8,10 @@
 (defun che-execution-isolation-test--wait (record &optional seconds)
   "Wait at most SECONDS for RECORD to stop."
   (let ((deadline (+ (float-time) (or seconds 5))))
-    (while (and (che-execution-live-p record) (< (float-time) deadline))
-      (accept-process-output (che-execution-native-handle record) 0.02))
+    (while (and (or (che-execution-live-p record)
+                    (che-execution-record-pending-finish record))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.02))
     (accept-process-output nil 0.02))
   record)
 
@@ -572,7 +574,12 @@
                      (che-execution-isolation-test--request
                       project '("/bin/sh" "-c" "trap '' TERM; sleep 30")
                       'build nil 10))
-             native (che-execution-native-handle record))
+             native nil)
+       (let ((deadline (+ (float-time) 3)))
+         (while (and (che-execution-record-pending-start record) (< (float-time) deadline))
+           (accept-process-output nil 0.01)))
+       (setq native (che-execution-native-handle record))
+       (should (process-live-p native))
        (unwind-protect
            (cl-letf (((symbol-function 'accept-process-output)
                       (lambda (&rest _) (ert-fail "UI cancellation waited"))))
@@ -606,6 +613,7 @@
                  (insert-file-contents pid-file)
                  (buffer-string)))))
        (che-execution-cancel record "test cancellation")
+       (che-execution-isolation-test--wait record)
        (should (eq 'canceled (che-execution-record-status record)))
        (let ((deadline (+ (float-time) 0.5)))
          (while (and (< (float-time) deadline)
@@ -645,10 +653,15 @@
        (make-directory project)
        (cl-letf (((symbol-function 'che-execution-darwin--environment)
                   (lambda (&rest _arguments) (error "injected failure"))))
-         (should-error
-          (che-execution-start
-           (che-execution-isolation-test--request
-            project '("/bin/echo" "unreachable") 'inspect))))
+         (let (failure record)
+           (setq record (che-execution-start
+                         (che-execution-isolation-test--request
+                          project '("/bin/echo" "unreachable") 'inspect)
+                         :on-error (lambda (_record message) (setq failure message))))
+           (che-execution-isolation-test--wait record)
+           (should (equal failure "injected failure"))
+           (should (eq (che-execution-record-status record) 'failed))
+           (should-not (che-execution-native-handle record))))
        (let ((sandbox-root (expand-file-name "sandbox/" che-execution-directory)))
          (should (or (not (file-directory-p sandbox-root))
                      (null (directory-files sandbox-root nil "^[^.].*")))))))))

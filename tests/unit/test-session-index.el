@@ -9,6 +9,8 @@
 ;;; Code:
 
 (require 'ert)
+(require 'test-helper)
+(require 'che-session)
 (require 'che-session-index)
 
 (defmacro che-test-with-index (&rest body)
@@ -122,6 +124,36 @@ copy that mattered."
           (session (che-session-create "quiet")))
      (che-session-save session)
      (should-not (file-exists-p (che-session-index-file))))))
+
+(ert-deftest che-index-failed-append-does-not-suppress-later-save ()
+  "An unconfirmed cache write must not be remembered as successfully indexed."
+  (che-test-with-index
+   (let* ((che-session-auto-save nil) (session (che-session-create "retry-cache"))
+          (append-function (symbol-function 'che-session-index--append)) (attempts 0))
+     (cl-letf (((symbol-function 'che-session-index--append)
+                (lambda (entry)
+                  (cl-incf attempts)
+                  (if (= attempts 1) (error "Owned fixture disk failure")
+                    (funcall append-function entry)))))
+       (should-not (che-session-index-update session))
+       (should (= (hash-table-count che-session-index--written) 0))
+       (should (che-session-index-update session))
+       (should (che-session-index-update session))
+       (should (= attempts 2))
+       (should (equal "retry-cache" (alist-get 'title (car (che-session-index-read)))))))))
+
+(ert-deftest che-index-identical-session-in-another-store-is-not-suppressed ()
+  "Disposable cache deduplication belongs to its exact store, not just an id."
+  (che-test-with-index
+   (let* ((che-session-auto-save nil) (session (che-session-create "two-stores"))
+          (first-index (che-session-index-file)))
+     (should (che-session-index-update session))
+     (let ((che-session-directory (expand-file-name "second/sessions/" temp-dir)))
+       (should-not (file-exists-p (che-session-index-file)))
+       (should (che-session-index-update session))
+       (should (equal "two-stores" (alist-get 'title (car (che-session-index-read)))))
+       (should (= (hash-table-count che-session-index--written) 2)))
+     (should (file-exists-p first-index)))))
 
 (provide 'test-session-index)
 ;;; test-session-index.el ends here

@@ -68,7 +68,6 @@
 (require 'che-request-surface)
 (require 'che-status)
 (require 'che-agent)
-(require 'che-agent-transcript)
 
 ;; Code capability lives in a module that loads after this one, because
 ;; it is an optional property of a session rather than a second surface.
@@ -239,6 +238,9 @@ See `che-ui-send-modes'.")
 
 (defvar-local che-ui--active-agent-run nil
   "Currently active agent run state, or nil.")
+
+(defvar-local che-ui--pending-user-turn nil
+  "Transient ingress identity awaiting model and transcript commit ACKs.")
 
 (defvar-local che-ui--pending-agent-start-timer nil
   "Timer handing a visible submission off to Agent request preparation.")
@@ -496,9 +498,18 @@ boundary text is the refusal's own words."
       (che-ui--set-runtime-status
        (che-runtime-status-create :phase phase :source type))))))
 
+(defun che-ui--pending-user-turn-p ()
+  "Return the pending ingress owned by the current Session, revoking stale ingress."
+  (when (and che-ui--pending-user-turn
+             (not (eq che--current-session
+                      (plist-get che-ui--pending-user-turn :session))))
+    (setq che-ui--pending-user-turn nil))
+  che-ui--pending-user-turn)
+
 (defun che-ui--response-active-p ()
   "Return non nil when a response is already in progress."
-  (or (timerp che-ui--pending-agent-start-timer)
+  (or (che-ui--pending-user-turn-p)
+      (timerp che-ui--pending-agent-start-timer)
       (che-agent-active-p che-ui--active-agent-run)
       che-ui--active-request-handle
       (and che-ui--active-stream-process
@@ -1039,13 +1050,22 @@ from an absence: no spinner, no error, no progress.  An absence is a bad
 signal -- it looks identical to a stall -- so the outcome is recorded as
 a row of its own and projected into the status line.
 
-The record is the drawing: redraw renders exactly one copy of the marker
-from the session.  Paths that never redraw draw the row directly with
-`che-ui--draw-terminal-marker-row'."
-  (che-session-add-message session marker)
-  (setq che-ui--last-outcome (che-message-content marker))
-  (che-ui--render-status-line)
-  marker)
+Return the owned storage handle.  Only its commit continuation publishes the
+outcome and redraws the original Session buffer.  A delayed ACK cannot replace
+a successor's status line or draw into a buffer that switched Sessions."
+  (let ((buffer (current-buffer)))
+    (che-session-append-messages-async
+     session (list marker)
+     (lambda (&rest _settled)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (when (eq che--current-session session)
+             ;; A successor may already own the status line.  Its state must
+             ;; not be replaced by the preceding turn's delayed ACK.
+             (unless (che-ui--response-active-p)
+               (setq che-ui--last-outcome (che-message-content marker))
+               (che-ui--render-status-line))
+             (che-ui--redraw-conversation))))))))
 
 (defun che-ui--draw-terminal-marker-row (marker)
   "Draw MARKER's row at the end of the conversation area.
@@ -3904,8 +3924,32 @@ mode the reader cannot see."
                 (format "; plan %s" (che-plan-mode-state-plan-id state))
               ""))))
 
+(defun che-ui--commit-plan-mode (operation session arguments)
+  "Publish OPERATION's report after ACK in its original Session buffer."
+  (let ((buffer (current-buffer)) (run che-ui--active-agent-run))
+    (cl-labels ((report (text)
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer
+                      (when (eq session che--current-session)
+                        (che-ui--insert-system-message text))))))
+      (let ((handle
+             (apply operation session
+                    (append arguments
+                            (list (lambda (state)
+                                    (report (che-ui--plan-mode-report state))))))))
+        (when (che-agent-run-state-p run)
+          (che-agent--observe-storage run handle 'plan-mode))
+        (che-session-store-handle-then
+         handle (lambda (settled)
+                  (when (or (not (che-session-store-handle-committed-p settled))
+                            (che-session-store-handle-reason settled))
+                    (report (format "Plan Mode change %s: %s"
+                                    (che-session-store-handle-status settled)
+                                    (or (che-session-store-handle-reason settled) "not committed"))))))
+        handle))))
+
 (defun che-ui--command-plan (arg)
-  "Inspect or control independent Plan Mode according to ARG."
+  "Inspect or asynchronously control Plan Mode according to ARG."
   (let* ((session che--current-session)
          (request (string-trim (or arg "")))
          (parts (split-string request "[[:space:]]+" t))
@@ -3913,38 +3957,26 @@ mode the reader cannot see."
          (state (and session (che-plan-mode-current session))))
     (condition-case err
         (cond
-         ((null session)
-          (user-error "No active chat session"))
+         ((null session) (user-error "No active chat session"))
          ((string-empty-p request)
           (che-ui--insert-system-message (che-ui--plan-mode-report state)))
          ((member action '("on" "start" "enter"))
-          (setq state (che-plan-mode-enter session))
-          (che-ui--insert-system-message (che-ui--plan-mode-report state)))
+          (che-ui--commit-plan-mode #'che-plan-mode-enter session nil))
          ((equal action "approve")
           (unless state (user-error "Plan Mode is inactive"))
-          (setq state
-                (che-plan-mode-approve
-                 session (che-plan-mode-state-revision state)))
-          (che-ui--insert-system-message (che-ui--plan-mode-report state)))
+          (che-ui--commit-plan-mode #'che-plan-mode-approve session
+                                   (list (che-plan-mode-state-revision state))))
          ((equal action "reject")
           (unless state (user-error "Plan Mode is inactive"))
-          (let ((feedback
-                 (string-trim
-                  (substring request (min (length request)
-                                          (length (car parts)))))))
-            (setq state
-                  (che-plan-mode-reject
-                   session (che-plan-mode-state-revision state) feedback))
-            (che-ui--insert-system-message (che-ui--plan-mode-report state))))
+          (che-ui--commit-plan-mode
+           #'che-plan-mode-reject session
+           (list (che-plan-mode-state-revision state)
+                 (string-trim (substring request (min (length request) (length (car parts))))))))
          ((member action '("off" "cancel" "exit"))
           (unless state (user-error "Plan Mode is inactive"))
-          (setq state
-                (che-plan-mode-cancel
-                 session (che-plan-mode-state-revision state)))
-          (che-ui--insert-system-message (che-ui--plan-mode-report state)))
-         (t
-          (che-ui--insert-system-message
-           "Usage: /plan on | approve | reject FEEDBACK | cancel")))
+          (che-ui--commit-plan-mode #'che-plan-mode-cancel session
+                                   (list (che-plan-mode-state-revision state))))
+         (t (che-ui--insert-system-message "Usage: /plan on | approve | reject FEEDBACK | cancel")))
       ((che-plan-mode-invalid che-plan-mode-stale-revision user-error)
        (che-ui--insert-system-message (error-message-string err))))))
 
@@ -4116,14 +4148,19 @@ Queued work deliberately receives no current-run ownership."
               (che-work-plan-id plan)))))))
 
 (defun che-ui--reconcile-submitted-plan-tail ()
-  "Append the submitted requirement to its owning active plan once."
+  "Commit the submitted requirement before refreshing its owning Run's Plan."
   (when-let* ((intake che-ui--submitted-requirement)
               (plan-id (che-requirement-intake-plan-id intake))
               (plan (che-work-plan-find che--current-session plan-id)))
-    (che-work-plan-append-requirement
-     che--current-session plan-id (che-work-plan-revision plan) intake)
-    (che-agent-schedule-plan-refresh
-     che-ui--active-agent-run 'requirement-tail-appended)))
+    (let* ((run che-ui--active-agent-run)
+           (handle
+            (che-work-plan-append-requirement
+             che--current-session plan-id (che-work-plan-revision plan) intake
+             (lambda (_plan)
+               (che-agent-schedule-plan-refresh run 'requirement-tail-appended)))))
+      (when (che-agent-run-state-p run)
+        (che-agent--observe-storage run handle 'requirement-tail))
+      handle)))
 
 (cl-defun che-ui--ensure-admission
     (content parts metadata &key action model-dispatch-p send-mode control
@@ -4230,6 +4267,91 @@ return the same identities."
                         che-ui--submitted-requirement))))
     metadata))
 
+(defun che-ui--clear-committed-stage (session ids continuation)
+  "Commit removal of sent IDS in SESSION, preserving subsequently staged drafts."
+  (unless (and (or (vectorp ids) (proper-list-p ids))
+               (> (length ids) 0)
+               (seq-every-p (lambda (id) (and (stringp id) (not (string-empty-p id)))) ids)
+               (= (length ids) (length (delete-dups (append ids nil)))))
+    (error "Invalid committed staged identities"))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (remaining (seq-remove
+                     (lambda (item) (member (che-message-stage-item-id item) (append ids nil)))
+                     (che-ui--stage-items source))))
+    ;; Even an already absent id requires an ACK when its removal was staged.
+    (che-session-set-metadata-async
+     session :che-ui-staged-messages
+     (che-message-stage-items-to-json remaining) continuation)))
+
+(defun che-ui--commit-user-turn (message metadata target)
+  "Commit MESSAGE and TARGET before releasing this buffer's request preparation."
+  (let* ((session che--current-session) (buffer (current-buffer))
+         (entry che-ui--submitted-input-entry)
+         (intake che-ui--submitted-requirement)
+         (token (list :id (che-message-id message) :session session
+                      :entry entry :intake intake)))
+    (when (che-ui--pending-user-turn-p)
+      (error "A user turn already owns pending ingress"))
+    (setq che-ui--pending-user-turn token)
+    (cl-labels
+        ((owned-p ()
+           (and (buffer-live-p buffer)
+                (with-current-buffer buffer
+                  (and (eq session che--current-session)
+                       (eq token che-ui--pending-user-turn)))))
+         (failed (handle)
+           (when (and (or (not (che-session-store-handle-committed-p handle))
+                          (che-session-store-handle-reason handle))
+                      (owned-p))
+             (with-current-buffer buffer
+               (setq che-ui--pending-user-turn nil)
+               (let ((che-ui--submitted-input-entry entry)
+                     (che-ui--submitted-requirement intake))
+                 (che-ui--transition-admission
+                  'failed 'rejected "User turn storage was not published"))
+               (message "Message not sent: storage %s"
+                        (or (che-session-store-handle-reason handle)
+                            (che-session-store-handle-status handle))))))
+         (release-request (&rest _stage-confirmed)
+           (when (owned-p)
+             (with-current-buffer buffer
+               (che-ui--redraw-conversation)
+               (setq che-ui--pending-user-turn nil)
+               (che-ui--get-response))))
+         (commit-transcript (&rest _model-confirmed)
+           (when (owned-p)
+             (let ((handle
+                    (che-session-append-messages-async
+                     session (list message)
+                     (lambda (&rest _settled)
+                       (when (owned-p)
+                         (with-current-buffer buffer
+                           (let ((che-ui--submitted-input-entry entry)
+                                 (che-ui--submitted-requirement intake))
+                             (che-ui--transition-admission
+                              'executed
+                              (and intake
+                                   (eq (che-requirement-intake-status intake) 'scheduled)
+                                   'active)
+                              "canonical user turn committed"
+                              :checkpoint-id
+                              (plist-get (che-message-metadata message) :checkpoint-id))))
+                       ;; Admission consumed these drafts even if sending was cancelled.
+                       (if (plist-get metadata :staged-message-ids)
+                           (let ((clear (che-ui--clear-committed-stage
+                                         session (plist-get metadata :staged-message-ids)
+                                         #'release-request)))
+                             (che-session-store-handle-then clear #'failed))
+                         (release-request)))))))
+               (when handle (che-session-store-handle-then handle #'failed))))))
+      (let ((handle (che-ui--activate-model-target target nil #'commit-transcript)))
+        (when handle (che-session-store-handle-then handle #'failed))
+        handle))))
+
 (defun che-ui--send-user-message (content &optional content-parts metadata model-target)
   "Record CONTENT and CONTENT-PARTS as a user message, then respond.
 METADATA records provenance supplied by the input surface.  MODEL-TARGET
@@ -4315,29 +4437,10 @@ is the immutable target captured when the input was submitted."
                 (setf (che-message-metadata user-msg)
                       (che-ui--admission-message-metadata
                        (che-message-metadata user-msg)))
-                (che-ui--activate-model-target model-target)
-                (che-session-add-message che--current-session user-msg)
-                (che-ui--transition-admission
-                 'executed
-                 (and (eq (che-requirement-intake-status
-                           che-ui--submitted-requirement)
-                          'scheduled)
-                      'active)
-                 "canonical user turn recorded"
-                 :checkpoint-id
-                 (plist-get (che-message-metadata user-msg) :checkpoint-id))
-                ;; A staged batch remains recoverable until its canonical
-                ;; user message has passed the checkpoint and been recorded.
-                (when (plist-get metadata :staged-message-ids)
-                  (che-ui--set-stage nil))
-                (setq che-ui--send-content-parts-consumed
-                      (and attachments t))
-                (che-log-timing-mark "record")
-                ;; Drawn from the record rather than inserted directly, so
-                ;; the live boundary lands after this message, not before it.
-                (che-ui--redraw-conversation)
-                (che-log-timing-mark "redraw")
-                (che-ui--get-response))))))))))
+                ;; Attachment intent already belongs to the durable input;
+                ;; the detached canonical message remains owned by its ACK chain.
+                (setq che-ui--send-content-parts-consumed (and attachments t))
+                (che-ui--commit-user-turn user-msg metadata model-target))))))))))
 
 (defun che-ui--checkpoint-user-message (message)
   "Create the pre-Turn checkpoint for user MESSAGE and link its ID."
@@ -4435,26 +4538,7 @@ is what lets the display group them instead of guessing from position."
                                che-ui--active-agent-run)
                     :model (che-agent-run-state-model
                             che-ui--active-agent-run)))))
-        (let* ((existing (che-model-selection-pending
-                          che--current-session))
-               (existing-target (che-model-selection-pending-target
-                                 che--current-session))
-               (pending
-                (if (che-model-selection-target-equal-p
-                     existing-target model-target)
-                    existing
-                  (che-model-selection-request
-                   che--current-session model-target 'message))))
-          (che-agent-schedule-model-switch
-           che-ui--active-agent-run
-           (che-model-target-provider model-target)
-           (che-model-target-model model-target)
-           (alist-get 'id pending)
-           (che-ui--pending-model-switch-source pending)
-           (che-ui--model-switch-request-options
-            che-ui--active-agent-run model-target))
-          (che-ui--render-input-prompt)
-          (che-ui--render-live-region)))
+        (che-ui--request-model-switch model-target 'message))
       (che-agent-incorporate run user-msg point)
       (che-ui--render-live-region)
       (message "%s" (che-i18n 'message-queued
@@ -4731,7 +4815,7 @@ is what lets the display group them instead of guessing from position."
           (che-ui--attach-active-agent-run operation)))
   che-ui--active-agent-run)
 
-(defun che-ui--record-run-control-message (operation record)
+(defun che-ui--record-run-control-message (operation record &optional session ui-buffer)
   "Persist and render the accepted run control OPERATION for RECORD."
   (let* ((state (and (che-run-intervention-p record)
                      (che-run-intervention-state record)))
@@ -4760,43 +4844,32 @@ is what lets the display group them instead of guessing from position."
                             :state state
                             :restart-classification restart-classification))
            :category 'command-reply)))
-    (che-session-add-message che--current-session message)
-    (when (markerp che-ui--messages-end)
-      (save-excursion
-        (goto-char che-ui--messages-end)
-        (che-ui--insert-message message)
-        (set-marker che-ui--messages-end (point))))
-    message))
+    (let ((session (or session che--current-session))
+          (buffer (or ui-buffer (current-buffer))))
+      (che-session-append-messages-async
+       session (list message)
+       (lambda (&rest _settled)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (when (eq session che--current-session)
+               (che-ui--redraw-conversation)))))))))
 
 (defun che-ui--run-control (operation)
-  "Apply run control OPERATION through the canonical Agent API."
+  "Apply OPERATION and record acceptance only from committed Agent authority."
   (let* ((run (che-ui--active-run-or-error operation))
-         (before
-          (and (che-agent-run-state-p run)
-               (che-agent-run-state-session run)
-               (che-run-intervention-current
-                (che-agent-run-state-session run)
-                (che-agent-run-state-run-id run))))
-         (result
-          (pcase operation
-            ('pause (che-agent-pause run))
-            ('hold (che-agent-hold run))
-            ('resume (che-agent-resume run))
-            ('stop (che-agent-stop run 'user-force-stop))
-            (_ (error "Unknown run control: %S" operation))))
-         (record
-          (or (and (che-agent-run-state-p run)
-                   (che-agent-run-state-session run)
-                   (che-run-intervention-current
-                    (che-agent-run-state-session run)
-                    (che-agent-run-state-run-id run)))
-              (and (che-run-intervention-p result) result))))
-    (when (or (not (che-run-intervention-p before))
-              (not (che-run-intervention-p record))
-              (/= (che-run-intervention-revision before)
-                  (che-run-intervention-revision record)))
-      (che-ui--record-run-control-message operation record))
-    result))
+         (buffer (current-buffer))
+         (session che--current-session)
+         (confirmed
+          (lambda (record)
+            ;; The accepted control belongs to its Session even when the UI
+            ;; was closed or switched while the commit was pending.
+            (che-ui--record-run-control-message operation record session buffer))))
+    (pcase operation
+      ('pause (che-agent-pause run nil confirmed))
+      ('hold (che-agent-hold run nil confirmed))
+      ('resume (che-agent-resume run nil confirmed))
+      ('stop (che-agent-stop run 'user-force-stop nil confirmed))
+      (_ (error "Unknown run control: %S" operation)))))
 
 (defun che-ui--require-empty-control-argument (command arg)
   "Reject nonempty ARG for run control COMMAND."
@@ -5161,8 +5234,9 @@ nothing to incorporate into, wait for, or interrupt."
             (che-ui--submitted-action 'send))
         (che-ui--send-in-mode content mode content-parts metadata))
     (let* ((parts (or content-parts che-ui--send-content-parts))
-           (active (che-agent-active-p che-ui--active-agent-run))
-           (effective-mode mode)
+           (active (or (che-ui--pending-user-turn-p)
+                       (che-agent-active-p che-ui--active-agent-run)))
+           (effective-mode (if (che-ui--pending-user-turn-p) 'queue mode))
            (metadata
             (if (and active (eq effective-mode 'incorporate))
                 (let* ((run che-ui--active-agent-run)
@@ -5400,8 +5474,8 @@ being converted into model prose.  Return the durable user-input entry."
       (error "Successor Run admission contains duplicate Input IDs"))
     ids))
 
-(defun che-ui--ensure-successor-admission (session messages)
-  "Return the durable Successor Run decision for ordered MESSAGES."
+(defun che-ui--prepare-successor-admission (session messages)
+  "Return a detached validated decision for MESSAGES, without publishing it."
   (let* ((input-ids (che-ui--successor-input-ids messages))
          (source-run-ids
           (delete-dups
@@ -5427,7 +5501,7 @@ being converted into model prose.  Return the durable user-input entry."
                               (che-ui--successor-admission-value
                                existing 'sourceRunId)))
             (error "A different Successor Run admission is already pending"))
-          existing)
+          (che-session-store--copy-detached existing))
       (let ((record
              `((batchId . ,(che-session-new-message-id
                             "incorporation-batch"))
@@ -5435,20 +5509,19 @@ being converted into model prose.  Return the durable user-input entry."
                (sourceRunId . ,source-run-id)
                (inputIds . ,(vconcat input-ids))
                (createdAtMs . ,(round (* 1000 (float-time)))))))
-        (che-session-metadata-set
-         session che-ui--successor-admission-metadata-key record)
-        (che-session-save-state session)
-        record))))
+        (che-session-store--copy-detached
+         (che-ui--validate-successor-admission record))))))
 
 (defun che-ui--clear-successor-admission (session run-id)
-  "Clear SESSION's pending Successor Run decision for RUN-ID."
-  (when-let ((record (che-ui--successor-admission session)))
-    (when (equal run-id
-                 (che-ui--successor-admission-value record 'runId))
-      (che-session-metadata-remove
-       session che-ui--successor-admission-metadata-key)
-      (che-session-save-state session)
-      t)))
+  "Queue removal of SESSION's matching Successor Run decision after ACK."
+  (let* ((store (che-session-storage session))
+         (head (che-session--owned-predecessor store))
+         (source (if head (plist-get (che-session-store-candidate-sealed head) :session) session))
+         (record (che-ui--successor-admission source)))
+    (when (and record
+               (equal run-id (che-ui--successor-admission-value record 'runId)))
+      (che-session-update-metadata-async
+       session nil (list che-ui--successor-admission-metadata-key)))))
 
 (defun che-ui--record-contains-incorporation-p (record input-id point)
   "Return non-nil when RECORD durably owns INPUT-ID at POINT."
@@ -5770,6 +5843,33 @@ re-rooted the project."
                     (che-work-target-evidence-summary target) ",")))
          targets "\n"))))))
 
+(defun che-ui--commit-work-target (operation session argument format-target unchanged)
+  "Report OPERATION only after ACK in its original Session buffer."
+  (let ((buffer (current-buffer)) (run che-ui--active-agent-run))
+    (cl-labels ((report (text)
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer
+                      (when (eq session che--current-session)
+                        (che-ui--insert-system-message text))))))
+      (let ((handle (funcall operation session argument
+                             (lambda (target) (report (funcall format-target target))))))
+        (if handle
+            (progn
+              (when (che-agent-run-state-p run)
+                (che-agent--observe-storage run handle 'work-target))
+              (che-session-store-handle-then
+               handle
+               (lambda (settled)
+                 (when (or (not (che-session-store-handle-committed-p settled))
+                           (che-session-store-handle-reason settled))
+                   (report (format "Work-target update failed: %s"
+                                   (or (che-session-store-handle-reason settled)
+                                       (che-session-store-handle-status settled))))))))
+          (if-let* ((target (funcall unchanged)))
+              (report (funcall format-target target))
+            (report "Work-target update awaiting confirmation.")))
+        handle))))
+
 (defun che-ui--command-target (arg)
   "Inspect or mutate this session's explicit work-target registry using ARG."
   (let* ((session (che-ui--require-current-session))
@@ -5791,30 +5891,42 @@ re-rooted the project."
           ("add"
            (when (string-empty-p value)
              (user-error "Usage: /target add DIRECTORY"))
-           (let ((target
-                  (che-work-target-register
-                   session (che-command-fold-path value))))
-             (che-ui--insert-system-message
+           (che-ui--commit-work-target
+            #'che-work-target-register session (che-command-fold-path value)
+            (lambda (target)
               (format "Registered work target %s [%s]: %s"
-                      (che-work-target-name target)
-                      (che-work-target-id target)
-                      (che-work-target-root target)))))
+                      (che-work-target-name target) (che-work-target-id target)
+                      (che-work-target-root target)))
+            (lambda ()
+              (let ((candidate (che-work-target-detect-directory
+                                (che-command-fold-path value))))
+                (seq-find (lambda (target)
+                            (equal (che-work-target-root target)
+                                   (che-work-target-root candidate)))
+                          (che-work-target-list session))))))
           ("use"
            (when (string-empty-p value)
              (user-error "Usage: /target use ID-OR-NAME"))
-           (let ((target (che-work-target-select session value)))
-             (che-ui--insert-system-message
+           (che-ui--commit-work-target
+            #'che-work-target-select session value
+            (lambda (target)
               (format "Active work target: %s [%s]"
-                      (che-work-target-name target)
-                      (che-work-target-id target)))))
+                      (che-work-target-name target) (che-work-target-id target)))
+            (lambda ()
+              (let ((active (che-work-target-active session)))
+                (and active
+                     (or (equal value (che-work-target-id active))
+                         (equal value (che-work-target-name active)))
+                     active)))))
           ("remove"
            (when (string-empty-p value)
              (user-error "Usage: /target remove ID"))
-           (let ((target (che-work-target-remove session value)))
-             (che-ui--insert-system-message
+           (che-ui--commit-work-target
+            #'che-work-target-remove session value
+            (lambda (target)
               (format "Removed work-target registration: %s [%s]"
-                      (che-work-target-name target)
-                      (che-work-target-id target)))))
+                      (che-work-target-name target) (che-work-target-id target)))
+            #'ignore))
           (_ (user-error
               "Usage: /target list | detect | add DIRECTORY | use ID-OR-NAME | remove ID")))
       (che-work-target-error
@@ -7046,38 +7158,120 @@ seven event types reach the clause that reports them."
       1))
 
 (defun che-ui--start-successor-incorporations (messages)
-  "Commit ordered MESSAGES and start their one Successor Run."
+  "Confirm admission, MESSAGES and model before starting one Successor Run."
   (when messages
-    (let* ((buffer (current-buffer))
-           (admission
-            (che-ui--ensure-successor-admission
-             che--current-session messages))
-           (run-id
-            (che-ui--successor-admission-value admission 'runId)))
-      (run-at-time
-       0 nil
-       (lambda ()
-         (when (buffer-live-p buffer)
-           (with-current-buffer buffer
-             (let ((turn (1+ (or (apply #'max
-                                        0
-                                        (delq nil
-                                              (mapcar #'che-transcript-turn
-                                                      (che-session-messages
-                                                       che--current-session))))
-                                  0))))
-               (dolist (message messages)
-                 (che-ui--commit-incorporated-message message turn))
-               (when-let* ((metadata (che-message-metadata (car (last messages))))
-                           (provider (plist-get metadata :model-provider))
-                           (model (plist-get metadata :model-name)))
-                 (che-ui--activate-model-target
-                  (make-che-model-target :provider provider :model model)))
-               (setq che-ui--next-agent-run-id run-id
-                     che-ui--recovered-successor-incorporations nil)
-               (che-ui--redraw-conversation)
-               (che-ui--get-response)))))))
-    t))
+    (let ((pending (che-ui--pending-user-turn-p)))
+      (if pending
+          (progn
+            (unless (and (equal (che-ui--successor-input-ids messages)
+                                (plist-get pending :successor-input-ids))
+                         (equal messages (plist-get pending :successor-messages)))
+              (error "A different ingress owns successor preparation"))
+            t)
+        (let* ((session che--current-session) (buffer (current-buffer))
+               (store (che-session-storage session))
+               (head (che-session--owned-predecessor store))
+               (source (if head (plist-get (che-session-store-candidate-sealed head) :session) session))
+               (frozen (che-session-store--copy-detached messages))
+               (admission (che-ui--prepare-successor-admission source frozen))
+               (run-id (che-ui--successor-admission-value admission 'runId))
+               (turn (1+ (cl-loop for message in (che-session-messages source)
+                                  maximize (or (che-transcript-turn message) 0) into maximum
+                                  finally return (or maximum 0))))
+               (stamped (mapcar (lambda (message)
+                                  (let ((copy (copy-che-message message)))
+                                    ;; Stamp private outer containers; retain the
+                                    ;; raw frozen message for duplicate validation.
+                                    (setf (che-message-metadata copy)
+                                          (copy-sequence (che-message-metadata message)))
+                                    (che-transcript-stamp copy :turn turn :category 'user)))
+                                frozen))
+               (metadata (che-message-metadata (car (last frozen))))
+               (provider (plist-get metadata :model-provider))
+               (model (plist-get metadata :model-name))
+               (target (if (or provider model)
+                           (progn
+                             (unless (and provider model)
+                               (error "Successor Run model route is incomplete"))
+                             (make-che-model-target :provider provider :model model))
+                         (che-model-selection-active source)))
+               (token (list :session session :successor-input-ids
+                            (che-ui--successor-input-ids frozen)
+                            :successor-messages frozen)))
+          (setq che-ui--pending-user-turn token)
+          (cl-labels
+              ((owned-p ()
+                 (and (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (and (eq session che--current-session)
+                             (eq token che-ui--pending-user-turn)))))
+               (fail (reason)
+                 (when (owned-p)
+                   (with-current-buffer buffer
+                     (setq che-ui--pending-user-turn nil)
+                     (message "Successor Run not started: %s" reason))))
+               (watch (handle)
+                 (when handle
+                   (che-session-store-handle-then
+                    handle
+                    (lambda (settled)
+                      (when (or (not (che-session-store-handle-committed-p settled))
+                                (not (che-session-store-handle-published-p settled))
+                                (che-session-store-handle-reason settled))
+                        (fail (or (che-session-store-handle-reason settled)
+                                  (che-session-store-handle-status settled)))))))
+                 handle)
+               (guarded (operation)
+                 (when (owned-p)
+                   (condition-case err (funcall operation)
+                     (error
+                      (if (owned-p)
+                          (fail (error-message-string err))
+                        ;; Request startup may fail after the ingress fence was
+                        ;; released. Preserve its durable admission and report;
+                        ;; never silently retry a possibly admitted Run.
+                        (when (and (buffer-live-p buffer)
+                                   (with-current-buffer buffer (eq session che--current-session)))
+                          (message "Successor Run request preparation failed: %s"
+                                   (error-message-string err))))))))
+               (release-request (&rest _confirmed)
+                 (guarded
+                  (lambda ()
+                    (with-current-buffer buffer
+                      (unless (equal admission (che-ui--successor-admission session))
+                        (error "Successor Run admission changed before dispatch"))
+                      (dolist (message stamped)
+                        (unless (equal message
+                                       (seq-find
+                                        (lambda (existing)
+                                          (equal (che-message-id existing) (che-message-id message)))
+                                        (che-session-messages session)))
+                          (error "Successor Run transcript is not confirmed")))
+                      (dolist (message stamped)
+                        (che-ui--settle-incorporated-input message)
+                        (che-ui--remove-pending-incorporation message))
+                      (setq che-ui--next-agent-run-id run-id
+                            che-ui--recovered-successor-incorporations nil)
+                      (che-ui--redraw-conversation)
+                      (setq che-ui--pending-user-turn nil)
+                      (che-ui--get-response)))))
+               (commit-model (&rest _confirmed)
+                 (guarded
+                  (lambda ()
+                    (with-current-buffer buffer
+                      (watch (che-ui--activate-model-target target nil #'release-request))))))
+               (commit-transcript (&rest _confirmed)
+                 (guarded
+                  (lambda ()
+                    (let ((handle (che-session-append-messages-async
+                                   session stamped #'commit-model)))
+                      (if handle (watch handle) (commit-model)))))))
+            (guarded
+             (lambda ()
+               (watch (che-session-set-metadata-async
+                       session che-ui--successor-admission-metadata-key
+                       admission #'commit-transcript)))))
+          t)))))
 
 (defun che-ui--make-agent-event-handler
     (session ui-buffer content-start request-id provider model)
@@ -7238,9 +7432,6 @@ that may be reused by an isolated automatic-title request."
                   (che-ui--commit-incorporated-message message turn)))
               (che-ui--redraw-conversation))))
          ((eq type 'message-appended)
-          (che-agent-transcript-persist-message
-           session
-           (plist-get event :message))
           ;; The step is on the record now, so it becomes committed
           ;; history and the live tail starts over.  This is what keeps
           ;; an intermediate step on screen: the tail no longer owns it,
@@ -7745,18 +7936,24 @@ reaches a request boundary."
   (unless che--current-session
     (user-error "No chat session in this buffer"))
   (let ((target (che-model-selection-target model model-name))
-        (superseded (che-model-selection-pending che--current-session)))
-    ;; A manual prompt choice is newer intent than an un-applied command.
-    (che-model-selection-prepare che--current-session target)
-    (when (and superseded
-               (che-agent-active-p che-ui--active-agent-run))
-      (che-agent-cancel-model-switch
-       che-ui--active-agent-run (alist-get 'id superseded)))
-    (che-ui--render-live-region))
-  (che-ui--render-input-prompt)
-  (message "Model prepared for the next send: %s"
-           (che-model-target-model
-            (che-model-selection-prepared che--current-session))))
+        (session che--current-session)
+        (buffer (current-buffer))
+        (run che-ui--active-agent-run))
+    (che-ui--watch-model-publication
+     (che-model-selection-prepare
+      session target nil
+      (lambda (confirmed)
+        (when (che-agent-active-p run)
+          (when-let ((switch (che-agent-run-state-pending-model-switch run)))
+            (che-agent-cancel-model-switch run (plist-get switch :operation-id))))
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (when (eq session che--current-session)
+              (che-ui--render-live-region)
+              (che-ui--render-input-prompt)
+              (message "Model prepared for the next send: %s"
+                       (che-model-target-model confirmed)))))))
+     session buffer run)))
 
 (defun che-ui--model-target-candidates ()
   "Return configured model targets as (DISPLAY . TARGET) pairs."
@@ -7840,50 +8037,113 @@ reaches a request boundary."
                       (che-model-target-provider target))))
     (plist-put options :model (che-model-target-model target))))
 
-(defun che-ui--append-applied-model-switch (pending target)
-  "Record applied PENDING for TARGET as display-only transcript history."
+(defun che-ui--append-applied-model-switch (pending target &optional session ui-buffer)
+  "Persist applied PENDING for TARGET, then redraw its original buffer."
   (when (eq (che-ui--pending-model-switch-source pending) 'command)
-    (che-session-add-message
-     che--current-session
-     (che-transcript-stamp
-      (make-che-message
-       :id (or (alist-get 'id pending) (che-session-new-message-id))
-       :role :system
-       :content (format "Model switched to %s/%s"
-                        (che-model-target-provider target)
-                        (che-model-target-model target))
-       :metadata (list :model-switch-id (alist-get 'id pending)
-                       :provider (che-model-target-provider target)
-                       :model (che-model-target-model target))
-       :timestamp (current-time))
-      :category 'command-reply))))
+    (let ((session (or session che--current-session))
+          (buffer (or ui-buffer (current-buffer))))
+      (che-session-append-messages-async
+       session
+       (list
+        (che-transcript-stamp
+         (make-che-message
+          :id (or (alist-get 'id pending) (che-session-new-message-id))
+          :role :system
+          :content (format "Model switched to %s/%s"
+                           (che-model-target-provider target)
+                           (che-model-target-model target))
+          :metadata (list :model-switch-id (alist-get 'id pending)
+                          :provider (che-model-target-provider target)
+                          :model (che-model-target-model target))
+          :timestamp (current-time))
+         :category 'command-reply))
+       (lambda (&rest _settled)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (when (eq session che--current-session)
+               (che-ui--redraw-conversation)))))))))
 
-(defun che-ui--activate-model-target (target &optional operation-id)
-  "Activate TARGET for the current session and return consumed operation."
-  (let ((pending (che-model-selection-activate
-                  che--current-session target operation-id)))
-    (when pending
-      (che-ui--append-applied-model-switch pending target))
-    (che-ui--render-status-line)
-    (che-ui--render-input-prompt)
-    pending))
+(defun che-ui--activate-model-target (target &optional operation-id continuation)
+  "Queue TARGET activation; continue only after publication or committed no-op."
+  (let* ((session che--current-session) (buffer (current-buffer))
+         (run che-ui--active-agent-run)
+         (confirmed
+          (lambda (pending)
+            (when pending
+              (che-ui--append-applied-model-switch pending target session buffer))
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer
+                (when (eq session che--current-session)
+                  (che-ui--render-status-line)
+                  (che-ui--render-input-prompt))))
+            (when continuation (funcall continuation pending))))
+         (handle (che-model-selection-activate session target operation-id confirmed)))
+    (if handle
+        (che-ui--watch-model-publication handle session buffer run)
+      ;; A no-op may refer to a queued predecessor rather than live state.
+      ;; Join that exact owner, then recheck publication before continuing.
+      (let* ((store (che-session-storage session))
+             (predecessor (che-session--owned-predecessor store))
+             (joined (and predecessor
+                          (che-session-store-candidate-handle predecessor))))
+        (if joined
+            (progn
+              (setq handle joined)
+              (che-ui--watch-model-publication joined session buffer run)
+              (when continuation
+                (che-session-store-handle-then
+                 joined
+                 (lambda (settled)
+                   (when (and (che-session-store-handle-committed-p settled)
+                              (not (che-session-store-handle-reason settled))
+                              (che-model-selection-target-equal-p
+                               target (che-model-selection-active session)))
+                     (funcall continuation nil))))))
+          (when (and continuation
+                     (che-model-selection-target-equal-p
+                      target (che-model-selection-active session)))
+            (funcall continuation nil)))))
+    handle))
+
+(defun che-ui--watch-model-publication (handle session buffer run)
+  "Observe HANDLE without allowing an unconfirmed selection to dispatch."
+  (when handle
+    (when (che-agent-active-p run)
+      (che-agent--observe-storage run handle 'model-selection))
+    (che-session-store-handle-then
+     handle
+     (lambda (settled)
+       (when (or (not (che-session-store-handle-committed-p settled))
+                 (che-session-store-handle-reason settled))
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (when (eq session che--current-session)
+               (message "Model selection not published: %s"
+                        (or (che-session-store-handle-reason settled)
+                            (che-session-store-handle-status settled))))))))))
+  handle)
 
 (defun che-ui--request-model-switch (target source)
-  "Request TARGET for the next boundary, attributed to SOURCE."
-  (let* ((pending (che-model-selection-request
-                   che--current-session target source))
-         (operation-id (alist-get 'id pending)))
-    (when (che-agent-active-p che-ui--active-agent-run)
-      (che-agent-schedule-model-switch
-       che-ui--active-agent-run
-       (che-model-target-provider target)
-       (che-model-target-model target)
-       operation-id source
-       (che-ui--model-switch-request-options
-        che-ui--active-agent-run target)))
-    (che-ui--render-input-prompt)
-    (che-ui--render-live-region)
-    pending))
+  "Queue TARGET from SOURCE and schedule only its committed operation."
+  (let ((session che--current-session) (buffer (current-buffer))
+        (run che-ui--active-agent-run))
+    (che-ui--watch-model-publication
+     (che-model-selection-request
+      session target source
+      (lambda (pending)
+        (let ((confirmed-target (che-model-selection--target-from-alist pending)))
+          (when (che-agent-active-p run)
+            (che-agent-schedule-model-switch
+             run (che-model-target-provider confirmed-target)
+             (che-model-target-model confirmed-target)
+             (alist-get 'id pending) source
+             (che-ui--model-switch-request-options run confirmed-target))))
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (when (eq session che--current-session)
+              (che-ui--render-input-prompt)
+              (che-ui--render-live-region))))))
+     session buffer run)))
 
 (defun che-ui--schedule-session-model-switch (run)
   "Schedule the current session switch on RUN's next continuation boundary."
@@ -8519,6 +8779,14 @@ This is an ephemeral query - the result is displayed but not persisted."
   (interactive)
   (che-ui--cancel-shell-jobs)
   (cond
+   ((che-ui--pending-user-turn-p)
+    (let* ((token che-ui--pending-user-turn)
+           (che-ui--submitted-input-entry (plist-get token :entry))
+           (che-ui--submitted-requirement (plist-get token :intake)))
+      (setq che-ui--pending-user-turn nil)
+      (when (eq che--current-session (plist-get token :session))
+        (che-ui--transition-admission 'cancelled 'cancelled "Pending send cancelled")))
+    (message "Pending send cancelled; storage may still settle"))
    ((timerp che-ui--pending-agent-start-timer)
     (che-ui--clear-pending-agent-start)
     (che-ui--cleanup-request-state 'cancelled "Cancelled by user")
