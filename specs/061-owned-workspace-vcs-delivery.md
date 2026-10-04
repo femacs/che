@@ -35,6 +35,13 @@ configured target digest and exact upstream/default-branch facts. The model does
 not supply metadata roots, argv, policy, consent or signing arguments. Prepared
 plans are reconstructed and compared against the closed grammar before use.
 
+The source root may itself be a linked worktree. Resolve its `.git` marker and
+`commondir` through the same bounded native metadata parser used for the owned
+checkout. The owned checkout must still name the same canonical common directory,
+have its gitdir below that directory's `worktrees/`, and retain its exact backlink.
+A `.git` file is not the shared metadata directory. A different source common
+directory or changed owned backlink refuses publication.
+
 Guard receives these reconstructed preparation facts in a separate
 system-validated publication view; literal paths, message and operation proposal
 remain untrusted request data. The view identifies completed read-only ownership,

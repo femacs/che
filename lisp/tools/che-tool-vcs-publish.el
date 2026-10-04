@@ -73,7 +73,10 @@
            (source (file-name-as-directory
                     (file-truename (che-workspace-source-root workspace))))
            (metadata (che-tool-vcs--metadata-roots root))
-           (common (file-name-as-directory (file-truename (expand-file-name ".git" source))))
+           (source-metadata (che-tool-vcs--metadata-roots source))
+           (common (or (cadr source-metadata) (car source-metadata)
+                       (file-name-as-directory
+                        (file-truename (expand-file-name ".git" source)))))
            (head (che-tool-vcs-publish--oid
                   (che-tool-vcs--argument arguments "expectedHead")))
            (proposal (list (cons "operation" action)

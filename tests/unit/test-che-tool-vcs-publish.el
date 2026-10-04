@@ -463,6 +463,46 @@
         (should (string-match-p "vcs_publish" (che-code--compose-system-prompt)))))))
 
 
+(ert-deftest che-tool-vcs-publish-linked-source-signed-delivery ()
+  "A source checkout may itself be a linked worktree of the same repository."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let ((linked (expand-file-name "linked-source/" temp-dir)))
+      (che-publish-test--git source "worktree" "add" "--detach" linked seed)
+      (setf (che-workspace-source-root (che-workspace-get session)) linked)
+      (with-temp-file (expand-file-name "fixture.txt" owned) (insert "linked source change\n"))
+      (let* ((result (che-publish-test--execute
+                      (che-publish-test--call "commit" seed
+                       (cons "paths" ["fixture.txt"])
+                       (cons "message" "test: linked source delivery")) session))
+             (head (che-publish-test--git owned "rev-parse" "HEAD")))
+        (should (equal "verified" (alist-get 'status result)))
+        (should-not (equal seed head))
+        (should (equal "G" (che-publish-test--git owned "log" "-1" "--format=%G?")))
+        (should (equal "verified"
+                       (alist-get 'status
+                        (che-publish-test--execute
+                         (che-publish-test--call "push" head
+                          (cons "remote" "origin") (cons "branch" "feat/fixture")) session))))
+        (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/feat/fixture")))
+        (should (equal seed (che-publish-test--git linked "rev-parse" "HEAD")))))))
+
+(ert-deftest che-tool-vcs-publish-linked-source-foreign-common-refuses ()
+  "A linked source cannot authorize an owned checkout from another repository."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let ((linked (expand-file-name "linked-source/" temp-dir)))
+      (che-publish-test--git source "worktree" "add" "--detach" linked seed)
+      (setf (che-workspace-source-root (che-workspace-get session)) linked)
+      (let ((call (che-publish-test--call "commit" seed
+                   (cons "paths" ["fixture.txt"]) (cons "message" "test"))))
+        (should (che-tool-vcs-publish--plan call))
+        (with-temp-file
+            (expand-file-name "commondir" (car (che-tool-vcs--metadata-roots linked)))
+          (insert remote))
+        (should-error (che-tool-vcs-publish--plan call)
+                      :type 'error)))))
+
 (ert-deftest che-tool-vcs-publish-refuses-actual-metadata-topology-drift ()
   "A changed native backlink cannot gain authority from an approved plan."
   (skip-unless (eq system-type 'darwin))

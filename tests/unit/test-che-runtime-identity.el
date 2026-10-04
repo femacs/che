@@ -288,5 +288,50 @@
      (should (= before (hash-table-count che-task--registry)))
      (should (equal "task-active" (che-session-metadata-get session 'activeTaskId))))))
 
+(ert-deftest che-runtime-identity-native-child-retains-parent-relationship ()
+  "A native child's parent Task survives capture and ownership verification."
+  (che-runtime-identity-test-with-state
+   (let* ((child (make-che-session
+                  :id "identity-child" :parent-session-id (che-session-id session)
+                  :metadata '((parentTaskId . "task-active")
+                              (activeTaskId . "task-child"))))
+          (task (che-task-create :id "task-child" :kind 'agent :title "Child"
+                                :status 'running :session-id "identity-child"
+                                :parent-id "task-active" :source 'agent))
+          snapshot)
+     (puthash "task-child" task che-task--registry)
+     (setq snapshot (che-runtime-identity-capture child))
+     (should (che-runtime-identity-snapshot-valid-p snapshot))
+     (should (= 2 (length (alist-get 'tasks snapshot))))
+     (should (eq 'valid (plist-get (che-runtime-identity-verify child snapshot) :status)))
+     (setf (che-session-parent-session-id child) "unrelated-session")
+     (should (eq 'stale (plist-get (che-runtime-identity-verify child snapshot) :status)))
+     (setf (che-session-parent-session-id child) (che-session-id session))
+     (setf (che-task-session-id (che-task-get "task-active")) "unrelated-session")
+     (should-error (che-runtime-identity-capture child)
+                   :type 'che-runtime-identity-invalid))))
+
+(ert-deftest che-runtime-identity-parent-cannot-become-local-task ()
+  "Parent linkage grants no active, Plan, waiter or authorization Task role."
+  (che-runtime-identity-test-with-state
+   (let ((child (make-che-session
+                 :id "identity-child" :parent-session-id (che-session-id session)
+                 :metadata '((parentTaskId . "task-active")))))
+     (che-session-metadata-set child 'activeTaskId "task-active")
+     (should-error (che-runtime-identity-capture child)
+                   :type 'che-runtime-identity-invalid)
+     (che-session-metadata-set child 'activeTaskId nil)
+     (dolist (facts '((((taskId . "task-active")) nil nil)
+                      (nil [((ownerTaskId . "task-active"))] nil)
+                      (nil nil [((taskId . "task-active"))])))
+       (cl-letf (((symbol-function 'che-runtime-identity--plan-facts)
+                  (lambda (_) (nth 0 facts)))
+                 ((symbol-function 'che-runtime-identity--timer-facts)
+                  (lambda (_) (nth 1 facts)))
+                 ((symbol-function 'che-runtime-identity--authorization-facts)
+                  (lambda (_) (nth 2 facts))))
+         (should-error (che-runtime-identity-capture child)
+                       :type 'che-runtime-identity-invalid))))))
+
 (provide 'test-che-runtime-identity)
 ;;; test-che-runtime-identity.el ends here

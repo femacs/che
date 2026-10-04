@@ -514,6 +514,41 @@ the same tool are different operations."
       (should (che-agent-progress-state-reminder
                (che-agent-run-state-progress-state run))))))
 
+(ert-deftest che-agent-progress-mixed-control-recovers-without-effects ()
+  "Mixed declarations get protocol feedback, not effects or premature termination."
+  (dolist (mixed '(prose tool))
+    (let* ((calls (list nil)) ordinary run
+           (report (list :id "intent-mixed" :name "progress_report"
+                         :arguments (che-agent-progress-test--report 8)))
+           (response (if (eq mixed 'prose)
+                         (list :content "Explain the next step" :tool-calls (list report))
+                       (list :content "" :tool-calls
+                             (list report '(:id "side-effect" :name "demo"
+                                            :arguments nil))))))
+      (cl-letf (((symbol-function 'che-llm-request-async)
+                 (che-agent-test--stub-transport
+                  (list response
+                        (list :content "" :tool-calls
+                              (list (plist-put (copy-tree report) :id "intent-fixed")))
+                        '(:content "done")) calls))
+                ((symbol-function 'che-tool-caller-execute-async)
+                 (lambda (&rest _) (setq ordinary t) (error "No mixed call may execute"))))
+        (setq run (che-agent-start
+                   (list :provider 'kimi-code
+                         :messages (list (che-agent-test--user-message))
+                         :on-event #'ignore))))
+      (should-not (che-agent-run-state-reason run))
+      (should (eq 'completed (che-agent-run-state-status run)))
+      (should-not ordinary)
+      (should (= 3 (length (car calls))))
+      (should (= 8 (che-agent-progress-state-repeat-remaining
+                    (che-agent-run-state-progress-state run))))
+      (should (seq-some
+               (lambda (message)
+                 (string-match-p "No calls in this response were executed"
+                                 (or (che-message-content message) "")))
+               (che-agent-run-state-messages run))))))
+
 (ert-deftest che-agent-progress-report-control-is-kernel-owned ()
   (let ((calls (list nil)) ordinary run)
     (cl-letf (((symbol-function 'che-llm-request-async)
@@ -733,3 +768,31 @@ the same tool are different operations."
 
 (provide 'test-che-agent-progress)
 ;;; test-che-agent-progress.el ends here
+
+(ert-deftest che-agent-progress-accepted-report-clears-inspection-reminder-after-isolated-refusal ()
+  (let ((state (che-agent-progress-state-create)))
+    (che-agent-progress-observe state 'refusal "process_run:boundary"
+                                (che-agent-progress-test--refusal "process_run" 'boundary))
+    (che-agent-progress--warning state "inspection review")
+    (che-agent-progress-record-evidence state "fresh" "new evidence")
+    (che-agent-progress-report state
+                              (che-agent-progress-test--report 0 ["fresh"] "New finding"))
+    (should-not (che-agent-progress-state-reminder state))
+    (should (= 1 (che-agent-progress-state-same-refusal-count state)))
+    (dotimes (_ 3)
+      (che-agent-progress-observe state 'refusal "process_run:boundary"
+                                  (che-agent-progress-test--refusal "process_run" 'boundary)))
+    (should (che-agent-progress-state-stop-reason state))))
+
+(ert-deftest che-agent-progress-accepted-report-replaces-inspection-request-with-refusal-warning ()
+  (let ((state (che-agent-progress-state-create)))
+    (dotimes (_ 2)
+      (che-agent-progress-observe state 'refusal "process_run:boundary"
+                                  (che-agent-progress-test--refusal "process_run" 'boundary)))
+    (che-agent-progress--warning state "inspection review")
+    (che-agent-progress-record-evidence state "fresh" "new evidence")
+    (che-agent-progress-report state
+                              (che-agent-progress-test--report 0 ["fresh"] "New finding"))
+    (should (= 2 (che-agent-progress-state-same-refusal-count state)))
+    (should (string-match-p "refusal is a boundary" (che-agent-progress-state-reminder state)))
+    (should-not (string-match-p "Call progress_report" (che-agent-progress-state-reminder state)))))

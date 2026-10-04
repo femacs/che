@@ -98,6 +98,9 @@ its own prose shape.")
           (length (replace-regexp-in-string "[\0-\177]+" "" text t t))
         0))))
 
+(defvar che-context-token-estimate-scale 1.0
+  "Receipt-derived multiplier bound only during request budget projection.")
+
 (defun che-context-count-tokens (text)
   "Estimate token count for TEXT without undercounting multilingual input.
 
@@ -106,7 +109,8 @@ non-ASCII scripts are commonly much closer to one character per token, so a
 single divisor for the whole string can overrun a provider window badly."
   (let* ((text (or text ""))
          (non-ascii (che-context--non-ascii-count text)))
-    (+ (ceiling (- (length text) non-ascii) 4) non-ascii)))
+    (ceiling (* che-context-token-estimate-scale
+                (+ (ceiling (- (length text) non-ascii) 4) non-ascii)))))
 
 (defun che-context--tool-calls-snippet (msg)
   "Return a short snippet of tool calls from MSG."

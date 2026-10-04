@@ -1,5 +1,37 @@
 # Real Session Execution Reliability
 
+## Recursive Content Search Execution
+
+Sealed context tool calls are decoded through the canonical JSON normalizer
+after Session decoding. Lisp symbol field names produced by that decoder do not
+change the JSON field identity. Duplicate canonical keys, unknown fields and
+invalid IDs remain rejected; normalization grants no effect authority.
+
+`files_find` executes traversal, bounded file reads and regex matching in an
+owned native Emacs child. The parent validates the root and captures search
+settings, starts the worker and returns immediately; it does not scan files or
+wait synchronously. Loading/registering the tool starts no process.
+
+The default scan visits at most5000directory entries, reads at most64MiB of
+content (plus one overflow-detection byte), and returns at most200matches. Each
+file retains the configured read-size bound, also enforced during the actual
+read so growth cannot create an unbounded allocation. Traversal does not first
+materialize the entire recursive file list; each directory listing has a count
+bound. Generated directory exclusions remain explicit, denied leaves refuse,
+and symbolic links are skipped rather than escaping or cycling.
+
+Results include visited/scanned counts, skipped files, truncated and limit-reason.
+A limit hit is incomplete evidence, even when no match was found. The Agent must
+narrow its directory or filename regex instead of labelling that result a full
+negative search. Skipped oversized, denied or binary files are not searched.
+
+The owned worker has a25second parent deadline and a1MiB output bound. Success,
+failure and timeout settle once; cancellation retires only that worker and its
+stderr pipe, suppressing late callbacks. Search and extraction make no model
+request and no automatic retry. Direct synchronous Lisp invocation remains a
+bounded core operation; the model-facing tool uses the sole asynchronous runner.
+
+
 Status: active; M22.1 runtime complete, paired-provider closure evidence pending;
 M22.2 structured execution and unchanged-retry refusal complete; M22.3
 deterministic construction complete; M22.4 admission, outcomes, closure,
@@ -284,8 +316,9 @@ repository remote configuration and returns secret-safe transport, host and
 repository identity metadata without contacting a server, reading credentials
 or exposing raw URLs, userinfo, query strings or local absolute targets. `refs`
 accepts one exact configured remote name and a 1-100 result bound, then runs
-`git ls-remote --refs --quiet --sort=refname` through the read-only
-`network-inspect` backend. URL, path and option-shaped remote arguments are
+`git ls-remote --refs --quiet --sort=refname`. A dangerous-consent receipt uses
+the local host backend with the user's existing SSH authentication resources;
+other consents retain the read-only `network-inspect` backend. URL, path and option-shaped remote arguments are
 rejected. The prepared operation hashes the configured target set and execution
 revalidates that digest, so changing what the same remote name means after
 approval fails before network access.
@@ -294,9 +327,18 @@ The outer tool decision issues a 60-second exact receipt that the execution
 adapter consumes to mint one request-bound network token. There is no second
 approval. Both transient values are removed on use or failure and excluded from
 durable request JSON; durable metadata retains only receipt/digest/evidence
-correlation. Credentials, the real user HOME, interactive prompting and Git
-credential helpers remain unavailable, so a credential-dependent remote fails
-explicitly rather than silently widening execution authority.
+correlation. Non-dangerous queries still exclude user credential resources and
+fail explicitly when isolation prevents authentication. Dangerous consent grants
+this one fixed host operation the existing user SSH configuration, trusted host
+keys and optional SSH agent socket. It never grants a caller-chosen command,
+URL, credential value or authority to update trust files. SSH is fixed to batch
+mode, strict host-key checking and disabled automatic host-key updates. Git credential helpers and interactive Git
+prompts remain disabled in both paths. Only the SSH agent socket path is added
+to the explicit environment for dangerous consent; token/password/private-key
+values are not copied into the request or durable environment. Local Git queries
+remain isolated. Backend selection adds no guard/model request and changes no
+global sandbox configuration. Both paths retain the exact configured-remote
+digest check, one-use network receipt, bounded output, timeout and cancellation.
 
 #### Asynchronous native preparation before approval
 
@@ -824,3 +866,12 @@ Guard adjudication precedes issuance of a distinct exact one-use receipt, and na
 execution rechecks membership and consumes its observation before an effect can
 start. A fresh read verifies submitted or unknown outcomes. No arbitrary thread
 IDs, comments, reviews, merge, credential changes or protection bypass are allowed.
+
+### Accepted progress reports and remaining refusals
+
+An accepted evidence-backed progress report clears the inspection/review request
+that it satisfied. An isolated earlier refusal does not keep that request alive.
+Refusal counters and terminal stop conditions remain unchanged. If repeated
+refusals still meet their warning threshold, project the refusal boundary instead
+of asking for the same report again. Reporting cannot reopen a terminal stop or
+renew permission, capability or repeat budgets.

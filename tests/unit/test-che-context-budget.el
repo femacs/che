@@ -416,6 +416,58 @@ only after the window has filled."
 ;; Durable UI snapshot
 ;; ------------------------------------------------------------------
 
+(ert-deftest che-context-budget-calibration-retains-request-scale-on-repeated-usage ()
+  "Repeated and lighter receipts do not compound or reduce learned estimates."
+  (let* ((che-session-auto-save nil)
+         (session (make-che-session :id "calibration"))
+         (state '(:window 1000 :usable 850 :used 100 :protected 20
+                  :protected-cap 300 :compactable 80)))
+    (che-context-budget-record-snapshot session state 'kimi "model")
+    (dotimes (_ 3)
+      (che-context-budget-record-provider-usage
+       session 'kimi "model" '(:input-tokens 200 :output-tokens 10))
+      (should (= 2.0 (che-context-budget-estimate-scale session 'kimi "model"))))
+    (let ((che-context-token-estimate-scale 2.0))
+      (che-context-budget-record-snapshot
+       session (plist-put (copy-sequence state) :used 200) 'kimi "model"))
+    (che-context-budget-record-provider-usage
+     session 'kimi "model" '(:input-tokens 240 :output-tokens 10))
+    (should (= 2.4 (che-context-budget-estimate-scale session 'kimi "model")))
+    (che-context-budget-record-provider-usage
+     session 'kimi "model" '(:input-tokens 120 :output-tokens 10))
+    (should (= 2.4 (che-context-budget-estimate-scale session 'kimi "model")))
+    (should (= 1.0 (che-context-budget-estimate-scale session 'kimi "other")))
+    (should (= 1.0 (che-context-budget-estimate-scale session 'deepseek "model")))))
+
+(ert-deftest che-context-budget-calibration-survives-restart-without-raw-data ()
+  "Calibration is restored from bounded metadata without storing raw usage."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "Calibration" 'kimi "k3-256k"))
+          (state '(:window 1000 :usable 850 :used 100 :protected 20
+                   :protected-cap 300 :compactable 80)))
+     (che-context-budget-record-snapshot session state 'kimi "k3-256k")
+     (che-context-budget-record-provider-usage
+      session 'kimi "k3-256k"
+      '(:input-tokens 200 :raw ((secret . "never-retain"))))
+     (let* ((loaded (che-session-load (che-session-id session)))
+            (record (che-session-metadata-get loaded 'contextBudgetCalibration)))
+       (should (= 2.0 (che-context-budget-estimate-scale loaded 'kimi "k3-256k")))
+       (should (= 5 (length record)))
+       (should-not (string-match-p "never-retain" (prin1-to-string record)))))))
+
+(ert-deftest che-context-budget-calibration-seeds-matching-historical-snapshot ()
+  "A retained actual usage snapshot seeds calibration before a new request."
+  (let* ((che-session-auto-save nil)
+         (session (make-che-session :id "historical-calibration"))
+         (state '(:window 1000 :usable 850 :used 100 :protected 20
+                  :protected-cap 300 :compactable 80)))
+    (che-context-budget-record-snapshot session state 'kimi "model"
+                                        :provider-input 200)
+    (che-session-metadata-set session 'contextBudgetCalibration nil)
+    (should (= 2.0 (che-context-budget-estimate-scale session 'kimi "model")))
+    (should (= 1.0 (che-context-budget-estimate-scale session 'kimi "other")))))
+
 (ert-deftest che-context-budget-snapshot-persists-estimate-and-provider-usage ()
   "The latest estimate and provider report survive a complete reload."
   (che-test-with-temp-dir

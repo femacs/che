@@ -196,7 +196,6 @@
   "Return sorted task ids referenced by SESSION and active identity facts."
   (let ((ids
          (list (che-session-metadata-get session 'activeTaskId)
-               (che-session-metadata-get session 'parentTaskId)
                (alist-get 'taskId plan))))
     (dolist (waiter (append waiters nil))
       (push (alist-get 'ownerTaskId waiter) ids)
@@ -205,15 +204,19 @@
       (push (alist-get 'taskId authorization) ids))
     (sort (delete-dups (delq nil ids)) #'string<)))
 
-(defun che-runtime-identity--task-facts (session task-ids)
-  "Resolve TASK-IDS as immutable facts owned by SESSION."
+(defun che-runtime-identity--task-facts (session task-ids &optional parent-id)
+  "Resolve TASK-IDS owned by SESSION, plus its declared PARENT-ID relation."
   (let ((session-id (che-session-id session)))
     (che-runtime-identity--bounded-vector
      (mapcar
       (lambda (id)
         (let ((task (che-task-get id)))
           (unless (and task
-                       (equal session-id (che-task-session-id task)))
+                       (or (equal session-id (che-task-session-id task))
+                           (and parent-id (equal id parent-id)
+                                (che-session-parent-session-id session)
+                                (equal (che-session-parent-session-id session)
+                                       (che-task-session-id task)))))
             (signal 'che-runtime-identity-invalid
                     (list "referenced task is missing or outside session" id)))
           `((id . ,(che-task-id task))
@@ -233,9 +236,13 @@
           (che-runtime-identity--authorization-facts session))
          (task-ids
           (che-runtime-identity--referenced-task-ids
-           session plan waiters authorizations)))
+           session plan waiters authorizations))
+         (parent-id (che-session-metadata-get session 'parentTaskId))
+         (relationship-only (and parent-id (not (member parent-id task-ids)))))
     `((sessionId . ,session-id)
-      (tasks . ,(che-runtime-identity--task-facts session task-ids))
+      (tasks . ,(che-runtime-identity--task-facts
+                 session (sort (delete-dups (delq nil (cons parent-id task-ids))) #'string<)
+                 (and relationship-only parent-id)))
       (plan . ,plan)
       (workspace . ,(che-runtime-identity--workspace-facts session))
       (waiters . ,waiters)

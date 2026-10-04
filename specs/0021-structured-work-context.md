@@ -205,6 +205,13 @@ small permanent capability note explaining how to query session history,
 user-input records, snapshots, work notes, session scratch and shared knowledge;
 the stores themselves are never injected wholesale.
 
+Runtime identity snapshots retain a native child's declared parent Task as an
+immutable relationship. A foreign parent Task is valid only when its ID equals
+the child's `parentTaskId` and its owning Session equals the child's explicit
+parent Session. Active Tasks, Plan Tasks, waiter Tasks and authorization Tasks
+remain local to the child; a parent relationship does not grant those roles or
+inherit authority. Missing or changed parent ownership fails identity verification.
+
 Spec 026 projects this same budget state as a compact percentage plus bounded
 details in the input work shelf. Spec 047 lets the user edit personalization and
 general rule fragments, but both continue through this context authority/scope
@@ -216,6 +223,27 @@ when normalized provider usage arrives. It stores local estimate and reported
 input/output separately, excludes raw provider data, survives restart and emits
 one content-free `context-budget-updated` event. Rendering never scans transcript,
 project files or provider configuration.
+
+## Receipt-calibrated request estimates
+
+Request budgeting applies a conservative estimate multiplier learned from this
+Session's actual provider input usage for the exact provider/model identity.
+The local estimate remains an estimate; provider input/output remain separate
+receipt facts. Calibration makes no model or network request and reads only
+bounded Session metadata. It cannot alter standing rules, tool availability,
+context-window selection or durable transcript content.
+
+`contextBudgetCalibration` has provider/model identity, scale, requestScale and
+requestEstimate. Each final request records the multiplier actually used with
+its estimated total. A corresponding input receipt raises scale to at least
+requestScale multiplied by input/requestEstimate; scale is never below1 and
+never reduced by a lighter response. Repeated usage events for that request use
+its captured requestScale, so duplicate receipts cannot compound calibration.
+No positive estimate/input means no calibration update. Provider/model changes
+start a separate identity rather than reusing another model's multiplier.
+The record survives restart with Session metadata. When a calibration record is
+absent, a matching existing provider-reported snapshot supplies an initial ratio.
+All values remain content-free; no credentials, prompts or raw response data.
 
 ## Compaction And Recovery
 

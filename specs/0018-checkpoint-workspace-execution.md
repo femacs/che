@@ -127,6 +127,26 @@ Checkpoint creation freezes the managed workspace id and root; later capture or
 rollback refuses a replaced or released identity. Checkout checkpoints use a
 deterministic identity derived from their canonical root.
 
+## Programming delegation
+
+Programming profiles include an on-demand `delegation` capability containing
+only the existing in-process subagent run, list, status and cancel tools. It is
+not initially advertised; activation exposes it under the profile's declared
+authority. External command-array subagent tools are excluded. Capability
+activation is called alone because it changes the next request's frozen menu.
+
+`subagent_run` accepts optional `working_directory`. Validate an explicit path
+against the caller's existing file scope and require an existing directory before
+child admission. An omitted path uses the parent Session's directory. The child
+sets its own directory before profile/context selection; it does not inherit the
+parent's workspace record, ownership, permission receipts or authorization store.
+This selects read/context scope, not write authority and not worktree creation.
+The existing workspace protocol still establishes any child-owned writable tree.
+Directory selection adds no synchronous repository scan or worktree creation.
+Cancellation, depth, profile limits and parent-scoped durable outcomes remain
+unchanged. Multi-repository work can use distinct child Sessions without
+replacing an occupied parent workspace.
+
 ## Execution Contract
 
 The unversioned `che-execution-request` contains an ID, backend, argv,

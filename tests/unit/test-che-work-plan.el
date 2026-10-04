@@ -404,6 +404,39 @@
                    (che-work-plan-item-status
                     (car (che-work-plan-items plan)))))))))
 
+(ert-deftest che-work-plan-foreign-task-mutation-refuses-before-evidence-read ()
+  "A new Run cannot mutate an old Task's Plan or scan its evidence journal."
+  (che-test-with-temp-dir
+   (let* ((session (che-work-plan-test--session))
+          (plan (che-work-plan-create session "Scoped" (che-work-plan-test--items)))
+          wire-read)
+     (setq plan (che-work-plan-transition-item
+                 session (che-work-plan-id plan) 1 "inspect" 'in-progress))
+     (let ((che-execution-current-context '(:task-id "task-2")))
+       (cl-letf (((symbol-function 'che-session-wire-read-all)
+                  (lambda (&rest _) (setq wire-read t) nil)))
+         (let ((failure (should-error
+                         (che-work-plan-transition-item
+                          session (che-work-plan-id plan) 2 "inspect" 'completed
+                          :evidence '("event-owned-by-task-2"))
+                         :type 'che-work-plan-invalid)))
+           (should (string-match-p "owned by Task task-1"
+                                   (error-message-string failure)))
+           (should (string-match-p "current Task task-2"
+                                   (error-message-string failure))))))
+     (should-not wire-read)
+     (should (= 2 (che-work-plan-revision (che-work-plan-find session (che-work-plan-id plan)))))
+     (let ((che-execution-current-context '(:task-id "task-1"))
+           (che-work-plan-evidence-resolver-functions
+            (list (lambda (_session task id)
+                    (and (equal task "task-1") (equal id "event-same-task"))))))
+       (should (eq 'completed
+                   (che-work-plan-item-status
+                    (car (che-work-plan-items
+                          (che-work-plan-transition-item
+                           session (che-work-plan-id plan) 2 "inspect" 'completed
+                           :evidence '("event-same-task")))))))))))
+
 (ert-deftest che-work-plan-does-not-cross-foreground-task-scope ()
   "A plan for one foreground task does not project into another."
   (che-test-with-temp-dir
@@ -494,3 +527,32 @@
 
 (provide 'test-che-work-plan)
 ;;; test-che-work-plan.el ends here
+
+(ert-deftest che-work-plan-successor-creates-without-changing-terminal-owner-plan ()
+  (che-test-with-temp-dir
+   (let* ((session (che-work-plan-test--session))
+          (che-task--registry (make-hash-table :test 'equal))
+          (che-task--loaded-p t) (che-task-auto-save nil)
+          (old (che-work-plan-create session "Old task" (che-work-plan-test--items)))
+          (before (che-work-plan-to-alist old)))
+     (che-task-adopt :id "task-1" :session-id (che-session-id session) :status 'blocked)
+     (che-session-metadata-set session 'activeTaskId "task-2")
+     (let ((new (che-work-plan-create session "Successor task" (che-work-plan-test--items))))
+       (should (equal "task-2" (che-work-plan-task-id new)))
+       (should (equal before (che-work-plan-to-alist
+                             (che-work-plan-find session (che-work-plan-id old)))))
+       (should-error (che-work-plan-create session "Duplicate" (che-work-plan-test--items))
+                     :type 'che-work-plan-invalid)))))
+
+(ert-deftest che-work-plan-successor-refuses-missing-or-live-plan-owner ()
+  (che-test-with-temp-dir
+   (let* ((session (che-work-plan-test--session))
+          (che-task--registry (make-hash-table :test 'equal))
+          (che-task--loaded-p t) (che-task-auto-save nil)
+          (_old (che-work-plan-create session "Old task" (che-work-plan-test--items))))
+     (che-session-metadata-set session 'activeTaskId "task-2")
+     (should-error (che-work-plan-create session "Missing" (che-work-plan-test--items))
+                   :type 'che-work-plan-invalid)
+     (che-task-adopt :id "task-1" :session-id (che-session-id session) :status 'running)
+     (should-error (che-work-plan-create session "Live" (che-work-plan-test--items))
+                   :type 'che-work-plan-invalid))))

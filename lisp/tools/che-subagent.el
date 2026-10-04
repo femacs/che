@@ -20,6 +20,7 @@
 (require 'che-event)
 (require 'che-execution)
 (require 'che-session)
+(require 'che-files)
 (require 'che-task)
 (require 'che-agent)
 (require 'che-tool-forge)
@@ -285,6 +286,14 @@ starts."
          (_ (che-subagent--ensure-depth depth parent-session))
          (id (che-subagent--id))
          (profile (plist-get options :profile))
+         (directory (or (plist-get options :working-directory)
+                        (and parent-session
+                             (che-session-working-directory parent-session))))
+         (_directory-validation
+          (when directory
+            (setq directory (che-files--safe-path-p directory))
+            (unless (file-directory-p directory)
+              (error "Sub-agent working_directory must be an existing directory"))))
          (parent-provider (and parent-session
                                (che-session-model-id parent-session)))
          (provider (or (plist-get options :provider)
@@ -305,6 +314,8 @@ starts."
          (child-session
           (che-subagent--child-session
            name (list message) parent-session depth id))
+         (_directory
+          (when directory (che-session-set-working-directory child-session directory)))
          (_identity
           (setf (che-session-model-id child-session) provider
                 (che-session-model-name child-session) model))
@@ -551,11 +562,12 @@ captured in LOG-FILE."
 
 (defun che-subagent-run-tool-async (argv success error-callback)
   "Run nested agent from tool ARGV."
-  (pcase-let ((`(,name ,prompt ,budget) argv))
+  (pcase-let ((`(,name ,prompt ,budget ,directory) argv))
     (condition-case err
         (che-subagent-start-agent
          name prompt che-tool-caller-current-session
-         success error-callback budget)
+         success error-callback budget
+         (and directory (list :working-directory directory)))
       (error
        (funcall error-callback (error-message-string err))))))
 
@@ -578,10 +590,15 @@ captured in LOG-FILE."
   "Register in-process and external sub-agent tools."
   (che-subagent--register-tool
    'subagent_run "Sub-agent Run"
-   "Run an isolated nested agent and return only its final summary."
+   (concat "Run an isolated nested agent and return only its final summary. "
+           "Optional working_directory selects the child's repository context, "
+           "defaulting to the parent directory. The child has its own Session "
+           "and must create its own workspace for writable repository work.")
    '((:name "name" :type "string" :required t)
      (:name "prompt" :type "string" :required t)
-     (:name "budget" :type "integer" :required nil))
+     (:name "budget" :type "integer" :required nil)
+     (:name "working_directory" :type "string" :required nil
+      :description "Existing directory within the caller's allowed file scope."))
    #'che-subagent--async-only '(read outbound)
    #'che-subagent-run-tool-async)
   (che-subagent--register-tool

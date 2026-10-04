@@ -26,6 +26,7 @@
 (declare-function che-execution-get "che-execution" (id))
 (declare-function che-session-wire-read-all "che-session-wire" (session-id &optional kinds))
 (declare-function che-tool-caller-call-tool "che-tool-caller" (call))
+(defvar che-execution-current-context)
 (declare-function che-forged-tool-effects "che-tool-forge" (tool))
 (declare-function che-task-id "che-task" (task))
 (declare-function che-task-parent-id "che-task" (task))
@@ -432,7 +433,15 @@
             (copy-tree metadata)))))
     (che-work-plan-validate plan)
     (when-let ((current (che-work-plan-current session)))
-      (when (eq (che-work-plan-status current) 'active)
+      (when (and (eq (che-work-plan-status current) 'active)
+                 (not (and (che-work-plan-task-id current)
+                           (che-work-plan-task-id plan)
+                           (not (equal (che-work-plan-task-id current)
+                                       (che-work-plan-task-id plan)))
+                           (fboundp 'che-task-get)
+                           (when-let* ((owner (che-task-get (che-work-plan-task-id current))))
+                             (and (equal (che-task-session-id owner) (che-session-id session))
+                                  (che-task-terminal-p owner))))))
         (signal 'che-work-plan-invalid '("an active plan already exists"))))
     (che-work-plan--replace session plan)
     (che-work-plan--emit 'plan-created plan)
@@ -499,7 +508,15 @@ projection must never change the plan revision as a side effect."
       (signal 'che-work-plan-invalid '("unknown plan item"))))
 
 (defun che-work-plan--check-revision (plan expected)
-  "Refuse PLAN when EXPECTED is stale."
+  "Refuse mutations of PLAN from another Task or a stale EXPECTED revision."
+  (let ((task (plist-get (and (boundp 'che-execution-current-context)
+                              che-execution-current-context) :task-id))
+        (owner (che-work-plan-task-id plan)))
+    (when (and task owner (not (equal task owner)))
+      (signal 'che-work-plan-invalid
+              (list (format
+                     "Plan is owned by Task %s, not current Task %s. Create a Plan for the current Task or continue the owning Task; replacing Evidence IDs cannot change ownership."
+                     owner task)))))
   (unless (= expected (che-work-plan-revision plan))
     (che-work-plan--emit 'plan-revision-conflict plan)
     (signal 'che-work-plan-stale-revision

@@ -2036,6 +2036,21 @@ steps spent on the question left the correction two."
     (should-not (che-agent-progress-state-evidence
                  (che-agent-run-state-progress-state run)))))
 
+(ert-deftest che-agent-context-tool-call-restores-session-decoded-object-keys ()
+  "Native Session decoding must not make a valid sealed call unrestorable."
+  (let* ((call '(("id" . "call-restored") ("name" . "files_find")
+                ("arguments" . (("directory" . "/tmp/") ("pattern" . "needle")))))
+         (decoded (che-session--decoded-json-value
+                   (json-parse-string (json-encode call) :object-type 'hash-table
+                                      :array-type 'array))))
+    (should (equal '(:id "call-restored" :name "files_find"
+                        :arguments (("directory" . "/tmp/") ("pattern" . "needle")))
+                   (che-agent--restore-context-tool-call decoded)))
+    (should-error (che-agent--restore-context-tool-call
+                   (append decoded '(("name" . "duplicate")))))
+    (should-error (che-agent--restore-context-tool-call
+                   (append decoded '((hidden . "field")))))))
+
 (ert-deftest che-agent-run-stage-control-rejects-mixed-output ()
   "A stage declaration cannot hide beside prose or another tool call."
   (let ((calls (list nil)) run)
@@ -4024,6 +4039,34 @@ nothing to call."
       (should (string-match-p "repeat allowance" content))
       (should-not (string-match-p "Before the first gated action" content))
       (should (equal (che-message-content message) "stale create prompt")))))
+
+(ert-deftest che-agent-receipt-calibration-budgets-history-and-schema-once ()
+  "Request projection scales history and supplied schema cost, without leakage."
+  (let* ((che-session-auto-save nil)
+         (session (make-che-session :id "request-calibration"))
+         (message (make-che-message :id "user" :role :user :content "abcd"))
+         (run (che-agent--run-create :provider 'kimi :model "model"
+                                    :progress-state (che-agent-progress-state-create)
+                                    :session session :messages (list message)))
+         (bundle (che-context-bundle-create :fragments nil)))
+    (che-session-metadata-set
+     session 'contextBudgetCalibration
+     '((provider . "kimi") (model . "model") (scale . 2.0)
+       (requestScale . 1.0) (requestEstimate . 100)))
+    (cl-letf (((symbol-function 'che-agent--context-selection) (lambda (_) bundle))
+              ((symbol-function 'che-context-window-for-model) (lambda (&rest _) 100000))
+              ((symbol-function 'che-agent--work-plan-budget-reminder) (lambda (_) nil))
+              ((symbol-function 'che-agent-progress-state-reminder) (lambda (_) nil))
+              ((symbol-function 'che-agent-progress-review-reminder) (lambda (_) nil))
+              ((symbol-function 'che-agent-budget-reminder) (lambda (&rest _) nil))
+              ((symbol-function 'che-context-budget-reminder) (lambda (_) nil)))
+      (che-agent--request-messages run 100)
+      (let ((snapshot (che-context-budget-current-snapshot session)))
+        (should (= 206 (che-context-budget-snapshot-estimated-used snapshot)))
+        (should (= 2.0 (alist-get 'requestScale
+                                 (che-session-metadata-get
+                                  session 'contextBudgetCalibration)))))
+      (should (= 1 (che-context-count-tokens "abcd"))))))
 
 (ert-deftest che-agent-open-plan-is-a-bounded-completion-barrier ()
   "A prose answer schedules plan settlement instead of reporting success."

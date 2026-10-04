@@ -48,6 +48,51 @@
     (should-not (memq 'programming_plan_transition
                       (plist-get config :advertised-tools)))))
 
+(ert-deftest che-capability-code-delegation-is-on-demand-and-in-process-only ()
+  "Code authority can delegate while the initial menu and external scope stay bounded."
+  (let* ((profile (che-agent-profile-resolve 'code))
+         (session (make-che-session :id "delegation-code"))
+         (config (che-agent-profile--effective-tool-config session profile))
+         (che-tool-caller-current-session session))
+    (che-session-set-tool-config session config)
+    (dolist (tool '(subagent_run subagent_list subagent_status subagent_cancel))
+      (should (memq tool (plist-get config :enabled-tools)))
+      (should-not (memq tool (plist-get config :advertised-tools))))
+    (che-capability-programming-capability-activate "delegation")
+    (dolist (tool '(subagent_run subagent_list subagent_status subagent_cancel))
+      (should (memq tool (plist-get (che-session-tool-config session)
+                                    :advertised-tools))))
+    (should-not (memq 'subagent_external_start
+                      (plist-get (che-session-tool-config session) :enabled-tools)))))
+
+(ert-deftest che-capability-provider-schema-exposes-delegation-activation ()
+  "Registration must expose delegation in the real provider definition."
+  (let* ((che-tool-forge--registry (make-hash-table :test 'eq))
+         (che-tool-caller-enabled t)
+         (session (make-che-session :id "delegation-schema"))
+         (che-tool-caller-current-session session))
+    (che-capability-register-tools)
+    (che-session-set-tool-config
+     session (che-agent-profile--effective-tool-config
+              session (che-agent-profile-resolve 'code)))
+    (let* ((definition
+            (seq-find (lambda (entry)
+                        (equal "programming_capability_activate"
+                               (alist-get 'name (alist-get 'function entry))))
+                      (append (che-tool-caller-provider-tools) nil)))
+           (function (alist-get 'function definition))
+           (properties (alist-get 'properties (alist-get 'parameters function)))
+           (capability (cdr (assoc "capability" properties))))
+      (should (member "delegation" (append (alist-get 'enum capability) nil)))
+      (should (string-match-p "Call this tool alone"
+                              (alist-get 'description function)))
+      (should (string-match-p "working_directory"
+                              (alist-get 'description function)))
+      (should (string-match-p "Use workspace"
+                              (alist-get 'description function)))
+      (dolist (name '("pr_inspect" "pr_threads" "pr_checks"))
+        (should (string-match-p name (alist-get 'description function)))))))
+
 (ert-deftest che-capability-activation-expands-only-the-execution-menu ()
   "Activating a group preserves authority and the durable state session."
   (let* ((che-tool-forge--registry (make-hash-table :test 'eq))
@@ -1062,3 +1107,34 @@ doing the work."
 
 (provide 'test-che-capability-packs)
 ;;; test-che-capability-packs.el ends here
+
+(ert-deftest che-capability-successor-admission-menu-uses-new-task-before-publication ()
+  (che-test-with-temp-dir
+   (let* ((session (make-che-session :id "successor-menu"))
+          (before nil))
+     (che-session-metadata-set session 'activeTaskId "predecessor")
+     (che-session-set-tool-config session (list :profile 'code))
+     (che-work-plan-create session "Old work" '(((id . "old") (title . "Old"))))
+     (setq before (copy-tree (che-session-metadata session)))
+     (let* ((prepared (che-agent-profile-prepare-config
+                       (list :session session :task-id "successor" :provider 'deepseek
+                             :model "deepseek-flash" :project-root temp-dir)))
+            (execution (plist-get prepared :execution-session))
+            (menu (plist-get (che-session-tool-config execution) :advertised-tools)))
+       (should (memq 'programming_plan_create menu))
+       (should-not (memq 'programming_plan_transition menu))
+       (dolist (tool che-capability-programming-execution-tools)
+         (should-not (memq tool menu)))
+       (should (equal before (che-session-metadata session)))))))
+
+(ert-deftest che-capability-default-plan-read-refuses-foreign-task-but-keeps-explicit-history ()
+  (let* ((session (make-che-session :id "read-task-scope"))
+         (che-tool-caller-current-session session)
+         (che-tool-caller-current-state-session session)
+         (che-tool-caller-current-execution-context '(:task-id "successor")))
+    (che-session-metadata-set session 'activeTaskId "predecessor")
+    (let ((old (che-work-plan-create session "Historical" '(((id . "old") (title . "Old"))))))
+      (should-error (che-capability-programming-plan-read))
+      (should-error (che-capability-programming-plan-read ""))
+      (should (equal (che-work-plan-id old)
+                     (alist-get 'id (che-capability-programming-plan-read (che-work-plan-id old))))))))

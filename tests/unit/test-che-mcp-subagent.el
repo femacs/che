@@ -353,6 +353,50 @@
                     (che-subagent-child-session subagent)))
                   1))))))
 
+(ert-deftest che-subagent-selected-directory-precedes-profile-context ()
+  "A child selects its own directory without inheriting workspace authority."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory (expand-file-name "sessions" temp-dir))
+          (che-files-allowed-directories (list temp-dir))
+          (che-subagent--registry (make-hash-table :test 'equal))
+          (parent-root (expand-file-name "parent" temp-dir))
+          (child-root (expand-file-name "child" temp-dir))
+          (parent (make-che-session :id "parent" :model-id 'kimi
+                                   :metadata '((workspace . "parent-owned"))))
+          captured)
+     (make-directory parent-root t) (make-directory child-root t)
+     (che-session-set-working-directory parent parent-root)
+     (cl-letf (((symbol-function 'che-agent-start)
+                (lambda (config) (setq captured config) 'fake-run)))
+       (che-subagent-start-agent
+        "Independent" "Work in the selected repository" parent #'ignore #'ert-fail
+        3 (list :working-directory child-root)))
+     (let ((child (plist-get captured :session)))
+       (should (equal (file-truename child-root)
+                      (directory-file-name (che-session-working-directory child))))
+       (should (equal (che-session-working-directory child)
+                      (plist-get captured :project-root)))
+       (should-not (che-session-metadata-get child 'workspace))
+       (should (equal "parent-owned" (che-session-metadata-get parent 'workspace)))
+       (should (equal (file-truename parent-root)
+                      (directory-file-name (file-truename (che-session-working-directory parent)))))))))
+
+(ert-deftest che-subagent-invalid-directory-refuses-before-child-admission ()
+  "An invalid directory starts no child or paid model request."
+  (che-test-with-temp-dir
+   (let ((che-files-allowed-directories (list temp-dir))
+         (che-subagent--registry (make-hash-table :test 'equal))
+         (parent (make-che-session :id "parent"))
+         (path (expand-file-name "file" temp-dir)) started)
+     (with-temp-file path (insert "file"))
+     (cl-letf (((symbol-function 'che-agent-start)
+                (lambda (_) (setq started t))))
+       (should-error
+        (che-subagent-start-agent "Invalid" "No work" parent #'ignore #'ignore
+                                  3 (list :working-directory path))))
+     (should-not started)
+     (should (= 0 (hash-table-count che-subagent--registry))))))
+
 (ert-deftest che-subagent-registers-primary-loop-tools ()
   "Test nested and external backends are exposed as forged tools."
   (let ((che-tool-forge--registry (make-hash-table :test 'eq)))
@@ -373,7 +417,7 @@
         result)
     (che-subagent-register-tools)
     (cl-letf (((symbol-function 'che-subagent-start-agent)
-               (lambda (_name _prompt _session success _error _budget)
+               (lambda (_name _prompt _session success _error _budget &optional _options)
                  (funcall success
                           '((id . "child") (summary . "done")))
                  '(:cancel ignore))))

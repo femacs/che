@@ -20,10 +20,12 @@
 
 (defun che-web-search-async (argv success failure)
   "Search ARGV asynchronously and return an owned cancel handle."
-  (let ((engine (nth 0 argv)) (query (nth 1 argv))
+  (let* ((engine (nth 0 argv)) (query (nth 1 argv))
         (limit (or (nth 2 argv) 5)) (site (nth 3 argv))
         (kind (or (nth 4 argv) (and (equal (nth 0 argv) "github") "repositories")))
-        process stderr timer done chunks cache-key (bytes 0))
+        process stderr timer done chunks cache-key
+        (backoff-key (if (member engine '("stackoverflow" "stackexchange"))
+                         "stackexchange" engine)) (bytes 0))
     (cl-labels
         ((retire ()
            (when (timerp timer) (cancel-timer timer))
@@ -52,7 +54,7 @@
                  (when-let* ((backoff (alist-get 'backoff result)))
                    (unless (and (integerp backoff) (<= 0 backoff 86400))
                      (error "Invalid provider backoff"))
-                   (puthash engine (+ (float-time) backoff) che-web-search--backoff))
+                   (puthash backoff-key (+ (float-time) backoff) che-web-search--backoff))
                  (when (>= (hash-table-count che-web-search--cache) 32)
                    (clrhash che-web-search--cache))
                  (puthash cache-key (cons (+ (float-time) 60) (copy-tree result t))
@@ -62,21 +64,24 @@
       (condition-case nil
           (progn
             (unless (and (listp argv) (<= 2 (length argv) 5)
-                         (member engine '("github" "stackoverflow" "google" "baidu"))
+                         (member engine '("github" "stackoverflow" "stackexchange" "google" "baidu" "bing" "npm"))
                          (stringp query) (<= 1 (length query) 1024)
                          (integerp limit) (<= 1 limit 10)
                          (if (equal engine "github")
                              (member kind '("repositories" "issues" "prs"))
                            (null kind))
-                         (or (null site)
-                             (and (member engine '("google" "baidu"))
+                         (if (equal engine "stackexchange")
+                             (member site '("stackoverflow" "softwareengineering" "codereview"
+                                            "ux" "graphicdesign" "superuser" "serverfault"))
+                           (or (null site)
+                             (and (member engine '("google" "baidu" "bing"))
                                   (stringp site) (<= (length site) 253)
-                                  (string-match-p "\\`[A-Za-z0-9-]+\\(?:\\.[A-Za-z0-9-]+\\)+\\'" site))))
+                                  (string-match-p "\\`[A-Za-z0-9-]+\\(?:\\.[A-Za-z0-9-]+\\)+\\'" site)))))
               (error "Invalid search arguments"))
-            (let* ((key (and (member engine '("google" "baidu")) (che-web-search--key)))
+            (let* ((key (and (member engine '("google" "baidu" "bing")) (che-web-search--key)))
                    (input (json-encode `((engine . ,engine) (query . ,query)
                                          (limit . ,limit) (site . ,site) (kind . ,kind) (key . ,key)))))
-              (when (and (member engine '("google" "baidu"))
+              (when (and (member engine '("google" "baidu" "bing"))
                          (not (and (stringp key) (< 0 (length key) 8192))))
                 (error "Missing configured search key"))
               (unless (<= (string-bytes input) 16384) (error "Search input exceeds bound"))
@@ -85,7 +90,7 @@
               (let ((cached (gethash cache-key che-web-search--cache)))
                 (cond ((and cached (> (car cached) (float-time)))
                        (finish (copy-tree (cdr cached) t) nil))
-                      ((> (gethash engine che-web-search--backoff 0) (float-time))
+                      ((> (gethash backoff-key che-web-search--backoff 0) (float-time))
                        (finish nil "Search provider backoff is active; retry later"))))
               (unless done
               (setq stderr (make-pipe-process :name "che-search-stderr" :noquery t :filter #'ignore))

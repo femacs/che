@@ -366,7 +366,7 @@ URLs, paths and option syntax are deliberately outside this grammar."
        (list (list :resource (concat "remote:" target-digest)
                    :mode 'read))))))
 
-(defun che-tool-vcs--environment ()
+(defun che-tool-vcs--environment (&optional authenticated)
   "Return the explicit environment for non-interactive local Git reads."
   (let ((values
          `(("GIT_CONFIG_GLOBAL" . ,null-device)
@@ -379,6 +379,9 @@ URLs, paths and option syntax are deliberately outside this grammar."
     (dolist (key '("PATH" "LANG" "LC_ALL" "LC_CTYPE" "TMPDIR"))
       (when-let* ((value (getenv key)))
         (push (concat key "=" value) result)))
+    (when authenticated
+      (when-let* ((socket (getenv "SSH_AUTH_SOCK")))
+        (push (concat "SSH_AUTH_SOCK=" socket) result)))
     (dolist (entry values)
       (push (concat (car entry) "=" (cdr entry)) result))
     (nreverse result)))
@@ -397,6 +400,8 @@ URLs, paths and option syntax are deliberately outside this grammar."
                        "-C" root)))
     (append
      common
+     (when (equal (alist-get 'operation plan) "vcs.remote.refs")
+       '("-c" "core.sshCommand=ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oUpdateHostKeys=no"))
      (pcase action
        ("status"
         '("status" "--porcelain=v1" "-z" "--branch"
@@ -565,9 +570,9 @@ URLs, paths and option syntax are deliberately outside this grammar."
              (kind (intern (concat (match-string 3 line) "Targets")))
              (target (che-tool-vcs--remote-target raw-target))
              (entry (or (gethash name table)
-                        `((name . ,name)
-                          (fetchTargets)
-                          (pushTargets)))))
+                        (list (cons 'name name)
+                              (list 'fetchTargets)
+                              (list 'pushTargets)))))
         (setcdr (assq kind entry)
                 (delete-dups (append (cdr (assq kind entry)) (list target))))
         (puthash name entry table)))
@@ -611,7 +616,12 @@ URLs, paths and option syntax are deliberately outside this grammar."
   "Build a durable isolated request for normalized PLAN and RECEIPT."
   (let* ((root (alist-get 'repositoryRoot plan))
          (networkp (eq (alist-get 'network plan) t))
-         (policy (if networkp 'network-inspect 'inspect)))
+         (authenticated (and networkp (che-authorization-receipt-p receipt)
+                             (eq (che-authorization-receipt-consent receipt)
+                                 'dangerous)))
+         (policy (cond (authenticated 'local)
+                       (networkp 'network-inspect)
+                       (t 'inspect))))
     (when (and networkp
                (not (equal
                      (alist-get 'remoteTargetDigest plan)
@@ -627,8 +637,10 @@ URLs, paths and option syntax are deliberately outside this grammar."
      (che-tool-vcs--command plan)
      :backend (che-execution-backend-for-policy policy)
      :directory root
-     :environment (che-tool-vcs--environment)
-     :environment-keys che-tool-vcs--environment-keys
+     :environment (che-tool-vcs--environment authenticated)
+     :environment-keys (if authenticated
+                           (cons "SSH_AUTH_SOCK" che-tool-vcs--environment-keys)
+                         che-tool-vcs--environment-keys)
      :session-id (and networkp
                       (che-authorization-receipt-session-id receipt))
      :task-id (and networkp
@@ -769,7 +781,8 @@ URLs, paths and option syntax are deliberately outside this grammar."
     :description
     (concat "Inspect secret-safe local Git remote metadata, or query bounded "
             "refs from an exact configured remote name. Remote refs use "
-            "isolated outbound access without credential helpers; raw URLs, "
+            "user SSH authentication for dangerous consent and isolated outbound "
+            "access otherwise, without Git credential helpers; raw URLs, "
             "paths and option syntax are rejected.")
     :language 'elisp
     :parameters

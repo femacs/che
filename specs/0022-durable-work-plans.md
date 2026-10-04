@@ -38,6 +38,15 @@ while another owned Plan remains unfinished. Other Tasks' Plans neither satisfy
 nor block this Task's condition. Successful closure records evidence for the
 whole inspected set; missing or foreign declared bindings still fail closed.
 
+During an active execution context, mutations of an assigned Plan must match
+the current Task. Refuse a foreign Task before evidence resolution or journal
+reads, naming both Tasks and explaining that replacing evidence cannot transfer
+ownership. Explicit reads by Plan ID retain historical Plan visibility. A default read
+without an ID selects only an unassigned Plan or the current Task's Plan; a
+foreign selection reports that no current-Task Plan exists and explains the
+creation path instead of presenting it as this Task's active work. Manual operations
+without a current execution Task and unassigned Plans retain their normal gates.
+
 ## Plan Contract
 
 The sole unversioned `che-work-plan` record contains:
@@ -88,9 +97,14 @@ item for ordinary coding; the initial menu otherwise contains only inspection
 operations. Successful ordinary creation exposes every file mutation operation,
 including structured multi-file patching, and compile operations for the next
 model turn, while a restored ordinary plan exposes them when the run starts.
-Once a plan exists, the provider menu removes `programming_plan_create` and
-exposes the existing plan lifecycle instead. A second plan cannot be proposed
-until the current plan reaches a terminal state.
+Once an applicable plan exists, the provider menu removes `programming_plan_create`
+and exposes its lifecycle instead. Admission selects this menu using the new
+Task identity before snapshot capture, never the predecessor active Task ID.
+A second plan for that Task cannot be proposed until its current plan reaches
+a terminal state. A foreign Plan whose owning Task is terminal remains unchanged
+and readable as history but cannot hide creation or block a successor Task from
+creating its own Plan. A foreign Plan with a missing or nonterminal owner still
+blocks creation; this is not authority to steal or cancel a live Task's Plan.
 Read-only Plan Mode never exposes those execution operations. This staged
 surface keeps plan-before-mutation structural rather than merely prompt-guided.
 

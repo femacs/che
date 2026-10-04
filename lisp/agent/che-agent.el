@@ -550,6 +550,11 @@ Events are delivered synchronously through :on-event.  The final
 `agent-end' event carries :status one of `completed', `stopped',
 `error', or `cancelled', plus accumulated :content, :tool-calls,
 :tool-results, :tool-events, :raw-request, :raw-response, and :steps."
+  (when (and (plist-get config :track-task)
+             (not (plist-get config :attach-record))
+             (not (plist-get config :task-id)))
+    (setq config (plist-put (copy-sequence config) :task-id
+                            (che-session-new-message-id "agent-task"))))
   (setq config (che-agent-profile-restrict-config
                 (che-agent-profile-prepare-config config)))
   (let* ((session (plist-get config :session))

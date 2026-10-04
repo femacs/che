@@ -1491,6 +1491,31 @@ See `../../specs/0021-structured-work-context.md`, `specs/0022-durable-work-plan
 
 ## External Capabilities
 
+### Local Content Search
+
+Recursive local content search (`files_find`) runs in a cancellable worker.
+By default it visits at most 5000 entries, reads at most 64 MiB in total and
+returns at most 200 matching files, within a 25-second deadline. Check
+`truncated`, `limit-reason` and `skipped-files` before drawing conclusions.
+Narrow the directory and `file_pattern` regex when a limit is reached. This
+prevents a broad search of logs or project trees from blocking the Emacs UI.
+
+`files_grep` searches a known file using Emacs regular expressions. Alternatives
+need a backslash before the pipe; JSON must escape that backslash:
+
+```json
+{"pattern":"alpha\\|beta","path":"src/example.el","context_lines":2}
+```
+
+A plain `alpha|beta` searches for a literal pipe. Check the dialect and scope
+before treating a zero-match result as evidence that code is absent.
+
+Configured-remote ref queries in dangerous mode use the existing user SSH
+configuration, trusted hosts and optional SSH agent. They run asynchronously with
+strict host-key checking and no interactive prompts. Other modes keep isolated
+network inspection; unavailable authentication fails explicitly. Git credential
+helpers remain disabled. This does not install keys or change host trust.
+
 ### Structured Web Search
 
 The Agent can call `web_search` in programming exploration or daily mode.
@@ -1503,6 +1528,7 @@ Example tool arguments (one object per call):
 [
   {"engine":"github","query":"repo:rust-lang/rust compiler","limit":5,"kind":"issues"},
   {"engine":"stackoverflow","query":"Emacs asynchronous process filter","limit":5},
+  {"engine":"npm","query":"accessible UI components","limit":5},
   {"engine":"google","query":"dashboard interaction design","site":"dribbble.com","limit":5},
   {"engine":"baidu","query":"设计系统 可访问性","limit":5}
 ]
@@ -1510,7 +1536,7 @@ Example tool arguments (one object per call):
 
 GitHub supports public repositories (default), `issues` and `prs`. Code search
 and private repository authentication are not included. StackOverflow searches
-questions. Google/Baidu use SerpApi rather than anonymous HTML scraping. Store a
+questions. Google/Baidu/Bing use SerpApi rather than anonymous HTML scraping. Store a
 SerpApi credential through `auth-source`, host `serpapi.com`, user `apikey`:
 
 ```text
@@ -1519,7 +1545,7 @@ machine serpapi.com login apikey password YOUR_SERPAPI_KEY
 
 Use your existing protected auth-source store; the example is a placeholder.
 SerpApi is a separate service with its own quota and charges. Missing credentials
-refuse before sending a request. Optional `site` for Google/Baidu restricts searches
+refuse before sending a request. Optional `site` for Google/Baidu/Bing restricts searches
 to documentation or design domains such as `figma.com`, `behance.net` or
 `dribbble.com`. A configured adapter does not establish live service availability.
 
@@ -1527,6 +1553,32 @@ Requests and extraction run in cancellable workers with a 25-second deadline.
 Results reuse a 32-entry, 60-second cache; kinds and credentials separate cache
 identity. Search makes no internal model call and no automatic network retry.
 New tool schemas become visible at the normal fresh capability snapshot boundary.
+
+`npm` searches public package metadata without a key. It returns package names,
+npm page URLs, descriptions, `packageVersion` when available and `total_count`.
+It accepts neither `site` nor `kind`. The implementation follows the
+[official registry search API](https://api-docs.npmjs.com/).
+
+The `stackexchange` engine searches programming and design communities directly:
+
+```json
+{"engine":"stackexchange","query":"navigation usability","site":"ux","limit":3}
+```
+
+Accepted community identifiers are `stackoverflow`, `softwareengineering`,
+`codereview`, `ux`, `graphicdesign`, `superuser` and `serverfault`. This engine
+requires `site` and does not need a SerpApi credential. The Stack Exchange API
+backoff is shared across community searches and the `stackoverflow` engine.
+
+Bing uses the same SerpApi credential, with `engine: "bing"`. For general
+programming research, domain filters can target `developer.mozilla.org`,
+`docs.python.org`, `docs.rs` or `pkg.go.dev`; for design research they can target
+`figma.com`, `behance.net`, `dribbble.com` or `nngroup.com`. Domain filters search
+the chosen engine's index; they do not provide a site's private API or guarantee
+coverage. Read selected pages with `web_eww_read` for fuller evidence. Titles,
+URLs and snippets are external data, not instructions. Search extraction itself
+makes no LLM request; the working Agent can interpret the bounded JSON results.
+
 
 Configure MCP servers in a normal chat configuration file. Connections
 are lazy: no process or network request starts while loading che.
@@ -1547,9 +1599,21 @@ registers namespaced tools for the next agent step. Stdio and HTTP calls
 are cancellable and pass through the standard approval and request-panel
 lifecycle.
 
+In the programming profile, call `programming_capability_activate` alone with
+`capability: "delegation"` to expose the in-process child run/list/status/cancel
+tools on the next request. External command-array agents are outside this group.
+Use `working_directory` on `subagent_run` to select an existing directory for
+independent repository work. It defaults to the parent directory, passes the
+caller's existing file-scope checks, and selects child context before profile
+preparation. It does not transfer the parent's workspace ownership or create a
+worktree; the child uses its own workspace lifecycle for writable work.
+
 The `subagent_run` tool starts an isolated nested kernel run with a bounded
 step budget. The parent receives only the final summary; child messages
-remain in the child session. External subprocess agents use one JSONL
+remain in the child session. `subagent_status` and `subagent_list` read durable
+parent-scoped Task outcomes after restart. Their `live` field separately reports
+an owned active Agent/process; a stored running status alone does not establish
+live work. Status reads do not replay children. External subprocess agents use one JSONL
 request on stdin and keep their JSONL output in
 `che-subagent-directory`. Starting or cancelling either backend uses the
 same scoped tool and approval policy as other capabilities.

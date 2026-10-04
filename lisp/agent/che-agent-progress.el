@@ -199,9 +199,18 @@ Reports never clear refusal counters or replenish repetition allowance."
     (setf (che-agent-progress-state-review-count state) 0
           (che-agent-progress-state-same-inspection-count state) 0
           (che-agent-progress-state-last-inspection-key state) nil)
-    (unless (> (che-agent-progress-state-same-refusal-count state) 0)
-      (setf (che-agent-progress-state-reminder state) nil))
+    (che-agent-progress-refresh-accepted-report-reminder state)
     "Progress report accepted; repetition allowance is bounded and refusals remain enforced."))
+
+(defun che-agent-progress-refresh-accepted-report-reminder (state)
+  "Project the remaining refusal warning after an accepted report on STATE.
+Keep refusal counts and stop boundaries; do not demand the accepted report again."
+  (if (>= (che-agent-progress-state-same-refusal-count state)
+          che-agent-progress-refusal-warning-threshold)
+      (che-agent-progress--refusal-warning
+       state (che-agent-progress-state-last-refusal-key state)
+       (che-agent-progress-state-same-refusal-count state) nil)
+    (setf (che-agent-progress-state-reminder state) nil)))
 
 (defun che-agent-progress-review-reminder (state)
   "Return the review due on STATE independently of other recovery hints."

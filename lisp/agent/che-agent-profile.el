@@ -779,7 +779,14 @@ The original session and its message history are never mutated."
                         (plist-get (che-llm-get-provider-config provider)
                                    :model)))
              (tool-config
-              (che-agent-profile--effective-tool-config session profile))
+              (let ((preview (and session (copy-che-session session))))
+                (when (and preview (plist-get config :task-id))
+                  ;; Only the preview changes; admission has not published a Task.
+                  (setf (che-session-metadata preview)
+                        (cons (cons 'activeTaskId (plist-get config :task-id))
+                              (assq-delete-all 'activeTaskId
+                                               (copy-tree (che-session-metadata session))))))
+                (che-agent-profile--effective-tool-config preview profile)))
              (base-approval (che-approval-effective-mode session))
              (profile-approval (che-agent-profile-approval-mode profile))
              (effective-approval

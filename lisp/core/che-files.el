@@ -22,6 +22,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'che-tool-forge)
+(require 'che-file-search)
 
 ;; ------------------------------------------------------------------
 ;; Customization
@@ -38,6 +39,14 @@
 
 (defcustom che-files-search-max-matches 200
   "Maximum matches returned by one in-memory grep; incomplete scans are marked."
+  :type 'integer :group 'che-files)
+
+(defcustom che-files-search-max-entries 5000
+  "Maximum directory entries visited by one recursive content search."
+  :type 'integer :group 'che-files)
+
+(defcustom che-files-search-max-bytes (* 64 1024 1024)
+  "Maximum total bytes read by one recursive content search."
   :type 'integer :group 'che-files)
 
 (defcustom che-files-search-ignored-directory-names
@@ -589,7 +598,7 @@ If PARENTS is non-nil, create parent directories as needed."
 (defun che-files-grep (pattern path &optional context-lines)
   "Search for PATTERN in file at PATH.
 
-PATTERN is a regular expression.
+PATTERN is an Emacs regular expression.
 CONTEXT-LINES specifies lines of context around each match (default 2).
 
 Returns a list of match plists with :line-num, :content, :context-before, 
@@ -651,35 +660,63 @@ Returns a list of match plists with :line-num, :content, :context-before,
 FILE-PATTERN optionally filters by filename regex.
 Returns a list of file paths with matches."
   (let* ((safe-dir (che-files--safe-path-p directory))
-         (files (directory-files-recursively
-                 safe-dir (or file-pattern ".*") nil
-                 (lambda (dir)
-                   (or (eq include-ignored t)
-                       (not (member (file-name-nondirectory (directory-file-name dir))
-                                    che-files-search-ignored-directory-names))))))
-         (skipped 0)
-         (results '()))
-    (dolist (file files)
-      (when (and (file-regular-p file)
-                 (not (backup-file-name-p file)))
-        (with-temp-buffer
-          (condition-case nil
-              (progn
-                (che-files--check-size file)
-                ;; Recursive search must not expand compressed data or invoke
-                ;; heavyweight file handlers in the UI process.
-                (insert-file-contents-literally file)
-                (if (search-forward "\0" (min (point-max) 4097) t)
-                    (cl-incf skipped)
-                  (goto-char (point-min))
-                  (when (re-search-forward pattern nil t)
-                    (push file results))))
-            (error (cl-incf skipped))))))
+         (pending (list safe-dir))
+         (entries 0) (bytes 0) (scanned 0) (matched 0)
+         (skipped 0) reason results)
+    (unless (and (stringp pattern) (<= (length pattern) 1024)
+                 (or (null file-pattern)
+                     (and (stringp file-pattern) (<= (length file-pattern) 1024))))
+      (error "Invalid recursive search patterns"))
+    (string-match-p pattern "")
+    (when file-pattern (string-match-p file-pattern ""))
+    (while (and pending (not reason))
+      (let* ((dir (pop pending))
+             (leaves (directory-files
+                      dir t directory-files-no-dot-files-regexp t
+                      (1+ (max 0 (- che-files-search-max-entries entries))))))
+        (while (and leaves (not reason))
+          (let ((file (pop leaves)))
+            (if (>= entries che-files-search-max-entries)
+                (setq reason "entry-limit")
+              (cl-incf entries)
+              (cond
+               ((file-symlink-p file) (cl-incf skipped))
+               ((file-directory-p file)
+                (when (or (eq include-ignored t)
+                          (not (member (file-name-nondirectory file)
+                                       che-files-search-ignored-directory-names)))
+                  (push file pending)))
+               ((and (file-regular-p file) (not (backup-file-name-p file))
+                     (or (null file-pattern)
+                         (string-match-p file-pattern (file-name-nondirectory file))))
+                (condition-case nil
+                    (let* ((safe-file (che-files--safe-path-p file))
+                           (_ (che-files--check-size safe-file))
+                           (room (min che-files-max-size
+                                      (- che-files-search-max-bytes bytes))))
+                      (if (<= room 0)
+                          (setq reason "byte-limit")
+                        (with-temp-buffer
+                          (insert-file-contents-literally safe-file nil 0 (1+ room))
+                          (if (> (buffer-size) room)
+                              (setq reason "byte-limit")
+                            (cl-incf bytes (buffer-size))
+                            (cl-incf scanned)
+                            (if (search-forward "\0" (min (point-max) 4097) t)
+                                (cl-incf skipped)
+                              (goto-char (point-min))
+                              (when (re-search-forward pattern nil t)
+                                (push file results)
+                                (when (>= (cl-incf matched) che-files-search-max-matches)
+                                  (setq reason "match-limit"))))))))
+                  (error (cl-incf skipped))))))))))
     (list :directory safe-dir
           :pattern pattern
           :file-pattern file-pattern
           :match-count (length results)
           :skipped-files skipped
+          :visited-entries entries :scanned-files scanned :scanned-bytes bytes
+          :truncated (and reason t) :limit-reason reason
           :ignored-directory-names (unless (eq include-ignored t)
                                      che-files-search-ignored-directory-names)
           :matches (nreverse results))))
@@ -2009,7 +2046,7 @@ Returns total size, line count, and file type distribution."
    'files_grep
    "Search File"
    "Search one known file within the file-size limit; capped scans are marked. Use a bounded streaming process search for large logs."
-   '((:name "pattern" :type "string" :required t)
+   '((:name "pattern" :type "string" :required t :description "Emacs regular expression: alternatives use foo\\|bar, not foo|bar. Groups use \\(...\\). In JSON, escape each backslash: {\"pattern\":\"foo\\\\|bar\"}.")
      (:name "path" :type "string" :required t)
      (:name "context_lines" :type "integer"))
    '(read)
@@ -2018,14 +2055,16 @@ Returns total size, line count, and file type distribution."
   (che-files--register-built-in-tool
    'files_find
    "Find In Directory"
-   "Recursively find files containing a pattern in a directory"
+   "Search file contents asynchronously with entry, byte and match limits. A truncated result is incomplete; narrow the directory and filename regex."
    '((:name "directory" :type "string" :required t)
-     (:name "pattern" :type "string" :required t)
-     (:name "file_pattern" :type "string")
+     (:name "pattern" :type "string" :required t :description "Emacs content regular expression")
+     (:name "file_pattern" :type "string" :description "Emacs filename regular expression, for example \\.el$")
      (:name "include_ignored" :type "boolean"))
    '(read)
    (lambda (directory pattern &optional file-pattern include-ignored)
      (che-files-find directory pattern file-pattern include-ignored)))
+  (setf (che-forged-tool-async-function (che-tool-forge-get 'files_find))
+        #'che-file-search-async)
   (che-files--register-built-in-tool
    'files_write
    "Write File"
@@ -2087,14 +2126,14 @@ This describes available file operations to the AI."
                        (:name "column" :type "integer")))
    (list :name "files_grep"
          :description "Search for pattern in a file"
-         :parameters '((:name "pattern" :type "string" :required t)
+         :parameters '((:name "pattern" :type "string" :required t :description "Emacs regular expression: alternatives use foo\\|bar, not foo|bar. Groups use \\(...\\). In JSON, escape each backslash: {\"pattern\":\"foo\\\\|bar\"}.")
                        (:name "path" :type "string" :required t)
                        (:name "context_lines" :type "integer")))
    (list :name "files_find"
-         :description "Find files containing pattern"
+         :description "Find content in an asynchronous bounded recursive scan; truncated results are incomplete"
          :parameters '((:name "directory" :type "string" :required t)
-                       (:name "pattern" :type "string" :required t)
-                       (:name "file_pattern" :type "string")
+                       (:name "pattern" :type "string" :required t :description "Emacs content regular expression")
+                       (:name "file_pattern" :type "string" :description "Emacs filename regular expression, for example \\.el$")
                        (:name "include_ignored" :type "boolean")))
    (list :name "files_list"
          :description "List files in a directory"

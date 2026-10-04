@@ -1292,7 +1292,12 @@ counts in the transcript and repeat them in every later request.  It goes
 last because that is where a short instruction is actually noticed.
 Context fragments are also request-only: durable notes and rules remain typed
 state and are rebuilt after compaction instead of entering the transcript."
-  (let* ((bundle
+  (let* ((che-context-token-estimate-scale
+          (che-context-budget-estimate-scale
+           (che-agent-run-state-session run)
+           (che-agent-run-state-provider run)
+           (che-agent-run-state-model run)))
+         (bundle
           (prog1 (che-agent--context-selection run)
             (che-log-timing-mark "context-select")))
          (context-messages
@@ -1302,7 +1307,8 @@ state and are rebuilt after compaction instead of entering the transcript."
           (che-context-total-tokens context-messages))
          (tool-overhead
           (prog1 (if (numberp request-tool-overhead)
-                     request-tool-overhead
+                     (ceiling (* request-tool-overhead
+                                 che-context-token-estimate-scale))
                    (or (che-context-budget--measure-tools) 0))
             (che-log-timing-mark "tool-budget")))
          (uncompacted-base
@@ -2730,7 +2736,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
   (when (seq-some (lambda (call) (equal (plist-get call :name) "progress_report")) calls)
     (if (or (/= (length calls) 1) (not (string-blank-p content)))
         (let* ((message
-                "Error: progress_report must be the only content and tool call. The entire batch was refused; no tool ran and no report was accepted. Send one standalone progress_report with empty content, or change approach.")
+                "Error: progress_report must be the only content and tool call. The entire batch was refused; no tool ran and no report was accepted. No calls in this response were executed. Send one standalone progress_report with empty content, or change approach.")
                (refusal (che-agent--refusal 'contract 'progress-report-shape message))
                (assigned nil)
                (refusals
@@ -2930,6 +2936,7 @@ TRUNCATED is non-nil when tool calls were refused for length."
 
 (defun che-agent--restore-context-tool-call (call)
   "Decode one sealed context CALL using its canonical string-key shape."
+  (setq call (che-run-intervention--json-value call))
   (unless (and (che-run-intervention--execution-tool-call-valid-p call)
                (che-run-intervention-execution-context-get call 'id))
     (error "Invalid sealed context tool call"))

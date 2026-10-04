@@ -553,6 +553,48 @@ consumes the window but cannot be reclaimed by compaction."
   (che-context-budget--emit-snapshot session snapshot)
   snapshot)
 
+(defun che-context-budget-estimate-scale (session provider model)
+  "Read the conservative estimate scale for SESSION's exact PROVIDER/MODEL."
+  (let* ((record (and session (che-session-metadata-get
+                              session 'contextBudgetCalibration)))
+         (snapshot (and session (che-context-budget-current-snapshot session))))
+    (cond
+     ((and record (equal (alist-get 'provider record) (symbol-name provider))
+           (equal (alist-get 'model record) model))
+      (let ((scale (alist-get 'scale record)))
+        (unless (and (numberp scale) (<= 1 scale most-positive-fixnum))
+          (error "Invalid context budget calibration"))
+        scale))
+     ((and snapshot
+           (eq provider (che-context-budget-snapshot-provider snapshot))
+           (equal model (che-context-budget-snapshot-model snapshot))
+           (numberp (che-context-budget-snapshot-provider-input snapshot))
+           (> (che-context-budget-snapshot-estimated-used snapshot) 0))
+      (max 1.0 (/ (float (che-context-budget-snapshot-provider-input snapshot))
+                  (che-context-budget-snapshot-estimated-used snapshot))))
+     (t 1.0))))
+
+(defun che-context-budget--record-calibration
+    (session provider model estimate reported)
+  "Retain request scale and update it from exact input REPORTED once measured."
+  (let* ((previous (che-session-metadata-get session 'contextBudgetCalibration))
+         (matches (and (equal (alist-get 'provider previous) (symbol-name provider))
+                       (equal (alist-get 'model previous) model)))
+         (scale (che-context-budget-estimate-scale session provider model))
+         (request-scale (if (and reported matches)
+                            (alist-get 'requestScale previous)
+                          che-context-token-estimate-scale)))
+    (unless (and (numberp request-scale)
+                 (<= 1 request-scale most-positive-fixnum))
+      (error "Invalid request context estimate scale"))
+    (when (and (numberp reported) (> reported 0) (> estimate 0))
+      (setq scale (max scale (* request-scale (/ (float reported) estimate)))))
+    (che-session-metadata-set
+     session 'contextBudgetCalibration
+     `((provider . ,(symbol-name provider)) (model . ,model)
+       (scale . ,scale) (requestScale . ,request-scale)
+       (requestEstimate . ,estimate)))))
+
 (cl-defun che-context-budget-record-snapshot
     (session state provider model &key provider-input provider-output)
   "Record request STATE for SESSION, PROVIDER and concrete MODEL.
@@ -596,6 +638,8 @@ usage, so the two facts never overwrite or masquerade as each other."
                  'required
                'within-limit)
              :allocations (che-context-allocation-table window))))
+      (che-context-budget--record-calibration
+       session provider model estimated reported)
       (che-context-budget--store-snapshot session snapshot))))
 
 (defun che-context-budget-record-provider-usage

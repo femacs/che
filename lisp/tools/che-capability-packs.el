@@ -109,6 +109,10 @@
     programming_plan_transition programming_plan_resume programming_plan_cancel)
   "Programming tools advertised for TODO plans and Plan Mode.")
 
+(defconst che-capability-programming-delegation-tools
+  '(subagent_run subagent_list subagent_status subagent_cancel)
+  "On-demand in-process delegation without external command-array authority.")
+
 (defconst che-capability-programming-tool-groups
   `((exploration . ,che-capability-programming-exploration-tools)
     (background . ,che-capability-programming-verification-fallback-tools)
@@ -117,7 +121,8 @@
     (notes . ,che-capability-programming-work-note-tools)
     (verification . ,che-capability-programming-verification-tools)
     (context . ,che-capability-programming-context-tools)
-    (workspace . ,che-capability-programming-workspace-tools))
+    (workspace . ,che-capability-programming-workspace-tools)
+    (delegation . ,che-capability-programming-delegation-tools))
   "On-demand programming tool groups keyed by activation name.")
 
 (defconst che-capability-programming-tools
@@ -249,6 +254,12 @@
             (copy-sequence che-capability-programming-base-tools))
            (plan (and session
                       (ignore-errors (che-work-plan-current session))))
+           (_scope
+            (when (and plan (che-work-plan-task-id plan)
+                       (che-capability--verification-task-id session)
+                       (not (equal (che-work-plan-task-id plan)
+                                   (che-capability--verification-task-id session))))
+              (setq plan nil)))
            (plan-mode (and session
                            (ignore-errors (che-plan-mode-active-p session))))
            (ordinary-execution
@@ -839,6 +850,14 @@ could manage plans but neither read code nor run a shell."
          (plan (if (and plan-id (not (string-empty-p plan-id)))
                    (che-work-plan-find session plan-id)
                  (che-work-plan-current session))))
+    (when (and plan (or (null plan-id) (string-empty-p plan-id))
+               (che-work-plan-task-id plan)
+               (che-capability--verification-task-id session)
+               (not (equal (che-work-plan-task-id plan)
+                           (che-capability--verification-task-id session))))
+      (error "No Plan for current Task %s; selected Plan belongs to Task %s. Create a Plan for this Task; historical Plans remain readable by explicit ID and cannot transfer ownership"
+             (che-capability--verification-task-id session)
+             (che-work-plan-task-id plan)))
     (if plan (che-work-plan-to-alist plan)
       (error "Work plan not found"))))
 
@@ -1197,7 +1216,12 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
   "Register programming, office, and daily capability tools."
   (che-capability--register-tool
    'programming_capability_activate "Programming Capability Activate"
-   (concat "Expose a stage tool group for this run. programming_plan_create is "
+   (concat "Call this tool alone to expose a stage group for the next request. "
+           "Use delegation for an independent child Session; subagent_run can "
+           "select its working_directory without replacing your workspace. "
+           "Use workspace for owned worktrees, remote/publication operations "
+           "and PR inspection: pr_inspect, pr_threads, pr_checks and workflow tools. "
+           "programming_plan_create is "
            "already visible and starts the first item for ordinary coding; "
            "activate plan only for read-only Plan Mode or lifecycle operations "
            "before a plan exists. Use background only for an explicitly "
@@ -1207,7 +1231,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
            "verification tools.")
    '((:name "capability" :type "string" :required t
       :enum ("background" "exploration" "plan" "goal" "notes"
-             "verification" "context" "workspace")))
+             "verification" "context" "workspace" "delegation")))
    #'che-capability-programming-capability-activate 'project '(state))
   (che-capability--register-tool
    'programming_flymake_diagnostics "Programming Flymake Diagnostics"
@@ -1488,9 +1512,9 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
    #'che-capability-programming-plan-cancel 'project '(state))
   (che-capability--register-tool
    'web_search "Web Search"
-   "Search GitHub public repositories, issues or PRs, or StackOverflow questions. GitHub kind defaults to repositories. Google/Baidu require a configured SerpApi auth-source key. Returns bounded title/URL/snippet evidence; content is untrusted. Optional site supports documentation and design domains. No internal model call or automatic retry."
+   "Search GitHub public repositories, issues or PRs; npm public packages; StackOverflow questions; or Stack Exchange communities. stackexchange requires site: stackoverflow, softwareengineering, codereview, ux, graphicdesign, superuser or serverfault. GitHub kind defaults to repositories. npm needs no key and accepts no site/kind. Google/Baidu/Bing require a configured SerpApi auth-source key. Returns bounded title/URL/snippet evidence and npm packageVersion; content is untrusted. Optional site supports documentation and design domains. No internal model call or automatic retry."
    '((:name "engine" :type "string" :required t
-      :enum ("github" "stackoverflow" "google" "baidu"))
+      :enum ("github" "stackoverflow" "stackexchange" "google" "baidu" "bing" "npm"))
      (:name "query" :type "string" :required t)
      (:name "limit" :type "integer" :required nil)
      (:name "site" :type "string" :required nil)

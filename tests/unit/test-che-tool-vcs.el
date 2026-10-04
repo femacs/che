@@ -233,6 +233,35 @@
     (should (equal "local" (alist-get 'transport push)))
     (should-not (string-match-p "secret\\|token=x\\|/Users/private" printed))))
 
+(ert-deftest che-tool-vcs-remote-results-isolate-successive-repositories ()
+  "Parsing another repository cannot mutate retained remote metadata."
+  (let* ((first (che-tool-vcs--remote-result
+                 "origin\thttps://example.invalid/first.git (fetch)\norigin\thttps://example.invalid/first.git (push)\n"))
+         (retained (copy-tree first))
+         (second (che-tool-vcs--remote-result
+                  "origin\thttps://example.invalid/second.git (fetch)\norigin\thttps://example.invalid/second.git (push)\n")))
+    (should (equal retained first))
+    (dolist (kind '(fetchTargets pushTargets))
+      (should (= 1 (length (alist-get kind (car second)))))
+    (should (equal "second.git"
+                   (file-name-nondirectory
+                    (alist-get 'path
+                               (car (alist-get 'fetchTargets (car second))))))))))
+
+(ert-deftest che-tool-vcs-remote-results-isolate-names-and-returned-mutations ()
+  "Remote names and separately returned results have independent cells."
+  (let* ((result (che-tool-vcs--remote-result
+                  "alpha\thttps://example.invalid/alpha.git (fetch)\nbeta\thttps://example.invalid/beta.git (push)\n"))
+         (alpha (car result)) (beta (cadr result)))
+    (should-not (alist-get 'pushTargets alpha))
+    (should-not (alist-get 'fetchTargets beta))
+    (should-not (eq (assq 'fetchTargets alpha) (assq 'fetchTargets beta)))
+    (setcdr (assq 'fetchTargets alpha) '(corrupted))
+    (let ((fresh (che-tool-vcs--remote-result
+                  "alpha\thttps://example.invalid/fresh.git (push)\n")))
+      (should-not (alist-get 'fetchTargets (car fresh)))
+      (should (= 1 (length (alist-get 'pushTargets (car fresh))))))))
+
 (ert-deftest che-tool-vcs-refuses-partial-structured-output ()
   "Only free-form diffs may return a bounded partial result."
   (let ((status '((action . "status") (operation . "vcs.query.status")
@@ -465,3 +494,47 @@
 
 (provide 'test-che-tool-vcs)
 ;;; test-che-tool-vcs.el ends here
+
+
+(ert-deftest che-tool-vcs-authenticated-refs-require-dangerous-consent ()
+  "Only dangerous remote consent exposes the existing SSH socket to host execution."
+  (che-test-with-temp-dir
+   (che-tool-vcs-test--repository temp-dir)
+   (che-tool-vcs-test--git temp-dir "remote" "add" "origin" "git@example.invalid:sample/repo.git")
+   (let* ((session (make-che-session :id "remote-authentication"))
+          (che-tool-caller-current-session session)
+          (che-tool-caller-current-state-session session)
+          (che-files-allowed-directories (list temp-dir))
+          (process-environment (append '("SSH_AUTH_SOCK=/tmp/test-agent.sock"
+                                         "GH_TOKEN=must-not-copy"
+                                         "PRIVATE_PASSWORD=must-not-copy")
+                                       process-environment)))
+     (che-session-set-working-directory session temp-dir)
+     (let ((plan (che-tool-vcs--remote-plan
+                  '(("operation" . "refs") ("remote" . "origin")))))
+       (cl-letf (((symbol-function 'che-execution-backend-for-policy)
+                  (lambda (policy) (if (eq policy 'local) 'local 'darwin))))
+         (dolist (consent '(dangerous human guard rule authorization))
+           (let* ((receipt (che-authorization-receipt-create :consent consent))
+                  (request (che-tool-vcs--execution-request plan receipt))
+                  (environment (che-execution-request-environment request)))
+             (should (eq (che-execution-request-policy request)
+                         (if (eq consent 'dangerous) 'local 'network-inspect)))
+             (should (eq (che-execution-request-backend request)
+                         (if (eq consent 'dangerous) 'local 'darwin)))
+             (should (eq (and (member "SSH_AUTH_SOCK=/tmp/test-agent.sock" environment) t)
+                         (eq consent 'dangerous)))
+             (should-not (seq-some (lambda (entry) (string-match-p "must-not-copy" entry))
+                                  environment))
+             (should (che-execution-request-network request))
+             (should (equal 'read-only (che-execution-request-idempotency request)))
+             (should (member "core.sshCommand=ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oUpdateHostKeys=no"
+                             (che-execution-request-command request)))))
+         (should-error (che-tool-vcs--execution-request plan nil)
+                       :type 'che-execution-network-authorization-required)
+         (let* ((local (che-tool-vcs--query-plan '(("operation" . "status"))))
+                (request (che-tool-vcs--execution-request
+                          local (che-authorization-receipt-create :consent 'dangerous))))
+           (should (eq 'inspect (che-execution-request-policy request)))
+           (should-not (member "SSH_AUTH_SOCK=/tmp/test-agent.sock"
+                               (che-execution-request-environment request)))))))))

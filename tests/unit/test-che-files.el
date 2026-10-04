@@ -2836,3 +2836,27 @@ truncated read leaves behind."
        (should (= (plist-get match :line-num) 2))
        (should (equal (plist-get match :context-before) "before\n"))
        (should (equal (plist-get match :context-after) "after\n"))))))
+
+
+(ert-deftest che-files-grep-schema-json-example-matches-emacs-alternatives ()
+  "Both published schemas give a usable JSON example for real file search."
+  (che-test-with-temp-dir
+   (let* ((che-tool-forge--registry (make-hash-table :test 'eq))
+          (che-files-allowed-directories (list temp-dir))
+          (file (expand-file-name "alternatives.txt" temp-dir)))
+     (che-files-register-built-in-tools)
+     (let* ((tool (che-tool-forge-get 'files_grep))
+            (spec (seq-find (lambda (item) (equal "files_grep" (plist-get item :name)))
+                            (che-files-as-tool-spec)))
+            (parameter (car (che-forged-tool-parameters tool)))
+            (description (plist-get parameter :description))
+            (published (plist-get (car (plist-get spec :parameters)) :description)))
+       (should (equal description published))
+       (should (string-match-p "Emacs regular expression" description))
+       (let* ((start (string-match "{" description))
+              (json (substring description start (1- (length description))))
+              (arguments (json-parse-string json :object-type 'alist))
+              (pattern (alist-get 'pattern arguments)))
+         (with-temp-file file (insert "foo\nbar\nfoo|bar\nother\n"))
+         (should (= 3 (plist-get (che-files-grep pattern file) :match-count)))
+         (should (= 1 (plist-get (che-files-grep "foo|bar" file) :match-count))))))))
