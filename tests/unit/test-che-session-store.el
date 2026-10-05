@@ -71,7 +71,7 @@ without reusing the module under test."
       (when (not (string-empty-p line))
         (let* ((record (json-parse-string line :object-type 'alist))
                (metadata (che-test-store-field record 'metadata)))
-          (when (and (equal (che-test-store-field record 'type) "state")
+          (when (and (member (che-test-store-field record 'type) '("state" "state-delta"))
                      (listp metadata))
             (setq states (1+ states))
             (setq recorded
@@ -139,10 +139,6 @@ borrowing whichever number a save happened to write."
    (che-test-store-isolated
     (let* ((session (che-session-create "ordered" 'gpt-4o))
            (file (che-session--file-name (che-session-id session)))
-           (append-expected
-            (concat (json-encode (che-session--stamp-storage-revision
-                                  (che-session--state-entry session) 2))
-                    "\n"))
            continued store)
       (unwind-protect
           (progn
@@ -167,7 +163,12 @@ borrowing whichever number a save happened to write."
               (should (= 2 (che-session-committed-revision session)))
               (should (= 2 (che-session-store-committed-revision store)))
               (should (= 2 (length (che-session-store-committed-ledger store))))
-              (should (equal (che-test-store-read file) (concat before append-expected)))
+              (let* ((suffix (substring (che-test-store-read file) (length before)))
+                     (record (json-parse-string suffix :object-type 'alist)))
+                (should (equal (alist-get 'type record) "state-delta"))
+                (should (= (alist-get 'baseRevision record) 1))
+                (should (= (alist-get 'revision (alist-get 'sessionStoreContext
+                                                           (alist-get 'metadata record))) 2)))
               (should (equal '(state continued) continued)))
             ;; The previous synchronous implementation must not write beside it.
             (should-error (che-session-save session))
@@ -538,7 +539,16 @@ borrowing whichever number a save happened to write."
                 (should (equal (che-session--message-entry sealed)
                                (car (plist-get view :messages))))
                 (should (equal name (che-test-store-field (plist-get view :state) 'name))))
-              (should (equal (concat first expected) (che-test-store-read file)))
+              (let* ((lines (split-string (substring (che-test-store-read file) (length first)) "\n" t))
+                     (old-lines (split-string first "\n" t))
+                     (old-state (json-parse-string (cadr old-lines) :object-type 'hash-table :null-object nil :false-object :json-false))
+                     (message (json-parse-string (car lines) :object-type 'hash-table :null-object nil :false-object :json-false))
+                     (delta (json-parse-string (cadr lines) :object-type 'hash-table :null-object nil :false-object :json-false))
+                     (state (che-session--expand-state-delta delta old-state)))
+                (should (= (length lines) 2))
+                (should (equal (gethash "type" delta) "state-delta"))
+                (should (equal expected (concat (json-encode message) "\n"
+                                                (json-encode state) "\n"))))
               (should-not (string-match-p "mutated during the delay"
                                           (che-test-store-read file)))
               ;; The after-save observers were shown the committed view, not

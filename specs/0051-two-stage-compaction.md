@@ -132,3 +132,14 @@ root，效果根就是用户的项目，而 dump 在会话 scratch 下 —— �
 已有历史、失败原因和副作用证据并结算终止。后续新的请求仍按既有上下文
 预算、确定性 digest 和 overflow 恢复合同独立准备。手动摘要入口不变。
 这不证明成功终止摘要、持久化或完整 GUI 路径已经非阻塞。
+
+## Transient request windows
+
+The bounded fallback window treats an assistant tool-call message and all matching
+parallel tool replies as an indivisible exchange, including internal methods
+represented by native tool calls. It never chooses individual replies by size.
+The exact current user request and latest exchange are mandatory; optional
+exchanges are admitted whole under the remaining token budget. If mandatory
+content cannot fit, the normal request budget check refuses the request instead
+of sending an incomplete tool protocol. Durable summaries still retain their
+existing safe-cut and publication contracts.

@@ -43,7 +43,7 @@ now cannot agree with an acknowledgement this runtime recorded earlier.")
   ;; SEALED the caller's immutable logical snapshot and INTENT the staged
   ;; delta.  A commit adopts SEALED/INTENT; a live caller object never is one.
   base-revision context sealed intent publication-check
-  bytes run-id dispatched dispatch-cancel preparation preparation-timer preparation-deadline preparation-cancel preparation-expires)
+  bytes run-id dispatched dispatch-cancel preparation preparation-timer preparation-deadline preparation-cancel preparation-expires (controls nil))
 
 (cl-defstruct (che-session-store-handle (:constructor che-session-store--handle-create))
   "Detached observation of one candidate outcome."
@@ -315,6 +315,63 @@ Return non-nil when the phase ran or was absent, nil when it failed."
          (dolist (entry entries)
            (che-session-store--settle store (nth 0 entry) 'indeterminate (nth 2 entry))))))))
 
+(defun che-session-store--defer-control (store admission refusal)
+  "Join ADMISSION before the current publication's ordinary continuation.
+REFUSAL observes failure without granting effect authority. Return owned cleanup.
+This is a transient intent, never a writer job or a committed control handle."
+  (che-session-store--assert-owner store)
+  (let* ((candidate (che-session-store-publication store))
+         (handle (and candidate (che-session-store-candidate-handle candidate))))
+    (unless (and candidate (not (che-session-store-frozen-p store))
+                 (eq (che-session-store-handle-status handle) 'queued)
+                 (functionp admission) (functionp refusal))
+      (error "No owned publication can defer this control"))
+    (when (>= (length (che-session-store-candidate-controls candidate))
+              che-session-store-pending-limit)
+      (error "Publication control queue is full"))
+    (let ((intent (vector t admission refusal)))
+      (setf (che-session-store-candidate-controls candidate)
+            (append (che-session-store-candidate-controls candidate) (list intent)))
+      (che-session-store-handle-then
+       handle
+       (lambda (result)
+         (when (aref intent 0)
+           (let ((failed (aref intent 2)))
+             (aset intent 0 nil) (aset intent 1 nil) (aset intent 2 nil)
+             (setf (che-session-store-candidate-controls candidate)
+                   (delq intent (che-session-store-candidate-controls candidate)))
+             (funcall failed result)))))
+      (lambda ()
+        (aset intent 0 nil) (aset intent 1 nil) (aset intent 2 nil)
+        (setf (che-session-store-candidate-controls candidate)
+              (delq intent (che-session-store-candidate-controls candidate)))))))
+
+(defun che-session-store--admit-controls (store candidate)
+  "Admit CANDIDATE's owned intents in order after adoption, before continuation."
+  (let ((valid t) (handle (che-session-store-candidate-handle candidate)))
+    (while (and valid (che-session-store-candidate-controls candidate))
+      (let* ((intent (pop (che-session-store-candidate-controls candidate)))
+             (admit (aref intent 1)) (refuse (aref intent 2)) (active (aref intent 0)))
+        ;; Revoke the slot before calling code that can reenter the store.
+        (aset intent 0 nil) (aset intent 1 nil) (aset intent 2 nil)
+        (when active
+          (condition-case err
+              (progn
+                (che-session-store--assert-owner store)
+                (when (che-session-store-frozen-p store) (error "Control owner frozen"))
+                (funcall admit)
+                ;; A reentrant control can close or replace its own store.
+                ;; Recheck before another control or the ordinary continuation.
+                (che-session-store--assert-owner store)
+                (when (che-session-store-frozen-p store) (error "Control owner revoked")))
+            (error
+             (setq valid nil)
+             (setf (che-session-store-handle-reason handle)
+                   (concat "control admission failed: " (error-message-string err)))
+             (che-session-store--freeze store "control admission failed after publication")
+             (condition-case nil (funcall refuse handle) (error nil)))))))
+    valid))
+
 (defun che-session-store--finish-publication (store candidate value verdict)
   "Settle the exact owned verification once; late completions are inert."
   (when (eq candidate (che-session-store-publication store))
@@ -348,6 +405,7 @@ Return non-nil when the phase ran or was absent, nil when it failed."
             (not (eq store (gethash (che-session-store-key store) che-session-store--stores))))
         (setf (che-session-store-handle-reason handle)
               "publication owner revoked before continuation"))
+       ((not (che-session-store--admit-controls store candidate)) nil)
        ((not (che-session-store--invoke candidate 'continuation value))
         (che-session-store--freeze store "continuation failed after commit")
         (setf (che-session-store-handle-reason handle) "continuation failed after commit")))

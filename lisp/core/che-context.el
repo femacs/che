@@ -928,6 +928,21 @@ carrying code capability, so it is in the same variable as any other."
           nil)))
     result))
 
+(defun che-context--tool-exchange-groups (messages)
+  "Partition MESSAGES into indivisible assistant/tool exchanges."
+  (let (groups current pending)
+    (dolist (message messages)
+      (push message current)
+      (pcase (che-message-role message)
+        (:assistant (setq pending (append pending (che-session--tool-call-ids message))))
+        (:tool (setq pending (cl-remove (che-session--tool-result-id message)
+                                        pending :test #'equal))))
+      (unless pending
+        (push (nreverse current) groups)
+        (setq current nil)))
+    (when current (push (nreverse current) groups))
+    (nreverse groups)))
+
 (defun che-context--recent-window-with-summary (msgs max-tokens)
   "Keep systems, the exact current user request and a recent bounded window."
   (pcase-let* ((`(,systems ,conversation) (che-context--partition-system-messages msgs))
@@ -935,13 +950,22 @@ carrying code capability, so it is in the same variable as any other."
                                         (lambda (message) (eq :user (che-message-role message)))
                                         conversation))))
                (latest (car (last conversation)))
-               (mandatory (delete-dups (delq nil (list current-user latest))))
-               (optional (seq-remove (lambda (message) (memq message mandatory)) conversation))
+               (groups (che-context--tool-exchange-groups conversation))
+               (mandatory-groups
+                (seq-filter (lambda (group) (or (memq current-user group) (memq latest group))) groups))
+               (mandatory (apply #'append mandatory-groups))
+               (optional (seq-remove (lambda (group) (memq group mandatory-groups)) groups))
                (summary (che-context--summary-message conversation))
                (budget (max 0 (- max-tokens (che-context-total-tokens systems)
                                  (che-context-message-tokens summary)
                                  (che-context-total-tokens mandatory))))
-               (selected (append mandatory (che-context-sliding-window optional budget)))
+               (selected
+                (let ((kept mandatory) (used 0))
+                  (dolist (group (reverse optional))
+                    (let ((cost (che-context-total-tokens group)))
+                      (when (<= (+ used cost) budget)
+                        (setq kept (append group kept) used (+ used cost)))))
+                  kept))
                (recent (seq-filter (lambda (message) (memq message selected)) conversation))
                (omitted (seq-remove (lambda (message) (memq message selected)) conversation)))
     (append systems

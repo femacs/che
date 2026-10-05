@@ -19,6 +19,13 @@ does not duplicate session, Goal, plan, task, workspace, approval, execution,
 artifact, event, Trace or Eval state. Specs M22-M26 remain the implementation
 contracts; this spec decides when their composition is fit for ordinary use.
 
+Implementation selection must establish the actual Git default branch and current
+delivery baseline before editing. A historical candidate or stale checkout is not
+proof that work is still missing. Already-delivered candidates are excluded and
+another unresolved item may be selected within the existing human scope. Preserve
+unrelated user work; use an owned workspace at the verified revision when needed.
+Unavailable baseline evidence is an explicit blocker, never a missing-feature claim.
+
 ## Current Delivery State
 
 The current program is divided by evidence, not by how long the original Goal

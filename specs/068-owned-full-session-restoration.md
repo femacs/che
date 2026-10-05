@@ -292,3 +292,39 @@ Required behavior gates before activation:
    Worst permitted node finalization and final publication are included. No completed
    business task is replayed merely for a benchmark. Isolated timer evidence is not
    graphical acceptance. Existing broader failures remain explicit until rerun.
+
+## Incremental Metadata State Records
+
+The logical Session state remains complete. The journal protocol consists of a
+full `state` checkpoint and subsequent `state-delta` records; these are distinct
+record kinds in one explicit protocol, not alternative guessed formats. Replace
+transactions write full checkpoints. Append transactions with an admitted state
+predecessor write incremental metadata records. Existing evidence is never
+rewritten, migrated or removed.
+
+A `state-delta` contains every normal state field, with type `state-delta`, plus
+exactly `baseRevision`, `metadataReuse` and `metadataOrder`. `metadata` contains
+only changed or newly added top-level metadata members. `metadataReuse` is an
+array of unchanged member names borrowed from the immediately preceding state.
+`metadataOrder` is the complete ordered array of resulting member names. Changed
+and reused names must be unique, disjoint and together equal that ordered set.
+Names absent from the ordered set are removed; explicit null values remain real
+members. `baseRevision` must equal the preceding state's recorded revision. All
+non-metadata state fields remain complete and use the existing closed schema.
+
+The writer derives these records from the same private admitted predecessor and
+logical entries used by publication composition. Exact payload verification
+recomputes the physical records from the captured seal, and still compares the
+full logical candidate against the authoritative predecessor plus logical entries.
+A delta is not authority to skip an ACK, source guard or context/revision check.
+Readers reject missing predecessors, wrong bases, unknown keys, duplicate names,
+missing reuse members and malformed partitions before producing a full state.
+Every historical state is validated; only the final complete state is projected
+for owned restoration. Header identity, captured source digest and ordered revision
+validation are unchanged. Transcript and raw transport records are unchanged.
+
+This replacement addresses repeated *unchanged* metadata bodies. A changed
+top-level metadata value is still written in full; structural sub-value sharing
+and bounded full-view copying remain separate performance work. No claim that
+this format alone makes large-value comparison or all restoration UI work bounded
+is permitted.

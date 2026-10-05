@@ -312,3 +312,36 @@ event/continuation ordering, restart and viewer/export/retention surfaces. This
 Spec's implemented status describes the current runtime, not completed Spec 059
 acceptance. No timer-based fire-and-forget persistence, guessed inline/reference
 formats, integrity bypass or deletion of useful pending work is authorized.
+
+## Controls During Owned Publication
+
+A live control arriving during an owned publication verification is a bounded
+runtime intent, not a durable acceptance and not a second writer. Pause/hold/resume
+return `pending-publication` while awaiting admission; their committed continuation
+remains the only acceptance notification. Consecutive duplicate pending requests for the same
+Run operation return nil; an intervening opposite operation is not coalesced. The intent captures the exact registered store, Session
+and Run identity and inherits the current verification's deadline and refusal.
+At most64 intents may attach to one publication; overflow refuses explicitly.
+No polling timer, restarted deadline or model request is introduced.
+
+After exact ACK, verification and live adoption, pending controls are admitted in
+arrival order *before* the predecessor's ordinary continuation. Each control uses
+the then-current owned preparation head and ordinary revision/CAS rules. Normal
+safe-boundary logic waits for these new control records before model/tool effects.
+Admission failure closes the dependent continuation; publication refusal/close
+settles pending intents as storage failures exactly once. Cancelled/obsolete intents
+are inert. Neither an intent nor a physical ACK is published control acceptance.
+
+Force-stop immediately fences the runtime as closing and cancels its owned work
+once. It then admits stopping, per-call cancellation and the terminal record through
+the ordered storage chain. A busy verification defers this durable work; it does
+not turn a legitimate wait into a terminal error. Runtime completion and stopped
+notifications remain gated by the terminal record's successful publication. A failed
+publication reports error/unknown storage outcome instead of claiming stopped.
+Terminal persistence from other finish paths follows the same deferred boundary.
+Late transport/tool callbacks cannot replace closing or stopped with another state.
+
+These intents are transient closures and never enter the journal, restart context
+or provider request. Cold restoration still relies exclusively on committed Run,
+Task, source receipts and revisions. No automatic restart or replay follows a
+refused/unknown control publication.

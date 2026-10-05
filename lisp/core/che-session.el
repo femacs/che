@@ -753,9 +753,7 @@ encoding; its owner must validate composition and bytes before writer dispatch."
                       (gethash (che-session--authority-key session) che-session--committed-views)))
          (view (che-session--stamped-view (che-session--logical-view session context)
                                           revision))
-         (bytes (unless deferred
-                  (if delta (che-session--entries-bytes delta)
-                    (che-session--view-bytes view)))))
+         (bytes nil))
     (when (and (not deferred) committed delta
                (not (equal (che-session--view-bytes view)
                            (che-session--view-bytes
@@ -764,17 +762,102 @@ encoding; its owner must validate composition and bytes before writer dispatch."
       ;; mutation; anything else would publish or drop state that was never
       ;; staged.
       (error "Session candidate does not extend its committed revision"))
-    (list :session-id (copy-sequence (che-session-id session))
+    (let ((seal (list :session-id (copy-sequence (che-session-id session))
           :store-key (che-session-store--copy-detached (che-session-store-key store))
           :kind kind
           :base-revision base
           :digest (and bytes (secure-hash 'sha256 (encode-coding-string bytes 'utf-8-unix)))
-          :predecessor-view (and deferred committed delta
+          :predecessor-view (and committed delta
                                  (che-session-store--copy-detached committed))
           :context (che-session-store--copy-detached context)
           :view view
           :entries delta
           :session (che-session--detached-session session))))
+      (unless deferred
+        (setq bytes (che-session--entries-bytes (che-session--journal-entries seal)))
+        (setf (plist-get seal :digest)
+              (secure-hash 'sha256 (encode-coding-string bytes 'utf-8-unix))))
+      seal)))
+
+(defun che-session--journal-entries (seal)
+  "Derive physical append records from SEAL's admitted logical predecessor.
+Metadata references are scoped to the immediately preceding state, never files."
+  (if (eq (plist-get seal :kind) 'replace-jsonl)
+      (let ((view (plist-get seal :view)))
+        (cons (plist-get view :header)
+              (cons (plist-get view :state) (plist-get view :messages))))
+    (let ((previous (plist-get (plist-get seal :predecessor-view) :state)) records)
+      (dolist (entry (plist-get seal :entries))
+        (if (not (equal (alist-get 'type entry) "state"))
+            (push entry records)
+          (unless previous (error "Incremental state requires its admitted predecessor"))
+          (let* ((old (alist-get 'metadata previous))
+                 (metadata (alist-get 'metadata entry))
+                 (base (alist-get 'revision (alist-get che-session-storage-context-metadata-key old)))
+                 (delta (mapcar (lambda (member) (cons (car member) (cdr member))) entry))
+                 changed reused order)
+            (unless (and (integerp base) (> base 0))
+              (error "Incremental state requires a recorded predecessor revision"))
+            (dolist (member metadata)
+              (let ((prior (assq (car member) old))
+                    (name (symbol-name (car member))))
+                (push name order)
+                (if (and prior (equal (cdr prior) (cdr member)))
+                    (push name reused)
+                  (push member changed))))
+            (setcdr (assq 'type delta) "state-delta")
+            (setcdr (assq 'metadata delta) (nreverse changed))
+            (push (append delta
+                          (list (cons 'baseRevision base)
+                                (cons 'metadataReuse (vconcat (nreverse reused)))
+                                (cons 'metadataOrder (vconcat (nreverse order))))) records)
+            (setq previous entry))))
+      (nreverse records))))
+
+(defun che-session--expand-state-delta (raw previous)
+  "Validate physical RAW against PREVIOUS and return one full raw JSON state.
+Neither input is mutated. This runs in the owned reader for executable restore."
+  (unless (and (hash-table-p raw) (hash-table-p previous))
+    (error "Incremental state has no predecessor"))
+  (let ((keys (append che-session--state-json-keys
+                      '(baseRevision metadataReuse metadataOrder))))
+    (unless (and (= (hash-table-count raw) (length keys))
+                 (cl-every (lambda (key) (not (eq (gethash (symbol-name key) raw :absent) :absent))) keys))
+      (error "Invalid incremental state keys")))
+  (let* ((old (gethash "metadata" previous))
+         (changes (gethash "metadata" raw))
+         (context (and (hash-table-p old) (gethash "sessionStoreContext" old)))
+         (base (and (hash-table-p context) (gethash "revision" context)))
+         (reuse (gethash "metadataReuse" raw))
+         (order (gethash "metadataOrder" raw))
+         (seen (make-hash-table :test #'equal))
+         (metadata (make-hash-table :test #'equal))
+         (state (copy-hash-table raw)))
+    (unless (and (integerp base) (> base 0) (equal base (gethash "baseRevision" raw))
+                 (or (null changes) (hash-table-p changes))
+                 (vectorp reuse) (vectorp order))
+      (error "Invalid incremental state predecessor or members"))
+    (seq-doseq (name reuse)
+      (unless (and (stringp name) (not (gethash name seen))
+                   (not (eq (gethash name old :absent) :absent)))
+        (error "Invalid reused metadata member"))
+      (puthash name t seen))
+    (when changes
+      (maphash (lambda (name _value)
+                 (when (gethash name seen) (error "Overlapping metadata members"))
+                 (puthash name t seen)) changes))
+    (unless (= (length order) (hash-table-count seen))
+      (error "Incomplete metadata member order"))
+    (seq-doseq (name order)
+      (unless (and (stringp name) (gethash name seen))
+        (error "Invalid or duplicate metadata member order"))
+      (remhash name seen)
+      (puthash name (if (and changes (not (eq (gethash name changes :absent) :absent)))
+                        (gethash name changes) (gethash name old)) metadata))
+    (dolist (key '("baseRevision" "metadataReuse" "metadataOrder")) (remhash key state))
+    (puthash "type" "state" state)
+    (puthash "metadata" (and (> (hash-table-count metadata) 0) metadata) state)
+    state))
 
 (defun che-session--commit-publication (verification &optional adoption)
   "Return the callback adopting the owned VERIFICATION's sealed snapshot.
@@ -804,9 +887,7 @@ STORE's preparation lifecycle. ADOPTION runs only after exact ACK verification."
     (error "Session seal belongs to another storage owner"))
   (let* ((kind (plist-get seal :kind))
          (bytes (unless preparation
-                  (if (eq kind 'replace-jsonl)
-                      (che-session--view-bytes (plist-get seal :view))
-                    (che-session--entries-bytes (plist-get seal :entries)))))
+                  (che-session--entries-bytes (che-session--journal-entries seal))))
          (verification (and bytes (che-session-publication-seal-create
                                    seal (encode-coding-string bytes 'utf-8-unix))))
          (publish (and verification (che-session--commit-publication verification adoption)))
@@ -1165,6 +1246,8 @@ Later state entries override earlier ones. Corrupt lines are skipped."
              ;; final state needs recursive value conversion. Old states
              ;; can contain large historical run snapshots.
              (let ((kind (gethash "type" entry)))
+               (when (equal kind "state-delta")
+                 (setq entry (che-session--expand-state-delta entry state) kind "state"))
                (unless (equal kind "state")
                  (setq entry (che-session--decoded-json-value entry)))
                (pcase kind

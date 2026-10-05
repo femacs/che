@@ -403,3 +403,30 @@ a whole file to keep 120 characters of it."
 
 (provide 'test-che-context)
 ;;; test-che-context.el ends here
+
+(ert-deftest che-context-window-keeps-complete-parallel-tool-exchanges ()
+  "A tight transient window cannot split calls from their replies."
+  (let* ((user (make-che-message :id "goal" :role :user :content "Implement"))
+         (a (make-che-message :id "calls" :role :assistant :content ""
+                              :tool-calls '((:id "one" :name "read" :arguments nil)
+                                            (:id "two" :name "read" :arguments nil))))
+         (one (make-che-message :id "one-result" :role :tool
+                                :content (make-string 2000 ?a)
+                                :metadata '(:tool-call-id "one")))
+         (two (make-che-message :id "two-result" :role :tool :content "small"
+                                :metadata '(:tool-call-id "two")))
+         (b (make-che-message :id "method" :role :assistant :content ""
+                              :tool-calls '((:id "report" :name "progress_report" :arguments nil))))
+         (reply (make-che-message :id "report-result" :role :tool :content "accepted"
+                                  :metadata '(:tool-call-id "report")))
+         (messages (list user a one two b reply)))
+    (dolist (budget '(30 100 1000))
+      (let* ((window (che-context--recent-window-with-summary messages budget))
+             (present (mapcar #'che-message-id window)))
+        (should (member "goal" present))
+        (should (member "method" present))
+        (should (member "report-result" present))
+        (should (eq (not (null (member "calls" present)))
+                    (not (null (member "one-result" present)))))
+        (should (eq (not (null (member "calls" present)))
+                    (not (null (member "two-result" present)))))))))

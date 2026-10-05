@@ -508,6 +508,48 @@ function never executes remote, integration, workspace or local cleanup."
       (che-goal-link-task session (che-task-id task)))
     task))
 
+(declare-function che-code--compose-system-prompt "che-code" ())
+
+(defun che-agent--prepare-coding-config (config)
+  "Project coding instructions and tool protocol at the shared admission point.
+The caller's history and persistent Session are never mutated."
+  (let ((session (plist-get config :session)))
+    (if (not (and session (che-session-metadata-get session 'code-enabled)))
+        config
+      (require 'che-code)
+      (let* ((coding (che-code--compose-system-prompt))
+             (messages (plist-get config :messages))
+             found projected)
+        (unless (and (stringp coding) (not (string-blank-p coding)))
+          (error "Coding admission requires nonblank coding instructions"))
+        (setq projected
+              (mapcar
+               (lambda (message)
+                 (let ((base (plist-get (che-message-metadata message)
+                                        :tool-system-prompt-base)))
+                   (if (not (and (eq (che-message-role message) :system)
+                                 (stringp base)))
+                       message
+                     (when found (error "Multiple tool system instruction owners"))
+                     (setq found t)
+                     (unless (string-match-p (regexp-quote coding) base)
+                       (setq base (concat coding "\n\n" base)))
+                     (let ((copy (copy-che-message message)))
+                       (setf (che-message-metadata copy)
+                             (plist-put (copy-sequence (che-message-metadata copy))
+                                        :tool-system-prompt-base base)
+                             (che-message-content copy)
+                             base)
+                       copy))))
+               messages))
+        (unless found
+          (push (make-che-message
+                 :id "system-tools" :role :system :timestamp (current-time)
+                 :content coding
+                 :metadata (list :tool-system-prompt-base coding))
+                projected))
+        (plist-put (copy-sequence config) :messages projected)))))
+
 (defun che-agent-start (config)
   "Start an agent run from CONFIG and return the run state.
 
@@ -563,6 +605,7 @@ Events are delivered synchronously through :on-event.  The final
                             (che-session-new-message-id "agent-task"))))
   (setq config (che-agent-profile-restrict-config
                 (che-agent-profile-prepare-config config)))
+  (setq config (che-agent--prepare-coding-config config))
   (let* ((session (plist-get config :session))
          (provider (plist-get config :provider))
          (attach-record (plist-get config :attach-record))
@@ -849,37 +892,111 @@ Events are delivered synchronously through :on-event.  The final
   (che-session-new-message-id
    (format "%s-%s" (che-agent-run-state-run-id run) operation)))
 
-(defun che-agent--request-intervention (run operation &optional operation-id continuation)
+(defun che-agent--control-storage-failed (run operation handle requested-reason)
+  "Fence RUN and expose a deferred control failure without claiming acceptance."
+  (unless (che-agent-run-state-done run)
+    (let ((cancelled (che-agent-run-state-cancelled run)))
+      (setf (che-agent-run-state-status run) 'closing
+            (che-agent-run-state-cancelled run) t)
+      (che-agent--publish-finish
+       run 'error (list :kind 'control-publication-failed :operation operation
+                        :storage-status (che-session-store-handle-status handle)
+                        :storage-reason (che-session-store-handle-reason handle)
+                        :storage-operation-id (che-session-store-handle-id handle)
+                        :requested-reason requested-reason
+                        :uncancelled-operation-ids
+                        (unless cancelled (che-agent--cancel-owned-work run)))))))
+
+(defun che-agent--after-publication (run operation admission &optional requested-reason)
+  "Admit OPERATION after RUN's busy owned publication, before its continuation.
+Return pending-publication for a transient intent, nil for a duplicate, or the
+ordinary admission result. This never reports a committed control early."
+  (condition-case err
+      (let* ((session (che-agent-run-state-session run))
+             (store (che-session-storage session)))
+        (if (not (che-session-store-publication store))
+            (funcall admission)
+          (unless (and (che-agent-run-state-pending-controls run)
+                       (eq operation (aref (car (che-agent-run-state-pending-controls run)) 0)))
+            (let* ((run-id (copy-sequence (che-agent-run-state-run-id run)))
+                   (session-id (copy-sequence (che-session-id session)))
+                   (intent (vector operation nil))
+                   (release (lambda ()
+                              (when (aref intent 1) (funcall (aref intent 1)))
+                              (aset intent 1 nil)
+                              (setf (che-agent-run-state-pending-controls run)
+                                    (delq intent (che-agent-run-state-pending-controls run))))))
+              (push intent (che-agent-run-state-pending-controls run))
+              (condition-case err
+                  (progn
+                    (aset intent 1
+                          (che-session-store--defer-control
+                           store
+                           (lambda ()
+                             (funcall release)
+                             (unless (and (eq session (che-agent-run-state-session run))
+                                          (equal session-id (che-session-id session))
+                                          (equal run-id (che-agent-run-state-run-id run)))
+                               (error "Deferred control source identity changed"))
+                             (when (and (not (che-agent-run-state-done run))
+                                        (or (memq operation '(stop finish))
+                                            (not (che-agent-ending-p run))))
+                               (funcall admission)))
+                           (lambda (handle)
+                             (funcall release)
+                             (che-agent--control-storage-failed run operation handle requested-reason))))
+                    'pending-publication)
+                (error (funcall release) (signal (car err) (cdr err))))))))
+    (error
+     (if (memq operation '(stop finish))
+         (let ((cancelled (che-agent-run-state-cancelled run)))
+           (setf (che-agent-run-state-status run) 'closing
+                 (che-agent-run-state-cancelled run) t)
+           (che-agent--publish-finish
+            run 'error (list :storage-status 'refused :storage-reason (error-message-string err)
+                             :operation operation :requested-reason requested-reason
+                             :uncancelled-operation-ids
+                             (unless cancelled (che-agent--cancel-owned-work run)))))
+       (signal (car err) (cdr err))))))
+
+(defun che-agent--request-intervention (run operation &optional operation-id continuation closing-stop)
   "Request OPERATION for RUN; call CONTINUATION only after committed publication."
   (unless (or (null continuation) (functionp continuation))
     (error "Invalid committed control continuation"))
-  (when (and (che-agent-run-state-p run) (not (che-agent-ending-p run)))
-    (let* ((session (che-agent-run-state-session run))
-           (run-id (che-agent-run-state-run-id run))
-           (record (and session
-                        (che-run-intervention--require-prepared session run-id)))
-           (state (and record (che-run-intervention-state record))))
-      (unless record
-        (user-error "This run has no durable intervention record"))
-      (cond
-       ((or (and (eq operation 'pause) (memq state '(pause-pending paused)))
-            (and (eq operation 'hold) (memq state '(hold-pending held)))
-            (and (eq operation 'resume) (eq state 'running))
-            (and (eq operation 'stop) (memq state '(stopping stopped))))
-        nil)
-       (t
-        (che-agent--observe-storage
-         run
-         (che-run-intervention-request
-          session run-id (che-run-intervention-revision record) operation
-          (or operation-id
-              (che-agent--intervention-operation-id run operation))
-          :committed-continuation
-          (lambda (committed)
-            (when (eq operation 'resume)
-              (che-agent-continue-intervention run))
-            (when continuation (funcall continuation committed))))
-         operation))))))
+  (when (and (che-agent-run-state-p run) (not (che-agent-run-state-done run))
+             (or (not (che-agent-ending-p run)) (and closing-stop (eq operation 'stop))))
+    (let ((store (che-session-storage (che-agent-run-state-session run))))
+      (if (che-session-store-publication store)
+          (let ((id (or operation-id (che-agent--intervention-operation-id run operation))))
+            (che-agent--after-publication
+             run operation
+             (lambda () (che-agent--request-intervention run operation id continuation closing-stop))))
+        (let* ((session (che-agent-run-state-session run))
+               (run-id (che-agent-run-state-run-id run))
+               (record (and session
+                            (che-run-intervention--require-prepared session run-id)))
+               (state (and record (che-run-intervention-state record))))
+          (unless record
+            (user-error "This run has no durable intervention record"))
+          (cond
+           ((or (and (eq operation 'pause) (memq state '(pause-pending paused)))
+                (and (eq operation 'hold) (memq state '(hold-pending held)))
+                (and (eq operation 'resume) (eq state 'running))
+                (and (eq operation 'stop) (memq state '(stopping stopped))))
+            nil)
+           (t
+            (che-agent--observe-storage
+             run
+             (che-run-intervention-request
+              session run-id (che-run-intervention-revision record) operation
+              (or operation-id
+                  (che-agent--intervention-operation-id run operation))
+              :committed-continuation
+              (lambda (committed)
+                (when (eq operation 'resume)
+                  (che-agent-continue-intervention run))
+                (when continuation (funcall continuation committed))))
+             operation))))))))
 
 (defun che-agent-pause (run &optional operation-id continuation)
   "Pause RUN at its next safe boundary without cancelling current work."
@@ -945,32 +1062,45 @@ alone.  This keeps UI supersession from cancelling intent it did not create."
         (setf (che-agent-run-state-pending-model-switch run) nil)
         t))))
 
+(defun che-agent--persist-stop (run terminal-reason operation-id continuation)
+  "Persist RUN's stop after its immediate runtime fence, through ordered storage."
+  (let* ((session (che-agent-run-state-session run))
+         (run-id (che-agent-run-state-run-id run))
+         (unresolved (and (listp terminal-reason)
+                          (plist-get terminal-reason :uncancelled-operation-ids))))
+    (condition-case err
+        (progn
+          (when (and session (che-session-id session)
+                     (che-session-created-at session) (che-session-updated-at session))
+            (che-agent--request-intervention run 'stop operation-id continuation t)
+            (che-run-intervention-cancel-open-tool-calls
+             session run-id (format "%s" terminal-reason) unresolved))
+          (che-agent--finish-persist run 'stopped terminal-reason))
+      (error
+       (che-agent--finish-persist
+        run 'error (list :kind 'stop-admission-failed
+                        :cause (error-message-string err)
+                        :uncancelled-operation-ids unresolved))))))
+
 (defun che-agent-stop (run &optional reason operation-id continuation)
-  "Force-stop RUN and all work it owns without starting later effects."
+  "Fence RUN now; report stopped only after owned terminal publication."
   (when (and (che-agent-run-state-p run) (not (che-agent-ending-p run)))
-    ;; Cancellation precedes any admission that could fail or notify observers.
-    (setf (che-agent-run-state-cancelled run) t)
-    (let* ((session (che-agent-run-state-session run))
-           (run-id (che-agent-run-state-run-id run))
-           (unresolved (che-agent--cancel-owned-work run))
+    ;; Fence before cancellation callbacks, including synchronous reentrancy.
+    (setf (che-agent-run-state-cancelled run) t
+          (che-agent-run-state-status run) 'closing)
+    (let* ((unresolved (che-agent--cancel-owned-work run))
            (terminal-reason
             (if unresolved
                 (list :kind (or reason 'force-stopped)
                       :uncancelled-operation-ids unresolved)
-              (or reason 'force-stopped))))
-      (condition-case err
-          (progn
-            (when (and session (che-session-id session)
-                       (che-session-created-at session) (che-session-updated-at session))
-              (che-agent--request-intervention run 'stop operation-id continuation)
-              (che-run-intervention-cancel-open-tool-calls
-               session run-id (format "%s" (or reason 'force-stopped)) unresolved))
-            (che-agent--finish run 'stopped terminal-reason))
-        (error
-         (che-agent--finish
-          run 'error (list :kind 'stop-admission-failed
-                           :cause (error-message-string err)
-                           :uncancelled-operation-ids unresolved))))
+              (or reason 'force-stopped)))
+           (admit (lambda ()
+                    (che-agent--persist-stop run terminal-reason operation-id continuation)))
+           (session (che-agent-run-state-session run)))
+      (if (and session (che-session-id session)
+               (che-session-created-at session) (che-session-updated-at session))
+          (che-agent--after-publication run 'stop admit terminal-reason)
+        (funcall admit))
       t)))
 
 (defun che-agent--queue-message (run queue message)

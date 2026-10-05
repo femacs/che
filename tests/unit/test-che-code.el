@@ -62,6 +62,16 @@
               "Do not rerun a failing verification command unless code, configuration, environment, or relevant evidence has changed")
              prompt))))
 
+(ert-deftest che-code-baseline-discipline-survives-custom-persona ()
+  "A custom persona cannot omit current-baseline implementation discipline."
+  (let ((che-code-system-prompt "CUSTOM PERSONA")
+        (che-code-highest-priority-rules '("CUSTOM TASK RULE")))
+    (let ((prompt (che-code--compose-system-prompt)))
+      (should (string-match-p "Before editing, verify the current delivery baseline" prompt))
+      (should (string-match-p "Exclude delivered candidates" prompt))
+      (should (string-match-p "continue within the authorized scope" prompt))
+      (should (string-match-p "Preserve user work" prompt)))))
+
 ;; ------------------------------------------------------------------
 ;; Capability is a session property
 ;; ------------------------------------------------------------------

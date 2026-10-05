@@ -6429,56 +6429,14 @@ roles explicit and carries the standing AGENTS.md rule for every scope."
                          (che-work-target-id active-target)))))))
 
 (defun che-ui--project-context (session)
-  "Return scoped project context fragments for SESSION.
-
-Instructions are discovered independently from the stable root, current
-working directory and explicit active target, then deduplicated by fragment
-identity."
-  (when (fboundp 'che-project-instruction-graph)
-    (let* ((cwd (or (che-session-working-directory session)
-                    default-directory))
-           (root (che-session-root-directory session))
-           (active-target (che-work-target-active session))
-           (starts (delete-dups
-                    (mapcar #'file-truename
-                            (delq nil
-                                  (list root cwd
-                                        (and active-target
-                                             (che-work-target-root
-                                              active-target)))))))
-           (seen (make-hash-table :test 'equal))
-           (fragments nil)
-           (source-count 0)
-           (diagnostics nil))
-      (dolist (start starts)
-        (let ((graph (ignore-errors (che-project-instruction-graph start))))
-          (when graph
-            (setq source-count
-                  (+ source-count
-                     (length (plist-get graph :source-files)))
-                  diagnostics
-                  (append diagnostics (plist-get graph :diagnostics)))
-            (dolist (fragment (plist-get graph :fragments))
-              (unless (gethash (che-context-fragment-id fragment) seen)
-                (puthash (che-context-fragment-id fragment) t seen)
-                (push fragment fragments))))))
-      (when (and fragments (fboundp 'che-event-publish))
-        (che-event-publish
-         (che-event-create
-          :type 'instruction-graph-observed
-          :session-id (che-session-id session) :source 'project-context
-          :payload
-          `((sourceCount . ,source-count)
-            (fragmentCount . ,(length fragments))
-            (diagnosticCount . ,(length diagnostics))
-            (diagnosticTypes
-             . ,(vconcat
-                 (delete-dups
-                  (mapcar (lambda (item) (plist-get item :type))
-                          diagnostics))))))))
-      (cons (che-ui--session-directories-fragment
-             session root cwd active-target)
-            (nreverse fragments)))))
+  "Return scoped project context fragments for SESSION."
+  (let* ((cwd (or (che-session-working-directory session) default-directory))
+         (root (che-session-root-directory session))
+         (target (che-work-target-active session)))
+    (cons (che-ui--session-directories-fragment session root cwd target)
+          (che-project-context-fragments
+           (list root cwd (and target (che-work-target-root target)))
+           (che-session-id session)))))
 
 (defun che-ui--format-tool-results (tool-results)
   "Format TOOL-RESULTS for display."

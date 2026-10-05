@@ -19,9 +19,6 @@
 (require 'che-event)
 (require 'che-session)
 
-(declare-function che-code-session-set-project-root
-                  "che-code" (session value))
-
 (defgroup che-workspace nil
   "Session workspace ownership and worktree lifecycle."
   :group 'chat)
@@ -342,26 +339,44 @@
     (baseRevision . ,(che-workspace-base-revision workspace))
     (status . ,(symbol-name (che-workspace-status workspace)))))
 
-(defun che-workspace--record-session-state (session workspace)
-  "Persist WORKSPACE lifecycle state on SESSION without selecting its path."
-  (che-session-metadata-set session 'workspace
-                             (che-workspace--metadata workspace))
-  (che-session-save session)
+(defvar che-workspace--session-publication-handle nil
+  "Handle for the current workspace operation's ordered Session publication.")
+
+(defvar che-workspace--session-publication-error nil
+  "Optional error callback for every publication in a workspace operation.")
+
+(defvar che-workspace--session-publication-continuation nil
+  "Optional ACK continuation dynamically supplied by a workspace operation.")
+
+(defun che-workspace--publish-session (session updates)
+  "Publish UPDATES atomically without mutating SESSION before storage ACK."
+  (setq che-workspace--session-publication-handle
+        (che-session-update-metadata-async
+         session updates nil che-workspace--session-publication-continuation))
+  (when che-workspace--session-publication-error
+    (let ((failure che-workspace--session-publication-error))
+      (che-session-store-handle-then
+       che-workspace--session-publication-handle
+       (lambda (handle)
+         (when (or (not (che-session-store-handle-committed-p handle))
+                   (che-session-store-handle-reason handle))
+           (funcall failure
+                    (format "Workspace Session publication %s: %s; inspect ownership before retrying"
+                            (che-session-store-handle-status handle)
+                            (or (che-session-store-handle-reason handle) "not committed"))))))))
   session)
 
+(defun che-workspace--record-session-state (session workspace)
+  "Publish WORKSPACE lifecycle state without selecting its path."
+  (che-workspace--publish-session
+   session (list (cons 'workspace (che-workspace--metadata workspace)))))
+
 (defun che-workspace--update-session (session workspace directory)
-  "Update SESSION for WORKSPACE and active DIRECTORY."
-  (che-session-metadata-set session 'workspace
-                             (che-workspace--metadata workspace))
-  (che-session-metadata-set session 'working-directory
-                             (file-name-as-directory directory))
-  (if (fboundp 'che-code-session-set-project-root)
-      (che-code-session-set-project-root
-       session (file-name-as-directory directory))
-    (che-session-metadata-set session 'project-root
-                               (file-name-as-directory directory)))
-  (che-session-save session)
-  session)
+  "Publish WORKSPACE and active DIRECTORY as one Session transaction."
+  (che-workspace--publish-session
+   session `((workspace . ,(che-workspace--metadata workspace))
+             (working-directory . ,(file-name-as-directory directory))
+             (project-root . ,(file-name-as-directory directory)))))
 
 (defun che-workspace--directory-inside-p (directory root)
   "Return non-nil when DIRECTORY is ROOT or lies below it."
@@ -424,44 +439,28 @@
           (setq-local default-directory return-directory))))))
 
 (defun che-workspace--persist-session-workspace (session workspace)
-  "Persist WORKSPACE metadata in SESSION with in-memory rollback on failure."
-  (let ((previous (copy-tree (che-session-metadata session))))
-    (condition-case err
-        (progn
-          (che-session-metadata-set session 'workspace
-                                     (che-workspace--metadata workspace))
-          (che-session-save session))
-      (error
-       (setf (che-session-metadata session) previous)
-       (signal (car err) (cdr err)))))
-  session)
+  "Publish WORKSPACE metadata without changing SESSION before ACK."
+  (che-workspace--record-session-state session workspace))
 
-(defun che-workspace--return-session (session workspace plan)
-  "Persist SESSION's references away from WORKSPACE according to PLAN."
+(defun che-workspace--return-session (session workspace plan &optional continuation)
+  "Publish SESSION references away from WORKSPACE before CONTINUATION."
   (let* ((workspace-path (che-workspace-path workspace))
          (return-directory (plist-get plan :directory))
-         (previous (copy-tree (che-session-metadata session)))
-         (changed nil))
-    (condition-case err
-        (progn
-          (che-session-metadata-set session 'workspace
-                                     (che-workspace--metadata workspace))
-          (dolist (key '(root-directory working-directory project-root))
-            (when (che-workspace--directory-inside-p
-                   (che-session-metadata-get session key) workspace-path)
-              (che-session-metadata-set session key return-directory)
-              (setq changed t)))
-          (che-session-save session))
-      (error
-       (setf (che-session-metadata session) previous)
-       (signal (car err) (cdr err))))
-    (che-workspace--update-live-buffer-directory
-     session workspace-path return-directory)
-    (che-workspace--event
-     workspace 'workspace-session-returned
-     (or (plist-get plan :reason)
-         (and changed "session references returned before workspace cleanup")))
-    session))
+         (updates (list (cons 'workspace (che-workspace--metadata workspace))))
+         (outer che-workspace--session-publication-continuation))
+    (dolist (key '(root-directory working-directory project-root))
+      (when (che-workspace--directory-inside-p
+             (che-session-metadata-get session key) workspace-path)
+        (push (cons key return-directory) updates)))
+    (let ((che-workspace--session-publication-continuation
+           (lambda (_session handle)
+             (che-workspace--update-live-buffer-directory
+              session workspace-path return-directory)
+             (che-workspace--event workspace 'workspace-session-returned
+                                   (plist-get plan :reason))
+             (if continuation (funcall continuation handle)
+               (when outer (funcall outer session handle))))))
+      (che-workspace--publish-session session updates))))
 
 (defun che-workspace--registered-paths (source-root)
   "Return canonical worktree paths registered under SOURCE-ROOT."
@@ -804,10 +803,24 @@ EXPECTED-REVISION bind the mutation to an inspected ownership record."
               'needs-attention
             'releasing))
     (che-workspace--maybe-save)
-    (che-workspace--return-session session workspace return-plan)
-    (when (plist-get return-plan :needs-attention)
-      (cl-return-from che-workspace-release
-        (che-workspace-inspect session (che-workspace-id workspace))))
+    (let ((outer che-workspace--session-publication-continuation)
+          (failure che-workspace--session-publication-error))
+      (che-workspace--return-session
+       session workspace return-plan
+       (unless (plist-get return-plan :needs-attention)
+         (lambda (_handle)
+           (let ((che-workspace--session-publication-continuation outer)
+                 (che-workspace--session-publication-error failure))
+             (condition-case err
+                 (che-workspace--finish-release
+                  session workspace state discard-changes)
+               (error
+                (if failure (funcall failure (error-message-string err))
+                  (message "Workspace cleanup failed: %s" (error-message-string err)))))))))
+      (che-workspace-inspect session (che-workspace-id workspace)))))
+
+(defun che-workspace--finish-release (session workspace state discard-changes)
+  "Remove the owned worktree only after Session return publication ACK."
     (condition-case err
         (if (eq state 'stale-registration)
             (delete-directory (che-workspace-path workspace) t)
@@ -844,7 +857,7 @@ EXPECTED-REVISION bind the mutation to an inspected ownership record."
       (che-workspace--persist-session-workspace session workspace)
       (setq after (che-workspace-inspect session (che-workspace-id workspace)))
       (che-workspace--event workspace 'workspace-released nil after)
-      after)))
+      after))
 
 (defun che-workspace-initialize ()
   "Load and reconcile durable workspace ownership records."

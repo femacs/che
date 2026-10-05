@@ -207,3 +207,25 @@ or reassigning it. A matching Task plan remains visible. A taskless Session or
 untracked plan retains the existing unscoped behavior. The full history and
 native query tools retain the previous plan for explicit inspection. This changes
 no plan ownership, task admission, activation or automatic model dispatch.
+
+## Coding admission instruction invariant
+
+Every Agent request discovers applicable project instruction fragments through the
+shared cached instruction graph, independently of UI preparation. Root, current
+working directory and explicit target determine scope. A workspace change cannot
+leave the old configured target suppressing the new workspace's rules. Instructions
+remain attributable request-only fragments; they are not copied into conversation
+history or the generic coding system prompt. UI and native callers share discovery.
+
+Agent start owns the request-only coding instruction projection for a Session
+with code capability. GUI and CLI message preparation cannot be prerequisites
+for this invariant: raw programmatic starts also receive the complete current
+coding instructions and tool protocol before model dispatch. Existing tagged
+surface instructions retain caller target notes, use one runtime tool instruction
+owner, and are rebuilt against the effective execution Session. Empty coding
+instructions or multiple runtime tool instruction owners refuse admission.
+Persistent history and caller-owned message objects remain unchanged. The same
+owner is refreshed on follow-up turns so tool capability changes cannot leave
+an obsolete textual tool contract. This does not claim that instructions alone
+establish successful implementation; actual writes, tests and delivery remain
+separate evidence.

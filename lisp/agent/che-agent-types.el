@@ -107,7 +107,8 @@ beyond the tokens the retry costs."
   (queue-mode 'fifo)
   (cancel-functions nil)
   read-set
-  (native-tools t))
+  (native-tools t)
+  (pending-controls nil))
 
 (defun che-agent-run-execution-session (run)
   "Return RUN's transient policy session, or its original session."

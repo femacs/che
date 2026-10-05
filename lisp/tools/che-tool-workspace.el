@@ -198,6 +198,36 @@
          (observation . ,(che-workspace-observation-to-alist
                           (che-workspace-inspect session workspace-id))))))))
 
+(defun che-tool-workspace--run-async (arguments success failure)
+  "Execute ARGUMENTS and publish SUCCESS only after Session adoption.
+Git lifecycle effects are never replayed when publication fails."
+  (let* ((session (che-tool-workspace--state-session))
+         (plan (car arguments))
+         cancelled settled result handle)
+    (cl-labels ((fail (message)
+                 (unless (or cancelled settled)
+                   (setq settled t) (funcall failure message)))
+                (done (_session _committed)
+                 (unless (or cancelled settled)
+                   (condition-case err
+                       (let ((observed (che-tool-workspace--result
+                                        (che-workspace-inspect session))))
+                         (setq settled t) (funcall success observed))
+                     (error (fail (error-message-string err)))))))
+      (condition-case err
+          (let ((che-workspace--session-publication-handle nil)
+                (che-workspace--session-publication-continuation #'done)
+                (che-workspace--session-publication-error #'fail))
+            (setq result (che-tool-workspace-run plan)
+                  handle che-workspace--session-publication-handle)
+            (unless handle
+              (setq settled t) (funcall success result)))
+        (error (fail (error-message-string err)))))
+    (lambda ()
+      (setq cancelled t)
+      (when (and handle (not (che-session-store-handle-done-p handle)))
+        (che-session-store-cancel (che-session-storage session) handle)))))
+
 (defun che-tool-workspace-register-built-in-tool ()
   "Register the Agent-visible typed workspace lifecycle tool."
   (che-tool-forge-register
@@ -223,6 +253,7 @@
     :capability-fields '(workspace workingDirectory)
     :prepare-function #'che-tool-workspace--prepare
     :compiled-function #'che-tool-workspace-run
+    :async-function #'che-tool-workspace--run-async
     :resource-function #'che-tool-workspace--resources
     :is-active t)))
 

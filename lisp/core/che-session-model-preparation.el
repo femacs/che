@@ -67,9 +67,7 @@ or three nil values on refusal. Return the owned cleanup. No I/O or effects."
                       (setq chunks nil
                             encoder (che-session-publication-json-create-records-encoder
                                      (if (eq phase 'baseline) (records baseline)
-                                       (if (eq (plist-get seal :kind) 'replace-jsonl)
-                                           (records (plist-get seal :view))
-                                         (plist-get seal :entries))))))
+                                       (che-session--journal-entries seal)))))
                     (pcase (advance #'encode-step)
                       ('pending (schedule))
                       ('encoded

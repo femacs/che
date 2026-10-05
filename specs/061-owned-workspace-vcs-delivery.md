@@ -183,3 +183,21 @@ validator raises a typed conflict; the asynchronous pipeline must not collapse
 it into postcondition-refused. Unclassified validator faults still use the
 closed generic cause and never return raw exception or command output. A
 classified conflict grants no approval, retry, mutation or target rebinding.
+
+### Ordered Session publication for workspace transitions
+
+Workspace metadata, working directory and project root are one asynchronous
+Session transaction. Live metadata remains unchanged until commit acknowledgement
+and publication CAS succeed. The workspace tool completes only after this
+adoption; its returned observation reflects the adopted state.
+
+Release first commits Session references away from the owned path. Only that
+transaction's continuation may remove the worktree; released metadata is then
+committed before tool completion. Cancellation or publication conflict before
+this acknowledgement must leave the physical path intact. Failed publication
+never replays an already executed Git transition. Ownership records remain
+available for explicit reconciliation of partial effects.
+
+This contract covers ordered Session storage, not asynchronous Git observation
+or lifecycle commands; their remaining synchronous process calls are an open UI
+responsiveness limitation.

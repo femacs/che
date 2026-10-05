@@ -5044,3 +5044,145 @@ per piece for that to stop being true."
                                :track-task t :task-id "startup-failed-task")))
        (should (= reads 0))
        (should (eq 'failed (che-task-status (che-task-get "startup-failed-task"))))))))
+
+(declare-function che-code--compose-system-prompt "che-code" ())
+
+(ert-deftest che-agent-coding-admission-reaches-native-transport-on-every-turn ()
+  "Raw and surface-prepared coding calls carry one complete runtime contract."
+  (dolist (surface '(raw prepared))
+    (che-test-with-temp-dir
+     (let* ((che-tool-forge--registry (make-hash-table :test 'eq))
+            (che-approval-mode 'dangerous)
+            (session (che-session-create "Coding admission" 'kimi-code))
+            (calls (list nil))
+            (user (che-agent-test--user-message))
+            (coding (progn (require 'che-code) (che-code--compose-system-prompt)))
+            (messages (list user)))
+       (che-session-metadata-set session 'code-enabled t)
+       (che-test-register-tool
+        (make-che-forged-tool :id 'read_fixture :name "Read Fixture"
+                              :language 'elisp :effects '(read)
+                              :compiled-function (lambda () "observed")
+                              :is-active t))
+       (when (eq surface 'prepared)
+         (push (make-che-message
+                :id "system-tools" :role :system :content "old projection"
+                :metadata (list :tool-system-prompt-base
+                                (concat coding "\nCaller target note")))
+               messages))
+       (let ((original (and (eq surface 'prepared) (che-message-content (car messages)))))
+         (cl-letf (((symbol-function 'che-llm-request-async)
+                    (che-agent-test--stub-transport
+                     '((:content "" :tool-calls
+                                 ((:id "read-1" :name "read_fixture" :arguments nil)))
+                       (:content "done")) calls)))
+           (che-agent-test--start-and-settle
+            (list :provider 'kimi-code :session session :messages messages)))
+         (should (= (length (car calls)) 2))
+         (dolist (request (car calls))
+           (let ((systems
+                  (seq-filter
+                   (lambda (message)
+                     (plist-get (che-message-metadata message) :tool-system-prompt-base))
+                   request)))
+             (should (= (length systems) 1))
+             (should (string-match-p (regexp-quote coding)
+                                    (che-message-content (car systems))))
+             (should (string-match-p "progress_report" (che-message-content (car systems))))
+             (when (eq surface 'prepared)
+               (should (string-match-p "Caller target note"
+                                      (che-message-content (car systems)))))))
+         (when original (should (equal original (che-message-content (car messages)))))
+       (should-not (seq-some (lambda (message) (eq (che-message-role message) :system))
+                             (che-session-messages session)))))))
+)
+
+(ert-deftest che-agent-project-rules-reach-native-requests-without-copies ()
+  "Raw callers obtain scoped rules and dependencies on first and follow-up requests."
+  (che-test-with-temp-dir
+   (let* ((che-project-global-agents-file (expand-file-name "absent" temp-dir))
+          (che-project-agents-file-names '("AGENTS.md"))
+          (che-project--graph-cache (make-hash-table :test 'equal))
+          (che-tool-forge--registry (make-hash-table :test 'eq))
+          (che-approval-mode 'dangerous)
+          (session (che-session-create "Project rules" 'kimi-code))
+          (root (expand-file-name "project/" temp-dir))
+          (dependency (expand-file-name "rules.md" root))
+          (calls (list nil)))
+     (make-directory root t)
+     (with-temp-file (expand-file-name "AGENTS.md" root)
+       (insert "<!-- che-agents: {\"include\":[\"rules.md\"]} -->\nROOT-RULE"))
+     (with-temp-file dependency (insert "INITIAL-DEPENDENCY"))
+     (che-session-set-root-directory session root)
+     (che-session-set-working-directory session root)
+     (che-session-metadata-set session 'code-enabled t)
+     (che-test-register-tool
+      (make-che-forged-tool
+       :id 'refresh_rule :name "Refresh rule" :language 'elisp :effects '(read)
+       :compiled-function (lambda () "observed") :is-active t))
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
+                 '((:content "" :tool-calls
+                             ((:id "refresh-1" :name "refresh_rule" :arguments nil)))
+                   (:content "done")) calls)))
+       (che-agent-test--start-and-settle
+        (list :provider 'kimi-code :session session
+              :messages (list (che-agent-test--user-message))
+              :project-root root :context-target-path root)))
+     (should (= (length (car calls)) 2))
+     (let ((texts (mapcar (lambda (request)
+                           (mapconcat #'che-message-content request "\n"))
+                         (car calls))))
+       (dolist (text texts)
+         (should (string-match-p "ROOT-RULE" text))
+         (should (string-match-p "INITIAL-DEPENDENCY" text))))
+     (should-not (seq-some (lambda (m) (string-match-p "ROOT-RULE" (che-message-content m)))
+                          (che-session-messages session))))))
+
+(ert-deftest che-agent-project-rules-follow-current-workspace-scope ()
+  "A stale configured target cannot suppress the current workspace's rules."
+  (che-test-with-temp-dir
+   (let* ((che-project-global-agents-file (expand-file-name "absent" temp-dir))
+          (che-project--graph-cache (make-hash-table :test 'equal))
+          (root (expand-file-name "original/" temp-dir))
+          (work (expand-file-name "workspace/" temp-dir))
+          (session (make-che-session :id "workspace-rules" :model-id 'kimi-code)))
+     (dolist (directory (list root work)) (make-directory directory t))
+     (with-temp-file (expand-file-name "AGENTS.md" root) (insert "ORIGINAL-RULE"))
+     (with-temp-file (expand-file-name "AGENTS.md" work) (insert "WORKSPACE-RULE"))
+     (che-session-set-root-directory session root)
+     (che-session-set-working-directory session work)
+     (let* ((run (che-agent--run-create :session session :provider 'kimi-code
+                    :project-root root :context-target-path root
+                    :context-fragments (che-project-context-fragments (list work))))
+            (bundle (che-agent--context-selection run))
+            (text (che-context-bundle-render bundle)))
+       (should (string-match-p "WORKSPACE-RULE" text))
+       (should-not (string-match-p "ORIGINAL-RULE" text))
+       (with-temp-file (expand-file-name "AGENTS.md" work) (insert "UPDATED-WORKSPACE-INSTRUCTION"))
+       (let ((next (che-context-bundle-render (che-agent--context-selection run))))
+         (should (string-match-p "UPDATED-WORKSPACE-INSTRUCTION" next))
+         (should-not (string-match-p "WORKSPACE-RULE" next)))))))
+
+(ert-deftest che-agent-coding-admission-invalid-owner-never-dispatches ()
+  "Empty coding instructions and duplicate runtime owners refuse before I/O."
+  (require 'che-code)
+  (dolist (case '(blank duplicate))
+    (che-test-with-temp-dir
+     (let* ((session (che-session-create "Invalid coding owner" 'kimi-code))
+            (messages (list (che-agent-test--user-message)))
+            (compose (symbol-function 'che-code--compose-system-prompt))
+            (dispatches 0))
+       (che-session-metadata-set session 'code-enabled t)
+       (when (eq case 'duplicate)
+         (dotimes (n 2)
+           (push (make-che-message
+                  :id (format "owner-%s" n) :role :system :content "projection"
+                  :metadata '(:tool-system-prompt-base "caller base")) messages)))
+       (cl-letf (((symbol-function 'che-code--compose-system-prompt)
+                  (if (eq case 'blank) (lambda () "") compose))
+                 ((symbol-function 'che-llm-request-async)
+                  (lambda (&rest _) (cl-incf dispatches))))
+         (should-error
+          (che-agent-start (list :provider 'kimi-code :session session :messages messages))))
+       (should (= dispatches 0))))))

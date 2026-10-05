@@ -30,6 +30,7 @@
 (require 'che-transcript)
 (require 'che-context-budget)
 (require 'che-work-context)
+(require 'che-project)
 (require 'che-settings)
 (require 'che-work-target)
 (require 'che-work-plan)
@@ -1056,61 +1057,77 @@ digest to the next request."
                                     provider model options overhead))))))
 
 (defun che-agent--finish (run status reason)
-  "Fence RUN now and report STATUS only after its terminal storage settlement."
+  "Fence RUN now and report STATUS only after terminal storage settlement."
   (unless (che-agent-ending-p run)
     (setf (che-agent-run-state-status run) 'closing)
+    (che-agent--finish-persist run status reason)))
+
+(defun che-agent--finish-persist (run status reason)
+  "Persist an already fenced RUN after any owned publication gate settles."
+  (when (and (not (che-agent-run-state-done run))
+             (eq 'closing (che-agent-run-state-status run)))
     (let ((session (che-agent-run-state-session run)))
       (if (not (and session (che-session-id session)
                     (che-session-created-at session) (che-session-updated-at session)))
           (che-agent--publish-finish run status reason)
-        (condition-case err
-            (progn
-              (when-let ((response-ref (che-agent-run-state-pending-response-ref run)))
-                (che-run-intervention-clear-response session response-ref))
-              (let* ((run-id (che-agent-run-state-run-id run))
-                     (record (che-run-intervention--require-prepared session run-id))
-                     (completion-id (format "%s:finished:%s" run-id status))
-                     (settled
-                      (lambda (_record)
-                        (when (eq 'closing (che-agent-run-state-status run))
-                          (setf (che-agent-run-state-pending-response-ref run) nil)
-                          (che-agent--publish-finish run status reason))))
-                     (handle
-                      (if (eq 'stopping (che-run-intervention-state record))
-                          (che-run-intervention-complete-stop
-                           session run-id (che-run-intervention-revision record)
-                           completion-id
-                           (and (listp reason)
-                                (plist-get reason :uncancelled-operation-ids)
-                                'effect-reconciliation-required)
-                           :committed-continuation settled)
-                        (che-run-intervention-close
-                         session run-id (che-run-intervention-revision record)
-                         completion-id status :committed-continuation settled))))
-                (unless (che-session-store-handle-p handle)
-                  (error "Terminal admission returned no owned settlement"))
-                (che-session-store-handle-then
-                 handle
-                 (lambda (result)
-                   (when (eq 'closing (che-agent-run-state-status run))
-                     (che-agent--publish-finish
-                      run 'error
-                      (list :storage-status (che-session-store-handle-status result)
-                            :storage-reason (or (che-session-store-handle-reason result)
-                                                (che-session-store-handle-value result))
-                            :storage-operation-id (che-session-store-handle-id result)
-                            :requested-status status
-                            :requested-reason reason)))))))
-          (error
-           (che-agent--publish-finish
-            run 'error (list :storage-status 'refused
-                             :storage-reason (error-message-string err)
-                             :requested-status status
-                             :requested-reason reason))))))))
+        (che-agent--after-publication
+         run 'finish
+         (lambda ()
+           (condition-case err
+               (progn
+                 (when-let* ((response-ref (che-agent-run-state-pending-response-ref run)))
+                   (che-run-intervention-clear-response session response-ref))
+                 (let* ((run-id (che-agent-run-state-run-id run))
+                        (record (che-run-intervention--require-prepared session run-id))
+                        (completion-id (format "%s:finished:%s" run-id status))
+                        (settled
+                         (lambda (_record)
+                           (when (eq 'closing (che-agent-run-state-status run))
+                             (setf (che-agent-run-state-pending-response-ref run) nil)
+                             (che-agent--publish-finish run status reason))))
+                        (handle
+                         (if (eq 'stopping (che-run-intervention-state record))
+                             (che-run-intervention-complete-stop
+                              session run-id (che-run-intervention-revision record)
+                              completion-id
+                              (and (listp reason)
+                                   (plist-get reason :uncancelled-operation-ids)
+                                   'effect-reconciliation-required)
+                              :committed-continuation settled)
+                           (che-run-intervention-close
+                            session run-id (che-run-intervention-revision record)
+                            completion-id status :committed-continuation settled))))
+                   (unless (che-session-store-handle-p handle)
+                     (error "Terminal admission returned no owned settlement"))
+                   (che-session-store-handle-then
+                    handle
+                    (lambda (result)
+                      (when (eq 'closing (che-agent-run-state-status run))
+                        (che-agent--publish-finish
+                         run 'error
+                         (list :storage-status (che-session-store-handle-status result)
+                               :storage-reason (or (che-session-store-handle-reason result)
+                                                   (che-session-store-handle-value result))
+                               :storage-operation-id (che-session-store-handle-id result)
+                               :requested-status status
+                               :requested-reason reason)))))))
+             (error
+              (che-agent--publish-finish
+               run 'error (list :storage-status 'refused
+                               :storage-reason (error-message-string err)
+                               :requested-status status
+                               :requested-reason reason)))))
+         reason)))))
 
 (defun che-agent--publish-finish (run status reason)
   "Settle RUN's runtime once, after commit or a reported storage failure."
   (unless (che-agent-run-state-done run)
+    (let ((pending (prog1 (che-agent-run-state-pending-controls run)
+                     (setf (che-agent-run-state-pending-controls run) nil))))
+      (dolist (intent pending)
+        (when (aref intent 1)
+          (condition-case nil (funcall (aref intent 1)) (error nil))
+          (aset intent 1 nil))))
     (condition-case err
         (progn
           (che-agent--close-turn run status reason)
@@ -1305,15 +1322,29 @@ direction can overwrite a Plan or Goal that the tool just committed."
          (project-root
           (or (che-agent-run-state-project-root run)
               (and session (che-session-root-directory session))))
+         (cwd (and session (che-session-working-directory session)))
+         (requested-target (che-agent-run-state-context-target-path run))
          (target-path
-          (or (che-agent-run-state-context-target-path run)
-              (and session (che-session-working-directory session))
+          (or (and requested-target
+                   (or (null cwd)
+                       (che-work-context--inside-p requested-target cwd))
+                   requested-target)
+              cwd
               project-root))
          (turn-id (che-agent--turn-number run))
          (profile (che-agent-run-state-profile run))
          (profile-id
           (and profile (symbol-name (che-agent-profile-id profile))))
          (active-target (and session (che-work-target-active session)))
+         (project-fragments
+          (and session
+               (che-project-context-fragments
+                (list project-root cwd
+                      (and target-path
+                           (if (file-directory-p target-path)
+                               target-path (file-name-directory target-path)))
+                      (and active-target (che-work-target-root active-target)))
+                session-id)))
          (work-target-ids
           (and active-target (list (che-work-target-id active-target))))
          (context (list :session-id session-id :turn-id turn-id
@@ -1349,7 +1380,12 @@ direction can overwrite a Plan or Goal that the tool just committed."
                   (che-context-allocation-tokens 'project-notes window))))
          (bundle
           (che-context-bundle-build
-           (append (che-agent-run-state-context-fragments run)
+           (append (seq-remove
+                    (lambda (fragment)
+                      (and (eq (che-context-fragment-source-kind fragment) 'agents-file)
+                           (che-context-fragment-source-path fragment)))
+                    (che-agent-run-state-context-fragments run))
+                   project-fragments
                    settings-fragments
                    (and runtime-fragment (list runtime-fragment))
                    (and goal-fragment (list goal-fragment))

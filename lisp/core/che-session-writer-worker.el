@@ -120,6 +120,18 @@
                           (or replace (not existing))) (error "foreign header"))
              (cl-incf headers))
             ("state" (che-session--assert-json-keys record che-session--state-json-keys "Session state"))
+            ("state-delta"
+             (unless (and existing (not replace)) (error "delta requires an existing journal"))
+             (che-session--assert-json-keys
+              record (append che-session--state-json-keys '(baseRevision metadataReuse metadataOrder))
+              "Session incremental state")
+             (unless (and (integerp (alist-get 'baseRevision record))
+                          (> (alist-get 'baseRevision record) 0)
+                          (vectorp (alist-get 'metadataReuse record))
+                          (vectorp (alist-get 'metadataOrder record))
+                          (seq-every-p #'stringp (alist-get 'metadataReuse record))
+                          (seq-every-p #'stringp (alist-get 'metadataOrder record)))
+               (error "invalid delta members")))
             ("message" (che-session--assert-json-keys record che-session--message-json-keys "Session message"))
             (_ (error "unknown record")))
           (cl-incf records))
@@ -426,6 +438,21 @@ captured baseline."
                          (_keys (che-session-restore-codec-check-json-keys text))
                          (record (che-session--decoded-json-value raw))
                          (kind (and (hash-table-p raw) (gethash "type" raw))))
+                    (when (equal kind "state-delta")
+                      (setq raw (che-session--expand-state-delta raw last-state)
+                            record nil kind "state")
+                      ;; Keep reused large values in their already parsed JSON form.
+                      ;; Historical validation needs the closed root schema and
+                      ;; small storage context, not another recursive normalization.
+                      (maphash (lambda (key value)
+                                 (push (cons (intern key)
+                                             (unless (equal key "metadata") value)) record)) raw)
+                      (let* ((metadata (gethash "metadata" raw))
+                             (context (and (hash-table-p metadata)
+                                           (gethash che-session-writer-worker-context-key metadata))))
+                        (setcdr (assq 'metadata record)
+                                (and context (list (cons (intern che-session-writer-worker-context-key)
+                                                        (che-session--decoded-json-value context)))))))
                     (unless (or last-header (equal kind "header")) (error "Missing header"))
                     (pcase kind
                       ("header"

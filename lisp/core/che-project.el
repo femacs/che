@@ -329,6 +329,32 @@ coarse filesystem clock can produce for two writes in the same second."
                    che-project--graph-cache)
           graph)))))
 
+(defun che-project-context-fragments (directories &optional session-id)
+  "Discover attributable rules for DIRECTORIES, deduplicating source identity.
+Use cached instruction graphs; report their diagnostics for SESSION-ID."
+  (let ((seen (make-hash-table :test 'equal)) fragments diagnostics (sources 0))
+    (dolist (directory (delete-dups (delq nil directories)))
+      (when-let* ((graph (che-project-instruction-graph directory)))
+        (setq sources (+ sources (length (plist-get graph :source-files)))
+              diagnostics (append diagnostics (plist-get graph :diagnostics)))
+        (dolist (fragment (plist-get graph :fragments))
+          (unless (gethash (che-context-fragment-id fragment) seen)
+            (puthash (che-context-fragment-id fragment) t seen)
+            (push fragment fragments)))))
+    (when (and fragments session-id)
+      (che-event-publish
+       (che-event-create
+        :type 'instruction-graph-observed :session-id session-id
+        :source 'project-context
+        :payload `((sourceCount . ,sources)
+                   (fragmentCount . ,(length fragments))
+                   (diagnosticCount . ,(length diagnostics))
+                   (diagnosticTypes
+                    . ,(vconcat (delete-dups
+                                 (mapcar (lambda (item) (plist-get item :type))
+                                         diagnostics))))))))
+    (nreverse fragments)))
+
 (defun che-project--render-fragments (fragments)
   "Render FRAGMENTS with source annotations, preserving source identity."
   (when fragments

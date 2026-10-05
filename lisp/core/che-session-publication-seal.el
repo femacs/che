@@ -205,9 +205,7 @@ no serialized bytes are regenerated here. A changed root or leaf refuses."
                       #'che-session-publication-capture-step previous nil) (schedule))
                     (t
                      (let* ((snapshot (che-session-publication-capture-snapshot capture))
-                            (records (if (eq (plist-get snapshot :kind) 'replace-jsonl)
-                                         (che-session-publication-seal--records (plist-get snapshot :view))
-                                       (plist-get snapshot :entries))))
+                            (records (che-session--journal-entries snapshot)))
                        (unless (equal (plist-get snapshot :digest)
                                       (che-session-publication-seal-digest operation))
                          (error "Session seal digest changed after submission"))

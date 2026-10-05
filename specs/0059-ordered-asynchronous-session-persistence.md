@@ -1045,3 +1045,72 @@ publication allows result admission through the existing ordered writer, whose
 own committed continuation governs later effects. Publication failure, owner
 revocation, cancellation or terminal Run state closes the handoff. The runtime
 keeps pumping events; no synchronous wait is permitted in completion callbacks.
+
+## Incremental Metadata State Records
+
+The logical Session state remains complete. The journal protocol consists of a
+full `state` checkpoint and subsequent `state-delta` records; these are distinct
+record kinds in one explicit protocol, not alternative guessed formats. Replace
+transactions write full checkpoints. Append transactions with an admitted state
+predecessor write incremental metadata records. Existing evidence is never
+rewritten, migrated or removed.
+
+A `state-delta` contains every normal state field, with type `state-delta`, plus
+exactly `baseRevision`, `metadataReuse` and `metadataOrder`. `metadata` contains
+only changed or newly added top-level metadata members. `metadataReuse` is an
+array of unchanged member names borrowed from the immediately preceding state.
+`metadataOrder` is the complete ordered array of resulting member names. Changed
+and reused names must be unique, disjoint and together equal that ordered set.
+Names absent from the ordered set are removed; explicit null values remain real
+members. `baseRevision` must equal the preceding state's recorded revision. All
+non-metadata state fields remain complete and use the existing closed schema.
+
+The writer derives these records from the same private admitted predecessor and
+logical entries used by publication composition. Exact payload verification
+recomputes the physical records from the captured seal, and still compares the
+full logical candidate against the authoritative predecessor plus logical entries.
+A delta is not authority to skip an ACK, source guard or context/revision check.
+Readers reject missing predecessors, wrong bases, unknown keys, duplicate names,
+missing reuse members and malformed partitions before producing a full state.
+Every historical state is validated; only the final complete state is projected
+for owned restoration. Header identity, captured source digest and ordered revision
+validation are unchanged. Transcript and raw transport records are unchanged.
+
+This replacement addresses repeated *unchanged* metadata bodies. A changed
+top-level metadata value is still written in full; structural sub-value sharing
+and bounded full-view copying remain separate performance work. No claim that
+this format alone makes large-value comparison or all restoration UI work bounded
+is permitted.
+
+## Controls During Owned Publication
+
+A live control arriving during an owned publication verification is a bounded
+runtime intent, not a durable acceptance and not a second writer. Pause/hold/resume
+return `pending-publication` while awaiting admission; their committed continuation
+remains the only acceptance notification. Consecutive duplicate pending requests for the same
+Run operation return nil; an intervening opposite operation is not coalesced. The intent captures the exact registered store, Session
+and Run identity and inherits the current verification's deadline and refusal.
+At most64 intents may attach to one publication; overflow refuses explicitly.
+No polling timer, restarted deadline or model request is introduced.
+
+After exact ACK, verification and live adoption, pending controls are admitted in
+arrival order *before* the predecessor's ordinary continuation. Each control uses
+the then-current owned preparation head and ordinary revision/CAS rules. Normal
+safe-boundary logic waits for these new control records before model/tool effects.
+Admission failure closes the dependent continuation; publication refusal/close
+settles pending intents as storage failures exactly once. Cancelled/obsolete intents
+are inert. Neither an intent nor a physical ACK is published control acceptance.
+
+Force-stop immediately fences the runtime as closing and cancels its owned work
+once. It then admits stopping, per-call cancellation and the terminal record through
+the ordered storage chain. A busy verification defers this durable work; it does
+not turn a legitimate wait into a terminal error. Runtime completion and stopped
+notifications remain gated by the terminal record's successful publication. A failed
+publication reports error/unknown storage outcome instead of claiming stopped.
+Terminal persistence from other finish paths follows the same deferred boundary.
+Late transport/tool callbacks cannot replace closing or stopped with another state.
+
+These intents are transient closures and never enter the journal, restart context
+or provider request. Cold restoration still relies exclusively on committed Run,
+Task, source receipts and revisions. No automatic restart or replay follows a
+refused/unknown control publication.
