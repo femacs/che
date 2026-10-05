@@ -608,36 +608,50 @@ Returns a list of match plists with :line-num, :content, :context-before,
          (context (min 20 (max 0 (or context-lines 2))))
          (limit (max 1 che-files-search-max-matches))
          (count 0)
+         (result-bytes 0)
          (truncated nil)
+         reason
          (matches '()))
     (with-temp-buffer
-      (insert-file-contents safe-path)
+      ;; The file may grow after the stat; bound the actual read as well.
+      ;; Search physical file contents, never expand compressed/encrypted
+      ;; handlers behind the pre-read byte limit. Normal decoding remains.
+      (let ((file-name-handler-alist nil))
+        (insert-file-contents safe-path nil 0 (1+ che-files-max-size)))
+      (when (> (buffer-size) che-files-max-size)
+        (error "File grew beyond the search size limit"))
+      (che-files--check-size safe-path)
       (goto-char (point-min))
       (let ((line-num 1))
-        (while (and (not (eobp)) (< count limit))
+        (while (and (not (eobp)) (< count limit) (not reason))
           (let* ((line-start (line-beginning-position))
                  (line-end (line-end-position))
-                 (line-content (buffer-substring line-start line-end)))
-            (when (string-match-p pattern line-content)
-              (cl-incf count)
-              (let* ((match-start (string-match pattern line-content))
-                     (match-end (match-end 0)))
-                (push (list :line-num line-num
-                           :content line-content
-                           :match-start match-start
-                           :match-end match-end
-                           :context-before
-                           (che-files--context-at-point context 'before)
-                           :context-after
-                           (che-files--context-at-point context 'after))
-                      matches))))
+                 (line-content (buffer-substring line-start line-end))
+                 (match-start (string-match pattern line-content)))
+            (when match-start
+              (let* ((match-end (match-end 0))
+                     (before (che-files--context-at-point context 'before))
+                     (after (che-files--context-at-point context 'after))
+                     (size (+ (string-bytes line-content)
+                              (string-bytes before) (string-bytes after))))
+                ;; Repeated contexts must not multiply a bounded file into
+                ;; an unbounded tool result or model history.
+                (if (> (+ result-bytes size) 65536)
+                    (setq reason "output-limit")
+                  (cl-incf count)
+                  (cl-incf result-bytes size)
+                  (push (list :line-num line-num :content line-content
+                              :match-start match-start :match-end match-end
+                              :context-before before :context-after after)
+                        matches)))))
           (forward-line 1)
           (cl-incf line-num))
-        (setq truncated (not (eobp)))))
+        (setq truncated (or reason (not (eobp))))))
     (list :pattern pattern
           :path safe-path
           :match-count (length matches)
-          :truncated truncated :context-lines context
+          :truncated (and truncated t) :limit-reason reason
+          :context-lines context :result-bytes result-bytes
           :matches (nreverse matches))))
 
 (defun che-files--context-at-point (num-lines direction)
@@ -2045,13 +2059,15 @@ Returns total size, line count, and file type distribution."
   (che-files--register-built-in-tool
    'files_grep
    "Search File"
-   "Search one known file within the file-size limit; capped scans are marked. Use a bounded streaming process search for large logs."
+   "Search one known file asynchronously with size, match and output limits; truncated results are incomplete."
    '((:name "pattern" :type "string" :required t :description "Emacs regular expression: alternatives use foo\\|bar, not foo|bar. Groups use \\(...\\). In JSON, escape each backslash: {\"pattern\":\"foo\\\\|bar\"}.")
      (:name "path" :type "string" :required t)
      (:name "context_lines" :type "integer"))
    '(read)
    (lambda (pattern path &optional context-lines)
      (che-files-grep pattern path context-lines)))
+  (setf (che-forged-tool-async-function (che-tool-forge-get 'files_grep))
+        #'che-file-grep-async)
   (che-files--register-built-in-tool
    'files_find
    "Find In Directory"
@@ -2125,7 +2141,7 @@ This describes available file operations to the AI."
                        (:name "line" :type "integer")
                        (:name "column" :type "integer")))
    (list :name "files_grep"
-         :description "Search for pattern in a file"
+         :description "Search one file asynchronously with size, match and output limits; truncated results are incomplete"
          :parameters '((:name "pattern" :type "string" :required t :description "Emacs regular expression: alternatives use foo\\|bar, not foo|bar. Groups use \\(...\\). In JSON, escape each backslash: {\"pattern\":\"foo\\\\|bar\"}.")
                        (:name "path" :type "string" :required t)
                        (:name "context_lines" :type "integer")))

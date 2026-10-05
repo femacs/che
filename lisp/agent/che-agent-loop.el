@@ -1768,7 +1768,9 @@ A request timeout has unknown computation cost and never triggers replay."
                              :raw-response
                              (che-agent-run-state-raw-response run)))
                       (che-agent--handle-result run rebuilt)))
-                  :response-ref response-ref))))
+                  :response-ref response-ref))
+               nil (lambda (handle)
+                     (che-agent--observe-storage run handle 'response))))
           (che-agent--handle-result run result)))
     (error
      (let ((message (error-message-string err)))
@@ -2105,6 +2107,34 @@ When PREFLIGHT is non-nil, reject live capability drift as well."
       (che-tool-caller-inspect-call
        call context execution-session state-session))))
 
+(defun che-agent--defer-tool-result-publication (run arguments admit)
+  "Retain completed tool ARGUMENTS until RUN's current publication settles.
+ADMIT only stages result storage; its own committed continuation owns effects.
+Return non-nil when deferred. Failed publication or Run cancellation closes it."
+  (let* ((session (che-agent-run-state-session run))
+         (store (and session (che-session-storage session)))
+         (publication (and store (che-session-store-publication store))))
+    (when publication
+      (let ((owned (che-session-store--copy-detached arguments))
+            (closed nil)
+            (handle (che-session-store-candidate-handle publication)))
+        (che-session-store-handle-then
+         handle
+         (lambda (settled)
+           (unless closed
+             (setq closed t)
+             (let ((input (prog1 owned (setq owned nil))))
+               (unless (or (che-agent-ending-p run)
+                           (che-agent-run-state-cancelled run))
+                 (if (and (che-session-store-handle-published-p settled)
+                          (not (che-session-store-handle-reason settled))
+                          (not (che-session-store-frozen-p store))
+                          (eq store (gethash (che-session-store-key store)
+                                            che-session-store--stores)))
+                     (apply admit input)
+                   (che-agent--observe-storage run settled 'tool-result-predecessor))))))))
+      t)))
+
 (defun che-agent--observe-storage (run handle &optional stage)
   "Observe Agent-owned HANDLE failures without authorizing an external effect."
   (when (che-session-store-handle-p handle)
@@ -2207,6 +2237,11 @@ need approval carry exclusive accesses and therefore remain serialized."
      complete-fn
      (lambda (index call result &optional refusal reported-error retry-refused)
        (condition-case err
+        (unless (or (che-agent-ending-p run)
+                   (che-agent-run-state-cancelled run)
+                   (che-agent--defer-tool-result-publication
+                    run (list index call result refusal reported-error retry-refused)
+                    complete-fn))
            (let* ((completed-job (gethash index running))
               ;; `failed' is the display and failure-ledger outcome: it covers a
               ;; refusal and an execution outcome alike.  Only `refusal' counts
@@ -2311,7 +2346,7 @@ need approval carry exclusive accesses and therefore remain serialized."
                      (che-tool-caller-handle-execution-id handle))
                    :content-parts (aref content-parts index)
                    :committed-continuation advance))
-               (funcall advance nil)))))
+               (funcall advance nil))))))
          (error
           (che-agent--finish
            run 'error (list :kind 'tool-result-admission-failed

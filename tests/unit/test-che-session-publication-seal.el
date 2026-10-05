@@ -94,6 +94,57 @@
          (should-not (che-session-store-handle-published-p handle))
          (should (zerop effects)))))))
 
+(ert-deftest che-publication-seal-admitted-predecessor-in-place-drift-refuses ()
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "predecessor drift" 'default))
+          (step (symbol-function 'che-session-publication-json-pair-step))
+          changed (effects 0))
+     (che-model-storage-test--settle (che-session-save-async session))
+     (cl-letf (((symbol-function 'che-session-publication-json-pair-step)
+                (lambda (pair)
+                  (let ((outcome (funcall step pair)))
+                    (when (and (eq outcome 'equal) (not changed))
+                      (setq changed t)
+                      (let ((replacement (gethash (che-session--authority-key session)
+                                                  che-session--committed-views)))
+                        (setcdr (assq 'name (plist-get replacement :state)) "changed root")
+                        (puthash (che-session--authority-key session) replacement che-session--committed-views)))
+                    outcome))))
+       (let ((handle (che-session-append-messages-async
+                      session (list (make-che-message :id "predecessor" :role :user
+                                                     :content "candidate" :timestamp (current-time)))
+                      (lambda (&rest _) (cl-incf effects)))))
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should changed)
+         (should (che-session-store-handle-committed-p handle))
+         (should-not (che-session-store-handle-published-p handle))
+         (should (zerop effects)))))))
+
+(ert-deftest che-publication-seal-admitted-predecessor-disappearance-refuses ()
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "predecessor drift" 'default))
+          (step (symbol-function 'che-session-publication-json-pair-step))
+          changed (effects 0))
+     (che-model-storage-test--settle (che-session-save-async session))
+     (cl-letf (((symbol-function 'che-session-publication-json-pair-step)
+                (lambda (pair)
+                  (let ((outcome (funcall step pair)))
+                    (when (and (eq outcome 'equal) (not changed))
+                      (setq changed t)
+                      (remhash (che-session--authority-key session) che-session--committed-views))
+                    outcome))))
+       (let ((handle (che-session-append-messages-async
+                      session (list (make-che-message :id "predecessor" :role :user
+                                                     :content "candidate" :timestamp (current-time)))
+                      (lambda (&rest _) (cl-incf effects)))))
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should changed)
+         (should (che-session-store-handle-committed-p handle))
+         (should-not (che-session-store-handle-published-p handle))
+         (should (zerop effects)))))))
+
 (ert-deftest che-publication-seal-refused-extra-check-expires-private-handoff ()
   (che-test-with-temp-dir
    (let* ((che-session-directory temp-dir)

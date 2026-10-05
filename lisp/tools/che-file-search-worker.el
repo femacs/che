@@ -16,7 +16,10 @@
              (request (json-parse-string input :object-type 'alist :array-type 'list
                                          :null-object nil :false-object nil))
              (directory (alist-get 'directory request))
-             (che-files-allowed-directories (list directory))
+             (che-files-allowed-directories
+              (list (if (equal (alist-get 'operation request) "grep")
+                        (file-name-directory directory) directory)))
+             (case-fold-search (alist-get 'caseFold request))
              (che-files-max-size (alist-get 'maxFileBytes request))
              (che-files-search-max-entries (alist-get 'maxEntries request))
              (che-files-search-max-bytes (alist-get 'maxBytes request))
@@ -26,9 +29,12 @@
         (dolist (limit (list che-files-max-size che-files-search-max-entries
                              che-files-search-max-bytes che-files-search-max-matches))
           (unless (and (integerp limit) (> limit 0)) (error "Invalid search limit")))
-        (let ((result (che-files-find directory (alist-get 'pattern request)
-                                      (alist-get 'filePattern request)
-                                      (alist-get 'includeIgnored request))))
+        (let ((result (if (equal (alist-get 'operation request) "grep")
+                          (che-files-grep (alist-get 'pattern request) directory
+                                          (alist-get 'contextLines request))
+                        (che-files-find directory (alist-get 'pattern request)
+                                        (alist-get 'filePattern request)
+                                        (alist-get 'includeIgnored request)))))
           (setf (plist-get result :matches) (vconcat (plist-get result :matches))
                 (plist-get result :ignored-directory-names)
                 (vconcat (plist-get result :ignored-directory-names))

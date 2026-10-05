@@ -168,5 +168,38 @@
      (should (= 0 (che-session-store-pending (che-session-storage session))))
      (should (= 1 (length (che-session-messages session)))))))
 
+
+(ert-deftest che-session-edit-clear-does-not-copy-history-into-empty-candidate ()
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "bounded clear candidate" 'kimi))
+          (message (make-che-message :id "large-history" :role :user
+                                     :content (make-string 65536 ?x) :timestamp (current-time)))
+          (copy (symbol-function 'che-session-store--copy-detached))
+          (history-record-copies 0) handle)
+     (setf (che-session-messages session) (list message)
+           (che-session-leaf-message-id session) "large-history"
+           (che-session-summaries session) '(((id . "summary") (summary . "Keep until ACK"))))
+     (che-session-metadata-set session 'fixture-identity "Retained")
+     (che-session-edit-test--settle (che-session-save-async session))
+     (cl-letf (((symbol-function 'che-session-store--copy-detached)
+                (lambda (value &optional strings)
+                  (when (eq value message) (cl-incf history-record-copies))
+                  (funcall copy value strings))))
+       (setq handle (che-session-clear-messages-async session)))
+     (should (= 0 history-record-copies))
+     (should (eq message (car (che-session-messages session))))
+     (should (equal "large-history" (che-session-leaf-message-id session)))
+     (should (che-session-summaries session))
+     (che-session-edit-test--settle handle)
+     (should-not (che-session-messages session))
+     (should-not (che-session-leaf-message-id session))
+     (should-not (che-session-summaries session))
+     (should (equal "Retained" (che-session-metadata-get session 'fixture-identity)))
+     (let ((restored (che-session-load (che-session-id session))))
+       (should-not (che-session-messages restored))
+       (should-not (che-session-summaries restored))
+       (should (equal "Retained" (che-session-metadata-get restored 'fixture-identity)))))))
+
 (provide 'test-che-session-explicit-edit)
 ;;; test-che-session-explicit-edit.el ends here

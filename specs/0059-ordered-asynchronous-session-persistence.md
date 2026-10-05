@@ -929,8 +929,10 @@ commit acknowledgement and does not authorize publication or effects.
 
 ## Batch CLI lifetime
 
-Batch CLI waits for ordered initial input publication before freezing request
-messages. Its whole-turn deadline is nil by default; explicit deadlines remain
+Batch CLI submits user messages through the owned asynchronous append API,
+including journals already established by an asynchronous save. It settles prior
+input before assigning the next transcript turn, then waits for ordered input
+publication before freezing request messages. Its whole-turn deadline is nil by default; explicit deadlines remain
 independent of model and storage operation deadlines. Its1ms batch event pump
 must not delay the owned1ms publication scheduler. This pump is forbidden in
 the interactive UI. Unwind/deadline/shutdown cleanup cancels only the returned
@@ -973,3 +975,73 @@ callers receive the actual storage handle and cannot treat its return as immedia
 policy activation. Nonpersistent private preparation remains an in-memory operation.
 The legacy synchronous tool-config setter and other callers are not default-cutover
 proof; new asynchronous setters confirm live policy only after exact publication.
+
+## Passive command usage
+
+Command frequency recording cannot mutate live nested metadata or synchronously
+save the Session. Durable increments compose from the owned preparation head;
+a publishing head settles before the increment is submitted. Each legitimate
+command retains its own count, with exact root/id identity and frozen persistence
+intent. Accounting errors cannot fail or replay the command already dispatched.
+Nonpersistent private preparation stays local. Other UI preference and staged
+input producers require their own coordinated migration.
+
+## Context projection and admitted predecessor continuity
+
+Metadata and summary producers read only Run/Task/profile from the exact owned
+queued or committed view and detach those context fields. They do not clone all
+committed history merely to read identity. This is a projection, not content proof:
+full source, composition, revision, ACK and final live checks remain required.
+
+Deferred preparation retains its admitted predecessor witness through publication.
+After ACK, the captured current predecessor must compare equal to that witness
+using the bounded record-pair comparator before checking candidate composition.
+A successor state record cannot hide an intervening predecessor edit. Replacement,
+in-place edits and disappearance refuse publication and continuation, while an
+already acknowledged physical write remains reported as such. Final source and
+current-root checks still run; witness data is released from the verifier and its
+returned snapshot only after consumption, refusal or expired handoff.
+
+Clear-history preparation empties messages, leaf and summaries on a private record
+shell before deep detachment, avoiding a copy of records it immediately discards.
+All retained mutable fields are still detached; the original full history baseline
+remains required for live-change refusal. Live history and UI are cleared only
+after confirmed publication, and failure/cancellation never adopts that shell.
+
+## Operation-local shared text ownership
+
+Within one detached-copy traversal or private publication capture, repeated
+references to the same string object of at least1024 characters may share one
+independently owned copy. This uses object identity, never content interning,
+and never crosses operations, Sessions or revisions. Short strings remain on
+the direct-copy path to avoid identity-table work for small fields.
+
+Capture occurrence and byte limits continue charging every logical occurrence.
+The private string witness cohort contains one entry per reused source identity;
+a changed shared string between slices refuses capture, and final in-place
+mutation checks still compare independent bytes. String identity tables are
+released when capture becomes ready or is revoked. This reduces allocation and
+repeated witness work, not serialized history size or provider cache/token usage.
+
+### Response checkpoints after queued usage
+
+A completed model response derives its checkpoint from the exact queued Session
+predecessor, including a pending provider usage update. The owned preparation and
+publication checker compare the complete expected predecessor and live state;
+a normal predecessor publication is not a conflict. Later unrelated live input
+still refuses publication before adoption. The Agent observes both the result
+payload producer and the checkpoint handles. A failed or refused operation ends
+the Run once, without parsing the response, starting tools or requesting another
+model response; committed but unpublished bytes remain reconciliation evidence.
+
+### Completed tools during publication verification
+
+An asynchronous tool may complete while the same Session is verifying another
+committed journal operation. Its completed call/result/refusal data is retained
+as a detached, once-only handoff tied to that exact publication handle. This is
+pending input, not committed result authority. The Agent must not resubmit a
+Session candidate or execute the tool again during that verification. Successful
+publication allows result admission through the existing ordered writer, whose
+own committed continuation governs later effects. Publication failure, owner
+revocation, cancellation or terminal Run state closes the handoff. The runtime
+keeps pumping events; no synchronous wait is permitted in completion callbacks.

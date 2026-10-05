@@ -487,7 +487,14 @@ checkpoint; trimming the aggregate projection does not rewrite effect receipts.
 
 Whole-file grep and line reads enforce `che-files-max-size` before loading.
 Grep caps match collection at `che-files-search-max-matches` (default 200),
-marks incomplete scans and caps context at 20 lines. Recursive content search
+marks incomplete scans and caps context at 20 lines. The Agent tool's
+single-file scan runs in the existing cancellable search child, with the same
+25-second timeout and exactly-once settlement. Parent callbacks do not run the
+scan. Reads also have a byte end bound and bypass automatic file-handler
+expansion; ordinary decoding remains. Returned content plus repeated context is
+capped at 64 KiB, with `limit-reason=output-limit` and `truncated=true` when omitted.
+Case-folding and detached path/pattern identity are captured at submission.
+The synchronous Lisp helper remains for native worker and direct callers. Recursive content search
 skips configured generated directories unless `include_ignored=true`, reads
 literal bytes rather than expanding archives, skips binary/oversized/unreadable
 files and reports the skipped count. Match counts describe returned matches,

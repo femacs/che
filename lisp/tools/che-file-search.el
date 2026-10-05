@@ -18,8 +18,9 @@
   "Seconds before an owned content-search child is retired."
   :type 'number :group 'che-files)
 
-(defun che-file-search-async (arguments success failure)
-  "Search ARGUMENTS in one cancellable child, returning its owned handle."
+(defun che-file-search-async (arguments success failure &optional operation)
+  "Search ARGUMENTS in one cancellable child, returning its owned handle.
+Private OPERATION is `grep' for a single file; otherwise search a directory."
   (let ((match-limit che-files-search-max-matches)
         process stderr timer done chunks (bytes 0))
     (cl-labels
@@ -41,11 +42,19 @@
                       (result (plist-get packet :result)))
                  (unless (and (zerop (process-exit-status worker))
                               (equal (plist-get packet :status) "ok")
-                              (equal (plist-get result :directory) (car arguments))
+                              (equal (plist-get result (if (eq operation 'grep) :path :directory))
+                                     (car arguments))
                               (equal (plist-get result :pattern) (cadr arguments))
                               (listp (plist-get result :matches))
                               (cl-every (lambda (path)
-                                          (and (stringp path) (<= (length path) 4096)))
+                                          (if (eq operation 'grep)
+                                              (and (listp path)
+                                                   (integerp (plist-get path :line-num))
+                                                   (> (plist-get path :line-num) 0)
+                                                   (cl-every
+                                                    (lambda (key) (stringp (plist-get path key)))
+                                                    '(:content :context-before :context-after)))
+                                            (and (stringp path) (<= (length path) 4096))))
                                         (plist-get result :matches))
                               (<= (length (plist-get result :matches))
                                   match-limit))
@@ -57,7 +66,10 @@
                  (input
                   (json-encode
                    `((directory . ,directory) (pattern . ,(cadr arguments))
-                     (filePattern . ,(nth 2 arguments))
+                     (operation . ,(if (eq operation 'grep) "grep" "find"))
+                     (contextLines . ,(and (eq operation 'grep) (nth 2 arguments)))
+                     (caseFold . ,(if case-fold-search t :json-false))
+                     (filePattern . ,(unless (eq operation 'grep) (nth 2 arguments)))
                      (includeIgnored . ,(if (eq t (nth 3 arguments)) t :json-false))
                      (maxFileBytes . ,che-files-max-size)
                      (maxEntries . ,che-files-search-max-entries)
@@ -65,14 +77,20 @@
                      (maxMatches . ,che-files-search-max-matches)
                      (ignored . ,(vconcat che-files-search-ignored-directory-names))
                      (denied . ,(vconcat che-files-deny-patterns))))))
-            (unless (and (file-directory-p directory)
+            (unless (and (if (eq operation 'grep)
+                             (file-regular-p directory)
+                           (file-directory-p directory))
                          (<= 2 (length arguments) 4)
                          (stringp (cadr arguments)) (<= (length (cadr arguments)) 1024)
-                         (or (null (nth 2 arguments))
-                             (and (stringp (nth 2 arguments))
-                                  (<= (length (nth 2 arguments)) 1024))))
-              (error "Invalid recursive search arguments"))
-            (setq arguments (cons directory (cdr arguments)))
+                         (if (eq operation 'grep)
+                             (or (null (nth 2 arguments)) (integerp (nth 2 arguments)))
+                           (or (null (nth 2 arguments))
+                               (and (stringp (nth 2 arguments))
+                                    (<= (length (nth 2 arguments)) 1024)))))
+              (error "Invalid file search arguments"))
+            ;; Only detached request identity is retained by the sentinel.
+            (setq arguments (list (copy-sequence directory)
+                                  (copy-sequence (cadr arguments))))
             (unless (<= (string-bytes input) 16384) (error "Search input exceeds bound"))
             (setq stderr (make-pipe-process :name "che-file-search-stderr"
                                             :noquery t :filter #'ignore))
@@ -96,9 +114,18 @@
             (process-send-eof process)
             (unless done
               (setq timer (run-at-time che-file-search-timeout nil
-                                       (lambda () (finish nil "Recursive search timed out; narrow its scope"))))))
+                                       (lambda () (finish nil "File search timed out; narrow its scope"))))))
         (error (finish nil (error-message-string err))))
       (list :cancel (lambda () (unless done (setq done t) (retire)))
             :process process))))
+
+(defun che-file-grep-async (arguments success failure)
+  "Run PATTERN, PATH and optional context ARGUMENTS in an owned child."
+  (if (<= 2 (length arguments) 3)
+      (che-file-search-async
+       (list (cadr arguments) (car arguments) (nth 2 arguments))
+       success failure 'grep)
+    (funcall failure "Invalid single-file search arguments")
+    nil))
 
 (provide 'che-file-search)

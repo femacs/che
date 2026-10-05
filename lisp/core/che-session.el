@@ -907,6 +907,21 @@ Keys use canonical Session symbol identity and cannot occur more than once.
 CONTINUATION reports publication after the existing save observers."
   (che-session--update-state-async session updates removals continuation))
 
+(defun che-session--owned-storage-context (session predecessor)
+  "Detach only SESSION's context fields from its exact owned PREDECESSOR.
+Read the private immutable view synchronously; never retain its history or expose
+it to callers. This projection is not a content baseline or publication proof."
+  (let* ((view (if predecessor
+                   (plist-get (che-session-store-candidate-sealed predecessor) :view)
+                 (gethash (che-session--authority-key session)
+                          che-session--committed-views)))
+         (recorded (alist-get che-session-storage-context-metadata-key
+                              (alist-get 'metadata (plist-get view :state)))))
+    (che-session-store--copy-detached
+     (list :run-id (alist-get 'runId recorded)
+           :task-id (alist-get 'taskId recorded)
+           :profile (alist-get 'profileId recorded)))))
+
 (defun che-session--update-state-async (session updates removals continuation &optional name tool-config-update)
   "Commit metadata and optional NAME/TOOL-CONFIG-UPDATE as one owned state.
 TOOL-CONFIG-UPDATE is nil or a one-element list, allowing an explicit nil config."
@@ -929,14 +944,7 @@ TOOL-CONFIG-UPDATE is nil or a one-element list, allowing an explicit nil config
          (source (if predecessor
                      (plist-get (che-session-store-candidate-sealed predecessor) :session)
                    session))
-         (view (if predecessor
-                   (plist-get (che-session-store-candidate-sealed predecessor) :view)
-                 (che-session-committed-view session)))
-         (recorded (alist-get che-session-storage-context-metadata-key
-                              (alist-get 'metadata (plist-get view :state))))
-         (context (list :run-id (alist-get 'runId recorded)
-                        :task-id (alist-get 'taskId recorded)
-                        :profile (alist-get 'profileId recorded)))
+         (context (che-session--owned-storage-context session predecessor))
          (baseline (che-session--logical-view source))
          (candidate (che-session--detached-session source)))
     (dolist (entry updates)
@@ -1350,7 +1358,14 @@ Task/Run metadata remain intact; no tool result or effect is replayed."
                      (plist-get (che-session-store-candidate-sealed predecessor) :session)
                    session))
          (baseline (che-session--logical-view source))
-         (candidate (che-session--detached-session source))
+         ;; Reset fields on a private record shell before deep detachment.
+         ;; The old history is still in BASELINE for the live publication check;
+         ;; copying it into a candidate just to discard it provides no ownership.
+         (candidate (let ((empty (copy-che-session source)))
+                      (setf (che-session-messages empty) nil
+                            (che-session-leaf-message-id empty) nil
+                            (che-session-summaries empty) nil)
+                      (che-session--detached-session empty)))
          (recorded (che-session-metadata-get source che-session-storage-context-metadata-key))
          (context (list :run-id (alist-get 'runId recorded)
                         :task-id (alist-get 'taskId recorded)
@@ -1804,14 +1819,7 @@ Recognized keys are `:parent-session-id', `:branch-id', and
          (source (if predecessor
                      (plist-get (che-session-store-candidate-sealed predecessor) :session)
                    session))
-         (view (if predecessor
-                   (plist-get (che-session-store-candidate-sealed predecessor) :view)
-                 (che-session-committed-view session)))
-         (recorded (alist-get che-session-storage-context-metadata-key
-                              (alist-get 'metadata (plist-get view :state))))
-         (context (list :run-id (alist-get 'runId recorded)
-                        :task-id (alist-get 'taskId recorded)
-                        :profile (alist-get 'profileId recorded)))
+         (context (che-session--owned-storage-context session predecessor))
          (baseline (che-session--logical-view source))
          (candidate (che-session--detached-session source))
          (entry (funcall prepare candidate)))

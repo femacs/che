@@ -54,19 +54,29 @@ now cannot agree with an acknowledgement this runtime recorded earlier.")
   key session-id directory runtime writer revision candidates payloads frozen
   committed adopted publication publication-timer publication-deadline publication-cancel settlements drain-timer)
 
-(defun che-session-store--copy-detached (value)
+(defun che-session-store--copy-detached (value &optional string-copies)
   "Copy all mutable durable containers in VALUE into separate ownership.
 Unlike `copy-tree', this also copies strings, vectors, records and hash tables.
+Shared strings of at least1024 characters use one private copy; optional
+STRING-COPIES belongs only to the current traversal, never a cross-call cache.
 Process and other opaque runtime identities remain atomic; they do not become
 new owners merely because a durable projection mentions them."
+  (when (and (null string-copies)
+             (or (consp value) (vectorp value) (recordp value) (hash-table-p value)))
+    (setq string-copies (make-hash-table :test #'eq)))
   (cond
-   ((stringp value) (copy-sequence value))
+   ((stringp value)
+    (if (or (null string-copies) (< (length value) 1024)) (copy-sequence value)
+      (or (gethash value string-copies)
+          (let ((copy (copy-sequence value)))
+            (puthash value copy string-copies)
+            copy))))
    ((consp value)
     ;; A history's length must not become recursive evaluation depth.
     (let* ((head (cons nil nil)) (target head) (source value)
            (slow value) (advance-slow nil))
       (while (consp source)
-        (setcar target (che-session-store--copy-detached (car source)))
+        (setcar target (che-session-store--copy-detached (car source) string-copies))
         (setq source (cdr source))
         (when advance-slow (setq slow (cdr slow)))
         (setq advance-slow (not advance-slow))
@@ -75,19 +85,19 @@ new owners merely because a durable projection mentions them."
         (when (consp source)
           (setcdr target (cons nil nil))
           (setq target (cdr target))))
-      (setcdr target (che-session-store--copy-detached source))
+      (setcdr target (che-session-store--copy-detached source string-copies))
       head))
    ((or (vectorp value) (recordp value))
     (let ((copy (copy-sequence value)))
       (dotimes (index (length copy))
-        (aset copy index (che-session-store--copy-detached (aref value index))))
+        (aset copy index (che-session-store--copy-detached (aref value index) string-copies)))
       copy))
    ((hash-table-p value)
     (let ((copy (copy-hash-table value)))
       (clrhash copy)
       (maphash (lambda (key item)
-                 (puthash (che-session-store--copy-detached key)
-                          (che-session-store--copy-detached item) copy))
+                 (puthash (che-session-store--copy-detached key string-copies)
+                          (che-session-store--copy-detached item string-copies) copy))
                value)
       copy))
    (t value)))
@@ -491,13 +501,14 @@ descriptor is refused rather than interpreted."
        (let ((bytes (cdr (assq 'bytes reference))))
          (and (integerp bytes) (<= 0 bytes)))))
 
-(defun che-session-store-admit-result (store run-id bytes &optional continuation)
+(defun che-session-store-admit-result (store run-id bytes &optional continuation observer)
   "Queue exact UTF-8 payload BYTES for RUN-ID and return its immutable descriptor.
 
 The payload producer is queued before the descriptor can be referenced, so the
 ordered writer commits it before any referencing Session checkpoint.  A refused
 or failed producer leaves no referenceable payload and returns nil.  A supplied
-CONTINUATION runs at most once, after the commit, and receives the descriptor."
+CONTINUATION runs at most once, after the commit, and receives the descriptor.
+OBSERVER receives the owned producer handle on admission, even on refusal."
   (che-session-store--assert-owner store)
   (unless (and (stringp bytes) (stringp run-id) (< 0 (length run-id) 257))
     (error "Invalid Session result payload producer"))
@@ -513,6 +524,7 @@ CONTINUATION runs at most once, after the commit, and receives the descriptor."
                   (and continuation
                        (lambda (_value settled)
                          (funcall continuation descriptor settled))))))
+    (when observer (funcall observer handle))
     (if (eq (che-session-store-handle-status handle) 'refused)
         ;; A refused producer leaves nothing referenceable.
         nil

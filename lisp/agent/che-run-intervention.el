@@ -2260,7 +2260,7 @@ order then commits."
 
 (defun che-run-intervention-persist-response-async
     (session run-id step response-ref request-id provider model result
-             continuation &optional context)
+             continuation &optional context storage-observer)
   "Commit RESULT for RUN-ID through SESSION's ordered storage, then continue.
 
 The full normalized record is produced exactly once by the owned result payload
@@ -2273,10 +2273,15 @@ or tool effect can be reached before the exact commit acknowledgement.
 
 The checkpoint is sealed before admission.  The live Session is read only for
 publication CAS, never to choose the bytes written after a delay.  A changed
-live state refuses publication and leaves continuation closed.  It returns the immutable payload descriptor, or signals when the
-owned payload producer was refused."
+live state refuses publication and leaves continuation closed. Queued predecessors
+are the admitted source, so earlier usage metadata survives their publication.
+STORAGE-OBSERVER receives both the payload and checkpoint handles, including
+failures; it never authorizes effects. Return the immutable payload descriptor,
+or signal when the owned payload producer was refused."
   (require 'che-session-store)
   (require 'che-session)
+  (require 'che-session-model-preparation)
+  (require 'che-session-publication-check)
   (unless (and (che-run-intervention--optional-id-p run-id) run-id
                (integerp step) (> step 0)
                (che-run-intervention--optional-id-p response-ref) response-ref
@@ -2286,9 +2291,14 @@ owned payload producer was refused."
                (functionp continuation))
     (signal 'che-run-intervention-invalid '("invalid pending response")))
   (let* ((store (che-session-storage session))
-         (baseline (che-session--view-bytes (che-session--logical-view session)))
-         (candidate (che-session--detached-session session))
-         (context (che-session-store--copy-detached context))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (baseline (che-session--logical-view source))
+         (candidate (che-session--detached-session source))
+         (context (che-session-store--copy-detached
+                   (or context (che-session--owned-storage-context session predecessor))))
          (record
           (che-run-intervention--response-record
            candidate run-id step response-ref request-id provider model result))
@@ -2303,31 +2313,36 @@ owned payload producer was refused."
            (seal (che-session--seal-candidate
                   candidate kind
                   (list (che-session--storage-state-entry candidate context))
-                  context))
+                  context t))
            (reference
             (che-session-store-admit-result
              store run-id bytes
              (lambda (descriptor &rest _settled)
                ;; Neither live state nor candidate bytes are rebuilt at payload
                ;; ACK.  A changed candidate chain refuses this sealed checkpoint.
-               (che-session--commit-seal
-                store seal
-                (lambda (_value &rest _settled)
-                  (funcall continuation descriptor))
-                (lambda (committed _handle)
-                  ;; The only live read after admission is this CAS.  Do not
-                  ;; overwrite input or an interruption admitted during the write.
-                  (unless (equal baseline
-                                 (che-session--view-bytes
-                                  (che-session--logical-view session)))
-                    (signal 'che-run-intervention-invalid
-                            '("live Session changed before response publication")))
-                  (setf (che-session-metadata session)
-                        (che-session-store--copy-detached
-                         (che-session-metadata committed))
-                        (che-session-updated-at session)
-                        (che-session-store--copy-detached
-                         (che-session-updated-at committed)))))))))
+               (let ((handle
+                      (che-session--commit-seal
+                       store seal
+                       (lambda (_value &rest _settled)
+                         (funcall continuation descriptor))
+                       (lambda (committed _handle)
+                         (setf (che-session-metadata session)
+                               (che-session-store--copy-detached
+                                (che-session-metadata committed))
+                               (che-session-updated-at session)
+                               (che-session-store--copy-detached
+                                (che-session-updated-at committed))))
+                       nil
+                       (lambda (owned _intent complete)
+                         (che-session-model-preparation-run
+                          owned baseline
+                          (lambda (completed payload expected)
+                            (funcall complete completed payload
+                                     (and completed
+                                          (che-session-publication-check-create
+                                           session expected)))))))))
+                 (when storage-observer (funcall storage-observer handle))))
+             storage-observer)))
       (unless reference
         (signal 'che-run-intervention-invalid
                 '("Session result payload producer was refused")))

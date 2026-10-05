@@ -57,7 +57,8 @@ or three nil values on refusal. Return the owned cleanup. No I/O or effects."
                         (setq phase 'baseline)
                       (pcase (advance (lambda () (che-session-publication-json-pair-step pair)))
                         ('equal
-                         (setf (plist-get seal :predecessor-view) nil)
+                         ;; Keep the admitted predecessor until publication:
+                         ;; a later state entry may hide an intervening edit.
                          (setq pair nil phase 'baseline))
                         ('pending nil) (_ (finish nil nil))))
                     (unless closed (schedule)))

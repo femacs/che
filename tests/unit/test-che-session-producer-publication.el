@@ -157,5 +157,68 @@
                     session (alist-get 'id result) '((source . "fixture"))))
        (should (= revision (che-session-committed-revision session)))))))
 
+
+(ert-deftest che-session-context-projection-is-root-exact-and-detached ()
+  (let* ((che-session--committed-views (make-hash-table :test #'equal))
+         (left (make-che-session :id "same-id" :storage-root "/tmp/context-left/"))
+         (right (make-che-session :id "same-id" :storage-root "/tmp/context-right/"))
+         (run (copy-sequence "left-run"))
+         (view (list :state (list (cons 'metadata
+                                      (list (cons 'sessionStoreContext
+                                                  (list (cons 'runId run)
+                                                        '(taskId . "left-task")
+                                                        '(profileId . "left-profile"))))))
+                     :messages (list (make-string 65536 ?x))))
+         (pending (che-session-store--candidate-create
+                   :sealed (list :view
+                                 '(:state ((metadata . ((sessionStoreContext .
+                                                         ((runId . "queued-run")
+                                                          (taskId . "queued-task")
+                                                          (profileId . "queued-profile")))))))))))
+    (puthash (che-session--authority-key left) view che-session--committed-views)
+    (should (equal '(:run-id nil :task-id nil :profile nil)
+                   (che-session--owned-storage-context right nil)))
+    (let ((context (che-session--owned-storage-context left nil)))
+      (should (equal '(:run-id "left-run" :task-id "left-task" :profile "left-profile")
+                     context))
+      (aset (plist-get context :run-id) 0 ?X)
+      (should (equal "left-run" run)))
+    (should (equal '(:run-id "queued-run" :task-id "queued-task" :profile "queued-profile")
+                   (che-session--owned-storage-context left pending)))))
+
+(ert-deftest che-session-context-producers-do-not-clone-history-to-read-identity ()
+  (dolist (kind '(metadata summary))
+    (che-test-with-temp-dir
+     (let* ((che-session-directory temp-dir)
+            (session (che-session-create "context projection" 'kimi))
+            (copy (symbol-function 'che-session-store--copy-detached))
+            (context '(:run-id "fixture-run" :task-id "fixture-task" :profile "fixture-profile"))
+            handle (effects 0) (history-copies 0))
+       (setf (che-session-messages session)
+             (list (make-che-message :id "history" :role :user
+                                     :content (make-string 65536 ?x) :timestamp (current-time))))
+       (che-model-storage-test--settle (che-session-save-async session nil context))
+       (let ((committed (gethash (che-session--authority-key session)
+                                 che-session--committed-views)))
+         (cl-letf (((symbol-function 'che-session-committed-view)
+                    (lambda (&rest _) (ert-fail "Whole view cloned for context lookup")))
+                   ((symbol-function 'che-session-store--copy-detached)
+                    (lambda (value &optional strings)
+                      (when (eq value committed) (cl-incf history-copies))
+                      (funcall copy value strings))))
+           (setq handle (che-test-producer-publication-submit
+                         kind session (lambda (&rest _) (cl-incf effects)))))
+         ;; One full predecessor copy is still required by sealing; no second
+         ;; copy of the same graph merely to extract three context strings.
+         (should (= 1 history-copies)))
+       (should (= 0 effects))
+       (che-model-storage-test--settle handle)
+       (should (= 1 effects))
+       (should (equal context (che-session--owned-storage-context session nil)))
+       (should (= 65536 (length (che-message-content (car (che-session-messages session))))))
+       (pcase kind
+         ('metadata (should (equal "confirmed" (che-session-metadata-get session 'producerFlag))))
+         ('summary (should (= 1 (length (che-session-summaries session))))))))))
+
 (provide 'test-che-session-producer-publication)
 ;;; test-che-session-producer-publication.el ends here

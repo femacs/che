@@ -71,7 +71,9 @@
                                        :id (che-session-new-message-id)
                                        :role :assistant :content "saved reply"
                                        :timestamp (current-time))))
-                         (che-session-add-message session message)
+                         (let ((handle (che-session-append-messages-async session (list message))))
+                           (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+                           (should (che-session-store-handle-published-p handle)))
                          (funcall (plist-get config :on-event)
                                   (list :type 'message-appended :message message)))
                        (funcall (plist-get config :on-event)
@@ -131,10 +133,35 @@
      (should (eq 'user (che-transcript-category first)))
      (should (= 1 (che-transcript-turn first)))
      (should (= 2 (che-transcript-turn second)))
-     (che-session-save session)
+     (che-cli--await-input session)
+     (che-test-store-close (che-session-storage session))
      (should (string-match-p "Second"
                              (che-session-log-lookup
                               (list :session-id (che-session-id session) :turn 2)))))))
+
+(ert-deftest che-cli-record-user-on-owned-session-publishes-before-request ()
+  "An already-owned journal admits input without a synchronous side writer."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (session (che-session-create "Owned CLI input" 'kimi-code))
+          (handle (che-session-save-async session)))
+     (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+     (should (che-session-store-handle-published-p handle))
+     (let ((user (che-cli--record-user session "One input")))
+       (che-cli--await-input session)
+       (should (equal (che-message-id user)
+                      (che-message-id (car (last (che-session-messages session))))))
+       (che-test-store-close (che-session-storage session))
+       (should (equal "One input"
+                      (che-message-content
+                       (car (last (che-session-messages
+                                   (che-session-load (che-session-id session))))))))))))
+
+(defun test-che-cli--published-plan (session handle)
+  "Return SESSION's Plan only after HANDLE confirms publication."
+  (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+  (should (che-session-store-handle-published-p handle))
+  (che-work-plan-current session))
 
 (ert-deftest che-cli-tool-evidence-survives-session-resume ()
   "Untracked CLI tool results expose durable, Session-scoped Plan evidence."
@@ -178,10 +205,10 @@
               (record (seq-find
                        (lambda (entry) (equal id (alist-get 'event_id entry)))
                        (che-session-wire-read-all (che-session-id loaded))))
-              (plan (che-work-plan-create
+              (plan (test-che-cli--published-plan loaded (che-work-plan-create
                      loaded "Close observed work"
                      '(((id . "inspect") (title . "Inspect")
-                        (acceptance . "A saved tool observation is available")))))
+                        (acceptance . "A saved tool observation is available"))))))
               (other (make-che-session :id "foreign-cli-session")))
          (should record)
          (should (equal "post-tool" (alist-get 'kind record)))
@@ -189,12 +216,12 @@
          (should-not (che-work-plan-task-id plan))
          (should (che-work-plan-evidence-known-p loaded nil id))
          (should-not (che-work-plan-evidence-known-p other nil id))
-         (setq plan (che-work-plan-transition-item
+         (setq plan (test-che-cli--published-plan loaded (che-work-plan-transition-item
                      loaded (che-work-plan-id plan) (che-work-plan-revision plan)
-                     "inspect" 'in-progress))
-         (setq plan (che-work-plan-transition-item
+                     "inspect" 'in-progress)))
+         (setq plan (test-che-cli--published-plan loaded (che-work-plan-transition-item
                      loaded (che-work-plan-id plan) (che-work-plan-revision plan)
-                     "inspect" 'completed :evidence (list id)))
+                     "inspect" 'completed :evidence (list id))))
          (should (eq 'completed (che-work-plan-status plan)))
          (should (equal (list id)
                         (che-work-plan-item-evidence

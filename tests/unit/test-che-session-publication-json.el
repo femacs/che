@@ -311,6 +311,24 @@
       (should (equal expected (che-session-publication-json--escape-string text)))))
   (should-error (che-session-publication-json--escape-string (make-string 1025 ?a))))
 
+
+(ert-deftest che-publication-json-native-scalar-check-preserves-boundary-bytes ()
+  "The native validator keeps NUL, scalar-plane edges and noncharacters exact."
+  (dolist (code '(0 #x7f #x80 #xd7ff #xe000 #xffff #x10000 #x10ffff))
+    (let* ((text (concat "prefix" (string code) "suffix"))
+           (cursor (che-session-publication-json-create
+                    text (che-test-publication-json-bytes text))))
+      (should (eq 'equal (che-test-publication-json-drive cursor))))))
+
+(ert-deftest che-publication-json-native-scalar-check-refuses-late-invalid-character ()
+  "Invalid scalar values cannot cross a string-fragment boundary into JSON bytes."
+  (dolist (code (list #xd800 #xdfff #x110000 (max-char)))
+    (let* ((text (concat (make-string 4096 ?a) (string code)))
+           (expected (che-test-publication-json-bytes (make-string 4097 ?a))))
+      (let ((cursor (che-session-publication-json-create text expected)))
+        (should (eq 'refused (che-test-publication-json-drive cursor)))
+        (should-not (che-session-publication-json-work cursor))))))
+
 (provide 'test-che-session-publication-json)
 ;;; test-che-session-publication-json.el ends here
 

@@ -7,7 +7,8 @@
 
 (cl-defstruct (che-session-publication-capture (:constructor che-session-publication-capture--create))
   work check snapshot ready closed (active (make-hash-table :test #'eq))
-  strings string-tail (string-count 0) originals copies hashes hash-tail (hash-count 0)
+  strings string-tail (string-count 0) (string-unique-count 0)
+  (string-map (make-hash-table :test #'eq)) originals copies hashes hash-tail (hash-count 0)
   hash-vector hash-bytes (nodes 0) (string-bytes 0)
   (node-limit 2000000) (string-limit (* 64 1024 1024)))
 
@@ -53,6 +54,7 @@ Readiness alone grants no storage, publication or continuation authority."
         (che-session-publication-capture-snapshot capture) nil
         (che-session-publication-capture-strings capture) nil
         (che-session-publication-capture-string-tail capture) nil
+        (che-session-publication-capture-string-map capture) nil
         (che-session-publication-capture-originals capture) nil
         (che-session-publication-capture-copies capture) nil
         (che-session-publication-capture-hashes capture) nil
@@ -115,12 +117,22 @@ Readiness alone grants no storage, publication or continuation authority."
                (error "Capture string quota")))
            (when (>= (che-session-publication-capture-string-count capture) 65536)
              (error "Capture string occurrence quota"))
-           (let* ((copy (copy-sequence source)) (cell (list (cons source copy))))
-             (if (che-session-publication-capture-string-tail capture)
-                 (setcdr (che-session-publication-capture-string-tail capture) cell)
-               (setf (che-session-publication-capture-strings capture) cell))
-             (setf (che-session-publication-capture-string-tail capture) cell)
-             (cl-incf (che-session-publication-capture-string-count capture))
+           ;; Charge quotas per occurrence, even when aliasing saves allocation.
+           (cl-incf (che-session-publication-capture-string-count capture))
+           (let* ((map (che-session-publication-capture-string-map capture))
+                  (large (>= (length source) 1024))
+                  (copy (and large (gethash source map))))
+             (if copy
+                 ;; A shared source may have changed between bounded slices.
+                 (unless (equal source copy) (error "Shared capture string changed"))
+               (setq copy (copy-sequence source))
+               (when large (puthash source copy map))
+               (let ((cell (list (cons source copy))))
+                 (if (che-session-publication-capture-string-tail capture)
+                     (setcdr (che-session-publication-capture-string-tail capture) cell)
+                   (setf (che-session-publication-capture-strings capture) cell))
+                 (setf (che-session-publication-capture-string-tail capture) cell)
+                 (cl-incf (che-session-publication-capture-string-unique-count capture))))
              (che-session-publication-capture--deliver capture source copy left right slot)))
           ((hash-table-p source)
            ;; Canonical decoded Session data uses alists for nonempty objects.
@@ -173,9 +185,9 @@ Readiness is data capture only; serialized predecessor verification is separate.
           (if (null (che-session-publication-capture-originals capture))
               (progn
                 (setf (che-session-publication-capture-originals capture)
-                      (make-vector (che-session-publication-capture-string-count capture) nil)
+                      (make-vector (che-session-publication-capture-string-unique-count capture) nil)
                       (che-session-publication-capture-copies capture)
-                      (make-vector (che-session-publication-capture-string-count capture) nil)
+                      (make-vector (che-session-publication-capture-string-unique-count capture) nil)
                       (che-session-publication-capture-hash-vector capture)
                       (make-vector (che-session-publication-capture-hash-count capture) nil))
                 (push (vector 'references (che-session-publication-capture-hashes capture) 0 'hashes)
@@ -187,6 +199,7 @@ Readiness is data capture only; serialized predecessor verification is separate.
                   ;; be changed by late writes to the original hash tables.
                   (json-serialize (make-vector (che-session-publication-capture-hash-count capture)
                                                (make-hash-table :test #'equal)))
+                  (che-session-publication-capture-string-map capture) nil
                   (che-session-publication-capture-ready capture) t)))
         (che-session-publication-capture-ready capture))
     (error (che-session-publication-capture-close capture) (error "Publication capture refused"))))

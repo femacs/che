@@ -5,7 +5,7 @@
 (require 'che-session-publication-json)
 
 (cl-defstruct (che-session-publication-seal (:constructor che-session-publication-seal--create))
-  source expected digest predecessor capture predecessor-capture comparison pair timer
+  source expected digest predecessor capture predecessor-capture comparison pair pair-purpose timer
   snapshot guard predecessor-guard handoff-timer verified closed used (generation 0))
 
 (defun che-session-publication-seal-create (seal expected)
@@ -78,6 +78,12 @@ take; it owns no timer or cursor. Cancellation never produces that handoff."
   (dolist (guard (list (che-session-publication-seal-guard operation)
                       (che-session-publication-seal-predecessor-guard operation)))
     (when guard (che-session-publication-capture-close guard)))
+  ;; The admitted history witness is needed through the final guard, but must
+  ;; not survive in the verifier's source or returned publication snapshot.
+  (when (che-session-publication-seal-source operation)
+    (setf (plist-get (che-session-publication-seal-source operation) :predecessor-view) nil))
+  (when (che-session-publication-seal-snapshot operation)
+    (setf (plist-get (che-session-publication-seal-snapshot operation) :predecessor-view) nil))
   (setf (che-session-publication-seal-handoff-timer operation) nil
         (che-session-publication-seal-guard operation) nil
         (che-session-publication-seal-predecessor-guard operation) nil
@@ -105,6 +111,19 @@ no serialized bytes are regenerated here. A changed root or leaf refuses."
           (error "Session sealed publication source changed"))
         (che-session-publication-seal-snapshot operation))
     (che-session-publication-seal--drop-handoff operation)))
+
+(defun che-session-publication-seal--compare-composition (operation)
+  "Compare OPERATION's candidate with its captured current predecessor plus delta."
+  (let* ((snapshot (che-session-publication-seal-snapshot operation))
+         (previous (che-session-publication-seal-predecessor-capture operation))
+         (composed (che-session--view-compose
+                    (che-session-publication-capture-snapshot previous)
+                    (plist-get snapshot :entries))))
+    (setf (che-session-publication-seal-pair-purpose operation) 'composition
+          (che-session-publication-seal-pair operation)
+          (che-session-publication-json-pair-create
+           (che-session-publication-seal--records (plist-get snapshot :view))
+           (che-session-publication-seal--records composed)))))
 
 (defun che-session-publication-seal-check (operation)
   "Return OPERATION's one-use store checker with owned sliced verification."
@@ -148,23 +167,35 @@ no serialized bytes are regenerated here. A changed root or leaf refuses."
                    (cond
                     (pair
                      (pcase (che-session-publication-seal--pair-step pair)
-                       ('pending (schedule)) ('equal (finish 'verified)) (_ (finish 'refused))))
+                       ('pending (schedule))
+                       ('equal
+                        (if (eq (che-session-publication-seal-pair-purpose operation) 'predecessor)
+                            (progn
+                              (che-session-publication-json-pair-close pair)
+                              (che-session-publication-seal--compare-composition operation)
+                              (schedule))
+                          (finish 'verified)))
+                       (_ (finish 'refused))))
                     (comparison
                      (pcase (che-session-publication-seal--advance
                              #'che-session-publication-json-step comparison 'pending)
                        ('pending (schedule))
                        ('equal
-                        (if previous
-                            (let* ((snapshot (che-session-publication-seal-snapshot operation))
-                                   (composed (che-session--view-compose
-                                              (che-session-publication-capture-snapshot previous)
-                                              (plist-get snapshot :entries))))
-                              (setf (che-session-publication-seal-pair operation)
-                                    (che-session-publication-json-pair-create
-                                     (che-session-publication-seal--records (plist-get snapshot :view))
-                                     (che-session-publication-seal--records composed)))
-                              (schedule))
-                          (finish 'verified)))
+                        (let* ((snapshot (che-session-publication-seal-snapshot operation))
+                               (admitted (plist-get snapshot :predecessor-view)))
+                          (cond
+                           ((and admitted (not previous)) (finish 'refused))
+                           (previous
+                            (if admitted
+                                (setf (che-session-publication-seal-pair-purpose operation) 'predecessor
+                                      (che-session-publication-seal-pair operation)
+                                      (che-session-publication-json-pair-create
+                                       (che-session-publication-seal--records
+                                        (che-session-publication-capture-snapshot previous))
+                                       (che-session-publication-seal--records admitted)))
+                              (che-session-publication-seal--compare-composition operation))
+                            (schedule))
+                           (t (finish 'verified)))))
                        (_ (finish 'refused))))
                     ((not (che-session-publication-capture-ready capture))
                      (che-session-publication-seal--advance

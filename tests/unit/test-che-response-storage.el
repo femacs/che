@@ -74,6 +74,36 @@
        (che-test-store-close store)))))
 
 
+(ert-deftest che-response-storage-queued-usage-and-response-preserve-both ()
+  "A response extends queued usage instead of comparing to the stale live head."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-session-auto-save nil)
+           (session (che-session-create "Queued usage response" 'gpt-4o))
+           (store (che-session-storage session))
+           (continued 0) observed)
+      (unwind-protect
+          (progn
+            (let ((initial (che-session-save-async session)))
+              (che-test-store-wait (lambda () (che-session-store-handle-done-p initial))))
+            (let ((usage (che-session-set-metadata-async session 'observed-usage 4674)))
+              (should-not (che-session-metadata-get session 'observed-usage))
+              (che-run-intervention-persist-response-async
+               session "queued-response-run" 1 "queued-response" nil
+               'deepseek-intl "deepseek-flash" '(:content "one response")
+               (lambda (&rest _) (cl-incf continued)) nil
+               (lambda (handle) (push handle observed)))
+              (che-test-store-wait (lambda () (= continued 1)))
+              (should (che-session-store-handle-published-p usage))
+              (should (= 2 (length observed)))
+              (should (seq-every-p #'che-session-store-handle-published-p observed))
+              (should-not (che-session-store-frozen-p store))
+              (should (= 4674 (che-session-metadata-get session 'observed-usage)))
+              (should (equal "one response"
+                             (plist-get (che-run-intervention-response-result
+                                         session "queued-response") :content)))))
+        (che-test-store-close store))))))
+
 (ert-deftest che-response-storage-later-live-state-refuses-publication ()
   "A real checkpoint ACK must not overwrite state changed during its write."
   (che-test-with-temp-dir
@@ -117,7 +147,7 @@
                            (che-session-metadata-get session 'later-user-input)))
             (should-not (che-run-intervention-response-result session "response-cas"))
             (should (che-session-store-frozen-p store))
-            (should (equal "publication failed after commit"
+            (should (equal "publication verification failed after commit"
                            (che-session-store-handle-reason
                             (che-session-store-candidate-handle checkpoint))))
             (should (= 1 (che-session-committed-revision session)))
@@ -1189,7 +1219,7 @@
 
 (ert-deftest che-response-storage-actual-tool-dispatch-and-result-wait-for-ack ()
   "Production dispatcher gates native tool execution and result wave advancement."
-  (dolist (mode '(normal pause write-failure result-write-failure))
+  (dolist (mode '(normal pause write-failure result-write-failure publication publication-conflict publication-cancel))
    (che-test-with-temp-dir
     (che-test-store-isolated
     (let* ((che-event-observer-functions nil)
@@ -1268,19 +1298,41 @@
             (should (equal '(("running" "running") ("running" "running")) observed))
             (when (eq mode 'result-write-failure)
               (write-region "refuse result" nil marker nil 'silent))
-            (dolist (receiver receivers) (funcall (cadr receiver) (concat "echo:" (car receiver))))
+            (if (memq mode '(publication publication-conflict publication-cancel))
+                (progn
+                  (funcall (cadar receivers) (concat "echo:" (caar receivers)))
+                  (che-test-store-wait (lambda () (che-session-store-publication store)))
+                  (let* ((second (cadr receivers))
+                         (text (concat "echo:" (car second))))
+                    (funcall (cadr second) text)
+                    ;; The deferred result owns its bytes, not the producer's string.
+                    (aset text 0 ?X))
+                  (should-not (che-agent-run-state-done run))
+                  (should-not (che-agent-ending-p run))
+                  (when (eq mode 'publication-conflict)
+                    (che-session-metadata-set session 'later-input "retained"))
+                  (when (eq mode 'publication-cancel)
+                    (che-agent-stop run "cancel deferred tool result")))
+              (dolist (receiver receivers)
+                (funcall (cadr receiver) (concat "echo:" (car receiver)))))
             (should-not result)
-            (should (> (che-session-store-pending store) 0))
-            (if (eq mode 'result-write-failure)
+            (should (or (> (che-session-store-pending store) 0)
+                        (che-session-store-publication store)))
+            (if (memq mode '(result-write-failure publication-conflict publication-cancel))
                 (progn
                   (che-test-store-wait (lambda () (che-agent-run-state-done run)))
-                  (should (eq 'error (che-agent-run-state-status run)))
-                  (should (stringp (plist-get
-                                    (plist-get (che-agent-run-state-reason run) :requested-reason)
-                                    :storage-operation-id)))
+                  (should (memq (che-agent-run-state-status run) '(error stopped)))
+                  (if (eq mode 'publication-cancel)
+                      (should (che-agent-run-state-cancelled run))
+                    (should (stringp (plist-get
+                                      (plist-get (che-agent-run-state-reason run) :requested-reason)
+                                      :storage-operation-id))))
                   (should-not result))
             (che-test-store-wait (lambda () result))
             (should (= 2 (length (plist-get result :results))))
+            (when (eq mode 'publication)
+              (should (seq-every-p (lambda (text) (string-match-p "echo:" text))
+                                  (plist-get result :results))))
             (should (equal '("succeeded" "succeeded")
                            (mapcar (lambda (call) (alist-get 'status call))
                                    (append (alist-get 'calls (che-run-intervention-current-tool-batch
@@ -1508,6 +1560,40 @@
           (when run (che-test-store-wait (lambda () (che-agent-run-state-done run))))
           (when store (che-test-store-close store))))))))
 
+(ert-deftest che-response-storage-agent-response-conflict-settles-without-retry ()
+  "Publication refusal ends the real Agent instead of leaving a silent Run."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-session-auto-save nil)
+           (session (che-session-create "Response conflict run" 'kimi-code))
+           (requests (list nil)) run store ended
+           (persist (symbol-function 'che-run-intervention-persist-response-async)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-llm-request-async)
+                     (che-agent-test--stub-transport '((:content "one answer")) requests))
+                    ((symbol-function 'che-run-intervention-persist-response-async)
+                     (lambda (&rest arguments)
+                       (prog1 (apply persist arguments)
+                         (che-session-metadata-set session 'concurrent-input "retained")))))
+            (setq run (che-agent-start
+                       (list :session session :provider 'kimi-code :model "k3-256k"
+                             :messages (list (che-agent-test--user-message))
+                             :on-event (lambda (event)
+                                         (when (eq 'agent-end (plist-get event :type))
+                                           (push event ended)))))
+                  store (che-session-storage session))
+            (with-timeout (15 (ert-fail "Response conflict left Agent running"))
+              (che-test-store-wait (lambda () (che-agent-run-state-done run))))
+            (should (= 1 (length (car requests))))
+            (should (= 1 (length ended)))
+            (should (eq 'error (plist-get (car ended) :status)))
+            (should (che-session-store-frozen-p store))
+            (should (equal "retained" (che-session-metadata-get session 'concurrent-input)))
+            (should-not (seq-find (lambda (entry) (eq :assistant (che-message-role entry)))
+                                 (che-session-messages session))))
+        (when run (che-agent-stop run 'fixture-cleanup))
+        (when store (che-test-store-close store)))))))
+
 (ert-deftest che-response-storage-native-cli-preserves-answer-history ()
   "The actual CLI Agent loop leaves its answer in the committed Session journal."
   (require 'che-cli)
@@ -1524,13 +1610,18 @@
       (che-session-add-message session (che-agent-test--user-message))
       (unwind-protect
           (cl-letf (((symbol-function 'che-llm-request-async)
-                     (che-agent-test--stub-transport '((:content "native CLI answer")) requests)))
+                     (che-agent-test--stub-transport
+                      '((:content "native CLI answer"
+                          :usage (:input-tokens 4570 :output-tokens 104))) requests)))
             (setq store (che-session-storage session))
             (with-timeout (30 (ert-fail "Native CLI did not settle"))
               (let ((event (che-cli--run-agent session)))
                 (message "Native CLI settlement reason=%S" (plist-get event :reason))
                 (should (eq 'completed (plist-get event :status)))))
             (should (= 1 (length (car requests))))
+            (let ((snapshot (che-context-budget-current-snapshot session)))
+              (should (= 4570 (che-context-budget-snapshot-provider-input snapshot)))
+              (should (= 104 (che-context-budget-snapshot-provider-output snapshot))))
             (should (seq-find (lambda (message)
                                 (and (eq :assistant (che-message-role message))
                                      (equal "native CLI answer" (che-message-content message))))

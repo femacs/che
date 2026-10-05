@@ -197,8 +197,19 @@ flag means the latest session; :continue is then set as well."
 (defvar che-cli--request-message-id nil
   "Canonical user message owned by the current CLI ingress.")
 
+(defun che-cli--await-input (session)
+  "Wait in the batch CLI for SESSION's ordered input publication."
+  (unless noninteractive (error "CLI input waiting requires a batch runtime"))
+  (let ((store (che-session-storage session)))
+    (while (and (> (che-session-store-pending store) 0)
+                (not (che-session-store-frozen-p store)))
+      (accept-process-output nil 0.001))
+    (when (che-session-store-frozen-p store)
+      (error "CLI input storage requires reconciliation"))))
+
 (defun che-cli--record-user (session prompt)
-  "Append PROMPT as a user message on SESSION and return it."
+  "Queue PROMPT as an ordered user message on SESSION and return it."
+  (che-cli--await-input session)
   (let ((message (make-che-message
                   :id (che-session-new-message-id)
                   :role :user
@@ -208,7 +219,7 @@ flag means the latest session; :continue is then set as well."
      message :category 'user
      :turn (1+ (seq-count (lambda (entry) (eq :user (che-message-role entry)))
                          (che-session-messages session))))
-    (che-session-add-message session message)
+    (che-session-append-messages-async session (list message))
     message))
 
 (defun che-cli--run-agent (session)
@@ -216,13 +227,7 @@ flag means the latest session; :continue is then set as well."
 
 Returns the agent-end event after the Agent commits its messages to SESSION."
   (unless noninteractive (error "CLI Agent waiting requires a batch runtime"))
-  (let ((store (che-session-storage session)))
-    ;; Freeze request input only after its ordered admission has been published.
-    (while (and (> (che-session-store-pending store) 0)
-                (not (che-session-store-frozen-p store)))
-      (accept-process-output nil 0.01))
-    (when (che-session-store-frozen-p store)
-      (error "CLI input storage requires reconciliation")))
+  (che-cli--await-input session)
   (let* ((che--current-session session)
          (provider (che-session-model-id session))
          (model (che-session-model-name session))

@@ -207,12 +207,19 @@ The control-character class is the same one used by Emacs JSON encoding."
       (che-session-publication-json--push cursor (vector 'string text 0 key))
       (che-session-publication-json--push cursor (vector 'literal "\"")))))
 
+(defconst che-session-publication-json--invalid-scalar-regexp
+  (concat "[^" (string 0) "-" (string #xd7ff)
+          (string #xe000) "-" (string #x10ffff) "]")
+  "Native character-class rejection of surrogates and non-Unicode Emacs chars.
+This does not change UTF8 byte verification or the bounded fragment quota.")
+
 (defun che-session-publication-json--unicode (text)
   "Validate one bounded TEXT fragment as Unicode scalar values."
-  (dotimes (i (length text))
-    (let ((char (aref text i)))
-      (when (or (> char #x10ffff) (<= #xd800 char #xdfff))
-        (error "Invalid Unicode string")))))
+  ;; Scalar validity has no case semantics.  Avoid constructing the large
+  ;; character class's case-fold closure on its first match.
+  (let ((case-fold-search nil))
+    (when (string-match-p che-session-publication-json--invalid-scalar-regexp text)
+      (error "Invalid Unicode string"))))
 
 (defun che-session-publication-json--advance (cursor)
   "Advance one bounded node, collection member or string fragment."

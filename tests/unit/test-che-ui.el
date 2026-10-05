@@ -4279,6 +4279,95 @@ The canonical name has to match too, and the completion table has to offer both.
           (should (= 1 (length visible)))
           (should (equal "cmd" (che-input-hint-candidate-key (car visible)))))))))
 
+
+(ert-deftest che-ui-command-usage-owned-queued-counts-do-not-mutate-live-state ()
+  "Usage increments compose from queued counts, preserving the live baseline."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save t)
+          (session (che-session-create "owned usage" 'kimi)))
+     (che-model-storage-test--settle (che-session-save-async session))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (let ((first (che-ui--record-command-usage "send"))
+             (second (che-ui--record-command-usage "send")))
+         (should (che-session-store-handle-p first))
+         (should (che-session-store-handle-p second))
+         (should (= 0 (che-ui--command-usage-count "send" session)))
+         (che-model-storage-test--settle second)
+         (should (che-session-store-handle-published-p first))
+         (should (= 2 (che-ui--command-usage-count "send" session)))
+         (should (= 2 (che-ui--command-usage-count
+                       "send" (che-session-load (che-session-id session))))))))))
+
+(ert-deftest che-ui-command-usage-owned-publication-waits-and-retains-every-increment ()
+  "Statistics wait for a held publication; no command or count is replayed."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save t)
+          (session (che-session-create "held usage" 'kimi)) resume)
+     (che-model-storage-test--settle (che-session-save-async session))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (cl-letf (((symbol-function 'che-session-publication-check-create)
+                  (lambda (&rest _)
+                    (lambda (_value _handle done)
+                      (setq resume (lambda () (funcall done 'verified))) nil))))
+         (che-session-set-metadata-async session 'fixtureSource "confirmed")
+         (che-test-store-wait (lambda () resume))
+         (che-ui--record-command-usage "send")
+         (che-ui--record-command-usage "send")
+         (che-ui--record-command-usage "stage")
+         (should-not (che-session-metadata-get session :che-ui-command-usage))
+         ;; Ambient auto-save changes cannot turn a durable queued intent into
+         ;; an unconfirmed live edit when the held publication settles.
+         (let ((che-session-auto-save nil)) (funcall resume)))
+       (let ((store (che-session-storage session)))
+         (che-test-store-wait (lambda () (= 0 (che-session-store-pending store))))
+         (should-not (che-session-store-frozen-p store)))
+       (should (= 2 (che-ui--command-usage-count "send" session)))
+       (should (= 1 (che-ui--command-usage-count "stage" session)))
+       (should (equal "confirmed" (che-session-metadata-get session 'fixtureSource)))))))
+
+(ert-deftest che-ui-command-usage-owned-admission-failure-is-passive ()
+  "An accounting failure cannot make a successful command signal failure."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save t)
+          (session (che-session-create "usage failure" 'kimi)))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (cl-letf (((symbol-function 'che-session-set-metadata-async)
+                  (lambda (&rest _) (error "fixture accounting failure"))))
+         (should-not (che-ui--record-command-usage "send")))
+       (should (= 0 (che-ui--command-usage-count "send" session)))))))
+
+(ert-deftest che-ui-command-usage-owned-native-failure-keeps-live-counter ()
+  "Native refusal leaves the live and on-disk baseline unchanged."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save t)
+          (che-session-writer--worker-file
+           (che-test-writer-wrapper
+            temp-dir
+            '(advice-add 'write-region :before
+              (lambda (start _end file &rest _)
+                (when (and (stringp start) (stringp file)
+                           (string-suffix-p ".jsonl" file)
+                           (string-match-p "che-ui-command-usage" start))
+                  (error "fixture usage append failure"))))))
+          (session (che-session-create "usage append refusal" 'kimi)))
+     (che-model-storage-test--settle (che-session-save-async session))
+     (let* ((file (che-session--file-name (che-session-id session)))
+            (before (che-test-store-read file)))
+       (with-temp-buffer
+         (setq-local che--current-session session)
+         (let ((handle (che-ui--record-command-usage "send")))
+           (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+           (should-not (che-session-store-handle-published-p handle)))
+         (should (= 0 (che-ui--command-usage-count "send" session))))
+       (should (equal before (che-test-store-read file)))))))
+
 (provide 'test-che-ui)
 ;;; test-che-ui.el ends here
 

@@ -1458,22 +1458,47 @@ noise, so no other language's translation appears."
           (che-ui--command-usage-records session))))
     (or (and record (alist-get 'count record)) 0)))
 
+(defun che-ui--commit-command-usage (session name owner-key persistent)
+  "Queue one usage increment against SESSION's owned head.
+This passive statistic must not turn an already dispatched command into failure."
+  (condition-case err
+      (when (equal owner-key (che-session--authority-key session))
+        (let ((store (and persistent
+                          (che-session-store-get (car owner-key) (cdr owner-key)))))
+          (cond
+           ((and store (che-session-store-frozen-p store)) nil)
+           ((and store (che-session-store-publication store))
+            (che-session-store-handle-then
+             (che-session-store-candidate-handle (che-session-store-publication store))
+             (lambda (handle)
+               (when (che-session-store-handle-published-p handle)
+                 (che-ui--commit-command-usage session name owner-key persistent)))))
+           (t
+            (let* ((predecessor (and persistent
+                                     (che-session--owned-predecessor
+                                      (or store (che-session-storage session)))))
+                   (source (if predecessor
+                               (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                             session))
+                   (records (che-session-store--copy-detached
+                             (che-ui--command-usage-records source)))
+                   (record (seq-find
+                            (lambda (entry) (equal (alist-get 'name entry) name)) records)))
+              (if record
+                  (setcdr (assq 'count record) (1+ (alist-get 'count record)))
+                (setq records (append records (list `((name . ,name) (count . 1))))))
+              (if persistent
+                  (che-session-set-metadata-async session :che-ui-command-usage (vconcat records))
+                (che-session-metadata-set session :che-ui-command-usage (vconcat records))))))))
+    (error (message "Command usage was not recorded: %s" (error-message-string err)) nil)))
+
 (defun che-ui--record-command-usage (name)
-  "Record one successful dispatch of canonical command NAME."
+  "Record a successful dispatch without synchronous save or early live mutation."
   (when (and che--current-session (che-ui--command-entry name))
-    (let* ((records (che-ui--command-usage-records))
-           (record (seq-find
-                    (lambda (entry) (equal (alist-get 'name entry) name))
-                    records)))
-      (if record
-          (setcdr (assq 'count record)
-                  (1+ (or (alist-get 'count record) 0)))
-        (setq records
-              (append records
-                      (list `((name . ,name) (count . 1))))))
-      (che-ui--session-metadata-set
-       :che-ui-command-usage
-       (vconcat records)))))
+    (che-ui--commit-command-usage
+     che--current-session (copy-sequence name)
+     (che-session-store--copy-detached (che-session--authority-key che--current-session))
+     che-session-auto-save)))
 
 (defun che-ui--command-hint-model ()
   "Return a passive slash-command hint model at point, or nil."

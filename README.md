@@ -40,6 +40,21 @@ are capabilities used by particular tools, not package startup dependencies.
 
 ## Install
 
+For a source checkout, compile the Session persistence hot paths before the next
+cold start:
+
+```sh
+make compile-session-runtime
+# If Emacs is not on PATH: make compile-session-runtime EMACS=/path/to/emacs
+```
+
+This builds eight standard `.elc` files beside their sources. It does not reload a
+running instance, load personal configuration or call a model. Compilation stages
+all outputs before installation; a compiler failure preserves existing artifacts.
+The normal loader prefers newer source files, so rebuild after editing these
+modules. This is an optional build step, not a Session migration or permission to
+reload a partially changed record layout. Other modules remain source-loadable.
+
 Load the package from a checkout:
 
 ```elisp
