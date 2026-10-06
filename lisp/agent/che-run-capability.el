@@ -390,6 +390,13 @@ Symbol and string object keys have the same durable identity."
             (facts . ,facts)))
      :created-at (round (* 1000 (float-time))))))
 
+(defun che-run-capability--workspace-authority (facts)
+  "Return FACTS with content cleanliness separated from route authority."
+  (if (member (alist-get 'status facts) '("dirty" "owned-active"))
+      (cons '(status . "owned-active")
+            (cl-remove-if (lambda (entry) (memq (car entry) '(status dirty))) facts))
+    facts))
+
 (defun che-run-capability-diff (expected actual)
   "Return fact names that differ between EXPECTED and ACTUAL snapshots."
   (let* ((left (che-run-capability-snapshot-facts expected))
@@ -397,7 +404,12 @@ Symbol and string object keys have the same durable identity."
          (keys (delete-dups (append (mapcar #'car left) (mapcar #'car right))))
          changed)
     (dolist (key keys (nreverse changed))
-      (unless (equal (alist-get key left) (alist-get key right))
+      (unless (equal (if (eq key 'workspace)
+                         (che-run-capability--workspace-authority (alist-get key left))
+                       (alist-get key left))
+                     (if (eq key 'workspace)
+                         (che-run-capability--workspace-authority (alist-get key right))
+                       (alist-get key right)))
         (push key changed)))))
 
 (defun che-run-capability-tool-allowed-fields (tool-id)

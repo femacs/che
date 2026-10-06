@@ -867,5 +867,54 @@
     (setf (alist-get 'properties (alist-get 'parameters (alist-get 'function tool))) nil)
     (should-error (che-run-capability-from-alist stored))))
 
+(ert-deftest che-run-capability-workspace-cleanliness-preserves-authority ()
+  "A persisted dirty snapshot permits the same owned workspace after commit."
+  (che-test-with-temp-dir
+   (let* ((session (make-che-session :id "cleanliness-session"
+                                    :metadata `((root-directory . ,temp-dir)
+                                                (working-directory . ,temp-dir))))
+          (workspace (che-workspace-create-record
+                      :id "workspace-clean" :session-id "cleanliness-session"
+                      :source-root temp-dir :path temp-dir :base-revision "base-1"
+                      :status 'dirty :dirty t)))
+     (cl-letf (((symbol-function 'che-workspace-get) (lambda (_) workspace)))
+       (let ((before (che-run-capability-from-alist
+                      (che-run-capability-to-alist
+                       (che-test-run-capability--capture
+                        session 'kimi-code "k3-256k" "run-clean" 1)))))
+         (setf (che-workspace-status workspace) 'owned-active
+               (che-workspace-dirty workspace) nil)
+         (let ((after (che-test-run-capability--capture
+                       session 'kimi-code "k3-256k" "run-clean" 2)))
+           (should-not (che-run-capability-diff before after))
+           (should-not (che-run-capability-diff after before))
+           (should (equal "dirty" (alist-get 'status
+                                            (alist-get 'workspace
+                                                       (che-run-capability-snapshot-facts before)))))
+           (let ((run (che-agent--run-create :capability-snapshot before)))
+             (cl-letf (((symbol-function 'che-agent--capture-capability-snapshot)
+                        (lambda (&rest _) after)))
+               (should (che-agent--synchronize-capability-snapshot run)))
+             (should-not (che-agent-run-state-done run)))))))))
+
+(ert-deftest che-run-capability-workspace-identity-and-loss-remain-drift ()
+  "Cleanliness equivalence never absorbs ownership, route or availability drift."
+  (let* ((facts '((workspace . ((id . "workspace-1") (status . "dirty")
+                               (path . "/owned/") (sourceRoot . "/source/")
+                               (baseRevision . "base-1") (dirty . t)))))
+         (before (che-run-capability-snapshot-create-record :facts facts)))
+    (dolist (change '((id . "workspace-2") (path . "/elsewhere/")
+                      (sourceRoot . "/other/") (baseRevision . "base-2")
+                      (status . "missing") (status . "foreign")
+                      (status . "released")))
+      (let ((after-facts (copy-tree facts)))
+        (setcdr (assq (car change) (alist-get 'workspace after-facts)) (cdr change))
+        (should (equal '(workspace)
+                       (che-run-capability-diff
+                        before (che-run-capability-snapshot-create-record :facts after-facts))))))
+    (should (equal '(workspace)
+                   (che-run-capability-diff
+                    before (che-run-capability-snapshot-create-record :facts '((workspace))))))))
+
 (provide 'test-che-run-capability)
 ;;; test-che-run-capability.el ends here

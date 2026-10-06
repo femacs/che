@@ -957,5 +957,67 @@
      (setq record (che-run-intervention-current session "run-dup"))
      (should (= 2 (che-run-intervention-revision record))))))
 
+(ert-deftest che-run-intervention-next-model-after-cleared-completed-batch ()
+  "Cold restoration requests the next model without replaying completed calls."
+  (dolist (action '(dispatch-model prepare-next-request))
+    (che-test-with-temp-dir
+     (let* ((session (che-run-intervention-test--session))
+            (run-id "run-next-model")
+            (call '(:id "write-1" :name "files_write"
+                    :arguments (("path" . "notes.txt") ("content" . "saved"))))
+            (ref (che-run-intervention-persist-response
+                  session run-id 1 "response-next" "request-next"
+                  'kimi-code "k3-256k"
+                  (list :content "" :finish-reason "tool_calls"
+                        :tool-calls (list call)))))
+       (che-run-intervention-test--mutate #'che-run-intervention-open session run-id)
+       (che-run-intervention-test--mutate #'che-run-intervention-plan-tool-batch
+        session run-id "batch-next" ref 1
+        (list (list :call call :idempotency 'non-idempotent)))
+       (che-run-intervention-test--mutate #'che-run-intervention-finish-tool-call
+        session run-id "batch-next" "write-1" 'succeeded "saved")
+       (che-run-intervention-test--mutate #'che-run-intervention-reach-boundary
+        session run-id
+        (che-run-intervention-revision (che-run-intervention-current session run-id))
+        'next-request 'before-model-request "boundary-next"
+        :next-action action)
+       (let ((handle (che-run-intervention-clear-response session ref)))
+         (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-committed-p handle)))
+       (setq session (che-session-load (che-session-id session)))
+       (let ((plan (che-run-intervention-reconstruct-continuation session run-id)))
+         (should (plist-get plan :ready))
+         (should (eq action (plist-get plan :action)))
+         (should-not (plist-get plan :response))
+         (should-not (plist-get plan :batch-id))
+         (should-not (plist-get plan :pending-calls))
+         (should-not (plist-get plan :tool-results)))
+       (should (equal "completed"
+                      (alist-get 'state
+                                 (che-run-intervention-current-tool-batch session run-id))))))))
+
+(ert-deftest che-run-intervention-next-model-refuses-unfinished-batch ()
+  "An available response cannot authorize dispatch past unfinished effects."
+  (che-test-with-temp-dir
+   (let* ((session (che-run-intervention-test--session))
+          (run-id "run-unfinished")
+          (call '(:id "write-1" :name "files_write" :arguments nil))
+          (ref (che-run-intervention-persist-response
+                session run-id 1 "response-unfinished" "request-unfinished"
+                'kimi-code "k3-256k"
+                (list :content "" :finish-reason "tool_calls" :tool-calls (list call)))))
+     (che-run-intervention-test--mutate #'che-run-intervention-open session run-id)
+     (che-run-intervention-test--mutate #'che-run-intervention-plan-tool-batch
+      session run-id "batch-unfinished" ref 1
+      (list (list :call call :idempotency 'non-idempotent)))
+     (che-run-intervention-test--mutate #'che-run-intervention-reach-boundary
+      session run-id
+      (che-run-intervention-revision (che-run-intervention-current session run-id))
+      'next-request 'before-model-request "boundary-unfinished"
+      :response-ref ref :next-action 'dispatch-model)
+     (setq session (che-session-load (che-session-id session)))
+     (should-error (che-run-intervention-reconstruct-continuation session run-id)
+                   :type 'che-run-intervention-invalid))))
+
 (provide 'test-che-run-intervention)
 ;;; test-che-run-intervention.el ends here

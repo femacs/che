@@ -164,14 +164,15 @@
     (cons (cons 'threads threads) (assq-delete-all 'reviewThreads (copy-tree pr)))))
 
 (defun che-tool-pr-state--thread-summary (observation)
-  "Project counts from one complete, validated thread OBSERVATION."
+  "Project counts and pending identities from complete validated OBSERVATION."
   (let* ((threads (alist-get 'threads observation))
-         (unresolved (seq-count (lambda (thread) (eq :json-false (alist-get 'isResolved thread)))
-                                threads)))
+         (unresolved (seq-filter (lambda (thread) (eq :json-false (alist-get 'isResolved thread)))
+                                 threads)))
     `((headRefOid . ,(alist-get 'headRefOid observation))
       (threadCount . ,(length threads))
-      (resolvedCount . ,(- (length threads) unresolved))
-      (unresolvedCount . ,unresolved))))
+      (resolvedCount . ,(- (length threads) (length unresolved)))
+      (unresolvedCount . ,(length unresolved))
+      (unresolvedThreadIds . ,(vconcat (mapcar (lambda (thread) (alist-get 'id thread)) unresolved))))))
 
 (defun che-tool-pr-state--thread-view (plan observation)
   "Return bounded index/content projections of validated OBSERVATION for PLAN."

@@ -1050,3 +1050,69 @@
       (should (= decodes 0)))))
 
 (provide 'test-che-session-writer)
+
+(defun che-test-writer-idle-request ()
+  "Return the closed native request for an owner that accepted no job."
+  '((token . "idle-inspection") (jobId . nil) (kind . nil)
+    (bytes . nil) (sha256 . nil) (runId . nil)))
+
+(ert-deftest che-session-writer-idle-owner-native-retirement-preserves-evidence ()
+  (require 'che-session-writer-reconcile-worker)
+  (che-test-with-temp-dir
+   (let* ((che-session-writer--owners (make-hash-table :test #'equal))
+          (writer (che-session-writer-open "idle-retirement" temp-dir))
+          (receipt (expand-file-name ".writers/idle-retirement/receipt.json" temp-dir)))
+    (unwind-protect
+        (progn
+          (che-test-writer-ready writer)
+          (let ((pid (che-session-writer-pid writer)))
+            (delete-process (che-session-writer-process writer))
+            (che-test-writer-wait (lambda () (not (process-attributes pid))))
+            (let* ((request (che-test-writer-idle-request))
+                   (before (che-test-writer-read receipt))
+                   (proof (che-session-writer-reconcile-worker-inspect
+                           temp-dir "idle-retirement" (che-session-writer-runtime writer)
+                           (che-session-writer-token writer) pid "idle-inspection" 65536 request))
+                   (digest (plist-get proof :receipt-digest))
+                   (archive (expand-file-name (concat ".writer-receipts/idle-retirement/" digest "/receipt.json") temp-dir)))
+              (should (equal "no-job" (plist-get proof :outcome)))
+              (should (equal before (che-test-writer-read receipt)))
+              (with-temp-buffer
+                (insert (json-encode (append request `((receiptDigest . ,digest) (outcome . "no-job")))) "\n")
+                (let ((input (buffer-string)))
+                  (erase-buffer) (insert input)
+                  (should (= 0 (apply #'call-process-region (point-min) (point-max)
+                    (expand-file-name invocation-name invocation-directory) t t nil
+                    (append (list "-Q" "--batch" "-L" (file-name-directory che-session-writer--ownership-file)
+                                  "-l" che-session-writer--ownership-file "--che-session-ownership"
+                                  temp-dir "idle-retirement" (che-session-writer-runtime writer)
+                                  (che-session-writer-token writer) (number-to-string pid)
+                                  "idle-inspection" "65536" "retire") nil)))))
+                (goto-char (point-min))
+                (should (equal "retired" (alist-get 'outcome (json-parse-buffer :object-type 'alist)))))
+              (should-not (file-exists-p receipt))
+              (should (equal before (che-test-writer-read archive))))))
+      (che-test-writer-close writer)))))
+
+(ert-deftest che-session-writer-idle-inspection-refuses-live-foreign-and-nonempty-owners ()
+  (require 'che-session-writer-reconcile-worker)
+  (dolist (mode '(live foreign nonempty))
+   (che-test-with-temp-dir
+    (let* ((che-session-writer--owners (make-hash-table :test #'equal))
+           (writer (che-session-writer-open "idle-refusal" temp-dir)) result)
+     (unwind-protect
+         (progn
+          (che-test-writer-ready writer)
+          (when (eq mode 'nonempty)
+            (che-session-writer-submit writer 'put-result "retained" (lambda (value) (setq result value)) "idle-test-run")
+            (che-test-writer-wait (lambda () result)))
+          (let ((pid (che-session-writer-pid writer)))
+            (unless (eq mode 'live)
+              (delete-process (che-session-writer-process writer))
+              (che-test-writer-wait (lambda () (not (process-attributes pid)))))
+            (should-error (che-session-writer-reconcile-worker-inspect
+                temp-dir "idle-refusal" (che-session-writer-runtime writer)
+                (if (eq mode 'foreign) "foreign-owner" (che-session-writer-token writer))
+                pid "idle-inspection" 65536 (che-test-writer-idle-request)))
+            (should (file-exists-p (expand-file-name ".writers/idle-refusal/receipt.json" temp-dir)))))
+       (che-test-writer-close writer))))))

@@ -33,7 +33,11 @@ Model output replaces raw full thread bodies with an index page: each entry
 retains id, resolution/outdated flags, line, a marked128-character path preview,
 comment count and a marked192-character first-comment preview. threadPage records
 offset, limit4, total, hasMore and nextOffset. Summary counts still describe the
-whole validated collection, not the selected page.
+whole validated collection, not the selected page. The summary also lists all
+unresolvedThreadIds (at most100 validated IDs), so a pending finding outside the
+index page can be read directly without traversing resolved history. These IDs
+are discovery hints only; complete content review and scoped membership remain
+required before resolution.
 
 Selecting threadId returns threadContent with the exact path and selected comment
 identity, a lossless1024-character body slice, total length, bodyOffset, hasMore

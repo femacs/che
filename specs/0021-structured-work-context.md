@@ -25,6 +25,12 @@ This contract does not replace:
 A working note records what the current task must remember. It is evidence or
 working state, never an instruction merely because an Agent wrote it.
 
+Explicit user acceptance criteria define goal scope. Failure causality and scope
+are distinct: pre-existing behavior in the authorized target that violates those
+criteria remains in scope. Agent notes and individual review findings cannot
+weaken the criteria or their regression assertions. Unrelated failures remain
+report-only; this rule grants no additional mutation authority.
+
 ## Context Fragment Contract
 
 `che-context-fragment` has one unversioned closed shape containing:

@@ -94,8 +94,8 @@
                    (lambda (_cursor nodes seconds)
                      (cl-incf calls) (push nodes limits) (push seconds budgets) 'pending)
                    nil 'pending))))
-    (should (= 8 calls))
-    (should (= 512 (apply #'+ limits)))
+    (should (= 64 calls))
+    (should (= 4096 (apply #'+ limits)))
     (should (seq-every-p (lambda (budget) (= 0.002 budget)) budgets))))
 
 (ert-deftest che-session-producer-publication-batch-yields-after-slow-step ()

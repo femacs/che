@@ -70,6 +70,8 @@
       (should (string-match-p "Before editing, verify the current delivery baseline" prompt))
       (should (string-match-p "Exclude delivered candidates" prompt))
       (should (string-match-p "continue within the authorized scope" prompt))
+      (should (string-match-p "Pre-existing behavior that violates explicit acceptance criteria remains in scope" prompt))
+      (should (string-match-p "never weaken those criteria or their regression assertions" prompt))
       (should (string-match-p "Preserve user work" prompt)))))
 
 ;; ------------------------------------------------------------------

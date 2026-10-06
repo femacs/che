@@ -39,7 +39,7 @@
                        (equal (alist-get 'token request) operation-token)
                        (che-session-writer-worker--digest-p digest)
                        (string-match-p "\\`[A-Za-z0-9_-]+\\'" session-id)
-                       (member (alist-get 'outcome request) '("written" "not-written" "read-unconfirmed"))
+                       (member (alist-get 'outcome request) '("written" "not-written" "read-unconfirmed" "no-job"))
                        (member action '("retire" "inspect-retirement"))) (error "invalid retirement"))
           (che-session-writer-reconcile-worker--directory root)
           (when (file-symlink-p archive) (error "linked archive"))

@@ -5,11 +5,11 @@
 (require 'che-session-publication-json)
 
 (defun che-session-publication-check--step-batch (function cursor pending)
-  "Advance CURSOR at most512 nodes under one shared soft2ms slice.
+  "Advance CURSOR at most4096 nodes under one shared soft2ms slice.
 FUNCTION advances at most64 nodes per call and receives remaining time.
 Return its final outcome; never start another call after a slow advance."
   (let ((start (float-time)) (count 0) (outcome pending) remaining)
-    (while (and (eq outcome pending) (< count 8)
+    (while (and (eq outcome pending) (< count 64)
                 (> (setq remaining (- 0.002 (- (float-time) start))) 0))
       (setq outcome (funcall function cursor 64 remaining))
       (cl-incf count))

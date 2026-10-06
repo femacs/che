@@ -659,6 +659,12 @@ coordinated authority; an observation alone never performs them.
 
 A registered terminal owner may be explicitly retired only from its latest
 successful read-only inspection with written/not-written/read-unconfirmed outcome.
+An idle captured owner whose receipt has JSON null `job` is inspected by the
+native bounded worker with null jobId/kind/bytes/sha256/runId request fields.
+Its distinct `no-job` observation proves no job was accepted by that owner; it
+requires the same dead-process, exact identity and stable receipt checks. Only
+that observation and digest permit explicit idle-owner archival. A non-null job
+never qualifies as idle, and idle archival grants no Session or Run authority.
 The inspection supplies the exact receipt file digest. Partial/conflict outcomes
 cannot release ownership. Retirement rechecks the original identity/job, receipt
 digest and current target classification in its own bounded batch process.
@@ -946,7 +952,7 @@ Committed revision and predecessor authority are keyed by the normalized storage
 
 String fragments in the bounded publication encoder use direct canonical string escaping, without allocating an Emacs buffer for every field or fragment. Each input fragment is at most 1024 characters, output remains at most 6144 characters, and exact Emacs JSON control-character and Unicode escaping must remain unchanged. This removes per-fragment buffer lifecycle overhead; slice quotas and consumer backpressure remain mandatory.
 
-Live publication comparison batches at most eight 64-node advances within one shared soft 2ms timer slice. Each advance receives only the remaining time budget. Incomplete capture, projection or byte comparison yields to a new owned one-shot timer; slow native primitives may overrun the soft bound and must prevent a second advance. This changes scheduling overhead, never equality, source-stability or ownership requirements.
+Live publication comparison batches at most 64 advances of 64 nodes advances (4096 nodes) within one shared soft 2ms timer slice. Each advance receives only the remaining time budget. Incomplete capture, projection or byte comparison yields to a new owned one-shot timer; slow native primitives may overrun the soft bound and must prevent a second advance. This changes scheduling overhead, never equality, source-stability or ownership requirements.
 
 An execution-context refresh with identical validated digest is a no-op only when its exact idle store has an acknowledged revision and the committed intervention record matches Run, Task and intervention revision. Return nil without a journal write, revision increment or save observer; an optional current-call continuation may use that already committed state. Pending, frozen or unproven predecessor state cannot take this path. Stale revisions and invalid digests are rejected before equality checks. This is a current-state observation, not duplicate tool-effect replay.
 
@@ -1026,11 +1032,16 @@ repeated witness work, not serialized history size or provider cache/token usage
 ### Response checkpoints after queued usage
 
 A completed model response derives its checkpoint from the exact queued Session
-predecessor, including a pending provider usage update. The owned preparation and
-publication checker compare the complete expected predecessor and live state;
-a normal predecessor publication is not a conflict. Later unrelated live input
-still refuses publication before adoption. The Agent observes both the result
-payload producer and the checkpoint handles. A failed or refused operation ends
+predecessor, including a pending provider usage update. The payload producer and
+its already sealed journal checkpoint reserve adjacent positions in the same
+owned queue before returning to the event loop. The checkpoint may prepare while
+the payload is pending; ordered dispatch and publication still require the exact
+producer ACK first. Later admitted user input derives from that reserved checkpoint
+and queues after it, rather than consuming its baseline during the payload wait.
+The owned preparation and publication checker compare the complete expected
+predecessor and live state; a normal predecessor publication is not a conflict.
+Later unrelated direct live mutations still refuse publication before adoption.
+The Agent observes both the result payload producer and the checkpoint handles. A failed or refused operation ends
 the Run once, without parsing the response, starting tools or requesting another
 model response; committed but unpublished bytes remain reconciliation evidence.
 

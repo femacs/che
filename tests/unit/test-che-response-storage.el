@@ -147,9 +147,9 @@
                            (che-session-metadata-get session 'later-user-input)))
             (should-not (che-run-intervention-response-result session "response-cas"))
             (should (che-session-store-frozen-p store))
-            (should (equal "publication verification failed after commit"
-                           (che-session-store-handle-reason
-                            (che-session-store-candidate-handle checkpoint))))
+            (should (string-prefix-p "publication verification failed after commit"
+                                     (che-session-store-handle-reason
+                                      (che-session-store-candidate-handle checkpoint))))
             (should (= 1 (che-session-committed-revision session)))
             (should (= 2 (che-session-store-committed-revision store))))
         (che-test-store-close store))))))
@@ -2052,3 +2052,54 @@
               (should (che-plan-mode-active-p session))
               (should (che-plan-mode-check-call session (che-plan-mode-test--call 'mode-write)))))
         (when store (che-test-store-close store)))))))
+
+
+(ert-deftest che-response-storage-reserves-checkpoint-before-later-input ()
+  "Native payload delay must not let admitted input consume a response baseline."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-session-auto-save nil)
+           (che-session-writer--worker-file
+            (che-test-writer-wrapper
+             temp-dir
+             '(advice-add 'write-region :before
+                          (lambda (&rest _) (sleep-for 0.1)))))
+           (session (che-session-create "Ordered response input" 'gpt-4o))
+           (store (che-session-storage session))
+           (continued 0) observed late)
+      (unwind-protect
+          (progn
+            (let ((initial (che-session-save-async session)))
+              (che-test-store-wait
+               (lambda () (che-session-store-handle-done-p initial))))
+            (che-run-intervention-persist-response-async
+             session "ordered-response-run" 1 "ordered-response" nil
+             'deepseek-intl "deepseek-flash" '(:content "retained response")
+             (lambda (&rest _) (cl-incf continued)) nil
+             (lambda (handle) (push handle observed)))
+            (should (= 2 (length observed)))
+            (should (zerop continued))
+            (should (= 1 (length (che-session-store--pending-mutations store))))
+            (setq late
+                  (che-session-append-messages-async
+                   session (list (make-che-message :id "late-input" :role :user
+                                                  :content "continue" :timestamp (current-time)))))
+            (che-test-store-wait (lambda () (che-session-store-handle-done-p late)))
+            (should (che-session-store-handle-published-p late))
+            (should (= 1 continued))
+            (should-not (che-session-store-frozen-p store))
+            (should (seq-every-p #'che-session-store-handle-published-p observed))
+            (should (equal "retained response"
+                           (plist-get (che-run-intervention-response-result
+                                       session "ordered-response") :content)))
+            (should (= 1 (seq-count
+                          (lambda (message) (equal "late-input" (che-message-id message)))
+                          (che-session-messages session))))
+            (let ((loaded (che-session-load (che-session-id session))))
+              (should (equal "retained response"
+                             (plist-get (che-run-intervention-response-result
+                                         loaded "ordered-response") :content)))
+              (should (= 1 (seq-count
+                            (lambda (message) (equal "late-input" (che-message-id message)))
+                            (che-session-messages loaded))))))
+        (che-test-store-close store))))))

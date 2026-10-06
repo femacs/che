@@ -233,3 +233,13 @@ a successful merge cannot hide a failed return.
 14. a Session with only a working directory has no root, repository identity or
     implicit work target; capability capture and context assembly preserve that
     explicit absence.
+
+### Workspace authority and content observations
+
+Run capability drift compares workspace ownership identity, route, source root, base
+revision and availability. `dirty` and `owned-active` describe the same available
+owned workspace; their content cleanliness observation does not grant or revoke
+execution authority. Preserve the observation in persisted/public facts, but do
+not stop a Run solely because edits or a signed commit change cleanliness. Missing,
+foreign, released or otherwise unavailable states and identity changes remain
+drift. Git mutations continue to enforce their exact HEAD and remote leases.

@@ -2018,11 +2018,19 @@ with the committed record and changed call IDs only after ACK."
          (response (and response-ref
                         (che-run-intervention-response-result
                          session response-ref)))
-         (batch (che-run-intervention-tool-batch record)))
+         (batch (che-run-intervention-tool-batch record))
+         (next-model-p (memq action '(dispatch-model prepare-next-request))))
     (unless (or response (memq action '(dispatch-model prepare-next-request)))
       (signal 'che-run-intervention-invalid
               '("run continuation lacks a durable response")))
-    (if (null batch)
+    (when (and next-model-p batch
+               (not (equal "completed"
+                           (che-run-intervention--get batch 'state))))
+      (signal 'che-run-intervention-invalid
+              '("next model request has an unresolved tool batch")))
+    ;; Completed batches are audit history after their messages are committed.
+    ;; Their response may already be cleared; only tool continuation needs it.
+    (if (or (null batch) next-model-p)
         (list :ready t :action action
               :response response)
       (let* ((stored-calls
@@ -2264,10 +2272,10 @@ order then commits."
   "Commit RESULT for RUN-ID through SESSION's ordered storage, then continue.
 
 The full normalized record is produced exactly once by the owned result payload
-job, so its bytes are committed before anything may reference them.  Only after
-that producer is acknowledged is the Run checkpoint staged and committed as the
-next Session journal candidate in the same Session write order, and CONTINUATION
-runs at most once, after that commit is published.  A refused, failed,
+job. Its sealed Run checkpoint reserves the next journal queue position before
+returning, so admitted input cannot consume its baseline during the payload wait.
+The writer commits the producer before dispatching the checkpoint, and CONTINUATION
+runs at most once, after the checkpoint commit is published.  A refused, failed,
 cancelled or indeterminate candidate never continues, so no parse, model request
 or tool effect can be reached before the exact commit acknowledgement.
 
@@ -2315,37 +2323,31 @@ or signal when the owned payload producer was refused."
                   (list (che-session--storage-state-entry candidate context))
                   context t))
            (reference
-            (che-session-store-admit-result
-             store run-id bytes
-             (lambda (descriptor &rest _settled)
-               ;; Neither live state nor candidate bytes are rebuilt at payload
-               ;; ACK.  A changed candidate chain refuses this sealed checkpoint.
-               (let ((handle
-                      (che-session--commit-seal
-                       store seal
-                       (lambda (_value &rest _settled)
-                         (funcall continuation descriptor))
-                       (lambda (committed _handle)
-                         (setf (che-session-metadata session)
-                               (che-session-store--copy-detached
-                                (che-session-metadata committed))
-                               (che-session-updated-at session)
-                               (che-session-store--copy-detached
-                                (che-session-updated-at committed))))
-                       nil
-                       (lambda (owned _intent complete)
-                         (che-session-model-preparation-run
-                          owned baseline
-                          (lambda (completed payload expected)
-                            (funcall complete completed payload
-                                     (and completed
-                                          (che-session-publication-check-create
-                                           session expected)))))))))
-                 (when storage-observer (funcall storage-observer handle))))
-             storage-observer)))
+            (che-session-store-admit-result store run-id bytes nil storage-observer)))
       (unless reference
         (signal 'che-run-intervention-invalid
                 '("Session result payload producer was refused")))
+      ;; Reserve the sealed baseline while the preceding producer is pending.
+      ;; The ordered writer cannot dispatch this checkpoint ahead of its ACK.
+      (let ((handle
+             (che-session--commit-seal
+              store seal
+              (lambda (_value &rest _settled)
+                (funcall continuation reference))
+              (lambda (committed _handle)
+                (setf (che-session-metadata session)
+                      (che-session-store--copy-detached (che-session-metadata committed))
+                      (che-session-updated-at session)
+                      (che-session-store--copy-detached (che-session-updated-at committed))))
+              nil
+              (lambda (owned _intent complete)
+                (che-session-model-preparation-run
+                 owned baseline
+                 (lambda (completed payload expected)
+                   (funcall complete completed payload
+                            (and completed
+                                 (che-session-publication-check-create session expected)))))))))
+        (when storage-observer (funcall storage-observer handle)))
       reference)))
 
 (cl-defun che-run-intervention-set-response-tool-calls
