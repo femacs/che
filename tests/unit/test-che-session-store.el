@@ -1181,3 +1181,278 @@ borrowing whichever number a save happened to write."
       (setcdr (last source) source)
       (should-error (che-session-store--copy-detached source)
                     :type 'error))))
+
+(ert-deftest che-agent-completed-result-waits-for-owned-publication ()
+  "A real held writer verification must not fail or replay a completed result."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "result wait" 'kimi-code))
+           (store (che-session-storage session))
+           (run (che-agent--run-create :session session :run-id "result-wait"
+                                      :step 1 :provider 'kimi-code :model "k3-256k"))
+           (payload (list :result (list :content "captured answer")))
+           resolve accepted failures (requests 0) handle)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-agent--handle-result)
+                     (lambda (_run result) (push (plist-get result :content) accepted)))
+                    ((symbol-function 'che-agent--emit) #'ignore)
+                    ((symbol-function 'che-agent--finish)
+                     (lambda (_run &rest reason) (push reason failures)))
+                    ((symbol-function 'che-llm-request-async)
+                     (lambda (&rest _) (cl-incf requests) (error "Model replay"))))
+            (setq handle (che-test-store-submit-replace
+                          session store :publication-check
+                          (lambda (_value _handle done) (setq resolve done) nil)))
+            (che-test-store-wait (lambda () resolve))
+            (che-agent--accept-completed-model-result run nil nil nil payload "request-1")
+            (should-not failures)
+            (should-not accepted)
+            (setf (plist-get (plist-get payload :result) :content) "mutated caller")
+            (funcall resolve 'verified)
+            (che-test-store-wait (lambda () accepted))
+            (should (equal accepted '("captured answer")))
+            (should (che-session-store-handle-published-p handle))
+            (should-not failures)
+            (should (zerop requests)))
+        (che-test-store-close store))))))
+
+(ert-deftest che-agent-completed-result-wait-respects-terminal-fence ()
+  "A stopped Run cannot parse the result when its predecessor finally publishes."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "result fence" 'kimi-code))
+           (store (che-session-storage session))
+           (run (che-agent--run-create :session session :run-id "result-fence"
+                                      :step 1 :provider 'kimi-code :model "k3-256k"))
+           resolve accepted failures)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-agent--handle-result)
+                     (lambda (&rest _) (setq accepted t)))
+                    ((symbol-function 'che-agent--emit) #'ignore)
+                    ((symbol-function 'che-agent--finish)
+                     (lambda (&rest _) (setq failures t))))
+            (che-test-store-submit-replace
+             session store :publication-check
+             (lambda (_value _handle done) (setq resolve done) nil))
+            (che-test-store-wait (lambda () resolve))
+            (che-agent--accept-completed-model-result
+             run nil nil nil '(:result (:content "late answer")) "request-fence")
+            (should-not failures)
+            (setf (che-agent-run-state-status run) 'closing
+                  (che-agent-run-state-cancelled run) t)
+            (funcall resolve 'verified)
+            (should-not accepted)
+            (should-not failures)
+            (should-not (che-agent-run-state-pending-controls run)))
+        (che-test-store-close store))))))
+
+
+(ert-deftest che-agent-completed-result-wait-discards-changed-step ()
+  "A held result from another step never parses in the current step."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "result fence" 'kimi-code))
+           (store (che-session-storage session))
+           (run (che-agent--run-create :session session :run-id "result-fence"
+                                      :step 1 :provider 'kimi-code :model "k3-256k"))
+           resolve accepted failures)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-agent--handle-result)
+                     (lambda (&rest _) (setq accepted t)))
+                    ((symbol-function 'che-agent--emit) #'ignore)
+                    ((symbol-function 'che-agent--finish)
+                     (lambda (&rest _) (setq failures t))))
+            (che-test-store-submit-replace
+             session store :publication-check
+             (lambda (_value _handle done) (setq resolve done) nil))
+            (che-test-store-wait (lambda () resolve))
+            (che-agent--accept-completed-model-result
+             run nil nil nil '(:result (:content "late answer")) "request-fence")
+            (should-not failures)
+            (setf (che-agent-run-state-step run) 2)
+            (funcall resolve 'verified)
+            (should-not accepted)
+            (should-not failures)
+            (should-not (che-agent-run-state-pending-controls run)))
+        (che-test-store-close store))))))
+
+(ert-deftest che-agent-task-marker-follows-owned-predecessor ()
+  "A queued predecessor and a new foreground Task publish without live drift."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-task--registry (make-hash-table :test 'equal))
+           (che-task--loaded-p t) (che-task-auto-save nil)
+           (session (che-session-create "Task marker" 'kimi-code))
+           (store (che-session-storage session))
+           started run failures)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-agent--turn)
+                     (lambda (_run) (setq started t))))
+            (che-session-metadata-set session 'activeTaskId "previous-failed-task")
+            (let ((initial (che-session-save-async session)))
+              (che-test-store-wait (lambda () (che-session-store-handle-done-p initial)))
+              (should (che-session-store-handle-published-p initial)))
+            ;; This is the same ordered predecessor boundary as a restored
+            ;; summary's identity refresh, without reading external projects.
+            (che-session-set-metadata-async session 'fixtureRefresh "refreshed")
+            (setq run (che-agent-start
+                       (list :session session :provider 'kimi-code :model "k3-256k"
+                             :track-task t :task-id "next-owned-task"
+                             :on-event (lambda (event)
+                                         (when (eq (plist-get event :type) 'agent-end)
+                                           (push event failures))))))
+            (che-test-store-wait (lambda () (or started failures)))
+            (should-not failures)
+            (should started)
+            (should-not (che-session-store-frozen-p store))
+            (should (equal (che-session-metadata-get session 'activeTaskId)
+                           "next-owned-task")))
+        (when run
+          (che-run-intervention-unregister-runtime
+           session (che-agent-run-state-run-id run) run))
+        (che-test-store-close store))))))
+
+(ert-deftest che-agent-frozen-task-marker-keeps-committed-owner ()
+  "Frozen closeout must neither reopen the writer nor mutate its Task marker."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "frozen marker" 'kimi-code))
+           (store (che-session-storage session)))
+      (unwind-protect
+          (progn
+            (che-session-metadata-set session 'activeTaskId "owned-task")
+            (let ((handle (che-session-save-async session)))
+              (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+              (should (che-session-store-handle-published-p handle)))
+            (che-session-store--freeze store "fixture publication refusal")
+            (che-agent--set-active-task-id session nil)
+            (should (che-session-store-frozen-p store))
+            (should (equal (che-session-metadata-get session 'activeTaskId) "owned-task"))
+            (should (zerop (che-session-store-pending store))))
+        (che-test-store-close store))))))
+
+(ert-deftest che-agent-frozen-closeout-still-delivers-native-end ()
+  "A tracked failed Task reaches its caller despite a frozen Session owner."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((che-task--registry (make-hash-table :test 'equal))
+           (che-task--loaded-p t) (che-task-auto-save nil)
+           (session (che-session-create "frozen native end" 'kimi-code))
+           (store (che-session-storage session))
+           run started ended)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-agent--turn)
+                     (lambda (_run) (setq started t))))
+            (setq run (che-agent-start
+                       (list :session session :provider 'kimi-code :model "k3-256k"
+                             :track-task t :task-id "frozen-owned-task"
+                             :on-event (lambda (event)
+                                         (when (eq (plist-get event :type) 'agent-end)
+                                           (setq ended event))))))
+            (che-test-store-wait (lambda () started))
+            (che-session-store--freeze store "fixture publication refusal")
+            (che-agent--finish run 'error "fixture native failure")
+            (should ended)
+            (should (eq (plist-get ended :status) 'error))
+            (should (eq (plist-get ended :task-outcome) 'failed))
+            (should (eq (che-task-status (che-task-get "frozen-owned-task")) 'failed))
+            (should (equal (che-session-metadata-get session 'activeTaskId)
+                           "frozen-owned-task"))
+            (should (che-session-store-frozen-p store)))
+        (when run
+          (che-run-intervention-unregister-runtime
+           session (che-agent-run-state-run-id run) run))
+        (che-test-store-close store))))))
+
+(ert-deftest che-session-publication-check-retains-bounded-live-diagnostic ()
+  "A real post-ACK mismatch keeps its safe category on the refused handle."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "private expected body" 'kimi-code))
+           (store (che-session-storage session))
+           (expected (encode-coding-string
+                      (che-session--view-bytes (che-session--logical-view session))
+                      'utf-8-unix))
+           handle)
+      (unwind-protect
+          (progn
+            (setf (che-session-name session) "private changed body")
+            (setq handle
+                  (che-test-store-submit-replace
+                   session store :publication-check
+                   (che-session-publication-check-create session expected)))
+            (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+            (should (eq (che-session-store-handle-status handle) 'committed))
+            (should-not (che-session-store-handle-published-p handle))
+            (should (che-session-store-frozen-p store))
+            (should (string-match-p "live checker JSON mismatch at byte [0-9]+"
+                                    (che-session-store-handle-reason handle)))
+            (should-not (string-match-p "private .* body"
+                                        (che-session-store-handle-reason handle))))
+        (che-test-store-close store))))))
+
+(ert-deftest che-session-publication-check-retains-source-change-diagnostic ()
+  "Source refusal retains its category and never publishes or exposes content."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "private capture" 'kimi-code))
+           (store (che-session-storage session))
+           (expected (encode-coding-string
+                      (che-session--view-bytes (che-session--logical-view session))
+                      'utf-8-unix))
+           handle)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-session-publication-capture-matches-p)
+                     (lambda (&rest _args) nil)))
+            (setq handle
+                  (che-test-store-submit-replace
+                   session store :publication-check
+                   (che-session-publication-check-create session expected)))
+            (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+            (should-not (che-session-store-handle-published-p handle))
+            (should (che-session-store-frozen-p store))
+            (should (string-match-p "live checker captured source changed"
+                                    (che-session-store-handle-reason handle))))
+        (che-test-store-close store))))))
+
+(ert-deftest che-session-append-refuses-invalid-continuation-before-storage ()
+  "A wrong callback arity cannot commit ingress or poison its owner."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "callback admission" 'kimi))
+           (store (che-session-storage session))
+           (message (make-che-message :id "invalid-callback" :role :user
+                                      :content "ingress" :timestamp '(27000 0 0 0))))
+      (unwind-protect
+          (progn
+            (che-test-store-wait (lambda () (= 0 (che-session-store-pending store))))
+            (should-error (che-session-append-messages-async
+                           session (list message) (lambda (_handle) nil)))
+            (should (= 0 (che-session-store-pending store)))
+            (should-not (che-session-store-frozen-p store))
+            (should-not (cl-find "invalid-callback" (che-session-messages session)
+                                 :key #'che-message-id :test #'equal)))
+        (che-test-store-close store))))))
+
+(ert-deftest che-session-append-continuation-receives-value-and-handle ()
+  "Valid ingress gets the documented pair after durable publication."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "callback pair" 'kimi))
+           (store (che-session-storage session))
+           (message (make-che-message :id "valid-callback" :role :user
+                                      :content "ingress" :timestamp '(27000 0 0 0)))
+           seen)
+      (unwind-protect
+          (let ((handle (che-session-append-messages-async
+                         session (list message)
+                         (lambda (committed handle)
+                           (setq seen (list committed handle))))))
+            (che-test-store-wait (lambda () seen))
+            (should (che-session-p session))
+            (should (eq handle (cadr seen)))
+            (should (che-session-store-handle-published-p handle))
+            (should (cl-find "valid-callback" (che-session-messages session)
+                             :key #'che-message-id :test #'equal))
+            (should-not (che-session-store-frozen-p store)))
+        (che-test-store-close store))))))

@@ -1497,6 +1497,24 @@ steps spent on the question left the correction two."
                                              :content "改一下"))
     (should (= 13 (che-agent-run-state-max-steps run)))))
 
+(ert-deftest che-agent-incorporation-preserves-unlimited-budget ()
+  "An arriving input is admitted once without arithmetic on an unlimited ceiling."
+  (dolist (limit '(unlimited nil 0 -1))
+    (let* ((events nil)
+           (message (make-che-message :id "unlimited-input" :role :user
+                                      :content "Continue with the new evidence"))
+           (run (che-agent--run-create
+                 :max-steps limit :step-budget limit :step 5000
+                 :on-event (lambda (event) (push event events)))))
+      (should (eq message (che-agent-incorporate run message)))
+      (should (equal limit (che-agent-run-state-max-steps run)))
+      (should (equal (list message)
+                     (che-agent-run-state-incorporation-queue run)))
+      (should (= 1 (seq-count
+                    (lambda (event)
+                      (eq 'incorporation-admitted (plist-get event :type)))
+                    events))))))
+
 (ert-deftest che-agent-custom-should-stop-overrides-default ()
   "Test a custom should-stop predicate ends the loop early."
   (let ((che-tool-forge--registry (make-hash-table :test 'eq))
@@ -5039,9 +5057,11 @@ per piece for that to stop being true."
                 (lambda (&rest _) (cl-incf reads) (error "Unexpected Session read")))
                ((symbol-function 'che-agent--turn)
                 (lambda (&rest _) (error "Startup fixture failure"))))
-       (should-error
-        (che-agent-start (list :session session :provider 'test-model :model "test"
-                               :track-task t :task-id "startup-failed-task")))
+       (let ((run (che-agent-start
+                   (list :session session :provider 'test-model :model "test"
+                         :track-task t :task-id "startup-failed-task"))))
+         (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+         (should (equal (che-agent-run-state-reason run) "Startup fixture failure")))
        (should (= reads 0))
        (should (eq 'failed (che-task-status (che-task-get "startup-failed-task"))))))))
 

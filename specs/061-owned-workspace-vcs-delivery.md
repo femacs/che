@@ -35,7 +35,9 @@ restriction in this spec and corresponding native-publication clauses elsewhere.
 ## Closed Operations
 
 `commit` accepts exactly operation, workspaceId, expectedHead, paths and message.
-`push` accepts exactly operation, workspaceId, expectedHead, remote and branch.
+`push` accepts operation, workspaceId, expectedHead, remote, branch and optional
+expectedRemoteHead. `integrate` accepts exactly operation, workspaceId,
+expectedHead, remote, branch, sourceBranch and expectedRemoteHead.
 Unknown, duplicate or operation-inappropriate fields fail. Head is a full Git
 object ID; paths are bounded literal repository-relative leaves, not patterns,
 options, directories, metadata paths or parent escapes. The message is bounded
@@ -226,3 +228,33 @@ available for explicit reconciliation of partial effects.
 This contract covers ordered Session storage, not asynchronous Git observation
 or lifecycle commands; their remaining synchronous process calls are an open UI
 responsiveness limitation.
+
+## Signed fast-forward integration
+
+This revision replaces the blanket default-target exclusion only for the closed
+`integrate` operation. Commit and feature push retain their existing boundaries.
+Integrate names an already published signed HEAD, a distinct literal sourceBranch,
+the observed default branch, and a full exact old default object. The caller must
+have explicit user authorization for landing; project checks and review decisions
+remain the owning agent's independent obligations. It does not invent approvals,
+change repository rules or authorize unsigned hosted rebasing.
+
+Local async preparation freezes targetKind=signed-integration, targetRef=the
+literal default ref, absent upstream fields, remote URL digest and defaultRef.
+It requires the local published source tracking ref to equal expectedHead, proves
+expectedRemoteHead is an ancestor, bounds the new range to 1..256 commits and
+verifies every new commit signature (Git G/U accepted; every other status refused).
+All preconditions are rerun after exact consent before the one outbound effect.
+The target uses an exact old-object lease, so an intervening default update cannot
+be overwritten. Ancestry plus this lease permits only a signed fast-forward;
+there is no base reset, new merge object, hosted rewrite, or unconditional force.
+
+A source tracking ref is local point-in-time evidence; it is not an atomic hosted
+PR-head condition. The owning agent must read current PR/head/checks before and
+independently read the remote default, source and PR MERGED state after landing.
+Git success alone is not PR merge, CI, review or deployment acceptance. GitHub may
+mark a PR merged when its commits become reachable from base; this is verified
+by independent hosted state, never simulated with a close command. Repository
+rules remain server-enforced; a rejection is not a grant to change policy.
+
+https://docs.github.com/en/pull-requests/reference/pull-request-merges

@@ -421,3 +421,12 @@ values. Only workflow replay may expose its active Task's bounded directly
 captured user request for purpose adjudication. The request is data, never Guard
 policy; absent/foreign/corrupt evidence cannot establish purpose. General calls
 still expose no task text or conversation history. Exact authority is unchanged.
+
+## Signed native integration
+
+Spec061 `vcs_publish integrate` extends the exact native outbound protocol with
+signed fast-forward landing to an observed default branch. An explicit old-object
+lease, ancestor proof, bounded all-commit signature validation and published
+source tracking identity are required before and after exact consent. Existing
+owned workspace/repository locks, async cancellation and one-use outbound receipt
+remain authoritative. This grants no generic process metadata or policy mutation.

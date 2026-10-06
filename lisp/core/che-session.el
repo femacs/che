@@ -1084,12 +1084,18 @@ TOOL-CONFIG-UPDATE is nil or a one-element list, allowing an explicit nil config
 (defun che-session-append-messages-async (session messages &optional continuation context)
   "Commit ordered MESSAGES from the owned head, adopting live history after ACK.
 Exact duplicates return nil without notifications; conflicting IDs refuse the
-whole batch. CONTINUATION receives the committed handle after publication."
+whole batch. CONTINUATION receives the acknowledgement value and committed
+handle after publication. Its arity is admitted before any storage acquisition."
   (require 'che-session-publication-check)
   (require 'che-session-model-preparation)
   (unless (and (proper-list-p messages) messages
                (or (null continuation) (functionp continuation)))
     (error "Invalid Session message batch"))
+  (when continuation
+    (let ((arity (func-arity continuation)))
+      (unless (and (<= (car arity) 2)
+                   (or (eq (cdr arity) 'many) (>= (cdr arity) 2)))
+        (error "Session message continuation must accept value and handle"))))
   (let* ((store (che-session-storage session))
          (predecessor (che-session--owned-predecessor store))
          (source (if predecessor

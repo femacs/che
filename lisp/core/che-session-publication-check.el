@@ -25,7 +25,7 @@ synchronous; this operation does not establish end-to-end latency acceptance."
                (<= (length expected) (* 64 1024 1024)))
     (error "Invalid live publication comparison"))
   (let ((authority (che-session--authority-key session)) used)
-    (lambda (_value _handle done)
+    (lambda (_value handle done)
       (when used (error "Publication checker already used"))
       (setq used t)
       (let ((capture (che-session-publication-capture-create session))
@@ -41,8 +41,10 @@ synchronous; this operation does not establish end-to-end latency acceptance."
                  (che-session-publication-capture-close capture)
                  (setq session nil expected nil comparison nil environment nil
                        view nil capture nil)))
-             (finish (verdict)
+             (finish (verdict &optional reason)
                (unless closed
+                 (when (and reason (che-session-store-handle-p handle))
+                   (setf (che-session-store-handle-reason handle) reason))
                  ;; DONE synchronously returns to the owning store. Its cleanup
                  ;; closes this operation before adoption in the same callback.
                  (funcall done verdict)))
@@ -50,7 +52,7 @@ synchronous; this operation does not establish end-to-end latency acceptance."
                (setq generation (1+ generation))
                (condition-case nil
                    (setq timer (run-at-time 0.001 nil #'tick generation))
-                 (error (finish 'refused))))
+                 (error (finish 'refused "live checker schedule failed"))))
              (tick (token)
                (when (and (not closed) (= token generation))
                  (setq timer nil)
@@ -61,13 +63,17 @@ synchronous; this operation does not establish end-to-end latency acceptance."
                                 #'che-session-publication-json-step comparison 'pending)
                          ('pending (schedule))
                          ('equal
-                          (finish
-                           (if (and (equal authority (che-session--authority-key session))
-                                    (equal environment
-                                           (che-session-publication-view--environment))
-                                    (che-session-publication-capture-matches-p capture session))
-                               'verified 'refused)))
-                         (_ (finish 'refused))))
+                          (cond
+                           ((not (equal authority (che-session--authority-key session)))
+                            (finish 'refused "live checker authority changed"))
+                           ((not (equal environment (che-session-publication-view--environment)))
+                            (finish 'refused "live checker timestamp environment changed"))
+                           ((not (che-session-publication-capture-matches-p capture session))
+                            (finish 'refused "live checker captured source changed"))
+                           (t (finish 'verified))))
+                         (_ (finish 'refused
+                                    (format "live checker JSON mismatch at byte %d"
+                                            (che-session-publication-json-offset comparison))))))
                       (view
                        (if (che-session-publication-check--step-batch
                             #'che-session-publication-view-step view nil)
@@ -86,7 +92,10 @@ synchronous; this operation does not establish end-to-end latency acceptance."
                          (setq view (che-session-publication-view-create capture)
                                environment (che-session-publication-view-environment view)))
                        (schedule)))
-                   (error (finish 'refused))))))
+                   (error (finish 'refused
+                                  (cond (comparison "live checker comparison failed")
+                                        (view "live checker view failed")
+                                        (t "live checker capture failed"))))))))
           (schedule)
           #'close)))))
 

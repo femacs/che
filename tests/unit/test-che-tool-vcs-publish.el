@@ -530,7 +530,7 @@
     (should (functionp (che-forged-tool-async-function tool)))
     (should (memq 'vcs_publish che-capability-programming-workspace-tools))
     (should-not (memq 'vcs_publish che-capability-review-tools))
-    (should (equal '("commit" "push")
+    (should (equal '("commit" "push" "integrate")
                    (plist-get (car (che-forged-tool-parameters tool)) :enum)))
     (should (eq 'local (plist-get (che-approval-guard--tool-execution-facts 'vcs_publish) :policy)))
     (should (member che-approval-guard--owned-publication-rule che-approval-guard--builtin-rules))
@@ -645,7 +645,7 @@
            (properties (alist-get 'properties parameters)))
       (should definition)
       (should (eq :json-false (alist-get 'additionalProperties parameters)))
-      (should (equal ["commit" "push"] (alist-get 'enum (alist-get 'operation properties))))
+      (should (equal ["commit" "push" "integrate"] (alist-get 'enum (alist-get 'operation properties))))
       (should (alist-get 'expectedHead properties))
       (should-not (alist-get '__normalized_plan properties))
       (should (equal (che-run-capability-snapshot-id snapshot)
@@ -787,6 +787,85 @@
                     (append proposal (list (cons "expectedRemoteHead" old))) facts)
                    (list "push" "--porcelain" (concat "--force-with-lease=refs/heads/feat/example:" old)
                          "origin" (concat head ":refs/heads/feat/example"))))))
+
+
+(defun che-publish-test--integration-call (head base)
+  "Build a closed native integration call for the signed fixture."
+  (che-publish-test--call "integrate" head (cons "remote" "origin")
+                         (cons "branch" "main") (cons "sourceBranch" "feat/fixture")
+                         (cons "expectedRemoteHead" base)))
+
+(ert-deftest che-tool-vcs-publish-integration-preserves-signed-objects-and-source ()
+  "Real native landing fast-forwards the bare default without rewriting commits."
+  (che-publish-test--fixture
+    (che-publish-test--git owned "commit" "--allow-empty" "-S" "-qm" "test: signed landing")
+    (let ((head (che-publish-test--git owned "rev-parse" "HEAD")))
+      (che-publish-test--git owned "push" "origin" (concat head ":refs/heads/feat/fixture"))
+      (let ((result (che-publish-test--execute (che-publish-test--integration-call head seed) session)))
+        (should (equal "verified" (alist-get 'status result)))
+        (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/main")))
+        (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/feat/fixture")))
+        (should (equal seed (che-publish-test--git source "rev-parse" "HEAD")))
+        (should (equal "G" (che-publish-test--git owned "log" "-1" "--format=%G?")))
+        (should (string-empty-p (che-publish-test--git source "diff" "--cached" "--name-only")))))))
+
+(ert-deftest che-tool-vcs-publish-integration-stale-base-does-not-overwrite ()
+  "A competing default update after consent is refused by the exact lease."
+  (che-publish-test--fixture
+    (che-publish-test--git owned "commit" "--allow-empty" "-S" "-qm" "test: feature")
+    (let ((head (che-publish-test--git owned "rev-parse" "HEAD")) competing)
+      (che-publish-test--git owned "push" "origin" (concat head ":refs/heads/feat/fixture"))
+      (che-publish-test--git source "commit" "--allow-empty" "-S" "-qm" "test: competing base")
+      (setq competing (che-publish-test--git source "rev-parse" "HEAD"))
+      (let* ((che-publish-test-before-approval
+              (lambda () (che-publish-test--git source "push" "origin" "HEAD:refs/heads/main")))
+             (result (che-publish-test--execute (che-publish-test--integration-call head seed) session)))
+        (should (equal "refused" (alist-get 'status result)))
+        (should (equal "lease-conflict-refused" (alist-get 'reason result)))
+        (should (equal competing (che-publish-test--git remote "rev-parse" "refs/heads/main")))))))
+
+(ert-deftest che-tool-vcs-publish-integration-rejects-unpublished-source ()
+  "Local signed HEAD alone is not a published integration candidate."
+  (che-publish-test--fixture
+    (che-publish-test--git owned "commit" "--allow-empty" "-S" "-qm" "test: unpublished")
+    (let* ((head (che-publish-test--git owned "rev-parse" "HEAD"))
+           (failure (should-error (che-publish-test--execute
+                                   (che-publish-test--integration-call head seed) session)
+                                  :type 'ert-test-failed)))
+      (should (string-match-p "integration-source-head" (format "%s" failure)))
+      (should (equal seed (che-publish-test--git remote "rev-parse" "refs/heads/main"))))))
+
+(ert-deftest che-tool-vcs-publish-integration-rejects-unsigned-middle ()
+  "A signed tip cannot hide an unsigned new ancestor."
+  (che-publish-test--fixture
+    (che-publish-test--git owned "-c" "commit.gpgsign=false" "commit" "--allow-empty" "-qm" "test: unsigned negative fixture")
+    (che-publish-test--git owned "commit" "--allow-empty" "-S" "-qm" "test: signed tip")
+    (let ((head (che-publish-test--git owned "rev-parse" "HEAD")))
+      (che-publish-test--git owned "push" "origin" (concat head ":refs/heads/feat/fixture"))
+      (let ((failure (should-error (che-publish-test--execute
+                                   (che-publish-test--integration-call head seed) session)
+                                  :type 'ert-test-failed)))
+        (should (string-match-p "integration-signatures" (format "%s" failure)))
+        (should (equal seed (che-publish-test--git remote "rev-parse" "refs/heads/main")))))))
+
+(ert-deftest che-tool-vcs-publish-integration-rejects-nonancestor-and-feature-target ()
+  "Integration is confined to the default and a forward-only exact base."
+  (che-publish-test--fixture
+    (che-publish-test--git owned "commit" "--allow-empty" "-S" "-qm" "test: feature")
+    (let ((head (che-publish-test--git owned "rev-parse" "HEAD")))
+      (che-publish-test--git owned "push" "origin" (concat head ":refs/heads/feat/fixture"))
+      (che-publish-test--git source "commit" "--allow-empty" "-S" "-qm" "test: sibling")
+      (let* ((base (che-publish-test--git source "rev-parse" "HEAD"))
+             (failure (should-error (che-publish-test--execute
+                                     (che-publish-test--integration-call head base) session)
+                                    :type 'ert-test-failed)))
+        (should (string-match-p "integration-ancestor" (format "%s" failure))))
+      (let* ((call (che-publish-test--integration-call head seed))
+             (args (plist-get call :arguments)))
+        (setcdr (assoc "branch" args) "feat/other")
+        (let ((failure (should-error (che-publish-test--execute call session) :type 'ert-test-failed)))
+          (should (string-match-p "observe-default" (format "%s" failure)))))
+      (should (equal seed (che-publish-test--git remote "rev-parse" "refs/heads/main"))))))
 
 (provide 'test-che-tool-vcs-publish)
 ;;; test-che-tool-vcs-publish.el ends here

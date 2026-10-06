@@ -346,3 +346,33 @@ Old delta records without metadataPatches are not this revised protocol; they
 are retained as evidence and are never migrated or guessed. Large-value comparison
 and full-view copying remain separate performance work; smaller journal writes
 do not alone prove bounded preparation or GUI responsiveness.
+
+A refused live publication retains a bounded diagnostic category on its owned
+storage handle: JSON byte mismatch, changed authority, timestamp environment,
+changed captured source, or checker phase failure. Byte offsets and phase names
+are allowed; source content, expected bytes and credentials are excluded. The
+store preserves this category beside its terminal refusal reason. Diagnostics
+cannot alter comparison, deadline, adoption, restart or effect authority.
+
+## Publication reference cohorts
+
+The65536 collection bound applies to each source array/record, not the aggregate
+string-reference cohort spanning an admitted seal, its predecessor and its
+publication Session. A legal seal can contain several independent collections
+and multiple owned logical views. Capture charges every string occurrence to
+its existing whole-graph node budget and64MiB occurrence-byte budget; the single
+string1MiB bound and individual source collection bounds remain unchanged.
+Internal reference vectors are bounded by the admitted node count. A second
+65536 global string-occurrence limit is not part of this contract: it rejects
+legal source graphs while their node, byte and individual collection budgets
+still have room. Aliasing cannot avoid occurrence-byte or node accounting, and
+late in-place mutation must still refuse publication.
+
+### Message-append continuation admission
+
+`che-session-append-messages-async` delivers the storage acknowledgement value and
+its committed handle to a two-argument continuation. Reject a continuation whose
+arity cannot accept both arguments before acquiring storage or preparing a
+candidate; an invalid ingress callback must not write a message and then freeze
+an otherwise healthy foreground Run. Callback failures after valid admission
+retain the existing dependent-continuation safety behavior.

@@ -157,7 +157,8 @@
       (pcase kind
         ('string (setf (che-session-publication-capture-string-limit capture) 1))
         ('nodes (setf (che-session-publication-capture-node-limit capture) 1))
-        ('occurrences (setf (che-session-publication-capture-string-count capture) 65536)))
+        ('occurrences (setf (che-session-publication-capture-string-count capture)
+                            (che-session-publication-capture-node-limit capture))))
       (should-error (che-test-publication-drive capture))
       (should (che-session-publication-capture-closed capture)))))
 
@@ -296,3 +297,20 @@
 
 (provide 'test-che-session-publication-capture)
 ;;; test-che-session-publication-capture.el ends here
+
+(ert-deftest che-publication-capture-cohort-spans-independent-collections ()
+  "Legal source collections can exceed one collection's bound in aggregate."
+  (let* ((leaf (copy-sequence "shared"))
+         (source (vector (make-vector 35000 leaf) (make-vector 35000 leaf)))
+         (capture (che-session-publication-capture-create-value source)))
+    (unwind-protect
+        (progn
+          (che-test-publication-drive capture)
+          (should (= 70000 (che-session-publication-capture-string-count capture)))
+          (should (= 70000 (length (che-session-publication-capture-originals capture))))
+          (should (< (che-session-publication-capture-nodes capture)
+                     (che-session-publication-capture-node-limit capture)))
+          (should (che-session-publication-capture-matches-value-p capture source))
+          (aset leaf 0 ?X)
+          (should-not (che-session-publication-capture-matches-value-p capture source)))
+      (che-session-publication-capture-close capture))))

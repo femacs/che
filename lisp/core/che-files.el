@@ -881,7 +881,8 @@ When REGEXP is non-nil, treat SEARCH as a regular expression."
       (with-temp-buffer
         (insert content)
         (goto-char (point-min))
-        (let (matches)
+        (let ((case-fold-search nil)
+              matches)
           (while (if regexp
                      (re-search-forward search nil t)
                    (search-forward search nil t))
@@ -1049,7 +1050,8 @@ matches at any level."
   (unless (stringp replace)
     (error "Replace failed: replacement text must be a string"))
   (che-files--validate-replace-selectors all expected-count line-hint)
-  (let* ((matches (che-files--collect-replace-matches content search regexp))
+  (let* ((case-fold-search nil)
+         (matches (che-files--collect-replace-matches content search regexp))
          (match-mode 'exact))
     (when (and (not regexp) (null matches))
       (let ((cascaded (che-files--cascade-replace-matches content search)))
@@ -1089,7 +1091,7 @@ matches at any level."
           (if regexp
               (progn
                 (re-search-forward search (plist-get match :end) t)
-                (replace-match replace nil nil))
+                (replace-match replace t nil))
             (delete-region (plist-get match :start)
                            (plist-get match :end))
             (goto-char (plist-get match :start))

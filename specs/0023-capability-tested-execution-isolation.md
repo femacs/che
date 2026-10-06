@@ -196,3 +196,12 @@ Guard adjudication precedes issuance of a distinct exact one-use receipt, and na
 execution rechecks membership and consumes its observation before an effect can
 start. A fresh read verifies submitted or unknown outcomes. No arbitrary thread
 IDs, comments, reviews, merge, credential changes or protection bypass are allowed.
+
+## Signed native integration
+
+Spec061 `vcs_publish integrate` extends the exact native outbound protocol with
+signed fast-forward landing to an observed default branch. An explicit old-object
+lease, ancestor proof, bounded all-commit signature validation and published
+source tracking identity are required before and after exact consent. Existing
+owned workspace/repository locks, async cancellation and one-use outbound receipt
+remain authoritative. This grants no generic process metadata or policy mutation.

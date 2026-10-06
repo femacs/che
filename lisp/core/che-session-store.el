@@ -397,8 +397,10 @@ This is a transient intent, never a writer job or a committed control handle."
       (setf (che-session-store-handle-published handle) published)
       (cond
        ((not published)
-        (let ((reason (if verified "publication failed after commit"
-                        "publication verification failed after commit")))
+        (let ((reason (concat (if verified "publication failed after commit"
+                               "publication verification failed after commit")
+                             (when-let* ((detail (che-session-store-handle-reason handle)))
+                               (concat ": " detail)))))
           (che-session-store--freeze store reason)
           (setf (che-session-store-handle-reason handle) reason)))
        ((or (che-session-store-frozen-p store)

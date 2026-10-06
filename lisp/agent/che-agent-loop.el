@@ -1711,7 +1711,32 @@ A request timeout has unknown computation cost and never triggers replay."
 
 (defun che-agent--accept-completed-model-result
     (run stream stream-content stream-reasoning payload request-id)
-  "Persist and continue one completed model PAYLOAD for RUN."
+  "Admit completed PAYLOAD after RUN's owned publication boundary."
+  (unless (che-agent-ending-p run)
+    (condition-case err
+        (let ((store (che-session-storage (che-agent-run-state-session run))))
+          (if (not (che-session-store-publication store))
+              (che-agent--commit-completed-model-result
+               run stream stream-content stream-reasoning payload request-id)
+            (let ((owned (che-session-store--copy-detached payload))
+                  (owned-request (che-session-store--copy-detached request-id))
+                  (step (che-agent-run-state-step run)))
+              (che-agent--set-phase run 'result-ready)
+              (che-agent--after-publication
+               run 'model-result
+               (lambda ()
+                 (when (= step (che-agent-run-state-step run))
+                   (che-agent--accept-completed-model-result
+                    run stream stream-content stream-reasoning
+                    owned owned-request)))))))
+      (error
+       (let ((message (error-message-string err)))
+         (che-agent--emit run 'error :message message)
+         (che-agent--finish run 'error message))))))
+
+(defun che-agent--commit-completed-model-result
+    (run stream stream-content stream-reasoning payload request-id)
+  "Persist and continue admitted model PAYLOAD for RUN."
   (condition-case err
       (let* ((incoming (plist-get payload :result))
              (result

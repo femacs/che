@@ -1048,10 +1048,11 @@ spec 012 记过的那个形状("同一条 authorization 生效与否取决于工
 ## Closed Owned Workspace Publication
 
 The model Guard may allow only native vcs_publish with a final normalized,
-owned-workspace proposal: signed commit of declared literal leaves, or ordinary
-push of a verified signed HEAD to the exact validated nondefault target. Fixed
+owned-workspace proposal: signed commit of declared literal leaves, feature push
+with optional full old-object lease, or Spec061 signed fast-forward integration
+from a distinct published source branch to the observed default target. Fixed
 local read observations precede approval asynchronously. Normal signing and
-configured authentication are retained; no key/config installation, force,
+configured authentication are retained; no key/config installation, unconditional force,
 unsigned fallback, hooks bypass, reset or generic metadata write grant exists.
 Generic Git mutation and outbound content denial rules exclude this precisely
 validated native protocol; all other arbitrary Git publication remains denied.

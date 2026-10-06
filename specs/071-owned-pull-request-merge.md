@@ -21,7 +21,8 @@ Hosted rebase submission is refused before
 any outbound effect: the host rewrites commits without preserving their signatures.
 This replaces the former three-method submission contract. Status reconciliation
 still accepts the documented external `rebase` result for already issued requests.
-A repository requiring rebase needs a separate signed local integration workflow;
+A repository requiring rebase uses Spec061 native signed fast-forward integration
+after local signed rebase and independent current checks/review decisions;
 general process commands must not bypass this native refusal. A successful hosted
 merge is not proof of the resulting commit signature; inspect that signature
 independently before declaring signed delivery complete.

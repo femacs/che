@@ -68,13 +68,26 @@ The result is runtime-authored evidence suitable for requirement admission."
     (and task (eq (che-task-status task) 'running) id)))
 
 (defun che-agent--set-active-task-id (session id)
-  "Set SESSION's transient active task marker to ID."
+  "Stage SESSION's active task marker to ID without changing live metadata."
   (when session
-    (let ((metadata (assq-delete-all
-                     'activeTaskId
-                     (copy-tree (che-session-metadata session)))))
-      (setf (che-session-metadata session)
-            (if id (cons (cons 'activeTaskId id) metadata) metadata)))))
+    (let* ((key (che-session--authority-key session))
+           (store (or (che-session-store-get (car key) (cdr key))
+                      (che-session-storage session))))
+      (unless (che-session-store-frozen-p store)
+        (if (che-session-store-publication store)
+            (che-session-store--defer-control
+             store (lambda () (che-agent--set-active-task-id session id))
+             ;; The owning publication already reports and fences refusal.
+             (lambda (_handle) nil))
+          (let* ((predecessor (che-session--owned-predecessor store))
+                 (source (if predecessor
+                             (plist-get (che-session-store-candidate-sealed predecessor)
+                                        :session)
+                           session)))
+            (unless (equal id (che-session-metadata-get source 'activeTaskId))
+              (che-session-update-metadata-async
+               session (when id (list (cons 'activeTaskId id)))
+               (unless id '(activeTaskId))))))))))
 
 (defun che-agent--task-result (value)
   "Return VALUE bounded for durable task storage."
@@ -776,12 +789,17 @@ Events are delivered synchronously through :on-event.  The final
                    (lambda ()
                      (unless (or (che-agent-ending-p run)
                                  (che-agent-run-state-cancelled run))
-                       (che-agent--emit run 'agent-start)
-                       (when (che-agent-run-state-profile run)
-                         (che-agent--emit
-                          run 'profile-resolved
-                          :profile (che-agent-run-state-profile run)))
-                       (che-agent--turn run)))))
+                       (condition-case start-error
+                           (progn
+                             (che-agent--emit run 'agent-start)
+                             (when (che-agent-run-state-profile run)
+                               (che-agent--emit
+                                run 'profile-resolved
+                                :profile (che-agent-run-state-profile run)))
+                             (che-agent--turn run))
+                         (error
+                          (che-agent--finish
+                           run 'error (error-message-string start-error))))))))
               (if (and session (che-session-id session)
                        (che-session-created-at session) (che-session-updated-at session))
                   (che-agent--observe-storage
@@ -1155,7 +1173,8 @@ request.  `successor-run' is retained for the scheduler after RUN settles."
                         :message message :point point
                         :run-stage (che-agent-run-state-run-stage run))
       (when (eq kind 'next-step)
-        (when-let ((budget (che-agent-run-state-step-budget run)))
+        (when-let ((budget (che-agent-budget-limit
+                           (che-agent-run-state-step-budget run))))
           (setf (che-agent-run-state-max-steps run)
                 (+ (che-agent-run-state-step run) budget))))
       (when-let* ((session (che-agent-run-state-session run))

@@ -115,8 +115,9 @@ Readiness alone grants no storage, publication or continuation authority."
                           (<= (cl-incf (che-session-publication-capture-string-bytes capture) bytes)
                               (che-session-publication-capture-string-limit capture)))
                (error "Capture string quota")))
-           (when (>= (che-session-publication-capture-string-count capture) 65536)
-             (error "Capture string occurrence quota"))
+           (when (>= (che-session-publication-capture-string-count capture)
+                     (che-session-publication-capture-node-limit capture))
+             (error "Capture string reference node quota"))
            ;; Charge quotas per occurrence, even when aliasing saves allocation.
            (cl-incf (che-session-publication-capture-string-count capture))
            (let* ((map (che-session-publication-capture-string-map capture))

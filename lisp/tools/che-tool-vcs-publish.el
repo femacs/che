@@ -67,6 +67,8 @@
                    ("push" (append '("operation" "workspaceId" "expectedHead" "remote" "branch")
                                    (when (assoc "expectedRemoteHead" arguments)
                                      '("expectedRemoteHead"))))
+                   ("integrate" '("operation" "workspaceId" "expectedHead" "remote" "branch"
+                                  "sourceBranch" "expectedRemoteHead"))
                    (_ (error "Unknown publication operation"))))
          (session (che-tool-vcs--state-session))
          (workspace (and (che-session-p session) (che-workspace-get session))))
@@ -125,11 +127,17 @@
                                            (che-tool-vcs--argument arguments "remote")))
                             (cons "branch" (che-tool-vcs-publish--branch
                                            (che-tool-vcs--argument arguments "branch")))))))
-      (when (and (equal action "push") (assoc "expectedRemoteHead" arguments))
+      (when (and (member action '("push" "integrate")) (assoc "expectedRemoteHead" arguments))
         (setq proposal (append proposal
                                (list (cons "expectedRemoteHead"
                                            (che-tool-vcs-publish--oid
                                             (che-tool-vcs--argument arguments "expectedRemoteHead")))))))
+      (when (equal action "integrate")
+        (let ((source-branch (che-tool-vcs-publish--branch
+                              (che-tool-vcs--argument arguments "sourceBranch"))))
+          (when (equal source-branch (che-tool-vcs--argument proposal "branch"))
+            (error "Integration requires a distinct source branch"))
+          (setq proposal (append proposal (list (cons "sourceBranch" source-branch))))))
       (list (cons 'operation (concat "vcs.publish." action)) (cons 'action action)
             (cons 'proposal proposal) (cons 'workspaceId (che-workspace-id workspace))
             (cons 'repositoryRoot root) (cons 'sourceRoot source)
@@ -176,6 +184,12 @@
               (unless (and (stringp digest) (= 64 (length digest))
                            (not (string-match-p "[^0-9a-f]" digest))
                            (pcase (alist-get 'targetKind facts)
+                             ("signed-integration"
+                              (and (equal (alist-get 'action base) "integrate")
+                                   (null (alist-get 'upstreamRemote facts))
+                                   (null (alist-get 'upstreamRef facts))
+                                   (equal target (concat "refs/heads/"
+                                                        (che-tool-vcs--argument proposal "branch")))))
                              ("configured-upstream"
                               (and (equal (alist-get 'upstreamRemote facts) remote)
                                    (equal target (alist-get 'upstreamRef facts))))
@@ -187,8 +201,11 @@
                                                   (che-tool-vcs--argument proposal "branch"))))))
                            (stringp default) (<= (length default) 512)
                            (string-prefix-p (concat "refs/remotes/" remote "/") default)
-                           (not (equal default (concat "refs/remotes/" remote "/"
-                                                       (substring target (length "refs/heads/"))))))
+                           (eq (equal (alist-get 'action base) "integrate")
+                               (equal default (concat "refs/remotes/" remote "/"
+                                                      (substring target (length "refs/heads/")))))
+                           (eq (equal (alist-get 'action base) "integrate")
+                               (equal (alist-get 'targetKind facts) "signed-integration")))
                 (error "Invalid push observation values")))))
         (unless (equal prepared expected) (error "Publication plan identity or digest changed"))
         expected))))
@@ -198,7 +215,7 @@
   (let ((derived (copy-che-forged-tool tool))
         (plan (che-tool-vcs-publish--plan call)))
     (setf (che-forged-tool-effects derived)
-          (if (equal (alist-get 'action plan) "push") '(read write outbound) '(read write))
+          (if (member (alist-get 'action plan) '("push" "integrate")) '(read write outbound) '(read write))
           (che-forged-tool-parameters derived)
           '((:name "__normalized_plan" :type "object" :required t)))
     (list :tool derived
@@ -384,9 +401,15 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                      (error "Worktree is unregistered"))
                                    (unless remote (funcall receive facts)))))
      (when remote
-       (list
+       (delq nil (list
         (che-tool-vcs-publish--step "observe-branch" (list "check-ref-format" "--branch" branch) #'ignore)
-        (che-tool-vcs-publish--step "observe-upstream-remote"
+        (if (equal (alist-get 'action plan) "integrate")
+            (che-tool-vcs-publish--step
+             "observe-integration-target" (list "check-ref-format" "--branch" branch)
+             (lambda (_)
+               (setcdr (assq 'targetKind facts) "signed-integration")
+               (setcdr (assq 'targetRef facts) (concat "refs/heads/" branch))))
+          (che-tool-vcs-publish--step "observe-upstream-remote"
                                    (list "config" "--get-all" (concat "branch." branch ".remote"))
                                    (lambda (text absent)
                                      (if absent
@@ -395,8 +418,9 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                        (unless (equal (string-trim text) remote)
                                          (error "Upstream remote differs"))
                                        (setcdr (assq 'upstreamRemote facts) remote)))
-                                   t)
-        (che-tool-vcs-publish--step "observe-upstream-ref"
+                                   t))
+        (unless (equal (alist-get 'action plan) "integrate")
+          (che-tool-vcs-publish--step "observe-upstream-ref"
                                    (list "config" "--get-all" (concat "branch." branch ".merge"))
                                    (lambda (text absent)
                                      (if absent
@@ -412,30 +436,66 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                                (if upstream "configured-upstream" "explicit-feature"))
                                        (setcdr (assq 'targetRef facts)
                                                (or upstream (concat "refs/heads/" branch)))))
-                                   t)
+                                   t))
         (che-tool-vcs-publish--step "observe-default"
                                    (list "symbolic-ref" (concat "refs/remotes/" remote "/HEAD"))
                                    (lambda (text)
                                      (setq text (string-trim text))
                                      (unless (and (string-prefix-p (concat "refs/remotes/" remote "/") text)
-                                                  (not (equal text
-                                                              (concat "refs/remotes/" remote "/"
-                                                                      (substring (alist-get 'targetRef facts)
-                                                                                 (length "refs/heads/"))))))
+                                                  (eq (equal (alist-get 'action plan) "integrate")
+                                                      (equal text
+                                                             (concat "refs/remotes/" remote "/"
+                                                                     (substring (alist-get 'targetRef facts)
+                                                                                (length "refs/heads/"))))))
                                        (error "Default branch is unknown or targeted"))
                                      (setcdr (assq 'defaultRef facts) text)))
         (che-tool-vcs-publish--step "observe-target" (list "remote" "get-url" "--push" "--all" remote)
                                    (lambda (text)
                                      (when (string-empty-p (string-trim text)) (error "Remote target is empty"))
                                      (setcdr (assq 'targetDigest facts) (secure-hash 'sha256 text))
-                                     (funcall receive facts))))))))
+                                     (funcall receive facts)))))))))
+
+(defun che-tool-vcs-publish--integration-steps (plan)
+  "Return signed fast-forward preconditions for an integration PLAN."
+  (when (equal (alist-get 'action plan) "integrate")
+    (let* ((args (alist-get 'proposal plan))
+           (head (che-tool-vcs--argument args "expectedHead"))
+           (base (che-tool-vcs--argument args "expectedRemoteHead"))
+           (range (concat base ".." head)))
+      (list
+       (che-tool-vcs-publish--step
+        "integration-source-head"
+        (list "rev-parse" "--verify"
+              (concat "refs/remotes/" (che-tool-vcs--argument args "remote") "/"
+                      (che-tool-vcs--argument args "sourceBranch")))
+        (lambda (text) (unless (equal (string-trim text) head)
+                         (error "Published integration source HEAD differs"))))
+       (che-tool-vcs-publish--step "integration-ancestor"
+                                  (list "merge-base" "--is-ancestor" base head) #'ignore)
+       (che-tool-vcs-publish--step
+        "integration-count" (list "rev-list" "--count" range)
+        (lambda (text)
+          (unless (and (string-match-p "\\`[0-9]+\\'" (string-trim text))
+                       (<= 1 (string-to-number text) 256))
+            (error "Integration requires 1 to 256 new commits"))))
+       (che-tool-vcs-publish--step
+        "integration-signatures" (list "log" "--format=%H %G?" range)
+        (lambda (text)
+          (let ((lines (split-string text "\n" t)))
+            (unless (and (<= 1 (length lines) 256)
+                         (seq-every-p
+                          (lambda (line)
+                            (and (string-match "\\`\\([0-9a-f]+\\) [GU]\\'" line)
+                                 (memq (length (match-string 1 line)) '(40 64)))) lines))
+              (error "Integration includes an unverified commit")))))))))
 
 (defun che-tool-vcs-publish--prepare-async (_tool call success failure)
   "Collect fixed local Git observations for CALL before approval."
   (let* ((plan (che-tool-vcs-publish--plan call))
          (base (che-tool-vcs-publish--base (alist-get 'proposal plan))) facts)
     (che-tool-vcs-publish--pipeline
-     plan (che-tool-vcs-publish--observations plan (lambda (value) (setq facts value)))
+     plan (append (che-tool-vcs-publish--observations plan (lambda (value) (setq facts value)))
+                  (che-tool-vcs-publish--integration-steps plan))
      (lambda (_ids)
        (funcall success (list :id (plist-get call :id) :name "vcs_publish"
                               :arguments (list (cons "__normalized_plan"
@@ -483,7 +543,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
               (error "Native publication requires real exact consent"))
             (che-tool-vcs-publish--plan call)
             (unless (alist-get 'facts plan) (error "Missing approved native observations"))
-            (when (equal action "push")
+            (when (member action '("push" "integrate"))
               (let ((approved (che-approval--authorization-proposal
                                (che-tool-forge-get 'vcs_publish) call session)))
                 (unless (and (che-authorization-receipt-p receipt)
@@ -517,7 +577,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                plan (lambda (facts)
                       (unless (equal facts (alist-get 'facts plan))
                         (error "Publication observations changed after approval"))))
-              (if (equal action "push")
+              (if (member action '("push" "integrate"))
                   (list
                    (che-tool-vcs-publish--step "signature" (list "verify-commit" expected) #'ignore)
                    (list "push" (lambda () (setq effect "push") nil)
@@ -570,16 +630,17 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
   (che-tool-forge-register
    (make-che-forged-tool
     :id 'vcs_publish :name "VCS Publish" :language 'elisp :owner 'vcs
-    :description "Sign literal leaves in this owned worktree or publish its signed HEAD to a nondefault feature. commit accepts exactly operation, workspaceId, expectedHead, paths, message; push accepts exactly operation, workspaceId, expectedHead, remote, branch and optional expectedRemoteHead for an explicitly authorized exact force-with-lease. Do not pass branch to commit. Detached HEAD can be committed before pushing to a named nondefault branch. Requires exact approval. No unconditional force, default branch, unsigned fallback, reset or shell arguments."
+    :description "Sign literal leaves in this owned worktree or publish its signed HEAD to a nondefault feature. commit accepts exactly operation, workspaceId, expectedHead, paths, message; push accepts exactly operation, workspaceId, expectedHead, remote, branch and optional expectedRemoteHead for an explicitly authorized exact force-with-lease. Do not pass branch to commit. Detached HEAD can be committed before pushing to a named nondefault branch. integrate accepts operation, workspaceId, expectedHead, remote, branch (observed default), sourceBranch (distinct published feature), expectedRemoteHead (exact old base); requires explicit landing authorization, bounded all-commit signatures and fast-forward ancestry. Requires exact approval. No unconditional force, unsigned fallback, reset or shell arguments."
     :parameters
-    '((:name "operation" :type "string" :required t :enum ("commit" "push"))
+    '((:name "operation" :type "string" :required t :enum ("commit" "push" "integrate"))
       (:name "workspaceId" :type "string" :required t)
       (:name "expectedHead" :type "string" :required t)
       (:name "paths" :type "array" :required nil :items ((type . "string")))
       (:name "message" :type "string" :required nil)
       (:name "remote" :type "string" :required nil)
       (:name "branch" :type "string" :required nil)
-      (:name "expectedRemoteHead" :type "string" :required nil))
+      (:name "expectedRemoteHead" :type "string" :required nil)
+      (:name "sourceBranch" :type "string" :required nil))
     :sensitivity 'restricted :effects '(read write) :idempotency 'non-idempotent
     :prepare-function #'che-tool-vcs-publish--prepare
     :async-prepare-function #'che-tool-vcs-publish--prepare-async

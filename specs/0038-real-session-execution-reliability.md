@@ -1,5 +1,17 @@
 # Real Session Execution Reliability
 
+## File Replacement Case Semantics
+
+`files_replace` matches case-sensitively in both literal and explicitly selected
+regexp modes, independent of editor case-fold settings. An `all` selection must
+not include differently cased text. Existing whitespace/Unicode/indentation
+fallback selection remains case-sensitive and keeps its reported match mode.
+The replacement preserves the supplied casing; regexp capture expansion must
+not capitalize the replacement from the matched source. Ambiguity, count,
+line-hint and observed-version fences remain unchanged. This replaces ambient
+editor case folding and automatic replacement capitalization, not the existing
+pattern or capture syntax.
+
 ## Recursive Content Search Execution
 
 Sealed context tool calls are decoded through the canonical JSON normalizer
@@ -907,3 +919,12 @@ Refusal counters and terminal stop conditions remain unchanged. If repeated
 refusals still meet their warning threshold, project the refusal boundary instead
 of asking for the same report again. Reporting cannot reopen a terminal stop or
 renew permission, capability or repeat budgets.
+
+## Signed native integration
+
+Spec061 `vcs_publish integrate` extends the exact native outbound protocol with
+signed fast-forward landing to an observed default branch. An explicit old-object
+lease, ancestor proof, bounded all-commit signature validation and published
+source tracking identity are required before and after exact consent. Existing
+owned workspace/repository locks, async cancellation and one-use outbound receipt
+remain authoritative. This grants no generic process metadata or policy mutation.

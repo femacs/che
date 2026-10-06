@@ -104,6 +104,15 @@ Input 不是“问题”或 Run 的一对一包装。它可能启动一个新 Ru
 或新的执行边界跨越多个 Run，一个 Run 中也可以接收多条补充 Input。Task 是更高层的独立工作
 身份，可以包含多个子问题和多个 Run。
 
+Task ownership markers follow the ordered Session publication boundary. Starting
+or closing a foreground Task stages `activeTaskId` against the owned predecessor;
+it never mutates live metadata while an earlier candidate is being verified.
+The new Run dispatches only after its ordinary committed open boundary. A failed
+or frozen owner retains its last committed marker and terminal evidence instead
+of overwriting them. Marker changes do not resume a failed Task or replay effects. Asynchronous
+initial-dispatch exceptions close the same Task through its native error event;
+they cannot escape a committed continuation and leave the Run silently running.
+
 ### 1.4 当前 Run 纳入
 
 在 `working` 阶段到达的输入进入本 Run 的待纳入记录，并在下一次模型上下文构造前按提交顺序
@@ -117,8 +126,9 @@ Input 不是“问题”或 Run 的一对一包装。它可能启动一个新 Ru
 标记包含批次位置、批次大小、到达时间和运行中到达事实。它只加在运行中纳入的消息上，并使用
 固定英文协议文本，不随 UI 语言变化。
 
-每次新的当前 Run 纳入都把剩余 Step 预算抬到“当前 Step + 配置预算”，使最后一条真人输入也
-获得完整处理空间。预算刷新只能由真实用户 Input 触发，模型不能自行刷新。刷新后的预算和输入
+有限预算下，每次新的当前 Run 纳入都把剩余 Step 预算抬到“当前 Step + 配置预算”，使最后一条
+真人输入也获得完整处理空间。无限预算下，纳入保持无限预算，不进行 Step 上限算术；输入仍须
+正常入队、持久化并恢复被暂停的请求。预算刷新只能由真实用户 Input 触发，模型不能自行刷新。刷新后的预算和输入
 ID 必须进入 Session 事件流。
 
 ### 1.5 后继 Run 纳入
@@ -286,3 +296,9 @@ Input 建立新的 Run；新上下文包含部分回答、此前完成的 Step �
 - 崩溃恢复不会丢失、重复、改序或错误改换输入模式；
 - UI 文案、命令帮助、补全、schema、事件和持久化只存在本设计的一套正式名称；
 - 典型流程中的 Session、Task、Run、Step、Model Call 与 Tool Call 计数符合概念合同。
+
+A terminal Task marker cleanup reads its already registered storage owner before
+opening any writer. A frozen owner retains the committed marker and refuses
+further publication, but cannot suppress the native terminal event to the caller.
+The failed Task and exact storage reason remain observable; no retry or recovered
+Session authority follows from terminal event delivery.

@@ -341,6 +341,17 @@ publication reports error/unknown storage outcome instead of claiming stopped.
 Terminal persistence from other finish paths follows the same deferred boundary.
 Late transport/tool callbacks cannot replace closing or stopped with another state.
 
+Completed model results use this owned boundary before producing usage metadata
+or response checkpoints. A busy publication is a wait, not a transport error.
+The callback captures a detached complete payload and the original request and
+step identities once. After publication, admission rechecks those identities and
+the Run's open state, then uses the current owned predecessor to seal the ordinary
+usage/response candidates. No already-sealed candidate is rebuilt. Until their
+normal publication succeeds, no response parsing or tool effect is admitted.
+Refusal, owner closure, changed identity or terminal fencing closes the held
+continuation; late callbacks are inert. Waiting does not issue another model
+request, poll, restart a deadline or grant uncommitted Session effect authority.
+
 These intents are transient closures and never enter the journal, restart context
 or provider request. Cold restoration still relies exclusively on committed Run,
 Task, source receipts and revisions. No automatic restart or replay follows a

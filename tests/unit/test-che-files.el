@@ -1018,6 +1018,43 @@
                         (buffer-string))
                       "repeat\nrepeat\n")))))
 
+(ert-deftest che-files-replace-all-preserves-differently-cased-text ()
+  "Literal all replacement changes only the exact requested casing."
+  (che-test-with-temp-dir
+   (let* ((test-file (expand-file-name "case-sensitive.txt" temp-dir))
+          (che-files-allowed-directories (list temp-dir))
+          (case-fold-search t))
+     (with-temp-file test-file (insert "Label\nlabel\nLABEL\nlabel\n"))
+     (che-files-replace test-file "label" "newLabel" t)
+     (should (string= (with-temp-buffer
+                       (insert-file-contents test-file) (buffer-string))
+                     "Label\nnewLabel\nLABEL\nnewLabel\n")))))
+
+(ert-deftest che-files-replace-case-only-mismatch-leaves-file-unchanged ()
+  "Fallback matching must not turn different casing into a writable match."
+  (che-test-with-temp-dir
+   (let* ((test-file (expand-file-name "case-mismatch.txt" temp-dir))
+          (che-files-allowed-directories (list temp-dir))
+          (case-fold-search t))
+     (with-temp-file test-file (insert "Label\n"))
+     (should-error (che-files-replace test-file "label" "new"))
+     (should (string= (with-temp-buffer
+                       (insert-file-contents test-file) (buffer-string))
+                     "Label\n")))))
+
+(ert-deftest che-files-replace-regexp-preserves-supplied-casing ()
+  "Regexp matching is case-sensitive and capture expansion never capitalizes data."
+  (che-test-with-temp-dir
+   (let* ((test-file (expand-file-name "regexp-case.txt" temp-dir))
+          (che-files-allowed-directories (list temp-dir))
+          (case-fold-search t)
+          (case-replace t))
+     (with-temp-file test-file (insert "TAG\ntag\n"))
+     (che-files-replace test-file "\\(TAG\\)" "new-\\1" t nil t)
+     (should (string= (with-temp-buffer
+                       (insert-file-contents test-file) (buffer-string))
+                     "new-TAG\ntag\n")))))
+
 (ert-deftest che-files-replace-regexp-supports-capture-groups ()
   "Test regexp replacement expands backreferences."
   (che-test-with-temp-dir
