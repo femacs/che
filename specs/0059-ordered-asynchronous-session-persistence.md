@@ -1056,10 +1056,21 @@ predecessor write incremental metadata records. Existing evidence is never
 rewritten, migrated or removed.
 
 A `state-delta` contains every normal state field, with type `state-delta`, plus
-exactly `baseRevision`, `metadataReuse` and `metadataOrder`. `metadata` contains
-only changed or newly added top-level metadata members. `metadataReuse` is an
+exactly `baseRevision`, `metadataReuse`, `metadataPatches` and `metadataOrder`.
+`metadata` contains newly added or replaced metadata members. The small
+`sessionStoreContext` stays complete so its revision is directly observable.
+`metadataPatches` contains an ordered array of `{name, patch}` for changed
+existing structured members. These names, replaced names and reused names form
+three unique disjoint partitions of `metadataOrder`. A patch is exactly one of
+`{kind: "reuse"}`, `{kind: "set", value}`, `{kind: "object", members}` or
+`{kind: "array", items}`. Object members are ordered `{name, patch}` entries;
+array items are patches at the same predecessor indices. Reuse requires a
+present value at that exact predecessor path, including explicit null. New
+paths require set; object/array structure requires the same predecessor type.
+Missing members and trailing array items are removed. Unknown keys, duplicate
+names, missing reuse paths, wrong container types or depth above 64 refuse. `metadataReuse` is an
 array of unchanged member names borrowed from the immediately preceding state.
-`metadataOrder` is the complete ordered array of resulting member names. Changed
+`metadataOrder` is the complete ordered array of resulting member names. Replaced, patched
 and reused names must be unique, disjoint and together equal that ordered set.
 Names absent from the ordered set are removed; explicit null values remain real
 members. `baseRevision` must equal the preceding state's recorded revision. All
@@ -1076,11 +1087,13 @@ Every historical state is validated; only the final complete state is projected
 for owned restoration. Header identity, captured source digest and ordered revision
 validation are unchanged. Transcript and raw transport records are unchanged.
 
-This replacement addresses repeated *unchanged* metadata bodies. A changed
-top-level metadata value is still written in full; structural sub-value sharing
-and bounded full-view copying remain separate performance work. No claim that
-this format alone makes large-value comparison or all restoration UI work bounded
-is permitted.
+Nested metadata patches reuse unchanged execution-context bodies while control
+fields change, without an external content store or mutable shared authority.
+The full logical state and exact sealed payload verification remain unchanged.
+Old delta records without metadataPatches are not this revised protocol; they
+are retained as evidence and are never migrated or guessed. Large-value comparison
+and full-view copying remain separate performance work; smaller journal writes
+do not alone prove bounded preparation or GUI responsiveness.
 
 ## Controls During Owned Publication
 

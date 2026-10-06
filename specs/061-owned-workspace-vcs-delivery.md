@@ -14,6 +14,24 @@ new approval mode. Specs012/013/023/038 must receive the complete corresponding
 contracts before the implementation is activated. No pending persistence source
 is installed as part of delivery.
 
+## Explicit Feature Publication
+
+Push has two explicit target classifications under the same closed operation.
+With complete configured upstream observations, targetRef is that upstreamRef
+(including renamed local branches). When both upstream config keys are proven
+absent by local Git exit1, targetKind is explicit-feature and targetRef is the
+validated proposal branch under refs/heads. Absence is recorded as nil, never
+invented as a configured upstream. Partial configuration or any other read error
+refuses. No branch or upstream configuration is created or changed by this tool.
+
+Every frozen facts object includes targetKind and targetRef. Commit stores both
+as nil. Push observes the configured remote URL digest and known remote default,
+rejects a default target in either classification, reobserves all facts after exact
+approval and sends the signed expectedHead to targetRef with an ordinary push.
+Signature, ownership, receipt, drift, cancellation, non-fast-forward and unknown
+effect contracts remain unchanged. This replaces the configured-upstream-only
+restriction in this spec and corresponding native-publication clauses elsewhere.
+
 ## Closed Operations
 
 `commit` accepts exactly operation, workspaceId, expectedHead, paths and message.
@@ -94,21 +112,20 @@ commit. Signing unavailability is a hard failure, not a reason to relax the tool
 
 ## Ordinary Feature Publication
 
-Push accepts only the existing configured upstream of a nondefault feature
-branch. The configured remote HEAD must be known, must not match the target, and
-its observed identity is frozen/revalidated. Default-branch or unconfigured
-publication is unavailable in this tool. Remote configuration changes invalidate
+Push accepts a configured nondefault upstream or an explicit feature target when
+both local upstream keys are proven absent. The configured remote HEAD must be
+known and differ from targetRef, and its identity is frozen/revalidated. Partial
+upstream configuration refuses. Remote or target classification changes invalidate
 the plan. Local configuration is an observation, not proof that remote default
 metadata can never change; actual service review/protection remains independent.
 
-The proposal's branch names the local branch whose upstream configuration is
-observed. Its configured merge ref is the exact publication target and may have
-a different name. It must be one literal refs/heads ref; a renamed local branch
-does not authorize inventing a same-named remote branch. The upstream ref is
-sealed, compared with the default target and revalidated before the push.
+With a configured upstream, the proposal branch identifies that local branch and
+its observed merge ref is the target even if renamed. With explicit-feature,
+targetRef is exactly refs/heads plus the validated proposal branch. The facts
+retain the actual absent upstream fields; no local config or branch is fabricated.
 
 The exact local HEAD must equal expectedHead and have a verified signature. Push
-uses only ordinary `git push --porcelain <remote> <object>:<observed-upstream-ref>`.
+uses only ordinary `git push --porcelain <remote> <object>:<sealed-targetRef>`.
 There is no force, lease, wildcard, deletion, tag, alternate URL or history-rewrite
 argument. A non-fast-forward refusal remains a refusal; do not merge, rebase or
 retry automatically. Git success must be reported separately from remote review,

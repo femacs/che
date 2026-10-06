@@ -151,24 +151,33 @@
              (expected (che-tool-vcs-publish--seal base facts)))
         (when facts
           (unless (che-approval-guard--exact-alist-p
-                   facts '(head targetDigest upstreamRemote upstreamRef defaultRef))
+                   facts '(head targetDigest upstreamRemote upstreamRef defaultRef targetKind targetRef))
             (error "Invalid publication observation fields"))
           (unless (equal (alist-get 'head facts)
                          (che-tool-vcs--argument (alist-get 'proposal base) "expectedHead"))
             (error "Publication HEAD observation differs"))
           (if (equal (alist-get 'action base) "commit")
               (unless (seq-every-p (lambda (field) (null (alist-get field facts)))
-                                  '(targetDigest upstreamRemote upstreamRef defaultRef))
+                                  '(targetDigest upstreamRemote upstreamRef defaultRef targetKind targetRef))
                 (error "Commit observation contains remote fields"))
             (let* ((proposal (alist-get 'proposal base))
                    (remote (che-tool-vcs--argument proposal "remote"))
                    (target (che-tool-vcs-publish--upstream-ref
-                            (alist-get 'upstreamRef facts)))
+                            (alist-get 'targetRef facts)))
                    (digest (alist-get 'targetDigest facts))
                    (default (alist-get 'defaultRef facts)))
               (unless (and (stringp digest) (= 64 (length digest))
                            (not (string-match-p "[^0-9a-f]" digest))
-                           (equal (alist-get 'upstreamRemote facts) remote)
+                           (pcase (alist-get 'targetKind facts)
+                             ("configured-upstream"
+                              (and (equal (alist-get 'upstreamRemote facts) remote)
+                                   (equal target (alist-get 'upstreamRef facts))))
+                             ("explicit-feature"
+                              (and (null (alist-get 'upstreamRemote facts))
+                                   (null (alist-get 'upstreamRef facts))
+                                   (equal target
+                                          (concat "refs/heads/"
+                                                  (che-tool-vcs--argument proposal "branch"))))))
                            (stringp default) (<= (length default) 512)
                            (string-prefix-p (concat "refs/remotes/" remote "/") default)
                            (not (equal default (concat "refs/remotes/" remote "/"
@@ -292,11 +301,17 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                     (cleanup)
                                     (condition-case nil
                                         (if (and (not overflow)
-                                                 (eq (che-execution-record-status step-record) 'completed))
+                                                 (or (eq (che-execution-record-status step-record) 'completed)
+                                                     (and (nth 3 step)
+                                                          (eq (che-execution-record-status step-record) 'failed)
+                                                          (eql (plist-get (che-execution--last-attempt step-record) :exit-code) 1))))
                                             (progn
-                                              (funcall (nth 2 step)
-                                                       (che-tool-vcs--decode
-                                                        (apply #'concat (nreverse chunks))))
+                                              (let ((text (che-tool-vcs--decode
+                                                           (apply #'concat (nreverse chunks)))))
+                                                (if (nth 3 step)
+                                                    (funcall (nth 2 step) text
+                                                             (eq (che-execution-record-status step-record) 'failed))
+                                                  (funcall (nth 2 step) text)))
                                               (next))
                                           (fail phase
                                                 (if (and (equal phase "push")
@@ -321,9 +336,9 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                         (when publication-request (che-execution--discard-network-authorization publication-request))))
             :execution-id (lambda () (and record (che-execution-record-id record)))))))
 
-(defun che-tool-vcs-publish--step (phase argv validator)
+(defun che-tool-vcs-publish--step (phase argv validator &optional absent-ok)
   "Construct a fixed PHASE with ARGV and VALIDATOR."
-  (list phase (lambda () argv) validator))
+  (list phase (lambda () argv) validator absent-ok))
 
 (defun che-tool-vcs-publish--observations (plan receive)
   "Return fixed local read steps for PLAN, sending final facts to RECEIVE."
@@ -333,7 +348,8 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
          (remote (che-tool-vcs--argument proposal "remote"))
          (branch (che-tool-vcs--argument proposal "branch"))
          (facts (list (cons 'head head) (cons 'targetDigest nil)
-                      (cons 'upstreamRemote nil) (cons 'upstreamRef nil) (cons 'defaultRef nil))))
+                      (cons 'upstreamRemote nil) (cons 'upstreamRef nil) (cons 'defaultRef nil)
+                      (cons 'targetKind nil) (cons 'targetRef nil))))
     (append
      (list
       (che-tool-vcs-publish--step "observe-head" '("rev-parse" "--verify" "HEAD")
@@ -350,14 +366,31 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
         (che-tool-vcs-publish--step "observe-branch" (list "check-ref-format" "--branch" branch) #'ignore)
         (che-tool-vcs-publish--step "observe-upstream-remote"
                                    (list "config" "--get-all" (concat "branch." branch ".remote"))
-                                   (lambda (text)
-                                     (unless (equal (string-trim text) remote) (error "Upstream remote differs"))
-                                     (setcdr (assq 'upstreamRemote facts) remote)))
+                                   (lambda (text absent)
+                                     (if absent
+                                         (unless (string-empty-p text)
+                                           (error "Absent upstream remote returned output"))
+                                       (unless (equal (string-trim text) remote)
+                                         (error "Upstream remote differs"))
+                                       (setcdr (assq 'upstreamRemote facts) remote)))
+                                   t)
         (che-tool-vcs-publish--step "observe-upstream-ref"
                                    (list "config" "--get-all" (concat "branch." branch ".merge"))
-                                   (lambda (text)
-                                     (setcdr (assq 'upstreamRef facts)
-                                             (che-tool-vcs-publish--upstream-ref (string-trim text)))))
+                                   (lambda (text absent)
+                                     (if absent
+                                         (unless (string-empty-p text)
+                                           (error "Absent upstream ref returned output"))
+                                       (setcdr (assq 'upstreamRef facts)
+                                               (che-tool-vcs-publish--upstream-ref (string-trim text))))
+                                     (let ((upstream (alist-get 'upstreamRef facts))
+                                           (configured (alist-get 'upstreamRemote facts)))
+                                       (unless (eq (null upstream) (null configured))
+                                         (error "Partial upstream configuration"))
+                                       (setcdr (assq 'targetKind facts)
+                                               (if upstream "configured-upstream" "explicit-feature"))
+                                       (setcdr (assq 'targetRef facts)
+                                               (or upstream (concat "refs/heads/" branch)))))
+                                   t)
         (che-tool-vcs-publish--step "observe-default"
                                    (list "symbolic-ref" (concat "refs/remotes/" remote "/HEAD"))
                                    (lambda (text)
@@ -365,7 +398,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                      (unless (and (string-prefix-p (concat "refs/remotes/" remote "/") text)
                                                   (not (equal text
                                                               (concat "refs/remotes/" remote "/"
-                                                                      (substring (alist-get 'upstreamRef facts)
+                                                                      (substring (alist-get 'targetRef facts)
                                                                                  (length "refs/heads/"))))))
                                        (error "Default branch is unknown or targeted"))
                                      (setcdr (assq 'defaultRef facts) text)))
@@ -436,7 +469,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                       (che-execution-request-from-context
                        (list "git" "--no-pager" "--literal-pathspecs" "-C" (alist-get 'repositoryRoot plan)
                              "push" "--porcelain" (che-tool-vcs--argument proposal "remote")
-                             (concat expected ":" (alist-get 'upstreamRef (alist-get 'facts plan))))
+                             (concat expected ":" (alist-get 'targetRef (alist-get 'facts plan))))
                        :backend 'local :policy 'local :network t
                        :directory (alist-get 'repositoryRoot plan)
                        :environment (copy-sequence process-environment)
@@ -506,7 +539,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
   (che-tool-forge-register
    (make-che-forged-tool
     :id 'vcs_publish :name "VCS Publish" :language 'elisp :owner 'vcs
-    :description "Sign a commit of literal leaves in this owned worktree, or ordinarily push a signed HEAD to its configured nondefault upstream. Requires expectedHead and exact approval. No force, unsigned fallback, reset or shell arguments."
+    :description "Sign literal leaves in this owned worktree or ordinarily push its signed HEAD. commit accepts exactly operation, workspaceId, expectedHead, paths, message; push accepts exactly operation, workspaceId, expectedHead, remote, branch. Do not pass branch to commit. Detached HEAD can be committed before pushing to a named nondefault branch. Requires exact approval. No force, unsigned fallback, reset or shell arguments."
     :parameters
     '((:name "operation" :type "string" :required t :enum ("commit" "push"))
       (:name "workspaceId" :type "string" :required t)

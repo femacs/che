@@ -10,8 +10,9 @@
   "Read one bounded JSON request and print one result packet."
   (condition-case err
       (let* ((input (with-temp-buffer
+                      (set-buffer-multibyte nil)
                       (insert-file-contents-literally "/dev/stdin")
-                      (buffer-string)))
+                      (decode-coding-string (buffer-string) 'utf-8-unix t)))
              (_ (unless (<= (string-bytes input) 16384) (error "Search input exceeds bound")))
              (request (json-parse-string input :object-type 'alist :array-type 'list
                                          :null-object nil :false-object nil))

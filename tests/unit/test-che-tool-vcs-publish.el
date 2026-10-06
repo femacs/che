@@ -185,6 +185,11 @@
            (pushed (che-publish-test--execute
                     (che-publish-test--call "push" head (cons "remote" "origin")
                                             (cons "branch" "local-review")) session)))
+      (let ((refused (che-publish-test--prepare
+                      (che-publish-test--call "push" head (cons "remote" "origin")
+                                              (cons "branch" "main")))))
+        (should-not (car refused))
+        (should (string-match-p "observe-default" (cdr refused))))
       (should (equal "verified" (alist-get 'status committed)))
       (should (equal "verified" (alist-get 'status pushed)))
       (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/feat/fixture")))
@@ -730,3 +735,73 @@
 
 (provide 'test-che-tool-vcs-publish)
 ;;; test-che-tool-vcs-publish.el ends here
+
+(ert-deftest che-tool-vcs-publish-new-feature-without-local-upstream ()
+  "A signed detached HEAD can be first-published without mutating local config."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (with-temp-file (expand-file-name "fixture.txt" owned) (insert "first publication\n"))
+    (let* ((committed
+            (che-publish-test--execute
+             (che-publish-test--call "commit" seed
+                                     (cons "paths" ["fixture.txt"])
+                                     (cons "message" "fix: first feature publication")) session))
+           (head (alist-get 'verifiedHead committed))
+           (pushed
+            (che-publish-test--execute
+             (che-publish-test--call "push" head (cons "remote" "origin")
+                                     (cons "branch" "feat/fresh")) session)))
+      (should (equal "verified" (alist-get 'status committed)))
+      (should (equal "verified" (alist-get 'status pushed)))
+      (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/feat/fresh")))
+      (should (equal seed (che-publish-test--git remote "rev-parse" "refs/heads/main")))
+      (should (equal "" (che-publish-test--git owned "branch" "--list" "feat/fresh")))
+      (let ((default-directory owned))
+        (with-temp-buffer
+          (should (= 1 (process-file "git" nil t nil "config" "--get-all" "branch.feat/fresh.remote")))
+          (should (= 0 (buffer-size)))))
+      (should (zerop (hash-table-count che-authorization--receipts)))
+      (should (zerop (hash-table-count che-execution--network-authorizations))))))
+
+(ert-deftest che-tool-vcs-publish-partial-upstream-refuses-new-target ()
+  "One absent upstream key cannot be treated as an explicit feature proposal."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (che-publish-test--git owned "config" "branch.feat/partial.remote" "origin")
+    (let ((result
+           (che-publish-test--prepare
+            (che-publish-test--call "push" seed (cons "remote" "origin")
+                                    (cons "branch" "feat/partial")))))
+      (should-not (car result))
+      (should (string-match-p "observe-upstream-ref" (cdr result)))
+      (should (equal "" (che-publish-test--git remote "for-each-ref" "refs/heads/feat/partial"))))))
+
+(ert-deftest che-tool-vcs-publish-new-target-classification-drift-revokes-publication ()
+  "Adding an upstream after approval cannot reuse an explicit-feature receipt."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (let* ((che-publish-test-before-approval
+            (lambda ()
+              (che-publish-test--git owned "config" "branch.feat/drift.remote" "origin")
+              (che-publish-test--git owned "config" "branch.feat/drift.merge" "refs/heads/feat/drift")))
+           (result
+            (che-publish-test--execute
+             (che-publish-test--call "push" seed (cons "remote" "origin")
+                                     (cons "branch" "feat/drift")) session)))
+      (should (equal "refused" (alist-get 'status result)))
+      (should (equal "" (che-publish-test--git remote "for-each-ref" "refs/heads/feat/drift")))
+      (should (zerop (hash-table-count che-execution--network-authorizations))))))
+
+(ert-deftest che-tool-vcs-publish-empty-upstream-is-not-absence ()
+  "Config exit0 with empty values cannot authorize explicit-feature publication."
+  (skip-unless (eq system-type 'darwin))
+  (che-publish-test--fixture
+    (che-publish-test--git owned "config" "branch.feat/empty.remote" "")
+    (che-publish-test--git owned "config" "branch.feat/empty.merge" "")
+    (let ((result
+           (che-publish-test--prepare
+            (che-publish-test--call "push" seed (cons "remote" "origin")
+                                    (cons "branch" "feat/empty")))))
+      (should-not (car result))
+      (should (string-match-p "observe-upstream-remote" (cdr result)))
+      (should (equal "" (che-publish-test--git remote "for-each-ref" "refs/heads/feat/empty"))))))

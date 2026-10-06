@@ -22,7 +22,8 @@
 (require 'che-context-resident)
 (require 'che-work-context)
 
-(defcustom che-project-agents-file-names '("AGENTS.md" "AGENTS.MD" "agents.md")
+(defcustom che-project-agents-file-names '("AGENTS.md" "AGENTS.MD" "agents.md"
+                                             "CLAUDE.md" "CLAUDE.MD" "claude.md")
   "File names considered project instruction files, in priority order."
   :type '(repeat string)
   :group 'chat)

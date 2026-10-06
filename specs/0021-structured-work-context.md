@@ -100,8 +100,13 @@ sources has a different fragment digest and is never collapsed.
 ## Project Instruction Graph
 
 `che-project` discovers the optional global AGENTS source followed by project
-AGENTS files from filesystem root to the target path. Each file becomes a
-separate instruction fragment whose directory defines a subtree scope.
+instruction files from filesystem root to the target path. At each directory,
+the first existing name in the explicit priority list is selected: AGENTS.md,
+AGENTS.MD, agents.md, CLAUDE.md, CLAUDE.MD, claude.md. These are supported source
+names for one instruction graph, not schema guessing or a second prompt authority.
+Each selected file becomes a separate instruction fragment whose directory
+defines a subtree scope. A co-located CLAUDE file does not duplicate an AGENTS
+source; explicit includes remain the way to compose additional instructions.
 
 An AGENTS file may declare dependencies with a hidden JSON directive:
 

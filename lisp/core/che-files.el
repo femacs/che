@@ -150,10 +150,12 @@ Returns nil if path matches deny patterns or is outside allowed directories."
 
 (defun che-files--check-size (path)
   "Check if file at PATH is within size limits."
-  (when (> (file-attribute-size (file-attributes path))
-           che-files-max-size)
-    (error "File too large: %s exceeds %d bytes"
-           path che-files-max-size)))
+  (let ((attributes (file-attributes path)))
+    (unless attributes
+      (signal 'file-missing (list "Cannot inspect file" path)))
+    (when (> (file-attribute-size attributes) che-files-max-size)
+      (error "File too large: %s exceeds %d bytes"
+             path che-files-max-size))))
 
 (defun che-files--tool-target-paths (tool-id arguments)
   "Return canonical file targets for TOOL-ID and ARGUMENTS.
@@ -718,6 +720,11 @@ Returns a list of file paths with matches."
                             (cl-incf scanned)
                             (if (search-forward "\0" (min (point-max) 4097) t)
                                 (cl-incf skipped)
+                              (let ((decoded (decode-coding-string
+                                              (string-as-unibyte (buffer-string))
+                                              'utf-8-unix t)))
+                                (erase-buffer)
+                                (insert decoded))
                               (goto-char (point-min))
                               (when (re-search-forward pattern nil t)
                                 (push file results)
@@ -2073,7 +2080,7 @@ Returns total size, line count, and file type distribution."
    "Find In Directory"
    "Search file contents asynchronously with entry, byte and match limits. A truncated result is incomplete; narrow the directory and filename regex."
    '((:name "directory" :type "string" :required t)
-     (:name "pattern" :type "string" :required t :description "Emacs content regular expression")
+     (:name "pattern" :type "string" :required t :description "Emacs content regexp: alternatives use foo\\|bar, not foo|bar. In JSON escape the backslash: foo\\\\|bar.")
      (:name "file_pattern" :type "string" :description "Emacs filename regular expression, for example \\.el$")
      (:name "include_ignored" :type "boolean"))
    '(read)
@@ -2148,7 +2155,7 @@ This describes available file operations to the AI."
    (list :name "files_find"
          :description "Find content in an asynchronous bounded recursive scan; truncated results are incomplete"
          :parameters '((:name "directory" :type "string" :required t)
-                       (:name "pattern" :type "string" :required t :description "Emacs content regular expression")
+                       (:name "pattern" :type "string" :required t :description "Emacs content regexp: alternatives use foo\\|bar, not foo|bar. In JSON escape the backslash: foo\\\\|bar.")
                        (:name "file_pattern" :type "string" :description "Emacs filename regular expression, for example \\.el$")
                        (:name "include_ignored" :type "boolean")))
    (list :name "files_list"

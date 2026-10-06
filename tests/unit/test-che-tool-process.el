@@ -513,3 +513,30 @@ The preview used to keep only the first characters, so the tail of a build log
 
 (provide 'test-che-tool-process)
 ;;; test-che-tool-process.el ends here
+
+(ert-deftest che-tool-process-no-input-preserves-already-exited-output ()
+  "An early successful exit cannot be converted into an EOF transport error."
+  (let* ((buffer (generate-new-buffer " *che-fast-exit*"))
+         (process (make-process :name "che-fast-exit-test" :buffer buffer
+                                :command '("/usr/bin/printf" "retained-output")
+                                :connection-type 'pipe :noquery t)))
+    (unwind-protect
+        (progn
+          (let ((deadline (+ (float-time) 3)))
+            (while (and (process-live-p process) (< (float-time) deadline))
+              (accept-process-output process 0.01)))
+          (should (eq (process-status process) 'exit))
+          (che-tool-process--send-input process nil)
+          (should (= 0 (process-exit-status process)))
+          (should (string-match-p "retained-output"
+                                  (with-current-buffer buffer (buffer-string)))))
+      (when (process-live-p process) (delete-process process))
+      (kill-buffer buffer))))
+
+(ert-deftest che-tool-process-no-input-eof-exit-race ()
+  "Exit between liveness and EOF is benign only when no input was declared."
+  (let ((live t))
+    (cl-letf (((symbol-function 'process-live-p) (lambda (_) live))
+              ((symbol-function 'process-send-eof)
+               (lambda (_) (setq live nil) (error "Process finished"))))
+      (che-tool-process--send-input 'owned-process nil))))

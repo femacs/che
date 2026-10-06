@@ -71,7 +71,8 @@
                       (symbol-name (car entry))
                     (car entry))))
         (unless (and (stringp name) (member name allowed))
-          (error "Unknown VCS field: %s" name))
+          (error "Unknown VCS field: %s; accepted fields: %s"
+                 name (mapconcat #'identity allowed ", ")))
         (when (gethash name seen)
           (error "Duplicate VCS field: %s" name))
         (puthash name t seen)))))

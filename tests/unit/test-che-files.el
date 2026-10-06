@@ -2860,3 +2860,12 @@ truncated read leaves behind."
          (with-temp-file file (insert "foo\nbar\nfoo|bar\nother\n"))
          (should (= 3 (plist-get (che-files-grep pattern file) :match-count)))
          (should (= 1 (plist-get (che-files-grep "foo|bar" file) :match-count))))))))
+
+(ert-deftest che-files-read-missing-path-is-actionable ()
+  "Missing files report a filesystem error rather than a numeric type error."
+  (che-test-with-temp-dir
+   (let* ((path (expand-file-name "absent-instructions.md" temp-dir))
+          (che-files-allowed-directories (list temp-dir)))
+     (dolist (reader '(che-files-read che-files-read-lines))
+       (let ((failure (should-error (funcall reader path) :type 'file-missing)))
+         (should (member (che-files--resolved-path path) (cdr failure))))))))

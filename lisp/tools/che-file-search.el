@@ -18,6 +18,26 @@
   "Seconds before an owned content-search child is retired."
   :type 'number :group 'che-files)
 
+(defun che-file-search--literal-pipe-p (pattern)
+  "Return non-nil when bounded Emacs PATTERN contains an unescaped pipe."
+  (let ((index 0) (slashes 0) found)
+    (while (and (< index (length pattern)) (not found))
+      (let ((char (aref pattern index)))
+        (cond ((= char ?\\) (cl-incf slashes))
+              (t (when (and (= char ?|) (zerop (% slashes 2))) (setq found t))
+                 (setq slashes 0))))
+      (cl-incf index))
+    found))
+
+(defun che-file-search--annotate-pattern (result)
+  "Return RESULT with explicit syntax and an honest zero-match explanation."
+  (append (list :pattern-syntax "emacs")
+          (when (and (null (plist-get result :matches))
+                     (che-file-search--literal-pipe-p (plist-get result :pattern)))
+            (list :pattern-note
+                  "An unescaped | is literal in Emacs regexps. For alternation use \\| (JSON: \\\\|). This result used your exact pattern; zero matches are not proof that the alternatives are absent."))
+          result))
+
 (defun che-file-search-async (arguments success failure &optional operation)
   "Search ARGUMENTS in one cancellable child, returning its owned handle.
 Private OPERATION is `grep' for a single file; otherwise search a directory."
@@ -59,7 +79,7 @@ Private OPERATION is `grep' for a single file; otherwise search a directory."
                               (<= (length (plist-get result :matches))
                                   match-limit))
                    (error "%s" (or (plist-get packet :error) "Invalid search worker result")))
-                 (finish result nil))
+                 (finish (che-file-search--annotate-pattern result) nil))
              (error (finish nil (error-message-string err))))))
       (condition-case err
           (let* ((directory (che-files--safe-path-p (car arguments)))

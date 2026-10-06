@@ -56,16 +56,24 @@
            (baseline-bytes 0) checkpoint total outcome adopted)
       (unwind-protect
           (progn
-            (setf (che-session-metadata session) (list (cons 'executionEvidence body) (cons 'counter 0)))
+            (setf (che-session-metadata session)
+                  (list (cons 'runInterventions
+                              (vector (list (cons 'revision 0)
+                                            (cons 'executionContext
+                                                  (list (cons 'messages body) (cons 'phase "waiting"))))))))
             (dotimes (index 5)
               (let ((candidate (che-session--detached-session session)))
-                (setcdr (assq 'counter (che-session-metadata candidate)) index)
+                (setcdr (assq 'revision (aref (alist-get 'runInterventions (che-session-metadata candidate)) 0)) index)
                 (cl-incf baseline-bytes
                          (string-bytes (concat (json-encode
                                                 (che-session--stamp-storage-revision
                                                  (che-session--storage-state-entry candidate context) (1+ index))) "\n"))))
               (let ((handle (if (= index 0) (che-session-save-async session nil context)
-                              (che-session-set-metadata-async session 'counter index))))
+                              (che-session-set-metadata-async
+                               session 'runInterventions
+                               (vector (list (cons 'revision index)
+                                             (cons 'executionContext
+                                                   (list (cons 'messages body) (cons 'phase "working")))))))))
                 (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
                 (should (che-session-store-handle-committed-p handle)))
               (when (= index 0) (setq checkpoint (che-test-store-file-size file))))
@@ -83,11 +91,35 @@
             (let* ((construction (plist-get (cdr outcome) :construction))
                    (restored (plist-get construction :session)))
               (should (che-session-p restored))
-              (should (= (alist-get 'counter (che-session-metadata restored)) 4))
-              (should (equal (alist-get 'executionEvidence (che-session-metadata restored)) body)))
+              (let ((run (aref (alist-get 'runInterventions (che-session-metadata restored)) 0)))
+                (should (= (alist-get 'revision run) 4))
+                (should (equal (alist-get 'phase (alist-get 'executionContext run)) "working"))
+                (should (equal (alist-get 'messages (alist-get 'executionContext run)) body))))
             (message "STATE-DELTA-MEASURE full-state-baseline=%d checkpoint=%d total=%d append=%d"
                      baseline-bytes checkpoint total (- total checkpoint)))
         (che-test-store-close adopted)
         (che-test-store-close store))))))
+
+(ert-deftest che-session-state-delta-nested-patch-null-removal-and-array-growth ()
+  (let* ((old '((a . [((keep) (remove . "x") (change . 1))]) (gone . "old")))
+         (next '((a . [((keep) (change . 2) (added . :json-false)) "new"]) (new)))
+         (patch (che-test-delta-raw (che-session-delta-build next old)))
+         (previous (che-test-delta-raw old))
+         (bytes (json-encode previous)))
+    (should (equal (json-encode (che-session-delta-expand patch previous))
+                   (json-encode (che-test-delta-raw next))))
+    (should (equal bytes (json-encode previous)))
+    (should-error (che-session-delta-expand patch nil))
+    (let ((bad (copy-hash-table patch)))
+      (puthash "extra" t bad)
+      (should-error (che-session-delta-expand bad previous)))
+    (dolist (bad '(((kind . "reuse") (value . nil))
+                   ((kind . "object") (members . [((name . "x") (patch . ((kind . "reuse"))))]))
+                   ((kind . "object") (members . [((name . "a") (patch . ((kind . "reuse"))))
+                                                   ((name . "a") (patch . ((kind . "reuse"))))]))
+                   ((kind . "array") (items . [((kind . "reuse"))]))))
+      (should-error (che-session-delta-expand (che-test-delta-raw bad) previous)))
+    (should-error (che-session-delta-expand (che-test-delta-raw '((kind . "reuse"))) :absent))
+    (should-error (che-session-delta-expand (che-test-delta-raw '((kind . "reuse"))) previous 65))))
 
 (provide 'test-che-session-state-delta)

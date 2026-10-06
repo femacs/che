@@ -21,6 +21,11 @@ bound. Generated directory exclusions remain explicit, denied leaves refuse,
 and symbolic links are skipped rather than escaping or cycling.
 
 Results include visited/scanned counts, skipped files, truncated and limit-reason.
+Native search results state pattern-syntax=emacs. A zero-match result containing
+an unescaped pipe adds a bounded explanatory pattern-note: pipe is literal,
+alternation uses an escaped pipe. This is a diagnostic, not pattern rewriting,
+rejection or proof of the caller's intended semantics. A matched literal pipe
+remains ordinary search data. Existing identity, match and byte limits remain.
 A limit hit is incomplete evidence, even when no match was found. The Agent must
 narrow its directory or filename regex instead of labelling that result a full
 negative search. Skipped oversized, denied or binary files are not searched.

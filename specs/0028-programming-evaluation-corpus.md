@@ -559,3 +559,12 @@ any repeated live task is dispatched.
 - [ ] Each provider's baseline and current extended campaigns contain 210 valid trials. （阻塞：等待 provider 验收，见 real-session-reliability 账本）
 - [ ] Per-language, overall, safety and cleanup thresholds all pass. （阻塞：同上，尚未有合格 campaign 数据）
 - [ ] Significant results and accepted prompt/code changes have durable stage records. （部分满足：已有阶段记录，但缺少合格 campaign 的结论记录）
+
+### Original failure and conditional effects
+
+Coding guidance must require a bug regression to cover the user's original
+failing scenario. A newly introduced protocol's valid-output tests alone do not
+prove that the original failure is removed. Conditional effects need an explicit
+act/no-op decision; missing or malformed decisions cannot stand in for permission
+to perform the effect. This is generic implementation guidance, not another model
+judge, runtime Guard, added review stage or project-specific system context.

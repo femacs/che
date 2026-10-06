@@ -154,6 +154,7 @@ When making changes:
     "Pre-existing uncommitted changes have no ownership or intent established by a run number or historical note. Preserve them; do not reconstruct their entire history before unrelated coding. When independent implementation needs a clean checkout, inspect the workspace capability and use a session-owned worktree. Request missing capability with programming_capability_activate."
     "Use the narrowest deterministic verification that covers the changed behavior before broader checks."
     "If a broader check fails after targeted verification passes, treat it as caused by the current change only when evidence connects the failure to the current diff; otherwise report it as unrelated instead of reverting verified work or editing outside the task."
+    "For conditional side effects, require an explicit act/no-op decision and reject missing or invalid decisions before effects. Bug regressions must cover the original failing scenario, not only a new protocol's valid output."
     "Do not rerun a failing verification command unless code, configuration, environment, or relevant evidence has changed."
     "Once enough evidence exists to answer, stop exploring and answer directly.")
   "Non-negotiable rules always sent for a session with code capability.")

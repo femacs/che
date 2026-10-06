@@ -123,11 +123,12 @@
             ("state-delta"
              (unless (and existing (not replace)) (error "delta requires an existing journal"))
              (che-session--assert-json-keys
-              record (append che-session--state-json-keys '(baseRevision metadataReuse metadataOrder))
+              record (append che-session--state-json-keys '(baseRevision metadataReuse metadataPatches metadataOrder))
               "Session incremental state")
              (unless (and (integerp (alist-get 'baseRevision record))
                           (> (alist-get 'baseRevision record) 0)
                           (vectorp (alist-get 'metadataReuse record))
+                          (vectorp (alist-get 'metadataPatches record))
                           (vectorp (alist-get 'metadataOrder record))
                           (seq-every-p #'stringp (alist-get 'metadataReuse record))
                           (seq-every-p #'stringp (alist-get 'metadataOrder record)))

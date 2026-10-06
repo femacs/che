@@ -42,6 +42,21 @@
        (should (< (string-match "root rules" text)
                   (string-match "a rules" text)))))))
 
+(ert-deftest che-project-discovers-claude-source-without-duplicating-agents ()
+  (che-project-test--with-tree
+   (let ((che-project-global-agents-file (expand-file-name "missing.md" temp-dir)))
+     (with-temp-file (expand-file-name "CLAUDE.md" root) (insert "root contract"))
+     (with-temp-file (expand-file-name "AGENTS.md" a) (insert "nested contract"))
+     (with-temp-file (expand-file-name "CLAUDE.md" a) (insert "unselected contract"))
+     (let* ((files (seq-filter (lambda (f) (string-prefix-p root f))
+                               (che-project-collect-agents-files b)))
+            (text (che-project-instructions b)))
+       (should (equal files (list (expand-file-name "CLAUDE.md" root)
+                                 (expand-file-name "AGENTS.md" a))))
+       (should (string-match-p "root contract" text))
+       (should (string-match-p "nested contract" text))
+       (should-not (string-match-p "unselected contract" text))))))
+
 (ert-deftest che-project-instructions-includes-global-file-first ()
   "Test the global instructions file precedes local ones."
   (che-project-test--with-tree

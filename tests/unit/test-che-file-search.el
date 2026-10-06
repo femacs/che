@@ -283,3 +283,60 @@
        (when handle (funcall (plist-get handle :cancel)))))))
 
 (provide 'test-che-file-search)
+
+(ert-deftest che-file-search-native-zero-match-explains-literal-pipe ()
+  (che-test-with-temp-dir
+   (let* ((path (expand-file-name "source.txt" temp-dir))
+          (che-files-allowed-directories (list temp-dir)))
+     (with-temp-file path (insert "alpha\nbeta\n"))
+     (dolist (operation '(find grep))
+       (dolist (pattern '("alpha|beta" "alpha\\|beta"))
+         (let (result failure handle)
+           (unwind-protect
+               (progn
+                 (setq handle (che-file-search-async
+                               (list (if (eq operation 'grep) path temp-dir) pattern nil)
+                               (lambda (value) (setq result value))
+                               (lambda (value) (setq failure value)) operation))
+                 (let ((deadline (+ (float-time) 5)))
+                   (while (and (not result) (not failure) (< (float-time) deadline))
+                     (accept-process-output nil 0.01)))
+                 (should-not failure)
+                 (should (equal (plist-get result :pattern) pattern))
+                 (should (equal (plist-get result :pattern-syntax) "emacs"))
+                 (if (equal pattern "alpha|beta")
+                     (progn (should (= (plist-get result :match-count) 0))
+                            (should (string-match-p "literal" (plist-get result :pattern-note))))
+                   (should (> (plist-get result :match-count) 0))
+                   (should-not (plist-get result :pattern-note))))
+             (when handle (funcall (plist-get handle :cancel)))))))
+     (should-not (che-file-search--literal-pipe-p "alpha\\|beta"))
+     (should (che-file-search--literal-pipe-p "alpha\\\\|beta"))
+     (let ((result (che-file-search--annotate-pattern
+                    '(:pattern "alpha|beta" :matches ("literal hit")))))
+       (should-not (plist-get result :pattern-note))))))
+
+(ert-deftest che-file-search-native-worker-accepts-unicode-request ()
+  "Native request transport preserves non-ASCII paths and search patterns."
+  (che-test-with-temp-dir
+   (let* ((directory (expand-file-name "资料" temp-dir))
+          (path (expand-file-name "任务.txt" directory))
+          (che-files-allowed-directories (list temp-dir)))
+     (make-directory directory)
+     (let ((coding-system-for-write 'utf-8-unix))
+       (with-temp-file path (insert "需要通知\n")))
+     (dolist (operation '(find grep))
+       (let (result failure handle)
+         (unwind-protect
+             (progn
+               (setq handle
+                     (che-file-search-async
+                      (list (if (eq operation 'grep) path directory) "需要通知")
+                      (lambda (value) (setq result value))
+                      (lambda (value) (setq failure value)) operation))
+               (let ((deadline (+ (float-time) 5)))
+                 (while (and (not result) (not failure) (< (float-time) deadline))
+                   (accept-process-output nil 0.01)))
+               (should-not failure)
+               (should (= 1 (plist-get result :match-count))))
+           (when handle (funcall (plist-get handle :cancel)))))))))

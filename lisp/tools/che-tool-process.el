@@ -275,7 +275,14 @@ the model where to look instead of only that something is missing."
         (set-buffer-multibyte nil)
         (insert-file-contents-literally path)
         (process-send-region process (point-min) (point-max)))))
-  (process-send-eof process))
+  ;; A no-input command may exit while durable startup is being acknowledged.
+  ;; Its exit/output are settled by the sentinel, not by an EOF write.
+  (when (or handle (process-live-p process))
+    (condition-case err
+        (process-send-eof process)
+      (error
+       (when (or handle (process-live-p process))
+         (signal (car err) (cdr err)))))))
 
 (defun che-tool-process--snapshot-id ()
   "Return the active capability snapshot id, when present."
@@ -541,7 +548,7 @@ the model where to look instead of only that something is missing."
 (defun che-tool-process-register-built-in-tools ()
   "Register the Agent-visible typed process tools."
   (dolist (spec '((process_run "Process Run"
-                   "Run one direct executable with literal argv and declared resources.")
+                   "Run one direct executable. Set operation=process_run. argv contains arguments only: executable=git, argv=[status,--short], never [git,status,--short]. Declare directory, timeoutMs and resources; no shell command strings.")
                   (process_pipeline "Process Pipeline"
                    "Run a linear typed stdout-to-stdin process pipeline.")))
     (let ((id (nth 0 spec)))

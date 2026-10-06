@@ -1049,7 +1049,7 @@ spec 012 记过的那个形状("同一条 authorization 生效与否取决于工
 
 The model Guard may allow only native vcs_publish with a final normalized,
 owned-workspace proposal: signed commit of declared literal leaves, or ordinary
-push of a verified signed HEAD to the exact existing nondefault upstream. Fixed
+push of a verified signed HEAD to the exact validated nondefault target. Fixed
 local read observations precede approval asynchronously. Normal signing and
 configured authentication are retained; no key/config installation, force,
 unsigned fallback, hooks bypass, reset or generic metadata write grant exists.
@@ -1112,3 +1112,5 @@ outbound fetches. The declared child disables cookies, auth sources, redirects
 and proxy environment; TLS verification and ordinary confidence requirements
 remain. Literal URL/path and returned page content are untrusted. There is no
 local automatic allow, downloaded execution, credential or project-content upload.
+
+Native publication target classification is governed by Spec061: configured upstream or explicit-feature with both upstream keys proven absent. The view binds targetKind and targetRef, records absent upstream facts honestly, and retains exact signature/default/remote/receipt gates.
