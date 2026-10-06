@@ -125,6 +125,8 @@ collection and resolution membership remain unchanged; model-facing index and
 comment projections follow the bounded Spec064 read contract.
 
 Current-HEAD and published tracking-HEAD checks also expose head-changed at their
-local observation phase before consent/host access. This is a typed native
+local observation phase before consent/host access. Preparation diagnostics identify
+local workspace HEAD versus local published tracking HEAD explicitly, and say
+that no hosted PR metadata has been read. This is a typed native
 conflict, not a diagnosis of work-target loss. Unclassified validation exceptions
 remain closed generic refusals; no raw output is returned or authority added.

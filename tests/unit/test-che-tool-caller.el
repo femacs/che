@@ -1029,7 +1029,7 @@ being a thing the reader could do when the two surfaces merged."
     (let ((result (che-tool-caller-execute
                    '(:name "files_find"
                      :arguments (("directory" . "/path/to/projects/demo")
-                                 ("pattern" . "StickerManager"))))))
+                                 ("terms" . ["StickerManager"]))))))
       (should (string-match-p "Access denied" result))
       (should (string-match-p "che-code-start" result))
       (should (string-match-p "che-code-from-chat" result))

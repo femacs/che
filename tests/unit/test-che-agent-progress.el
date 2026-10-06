@@ -681,9 +681,9 @@ the same tool are different operations."
              '(:name "files_read" :arguments (("path" . "a") ("offset" . 20))))))
     (should-not
      (equal (che-agent--progress-inspection-key
-             '(:name "files_grep" :arguments (("path" . "a") ("pattern" . "one"))))
+             '(:name "files_grep" :arguments (("path" . "a") ("terms" . ["one"]))))
             (che-agent--progress-inspection-key
-             '(:name "files_grep" :arguments (("path" . "a") ("pattern" . "two"))))))))
+             '(:name "files_grep" :arguments (("path" . "a") ("terms" . ["two"]))))))))
 
 (ert-deftest che-agent-progress-evidence-cap-does-not-forget-consumed-digests ()
   (let ((state (che-agent-progress-state-create)))

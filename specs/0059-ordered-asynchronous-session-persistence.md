@@ -1064,7 +1064,12 @@ existing structured members. These names, replaced names and reused names form
 three unique disjoint partitions of `metadataOrder`. A patch is exactly one of
 `{kind: "reuse"}`, `{kind: "set", value}`, `{kind: "object", members}` or
 `{kind: "array", items}`. Object members are ordered `{name, patch}` entries;
-array items are patches at the same predecessor indices. Reuse requires a
+array items are patches at the same predecessor indices. A structured node whose
+ordered members/items all resolve to unchanged predecessor values collapses to
+one reuse patch. Producer hash-table identity is not JSON value identity: detached
+objects with identical ordered keys and recursively unchanged values must not
+emit a reuse entry for every field. Changed ordering, removed keys/items and new
+values retain the explicit structured patch. Reuse requires a
 present value at that exact predecessor path, including explicit null. New
 paths require set; object/array structure requires the same predecessor type.
 Missing members and trailing array items are removed. Unknown keys, duplicate

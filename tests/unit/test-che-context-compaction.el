@@ -290,83 +290,6 @@ model was told."
       (should (string-match-p "Summary one" second))))))
 
 ;; ------------------------------------------------------------------
-;; Automatic compaction at the threshold
-;; ------------------------------------------------------------------
-
-(ert-deftest che-context-auto-compaction-summarizes-with-the-model ()
-  "Crossing the ratio starts one model compaction and records the outcome."
-  (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
-          (che-session-auto-save nil)
-          (che-context-auto-summary 'model)
-          (session (che-context-compaction-test--session 6))
-          events)
-     (cl-letf (((symbol-function 'che-model-request-events)
-                (lambda (_provider _messages callback &optional _options)
-                  (funcall callback
-                           (che-model-event-create
-                            :type 'completed
-                            :payload (list :result (list :content "Auto summary"))))
-                  'handle))
-               ((symbol-function 'che-event-emit)
-                (lambda (type &rest arguments)
-                  (push (cons type arguments) events))))
-       (che-context-maybe-auto-compact session 900 (list :should-compact t))
-       (che-test-store-wait (lambda () (not (che-context-auto-compaction-running-p session))))
-       (should (equal "Auto summary"
-                      (che-context-compaction-test--latest-summary session)))
-       (should-not (che-context-auto-compaction-running-p session))
-       (should (eq 'compaction (car (car events))))))))
-
-(ert-deftest che-context-auto-compaction-does-nothing-below-the-threshold ()
-  "A session with room is left alone; nothing is spent on it."
-  (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
-          (session (che-context-compaction-test--session 6))
-          called)
-     (cl-letf (((symbol-function 'che-model-request-events)
-                (lambda (&rest _) (setq called t) 'handle)))
-       (che-context-maybe-auto-compact session 900 (list :should-compact nil))
-       (should-not called)
-       (should-not (che-context-compaction-test--summaries session))))))
-
-(ert-deftest che-context-auto-compaction-runs-one-at-a-time ()
-  "A second request while one is in flight is refused, not queued."
-  (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
-          (che-session-auto-save nil)
-          (session (che-context-compaction-test--session 6))
-          starts)
-     (cl-letf (((symbol-function 'che-model-request-events)
-                (lambda (&rest _) (push 'started starts) 'handle)))
-       (che-context-maybe-auto-compact session 900 (list :should-compact t))
-       (che-context-maybe-auto-compact session 900 (list :should-compact t))
-       (should (= (length starts) 1))
-       (should (che-context-auto-compaction-running-p session))))))
-
-(ert-deftest che-context-auto-compaction-failure-leaves-the-turn-alone ()
-  "A model compaction that fails reports; it does not raise or wedge."
-  (che-test-with-temp-dir
-   (let* ((che-session-directory temp-dir)
-          (che-session-auto-save nil)
-          (session (che-context-compaction-test--session 6))
-          events)
-     (cl-letf (((symbol-function 'che-model-request-events)
-                (lambda (_provider _messages callback &optional _options)
-                  (funcall callback
-                           (che-model-event-create
-                            :type 'error
-                            :payload (list :message "provider is down")))
-                  'handle))
-               ((symbol-function 'che-event-emit)
-                (lambda (type &rest arguments) (push (cons type arguments) events))))
-       (che-context-maybe-auto-compact session 900 (list :should-compact t))
-       ;; The attempt is over, the marker is clear, and the request builder's
-       ;; deterministic digest is still what protects the next turn.
-       (should-not (che-context-auto-compaction-running-p session))
-       (should (eq 'compaction (car (car events))))))))
-
-;; ------------------------------------------------------------------
 ;; Overflow: detection, dump, recovery
 ;; ------------------------------------------------------------------
 
@@ -577,7 +500,6 @@ after reading the dumped conversation, and the same turn is sent again."
           (che-session-directory temp-dir)
           (che-session-auto-save nil)
           (che-agent-overflow-recovery t)
-          (che-context-auto-summary 'deterministic)
           (session (che-context-compaction-test--session 12 "loop"))
           (calls 0)
           (requests nil)
@@ -630,7 +552,6 @@ after reading the dumped conversation, and the same turn is sent again."
    (let* ((che-scratch-directory (expand-file-name "scratch/" temp-dir))
           (che-session-directory temp-dir)
           (che-agent-overflow-recovery t)
-          (che-context-auto-summary 'deterministic)
           (session (che-context-compaction-test--session 12 "observer"))
           (calls 0) (controls 0) run)
      (cl-letf (((symbol-function 'che-agent--compaction-limit) (lambda (_run) 600))

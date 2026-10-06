@@ -65,6 +65,8 @@
       (let* ((read (che-publish-test--execute (che-pr-threads-test--call "pr_threads" seed) session))
              (id (alist-get 'observationId read)))
         (should (equal "observed" (alist-get 'status read)))
+        (should (equal "One pr_thread_resolve only; read pr_threads again before any subsequent resolution."
+                       (alist-get 'observationUse read)))
         (should (equal `((headRefOid . ,seed) (threadCount . 1)
                          (resolvedCount . 0) (unresolvedCount . 1))
                        (alist-get 'threadSummary read)))
@@ -422,5 +424,22 @@
     (should (equal `((headRefOid . ,head) (threadCount . 0)
                      (resolvedCount . 0) (unresolvedCount . 0))
                    (che-tool-pr-state--thread-summary `((headRefOid . ,head) (threads)))))))
+
+(ert-deftest che-tool-pr-threads-membership-refusals-distinguish-causes ()
+  (let ((che-tool-pr-state--thread-observations (make-hash-table :test #'equal))
+        (plan '((proposal . (("observationId" . "observed") ("threadId" . "thread"))))))
+    (cl-letf (((symbol-function 'float-time) (lambda (&rest _) 1000))
+              ((symbol-function 'che-tool-pr-state--thread-scope) (lambda (_) "scope")))
+      (dolist (case '((nil . "Thread observation absent or consumed")
+                      ((:time 399 :scope "scope" :unresolved ("thread")) . "Thread observation stale")
+                      ((:time 1001 :scope "scope" :unresolved ("thread")) . "Thread observation stale")
+                      ((:time 1000 :scope "foreign" :unresolved ("thread")) . "Thread observation scope differs")
+                      ((:time 1000 :scope "scope" :unresolved ("other")) . "Thread is not an observed unresolved member")))
+        (clrhash che-tool-pr-state--thread-observations)
+        (when (car case) (puthash "observed" (car case) che-tool-pr-state--thread-observations))
+        (let ((reason (condition-case err
+                          (progn (che-tool-pr-state--thread-member plan) nil)
+                        (error (error-message-string err)))))
+          (should (equal reason (cdr case))))))))
 
 (provide 'test-che-tool-pr-threads)

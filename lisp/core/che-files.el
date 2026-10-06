@@ -23,6 +23,7 @@
 (require 'subr-x)
 (require 'che-tool-forge)
 (require 'che-file-search)
+(require 'che-search-query)
 
 ;; ------------------------------------------------------------------
 ;; Customization
@@ -597,15 +598,16 @@ If PARENTS is non-nil, create parent directories as needed."
 ;; ------------------------------------------------------------------
 
 ;;;###autoload
-(defun che-files-grep (pattern path &optional context-lines)
-  "Search for PATTERN in file at PATH.
+(defun che-files-grep (terms path &optional context-lines mode)
+  "Search literal TERMS in file at PATH using MODE.
 
-PATTERN is an Emacs regular expression.
+Matching is case-sensitive and line-local.
 CONTEXT-LINES specifies lines of context around each match (default 2).
 
 Returns a list of match plists with :line-num, :content, :context-before, 
 :context-after, :match-start, :match-end."
-  (let* ((safe-path (che-files--safe-path-p path))
+  (let* ((query (che-search-query-normalize terms mode))
+         (safe-path (che-files--safe-path-p path))
          (_ (che-files--check-size safe-path))
          (context (min 20 (max 0 (or context-lines 2))))
          (limit (max 1 che-files-search-max-matches))
@@ -618,7 +620,8 @@ Returns a list of match plists with :line-num, :content, :context-before,
       ;; The file may grow after the stat; bound the actual read as well.
       ;; Search physical file contents, never expand compressed/encrypted
       ;; handlers behind the pre-read byte limit. Normal decoding remains.
-      (let ((file-name-handler-alist nil))
+      (let ((file-name-handler-alist nil)
+            (coding-system-for-read 'utf-8-unix))
         (insert-file-contents safe-path nil 0 (1+ che-files-max-size)))
       (when (> (buffer-size) che-files-max-size)
         (error "File grew beyond the search size limit"))
@@ -629,9 +632,10 @@ Returns a list of match plists with :line-num, :content, :context-before,
           (let* ((line-start (line-beginning-position))
                  (line-end (line-end-position))
                  (line-content (buffer-substring line-start line-end))
-                 (match-start (string-match pattern line-content)))
-            (when match-start
-              (let* ((match-end (match-end 0))
+                 (span (che-search-query-span query line-content)))
+            (when span
+              (let* ((match-start (car span))
+                     (match-end (cdr span))
                      (before (che-files--context-at-point context 'before))
                      (after (che-files--context-at-point context 'after))
                      (size (+ (string-bytes line-content)
@@ -649,12 +653,11 @@ Returns a list of match plists with :line-num, :content, :context-before,
           (forward-line 1)
           (cl-incf line-num))
         (setq truncated (or reason (not (eobp))))))
-    (list :pattern pattern
-          :path safe-path
+    (append query (list :path safe-path
           :match-count (length matches)
           :truncated (and truncated t) :limit-reason reason
           :context-lines context :result-bytes result-bytes
-          :matches (nreverse matches))))
+          :matches (nreverse matches)))))
 
 (defun che-files--context-at-point (num-lines direction)
   "Read context around the current line without rescanning the file prefix."
@@ -670,21 +673,19 @@ Returns a list of match plists with :line-num, :content, :context-before,
         (buffer-substring start (point))))))
 
 ;;;###autoload
-(defun che-files-find (directory pattern &optional file-pattern include-ignored)
-  "Recursively search for files containing PATTERN in DIRECTORY.
+(defun che-files-find (directory terms &optional filename-suffix include-ignored mode)
+  "Recursively search literal TERMS in DIRECTORY using MODE.
 
-FILE-PATTERN optionally filters by filename regex.
+FILENAME-SUFFIX optionally filters basenames by literal suffix.
 Returns a list of file paths with matches."
-  (let* ((safe-dir (che-files--safe-path-p directory))
+  (let* ((query (che-search-query-normalize terms mode))
+         (safe-dir (che-files--safe-path-p directory))
          (pending (list safe-dir))
          (entries 0) (bytes 0) (scanned 0) (matched 0)
          (skipped 0) reason results)
-    (unless (and (stringp pattern) (<= (length pattern) 1024)
-                 (or (null file-pattern)
-                     (and (stringp file-pattern) (<= (length file-pattern) 1024))))
-      (error "Invalid recursive search patterns"))
-    (string-match-p pattern "")
-    (when file-pattern (string-match-p file-pattern ""))
+    (unless (or (null filename-suffix)
+                (and (stringp filename-suffix) (<= 1 (length filename-suffix) 1024)))
+      (error "Invalid literal filename suffix"))
     (while (and pending (not reason))
       (let* ((dir (pop pending))
              (leaves (directory-files
@@ -703,8 +704,8 @@ Returns a list of file paths with matches."
                                        che-files-search-ignored-directory-names)))
                   (push file pending)))
                ((and (file-regular-p file) (not (backup-file-name-p file))
-                     (or (null file-pattern)
-                         (string-match-p file-pattern (file-name-nondirectory file))))
+                     (or (null filename-suffix)
+                         (string-suffix-p filename-suffix (file-name-nondirectory file))))
                 (condition-case nil
                     (let* ((safe-file (che-files--safe-path-p file))
                            (_ (che-files--check-size safe-file))
@@ -726,21 +727,27 @@ Returns a list of file paths with matches."
                                 (erase-buffer)
                                 (insert decoded))
                               (goto-char (point-min))
-                              (when (re-search-forward pattern nil t)
-                                (push file results)
-                                (when (>= (cl-incf matched) che-files-search-max-matches)
-                                  (setq reason "match-limit"))))))))
+                              (let (found)
+                                (while (and (not found) (not (eobp)))
+                                  (setq found (che-search-query-span
+                                               query (buffer-substring-no-properties
+                                                      (line-beginning-position)
+                                                      (line-end-position))))
+                                  (forward-line 1))
+                                (when found
+                                  (push file results)
+                                  (when (>= (cl-incf matched) che-files-search-max-matches)
+                                    (setq reason "match-limit")))))))))
                   (error (cl-incf skipped))))))))))
-    (list :directory safe-dir
-          :pattern pattern
-          :file-pattern file-pattern
+    (append query (list :directory safe-dir
+          :filename-suffix filename-suffix
           :match-count (length results)
           :skipped-files skipped
           :visited-entries entries :scanned-files scanned :scanned-bytes bytes
           :truncated (and reason t) :limit-reason reason
           :ignored-directory-names (unless (eq include-ignored t)
                                      che-files-search-ignored-directory-names)
-          :matches (nreverse results))))
+          :matches (nreverse results)))))
 
 ;; ------------------------------------------------------------------
 ;; Content Extraction and Slicing
@@ -2021,6 +2028,20 @@ Returns total size, line count, and file type distribution."
           :line actual-line
           :column actual-column)))
 
+(defun che-files--search-parameters (operation)
+  "Return the sole neutral search schema for OPERATION."
+  (let ((terms '(:name "terms" :type "array" :required t
+                :items ((type . "string")) :min-items 1
+                :description "1–64 nonempty literal strings; punctuation is literal, case-sensitive. Each <=1024 characters, total <=4096. No newlines."))
+        (mode '(:name "match" :type "string" :enum ("any" "all" "prefix" "suffix")
+               :description "Default any: any term on a line; all: every term on the same line. Prefix/suffix require one term.")))
+    (if (eq operation 'grep)
+        (list terms '(:name "path" :type "string" :required t)
+              '(:name "context_lines" :type "integer") mode)
+      (list '(:name "directory" :type "string" :required t) terms
+            '(:name "filename_suffix" :type "string" :description "Literal, case-sensitive basename suffix, e.g. .py")
+            '(:name "include_ignored" :type "boolean") mode))))
+
 (defun che-files-register-built-in-tools ()
   "Register the core file tools used by tool calling."
   (che-files--register-built-in-tool
@@ -2064,28 +2085,15 @@ Returns total size, line count, and file type distribution."
    (lambda (directory &optional pattern recursive)
      (che-files-list directory pattern recursive)))
   (che-files--register-built-in-tool
-   'files_grep
-   "Search File"
-   "Search one known file asynchronously with size, match and output limits; truncated results are incomplete."
-   '((:name "pattern" :type "string" :required t :description "Emacs regular expression: alternatives use foo\\|bar, not foo|bar. Groups use \\(...\\). In JSON, escape each backslash: {\"pattern\":\"foo\\\\|bar\"}.")
-     (:name "path" :type "string" :required t)
-     (:name "context_lines" :type "integer"))
-   '(read)
-   (lambda (pattern path &optional context-lines)
-     (che-files-grep pattern path context-lines)))
+   'files_grep "Search File"
+   "Search one file for case-sensitive literal terms; matches are line-local and truncated results are incomplete."
+   (che-files--search-parameters 'grep) '(read) #'che-files-grep)
   (setf (che-forged-tool-async-function (che-tool-forge-get 'files_grep))
         #'che-file-grep-async)
   (che-files--register-built-in-tool
-   'files_find
-   "Find In Directory"
-   "Search file contents asynchronously with entry, byte and match limits. A truncated result is incomplete; narrow the directory and filename regex."
-   '((:name "directory" :type "string" :required t)
-     (:name "pattern" :type "string" :required t :description "Emacs content regexp: alternatives use foo\\|bar, not foo|bar. In JSON escape the backslash: foo\\\\|bar.")
-     (:name "file_pattern" :type "string" :description "Emacs filename regular expression, for example \\.el$")
-     (:name "include_ignored" :type "boolean"))
-   '(read)
-   (lambda (directory pattern &optional file-pattern include-ignored)
-     (che-files-find directory pattern file-pattern include-ignored)))
+   'files_find "Find In Directory"
+   "Find files containing literal terms asynchronously; narrow directory or filename_suffix if truncated."
+   (che-files--search-parameters 'find) '(read) #'che-files-find)
   (setf (che-forged-tool-async-function (che-tool-forge-get 'files_find))
         #'che-file-search-async)
   (che-files--register-built-in-tool
@@ -2148,16 +2156,11 @@ This describes available file operations to the AI."
                        (:name "line" :type "integer")
                        (:name "column" :type "integer")))
    (list :name "files_grep"
-         :description "Search one file asynchronously with size, match and output limits; truncated results are incomplete"
-         :parameters '((:name "pattern" :type "string" :required t :description "Emacs regular expression: alternatives use foo\\|bar, not foo|bar. Groups use \\(...\\). In JSON, escape each backslash: {\"pattern\":\"foo\\\\|bar\"}.")
-                       (:name "path" :type "string" :required t)
-                       (:name "context_lines" :type "integer")))
+         :description "Search case-sensitive literal terms in one file; matches are line-local"
+         :parameters (che-files--search-parameters 'grep))
    (list :name "files_find"
-         :description "Find content in an asynchronous bounded recursive scan; truncated results are incomplete"
-         :parameters '((:name "directory" :type "string" :required t)
-                       (:name "pattern" :type "string" :required t :description "Emacs content regexp: alternatives use foo\\|bar, not foo|bar. In JSON escape the backslash: foo\\\\|bar.")
-                       (:name "file_pattern" :type "string" :description "Emacs filename regular expression, for example \\.el$")
-                       (:name "include_ignored" :type "boolean")))
+         :description "Find files containing literal terms in an asynchronous bounded scan"
+         :parameters (che-files--search-parameters 'find))
    (list :name "files_list"
          :description "List files in a directory"
          :parameters '((:name "directory" :type "string" :required t)

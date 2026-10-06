@@ -24,11 +24,14 @@
          (id (che-tool-vcs--argument proposal "observationId"))
          (thread (che-tool-vcs--argument proposal "threadId"))
          (record (gethash id che-tool-pr-state--thread-observations)))
-    (unless (and record (<= 0 (- (float-time) (plist-get record :time)))
-                 (< (- (float-time) (plist-get record :time)) 600)
-                 (equal (plist-get record :scope) (che-tool-pr-state--thread-scope plan))
-                 (member thread (plist-get record :unresolved)))
-      (error "Thread observation membership is absent, stale or foreign"))))
+    (unless record (error "Thread observation absent or consumed"))
+    (unless (and (<= 0 (- (float-time) (plist-get record :time)))
+                 (< (- (float-time) (plist-get record :time)) 600))
+      (error "Thread observation stale"))
+    (unless (equal (plist-get record :scope) (che-tool-pr-state--thread-scope plan))
+      (error "Thread observation scope differs"))
+    (unless (member thread (plist-get record :unresolved))
+      (error "Thread is not an observed unresolved member"))))
 
 (defun che-tool-pr-state--remember-threads (plan observation)
   "Record only matching OBSERVATION membership; return its opaque identifier."
@@ -394,13 +397,22 @@
                          ("Publication HEAD observation differs" . "head-changed")
                          ("Invalid publication observation fields" . "invalid-observation")
                          ("Conversation observation absent, stale or foreign" . "conversation-observation-invalid")
+                         ("Thread observation absent or consumed" . "thread-observation-absent-or-consumed")
+                         ("Thread observation stale" . "thread-observation-stale")
+                         ("Thread observation scope differs" . "thread-observation-scope-differs")
+                         ("Thread is not an observed unresolved member" . "thread-not-observed-unresolved")
                          ("Merge inspection absent, stale or foreign" . "merge-observation-invalid")
                          ("Invalid push observation values" . "invalid-push-observation"))))))
             (funcall failure
                      (format "PR state preparation identity refused [%s]"
                              (or cause "unclassified")))))))
      (lambda (phase reason _ids)
-       (funcall failure (format "PR state preparation refused at %s: %s" phase reason))))))
+       (funcall failure
+                (concat (format "PR state preparation refused at %s: %s" phase reason)
+                        (when (equal reason "head-changed")
+                          (pcase phase
+                            ("observe-head" " (local workspace HEAD differs from expectedHead; no hosted PR metadata has been read)")
+                            ("observe-published-head" " (local published tracking HEAD differs from expectedHead; no hosted PR metadata has been read)")))))))))
 
 (defun che-tool-pr-state--argv (plan)
   "Return the fixed single hosting request for PLAN."
@@ -515,7 +527,8 @@
                              `((operation . ,(alist-get 'operation plan)) (status . ,status)
                                (phase . ,phase) (reason . ,reason)
                                ,@(when (and (equal name "pr_threads") (equal status "observed"))
-                                   `((threadSummary . ,(che-tool-pr-state--thread-summary observation))))
+                                   `((threadSummary . ,(che-tool-pr-state--thread-summary observation))
+                                     (observationUse . "One pr_thread_resolve only; read pr_threads again before any subsequent resolution.")))
                                ,@(if (and (equal name "pr_threads") (equal status "observed"))
                                      (che-tool-pr-state--thread-view plan observation)
                                    `((observation . ,(and (equal status "observed") observation))))

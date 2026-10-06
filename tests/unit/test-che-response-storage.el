@@ -997,8 +997,8 @@
         (unwind-protect
             (cl-letf (((symbol-function 'che-llm-request-async)
                        (lambda (&rest _args) (cl-incf calls) #'ignore))
-                      ((symbol-function 'che-agent--maybe-auto-compact)
-                       (lambda (_run) (ert-fail "Failed settlement dispatched compaction")))
+                      ((symbol-function 'che-context-compact-session-with-llm)
+                       (lambda (&rest _) (ert-fail "Failed settlement dispatched compaction")))
                       ((symbol-function 'che-agent--clear-overflow-recovery)
                        (lambda (_run)
                          (when (eq mode 'cleanup-failure)

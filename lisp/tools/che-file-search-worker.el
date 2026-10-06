@@ -20,7 +20,6 @@
              (che-files-allowed-directories
               (list (if (equal (alist-get 'operation request) "grep")
                         (file-name-directory directory) directory)))
-             (case-fold-search (alist-get 'caseFold request))
              (che-files-max-size (alist-get 'maxFileBytes request))
              (che-files-search-max-entries (alist-get 'maxEntries request))
              (che-files-search-max-bytes (alist-get 'maxBytes request))
@@ -31,11 +30,11 @@
                              che-files-search-max-bytes che-files-search-max-matches))
           (unless (and (integerp limit) (> limit 0)) (error "Invalid search limit")))
         (let ((result (if (equal (alist-get 'operation request) "grep")
-                          (che-files-grep (alist-get 'pattern request) directory
-                                          (alist-get 'contextLines request))
-                        (che-files-find directory (alist-get 'pattern request)
-                                        (alist-get 'filePattern request)
-                                        (alist-get 'includeIgnored request)))))
+                          (che-files-grep (alist-get 'terms request) directory
+                                          (alist-get 'contextLines request) (alist-get 'match request))
+                        (che-files-find directory (alist-get 'terms request)
+                                        (alist-get 'filenameSuffix request)
+                                        (alist-get 'includeIgnored request) (alist-get 'match request)))))
           (setf (plist-get result :matches) (vconcat (plist-get result :matches))
                 (plist-get result :ignored-directory-names)
                 (vconcat (plist-get result :ignored-directory-names))

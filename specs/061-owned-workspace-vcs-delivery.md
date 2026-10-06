@@ -110,7 +110,7 @@ bound cooperating writers; external effects require postcondition verification.
 No source checkout HEAD or index is intentionally changed by a detached workspace
 commit. Signing unavailability is a hard failure, not a reason to relax the tool.
 
-## Ordinary Feature Publication
+## Feature Publication
 
 Push accepts a configured nondefault upstream or an explicit feature target when
 both local upstream keys are proven absent. The configured remote HEAD must be
@@ -124,11 +124,19 @@ its observed merge ref is the target even if renamed. With explicit-feature,
 targetRef is exactly refs/heads plus the validated proposal branch. The facts
 retain the actual absent upstream fields; no local config or branch is fabricated.
 
-The exact local HEAD must equal expectedHead and have a verified signature. Push
-uses only ordinary `git push --porcelain <remote> <object>:<sealed-targetRef>`.
-There is no force, lease, wildcard, deletion, tag, alternate URL or history-rewrite
-argument. A non-fast-forward refusal remains a refusal; do not merge, rebase or
-retry automatically. Git success must be reported separately from remote review,
+The exact local HEAD must equal expectedHead and have a verified signature. Push uses `git push --porcelain <remote> <object>:<sealed-targetRef>` by default.
+An explicitly supplied `expectedRemoteHead` selects an exact feature replacement:
+`--force-with-lease=<sealed-targetRef>:<expectedRemoteHead>`. It must be a full
+object ID, is part of the approved proposal/digest, and is never inferred from a
+tracking ref. Git atomically rejects a changed or missing remote branch. An all-refused
+`stale info` porcelain response is `refused/lease-conflict-refused`; mixed, missing
+or inconclusive effect evidence remains unknown. Only
+that observed nondefault feature target can be replaced; default integration,
+unconditional force, wildcard, deletion, tag and alternate URLs remain excluded.
+A refusal remains a refusal; never retry automatically. A user-authorized signed
+local rebase may publish with this explicit lease without weakening signature,
+workspace ownership, exact consent, or independent remote readback requirements.
+This revision replaces only the previous blanket lease prohibition. Git success must be reported separately from remote review,
 CI, PR merge, deployment and command programming acceptance.
 
 An outbound operation consumes the existing exact one-use receipt and binds its

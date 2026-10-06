@@ -13,12 +13,12 @@
      (dotimes (i 12)
        (with-temp-file (expand-file-name (format "source-%d.txt" i) temp-dir)
          (insert "needle")))
-     (let ((result (che-files-find temp-dir "needle")))
+     (let ((result (che-files-find temp-dir ["needle"])))
        (should (<= (plist-get result :visited-entries) 3))
        (should (= (plist-get result :match-count) 2))
        (should (plist-get result :truncated))
        (should (equal "match-limit" (plist-get result :limit-reason))))
-     (let ((result (che-files-find temp-dir "absent")))
+     (let ((result (che-files-find temp-dir ["absent"])))
        (should (= (plist-get result :visited-entries) 3))
        (should (equal "entry-limit" (plist-get result :limit-reason)))))))
 
@@ -28,7 +28,7 @@
          (che-files-search-max-bytes 5)
          (che-files-max-size 10))
      (with-temp-file (expand-file-name "source.txt" temp-dir) (insert "needle"))
-     (let ((result (che-files-find temp-dir "needle")))
+     (let ((result (che-files-find temp-dir ["needle"])))
        (should (equal "byte-limit" (plist-get result :limit-reason)))
        (should (<= (plist-get result :scanned-bytes) 5))
        (should-not (plist-get result :matches)))
@@ -43,7 +43,7 @@
                   (lambda (file &optional visit begin end replace)
                     (setq read-bound end)
                     (funcall read-file file visit begin end replace))))
-         (let ((result (che-files-find temp-dir "needle")))
+         (let ((result (che-files-find temp-dir ["needle"])))
            (should (equal "byte-limit" (plist-get result :limit-reason)))
            (should (= 6 read-bound))
            (should (= 0 (plist-get result :scanned-bytes)))))))))
@@ -54,7 +54,7 @@
      (with-temp-file (expand-file-name ".env" temp-dir) (insert "needle"))
      (with-temp-file (expand-file-name "source.txt" temp-dir) (insert "needle"))
      (make-symbolic-link temp-dir (expand-file-name "cycle" temp-dir))
-     (let ((result (che-files-find temp-dir "needle")))
+     (let ((result (che-files-find temp-dir ["needle"])))
        (should (= (plist-get result :match-count) 1))
        (should (= (plist-get result :skipped-files) 2))))))
 
@@ -71,7 +71,7 @@
            (setq tick-timer (run-at-time 0 0.01 (lambda () (cl-incf ticks))))
            (let ((before (float-time)))
              (setq handle (che-file-search-async
-                           (list temp-dir "needle")
+                           (list temp-dir ["needle"])
                            (lambda (value) (setq result value))
                            (lambda (value) (setq failure value))))
              (setq returned-at (- (float-time) before)))
@@ -101,7 +101,7 @@
      (unwind-protect
          (progn
            (setq handle (che-file-search-async
-                         (list temp-dir "needle")
+                         (list temp-dir ["needle"])
                          (lambda (_) (cl-incf successes))
                          (lambda (_) (cl-incf failures))))
            (let ((deadline (+ (float-time) 2)))
@@ -113,7 +113,7 @@
            (funcall (plist-get handle :cancel))
            (should (= failures 1))
            (setq handle (che-file-search-async
-                         (list temp-dir "needle")
+                         (list temp-dir ["needle"])
                          (lambda (_) (cl-incf successes))
                          (lambda (_) (cl-incf failures))))
            (funcall (plist-get handle :cancel))
@@ -135,7 +135,7 @@
    (let* ((che-files-allowed-directories (list temp-dir))
           (case-fold-search nil)
           (file (expand-file-name "grep.txt" temp-dir))
-          (pattern (copy-sequence "needle"))
+          (pattern (vector (copy-sequence "needle")))
           result failure handle timer (ticks 0))
      (with-temp-file file (insert "before\nNeedle\nneedle\nafter\n"))
      (unwind-protect
@@ -148,14 +148,14 @@
                            (list pattern file 1)
                            (lambda (value) (setq result value))
                            (lambda (value) (setq failure value)))))
-           (aset pattern 0 ?N)
+           (aset (aref pattern 0) 0 ?N)
            (should (processp (plist-get handle :process)))
            (let ((deadline (+ (float-time) 5)))
              (while (and (not result) (not failure) (< (float-time) deadline))
                (accept-process-output nil 0.01)))
            (should-not failure)
            (should result)
-           (should (equal "needle" (plist-get result :pattern)))
+           (should (equal '("needle") (plist-get result :terms)))
            (should (> ticks 0))
            (should (= 1 (plist-get result :match-count)))
            (should (= 3 (plist-get (car (plist-get result :matches)) :line-num)))
@@ -171,7 +171,7 @@
           (file (expand-file-name "dense.txt" temp-dir)))
      (with-temp-file file
        (dotimes (_ 200) (insert "needle" (make-string 400 ?x) "\n")))
-     (let ((result (che-files-grep "needle" file 20)))
+     (let ((result (che-files-grep ["needle"] file 20)))
        (should (plist-get result :truncated))
        (should (equal "output-limit" (plist-get result :limit-reason)))
        (should (> (plist-get result :match-count) 0))
@@ -195,7 +195,7 @@
                 (lambda (path &optional visit begin end replace)
                   (setq read-end end)
                   (funcall read-file path visit begin end replace))))
-       (should-error (che-files-grep "needle" file))
+       (should-error (che-files-grep ["needle"] file))
        (should (= 33 read-end))))))
 
 (ert-deftest che-file-grep-timeout-and-cancel-do-not-repeat-callback ()
@@ -212,7 +212,7 @@
      (unwind-protect
          (progn
            (setq handle (che-file-grep-async
-                         (list "needle" file)
+                         (list ["needle"] file)
                          (lambda (_) (cl-incf successes))
                          (lambda (_) (cl-incf failures))))
            (let ((deadline (+ (float-time) 2)))
@@ -223,7 +223,7 @@
            (should-not (process-live-p (plist-get handle :process)))
            (funcall (plist-get handle :cancel))
            (setq handle (che-file-grep-async
-                         (list "needle" file)
+                         (list ["needle"] file)
                          (lambda (_) (cl-incf successes))
                          (lambda (_) (cl-incf failures))))
            (funcall (plist-get handle :cancel))
@@ -255,10 +255,10 @@
                                 (error "Unbounded handler expansion"))
                        (let ((file-name-handler-alist nil))
                          (apply operation args))))))))
-       (should (= 1 (plist-get (che-files-grep "needle" file) :match-count)))
+       (should (= 1 (plist-get (che-files-grep ["needle"] file) :match-count)))
        (should (= 0 expansions))))))
 
-(ert-deftest che-file-grep-native-worker-invalid-regexp-fails-once ()
+(ert-deftest che-file-grep-invalid-query-fails-before-worker-once ()
   (che-test-with-temp-dir
    (let* ((che-files-allowed-directories (list temp-dir))
           (file (expand-file-name "invalid.txt" temp-dir))
@@ -267,7 +267,7 @@
      (unwind-protect
          (progn
            (setq handle (che-file-grep-async
-                         (list "[" file)
+                         (list [""] file)
                          (lambda (_) (cl-incf successes))
                          (lambda (value) (setq failure value) (cl-incf failures))))
            (let ((deadline (+ (float-time) 5)))
@@ -276,7 +276,7 @@
            (should failure)
            (should (= failures 1))
            (should (= successes 0))
-           (should-not (process-live-p (plist-get handle :process)))
+           (should-not (plist-get handle :process))
            (funcall (plist-get handle :cancel))
            (accept-process-output nil 0.05)
            (should (= failures 1)))
@@ -284,37 +284,37 @@
 
 (provide 'test-che-file-search)
 
-(ert-deftest che-file-search-native-zero-match-explains-literal-pipe ()
+(ert-deftest che-file-search-native-neutral-modes-and-literal-punctuation ()
   (che-test-with-temp-dir
    (let* ((path (expand-file-name "source.txt" temp-dir))
-          (che-files-allowed-directories (list temp-dir)))
-     (with-temp-file path (insert "alpha\nbeta\n"))
+          (che-files-allowed-directories (list temp-dir))
+          (case-fold-search t))
+     (with-temp-file path (insert "alpha\nbeta\nalpha|beta\nAlpha\n"))
      (dolist (operation '(find grep))
-       (dolist (pattern '("alpha|beta" "alpha\\|beta"))
-         (let (result failure handle)
+       (dolist (case '((["alpha|beta"] "any" 1)
+                       (["alpha" "beta"] "any" 3)
+                       (["alpha" "beta"] "all" 1)
+                       (["Alpha"] "prefix" 1)
+                       (["ALPHA"] "any" 0)))
+         (let ((terms (car case)) (mode (cadr case)) result failure handle)
            (unwind-protect
                (progn
                  (setq handle (che-file-search-async
-                               (list (if (eq operation 'grep) path temp-dir) pattern nil)
+                               (if (eq operation 'grep)
+                                   (list path terms 0 mode)
+                                 (list temp-dir terms ".txt" nil mode))
                                (lambda (value) (setq result value))
                                (lambda (value) (setq failure value)) operation))
                  (let ((deadline (+ (float-time) 5)))
                    (while (and (not result) (not failure) (< (float-time) deadline))
                      (accept-process-output nil 0.01)))
                  (should-not failure)
-                 (should (equal (plist-get result :pattern) pattern))
-                 (should (equal (plist-get result :pattern-syntax) "emacs"))
-                 (if (equal pattern "alpha|beta")
-                     (progn (should (= (plist-get result :match-count) 0))
-                            (should (string-match-p "literal" (plist-get result :pattern-note))))
-                   (should (> (plist-get result :match-count) 0))
-                   (should-not (plist-get result :pattern-note))))
-             (when handle (funcall (plist-get handle :cancel)))))))
-     (should-not (che-file-search--literal-pipe-p "alpha\\|beta"))
-     (should (che-file-search--literal-pipe-p "alpha\\\\|beta"))
-     (let ((result (che-file-search--annotate-pattern
-                    '(:pattern "alpha|beta" :matches ("literal hit")))))
-       (should-not (plist-get result :pattern-note))))))
+                 (should (equal (vconcat (plist-get result :terms)) terms))
+                 (should (equal (plist-get result :match) mode))
+                 (should (= (plist-get result :match-count)
+                            (if (eq operation 'grep) (nth 2 case)
+                              (if (> (nth 2 case) 0) 1 0)))))
+             (when handle (funcall (plist-get handle :cancel))))))))))
 
 (ert-deftest che-file-search-native-worker-accepts-unicode-request ()
   "Native request transport preserves non-ASCII paths and search patterns."
@@ -331,7 +331,7 @@
              (progn
                (setq handle
                      (che-file-search-async
-                      (list (if (eq operation 'grep) path directory) "需要通知")
+                      (list (if (eq operation 'grep) path directory) ["需要通知"])
                       (lambda (value) (setq result value))
                       (lambda (value) (setq failure value)) operation))
                (let ((deadline (+ (float-time) 5)))
@@ -339,4 +339,82 @@
                    (accept-process-output nil 0.01)))
                (should-not failure)
                (should (= 1 (plist-get result :match-count))))
+           (when handle (funcall (plist-get handle :cancel)))))))))
+
+(ert-deftest che-file-search-path-errors-are-specific-and-start-no-worker ()
+  (che-test-with-temp-dir
+   (let ((che-files-allowed-directories (list temp-dir)))
+     (with-temp-file (expand-file-name "one.txt" temp-dir) (insert "literal"))
+     (dolist (case (list (list 'find (expand-file-name "one.txt" temp-dir) "use files_grep")
+                        (list 'grep (expand-file-name "missing.txt" temp-dir) "does not exist")
+                        (list 'find (expand-file-name "missing-dir" temp-dir) "does not exist")
+                        (list 'grep temp-dir "use files_find")))
+       (let (failure handle (successes 0) (failures 0))
+         (setq handle
+               (che-file-search-async
+                (list (nth 1 case) ["literal|text"])
+                (lambda (_) (cl-incf successes))
+                (lambda (value) (setq failure value) (cl-incf failures)) (car case)))
+         (should (string-match-p (nth 2 case) failure))
+         (should (= successes 0))
+         (should (= failures 1))
+         (should-not (plist-get handle :process))
+         (funcall (plist-get handle :cancel))
+         (should (= failures 1)))))))
+
+(ert-deftest che-file-search-native-preserves-public-false-null-and-empty-array ()
+  (che-test-with-temp-dir
+   (let* ((che-files-allowed-directories (list temp-dir))
+          (path (expand-file-name "empty.txt" temp-dir)) result failure handle)
+     (with-temp-file path)
+     (unwind-protect
+         (progn
+           (setq handle (che-file-grep-async
+                         (list ["absent"] path)
+                         (lambda (value) (setq result value))
+                         (lambda (value) (setq failure value))))
+           (let ((deadline (+ (float-time) 5)))
+             (while (and (not result) (not failure) (< (float-time) deadline))
+               (accept-process-output nil 0.01)))
+           (should-not failure)
+           (should (eq :json-false (plist-get result :truncated)))
+           (should (eq :json-null (plist-get result :limit-reason)))
+           (should-not (plist-get result :matches))
+           (let ((rendered (che-mdp-encode-tool-result result)))
+             (should (string-match-p "truncated: false" rendered))
+             (should (string-match-p "limit-reason: null" rendered))
+             (should (string-match-p "matches: \\[\\]" rendered))))
+       (when handle (funcall (plist-get handle :cancel)))))))
+
+(ert-deftest che-file-search-native-refuses-wrong-json-container-and-flag-types ()
+  (che-test-with-temp-dir
+   (let* ((che-files-allowed-directories (list temp-dir))
+          (path (expand-file-name "source.txt" temp-dir))
+          (che-file-search-worker-file (expand-file-name "fake-worker.el" temp-dir)))
+     (with-temp-file path (insert "source"))
+     (dolist (invalid (list (cons 'matches (make-hash-table :test 'equal))
+                           '(matches . nil) '(matches . :json-false)
+                           '(match-count . 1) '(truncated . nil) '(unknown . t)))
+       (let* ((body `((terms . ["absent"]) (match . "any") (path . ,path)
+                      (match-count . 0) (matches . []) (truncated . :json-false)
+                      (limit-reason . nil) (ignored-directory-names . [])))
+              result failure handle (failures 0))
+         (setf (alist-get (car invalid) body) (cdr invalid))
+         (with-temp-file che-file-search-worker-file
+           (insert ";;; fake-worker.el -*- lexical-binding: t; -*-\n(princ "
+                   (prin1-to-string (json-encode `((status . "ok") (result . ,body))))
+                   ")\n(kill-emacs 0)\n"))
+         (unwind-protect
+             (progn
+               (setq handle (che-file-grep-async
+                             (list ["absent"] path)
+                             (lambda (value) (setq result value))
+                             (lambda (value) (setq failure value) (cl-incf failures))))
+               (let ((deadline (+ (float-time) 5)))
+                 (while (and (not result) (not failure) (< (float-time) deadline))
+                   (accept-process-output nil 0.01)))
+               (should-not result)
+               (should failure)
+               (should (= failures 1))
+               (should-not (process-live-p (plist-get handle :process))))
            (when handle (funcall (plist-get handle :cancel)))))))))

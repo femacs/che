@@ -536,7 +536,7 @@ anything."
   `((id . ,(che-work-task-id task))
     (command . ,(che-work-task-command task))
     (status . ,(symbol-name (che-work-task-status task)))
-    (exitCode . ,(che-work-task-exit-code task))))
+    (exitCode . ,(or (che-work-task-exit-code task) :json-null))))
 
 (defun che-work-task-list ()
   "Return summaries for known background tasks."
@@ -641,14 +641,14 @@ When called by a tool, ID must belong to the current session."
              (cons 'status (symbol-name status))
              (cons 'terminal (if (che-work--terminal-status-p status)
                                  t :json-false))
-             (cons 'exitCode (che-work-task-exit-code task))
+             (cons 'exitCode (or (che-work-task-exit-code task) :json-null))
              (cons 'output (plist-get range :output))
              (cons 'offset start)
              (cons 'nextOffset next)
              (cons 'totalBytes total)
              (cons 'truncated (if (< next total) t :json-false))
-             (cons 'startedAt (che-work-task-started-at task))
-             (cons 'endedAt (che-work-task-ended-at task)))))))
+             (cons 'startedAt (or (che-work-task-started-at task) :json-null))
+             (cons 'endedAt (or (che-work-task-ended-at task) :json-null)))))))
 
 (defun che-work--await-result (id offset max-bytes timer event)
   "Return task ID observation resumed by TIMER and committed EVENT."

@@ -40,17 +40,6 @@ callers that do not supply `max-tokens'."
   :type 'boolean
   :group 'chat)
 
-(defcustom che-context-auto-summary 'model
-  "Who writes the summary an automatic compaction stores.
-
-`model' asks the session's own model, and falls back to the deterministic
-digest whenever that request cannot be made, fails, or would itself be too
-large for the window.  `deterministic' never asks: it keeps the cheap local
-digest, which cannot fail and costs nothing."
-  :type '(choice (const :tag "Ask the model, digest as fallback" model)
-                 (const :tag "Local digest only" deterministic))
-  :group 'chat)
-
 (defcustom che-context-compaction-keep-share 0.25
   "Share of the compaction limit kept verbatim after a compaction.
 
@@ -826,65 +815,6 @@ digest.  Section coverage is reported by
                                " (%s form). Write the summary that takes its place.")
                        kind)))
    "\n\n"))
-
-(defvar che-context--auto-compactions (make-hash-table :test 'equal)
-  "Session ids with an automatic compaction request in flight.
-
-One in flight per session is the whole of the bound: a second request would
-compress the same range twice and cost the user's budget twice for it."
-  )
-
-(defun che-context-auto-compaction-running-p (session)
-  "Return non-nil when SESSION already has an automatic compaction running."
-  (and session
-       (gethash (che-session-id session) che-context--auto-compactions)))
-
-(defun che-context--auto-compaction-finish (session)
-  "Drop SESSION's in-flight automatic compaction marker."
-  (when session
-    (remhash (che-session-id session) che-context--auto-compactions)))
-
-(defun che-context-maybe-auto-compact (session limit context)
-  "Ask SESSION's model to summarize the prefix CONTEXT says is over budget.
-
-This runs between steps, never inside a dispatch, and does nothing when the
-session is under the threshold or already has a compaction in flight.  A
-failure is not an error the caller has to handle: the deterministic digest is
-still applied by the request builder, so the worst case is that this attempt
-bought nothing."
-  (when (and session
-             limit
-             (eq che-context-auto-summary 'model)
-             (plist-get context :should-compact)
-             (not (che-context-auto-compaction-running-p session)))
-    (puthash (che-session-id session) t che-context--auto-compactions)
-    (condition-case err
-        (che-context-compact-session-with-llm
-         session
-         (lambda (_entry)
-           (che-context--auto-compaction-finish session)
-           (che-event-emit
-            'compaction
-            :session-id (che-session-id session)
-            :source 'context
-            :payload '((kind . "automatic-model")
-                       (outcome . "summarized"))))
-         (lambda (message)
-           (che-context--auto-compaction-finish session)
-           (che-log "[CTX] Automatic model compaction failed: %s" message)
-           (che-event-emit
-            'compaction
-            :session-id (che-session-id session)
-            :source 'context
-            :payload `((kind . "automatic-model")
-                       (outcome . "failed")
-                       (detail . ,(truncate-string-to-width
-                                   (format "%s" message) 200 nil nil t)))))
-         limit)
-      (error
-       (che-context--auto-compaction-finish session)
-       (che-log "[CTX] Automatic model compaction could not start: %s"
-                 (error-message-string err))))))
 
 ;;;###autoload
 (defun che-context-compact-current-session ()

@@ -1035,27 +1035,6 @@ on screen, where the marker would be noise.  It belongs on the wire only."
           (che-agent--turn run))))
     (che-agent--finish run 'completed nil)))
 
-(defun che-agent--maybe-auto-compact (run)
-  "Offer RUN's session to the automatic summarizer when it is near the cap.
-
-The limit and the budget reading are the ones the request builder uses, so the
-trigger and the compaction it triggers agree about where near the cap is.
-Nothing here is fatal: a compaction that cannot run leaves the deterministic
-digest to the next request."
-  (when (and che-context-auto-compact
-             (che-agent-run-state-session run)
-             (che-agent-run-state-messages run))
-    (ignore-errors
-      (let* ((provider (che-agent-run-state-provider run))
-             (model (che-agent-run-state-model run))
-             (options (che-agent--options-for-turn run))
-             (overhead (or (che-context-budget--measure-tools) 0)))
-        (che-context-maybe-auto-compact
-         (che-agent-run-state-session run)
-         (che-context-budget-compaction-limit provider model options overhead)
-         (che-context-budget-state (che-agent-run-state-messages run)
-                                    provider model options overhead))))))
-
 (defun che-agent--finish (run status reason)
   "Fence RUN now and report STATUS only after terminal storage settlement."
   (unless (che-agent-ending-p run)
@@ -1160,10 +1139,7 @@ digest to the next request."
        :raw-response (che-agent-run-state-raw-response run)
        :steps (che-agent-run-state-step run)
        :run-stage (che-agent-run-state-run-stage run)
-       :successor-incorporations successor-inputs))
-    ;; Only a known successful publication may start compaction.
-    (when (eq status 'completed)
-      (che-agent--maybe-auto-compact run))))
+       :successor-incorporations successor-inputs))))
 
 (defun che-agent--close-turn (run status &optional reason)
   "Close RUN's current turn once with STATUS and REASON."

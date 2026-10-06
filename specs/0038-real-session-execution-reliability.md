@@ -7,7 +7,7 @@ after Session decoding. Lisp symbol field names produced by that decoder do not
 change the JSON field identity. Duplicate canonical keys, unknown fields and
 invalid IDs remain rejected; normalization grants no effect authority.
 
-`files_find` executes traversal, bounded file reads and regex matching in an
+`files_find` executes traversal, bounded file reads and language-neutral matching in an
 owned native Emacs child. The parent validates the root and captures search
 settings, starts the worker and returns immediately; it does not scan files or
 wait synchronously. Loading/registering the tool starts no process.
@@ -21,13 +21,33 @@ bound. Generated directory exclusions remain explicit, denied leaves refuse,
 and symbolic links are skipped rather than escaping or cycling.
 
 Results include visited/scanned counts, skipped files, truncated and limit-reason.
-Native search results state pattern-syntax=emacs. A zero-match result containing
-an unescaped pipe adds a bounded explanatory pattern-note: pipe is literal,
-alternation uses an escaped pipe. This is a diagnostic, not pattern rewriting,
-rejection or proof of the caller's intended semantics. A matched literal pipe
-remains ordinary search data. Existing identity, match and byte limits remain.
+The sole search contract accepts `terms` (1–64 nonempty literal strings,
+each at most1024 characters and together at most4096 characters) and optional
+`match`: `any` (default), `all`, `prefix`, or `suffix`. Prefix/suffix require
+exactly one term. Matching is case-sensitive, without Unicode normalization,
+and independent of editor case-fold settings. File contents use UTF-8 decoding. All terms in `all` must occur
+on the same physical line. Punctuation, including pipes and backslashes, is
+literal data; no model-facing regular-expression dialect is inferred.
+`files_find` optionally filters basenames with a literal `filename_suffix`.
+Results echo normalized `terms` and `match`; grep returns one hit per matching
+line with zero-based Unicode scalar-value (code point) offsets, independent of
+UTF-8 byte positions or UTF-16 code units, first minimum-start term for `any`
+(input-order tie), and the covering span of each term's first occurrence for
+`all`. Find selects files with at least one matching line under identical
+content semantics. Unsupported modes, old `pattern`/`file_pattern` fields,
+empty terms and oversized queries fail before any worker launch. Missing paths
+report a path failure with filename discovery guidance; a directory passed to
+grep names the directory-search tool. They are never reported as a query syntax
+error or a zero-match result. The worker
+uses a detached query and results are bound to that query and owned path.
+Worker result decoding preserves JSON object/array identity and distinct false,
+null and empty-array values. Truncated is a boolean, limit-reason is string/null,
+and matches is an array whose count agrees. Closed fields reject unknown keys;
+null/missing/object matches cannot become an empty successful search.
+This replaces the raw editor-regexp contract and its syntax diagnostics;
+there is no compatibility path or automatic regexp translation.
 A limit hit is incomplete evidence, even when no match was found. The Agent must
-narrow its directory or filename regex instead of labelling that result a full
+narrow its directory or filename suffix instead of labelling that result a full
 negative search. Skipped oversized, denied or binary files are not searched.
 
 The owned worker has a25second parent deadline and a1MiB output bound. Success,

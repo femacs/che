@@ -434,7 +434,8 @@
                 (while (and (not prepared) (not failure) (< (float-time) deadline))
                   (accept-process-output nil 0.01)))
               (should-not prepared)
-              (should (equal failure (format "PR state preparation refused at %s: head-changed" (cadr case))))
+              (should (string-prefix-p (format "PR state preparation refused at %s: head-changed" (cadr case)) failure))
+              (should (string-match-p "no hosted PR metadata has been read" failure))
               (should (zerop (hash-table-count che-authorization--receipts)))
               (should (zerop (hash-table-count che-execution--network-authorizations))))
           (when (and handle (not failure) (not prepared))
@@ -452,13 +453,13 @@
                         (concat "printf '%s\\n' "
                                 (shell-quote-argument (json-encode (che-pr-state-test--data seed))) "\n"))
       (cl-letf (((symbol-function 'che-tool-vcs-publish--step)
-                 (lambda (phase argv receive)
+                 (lambda (phase argv receive &optional absent-ok)
                    (push phase phases)
                    ;; Simulate an unavailable signature without creating an unsigned commit.
                    (funcall original phase
                             (if (equal phase "signature")
                                 (list "verify-commit" (make-string 40 ?0)) argv)
-                            receive))))
+                            receive absent-ok))))
         (let ((read (che-publish-test--execute (che-pr-state-test--call "pr_inspect" seed) session)))
           (should (equal "observed" (alist-get 'status read)))
           (should-not (member "signature" phases)))

@@ -11,7 +11,7 @@
                 (directory-file-name (file-name-directory load-file-name))))))
        (modules '("che-session-publication-capture" "che-session-publication-view"
                   "che-session-publication-json" "che-session-publication-check"
-                  "che-session-publication-seal" "che-session-store" "che-session"
+                  "che-session-publication-seal" "che-session-delta" "che-session-store" "che-session"
                   "che-session-model-preparation"))
        (stage (make-temp-file "che-session-build-" t))
        (state (make-temp-file "che-session-build-state-" t))

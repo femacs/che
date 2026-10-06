@@ -64,7 +64,9 @@
   (let* ((action (che-tool-vcs--argument arguments "operation"))
          (fields (pcase action
                    ("commit" '("operation" "workspaceId" "expectedHead" "paths" "message"))
-                   ("push" '("operation" "workspaceId" "expectedHead" "remote" "branch"))
+                   ("push" (append '("operation" "workspaceId" "expectedHead" "remote" "branch")
+                                   (when (assoc "expectedRemoteHead" arguments)
+                                     '("expectedRemoteHead"))))
                    (_ (error "Unknown publication operation"))))
          (session (che-tool-vcs--state-session))
          (workspace (and (che-session-p session) (che-workspace-get session))))
@@ -123,6 +125,11 @@
                                            (che-tool-vcs--argument arguments "remote")))
                             (cons "branch" (che-tool-vcs-publish--branch
                                            (che-tool-vcs--argument arguments "branch")))))))
+      (when (and (equal action "push") (assoc "expectedRemoteHead" arguments))
+        (setq proposal (append proposal
+                               (list (cons "expectedRemoteHead"
+                                           (che-tool-vcs-publish--oid
+                                            (che-tool-vcs--argument arguments "expectedRemoteHead")))))))
       (list (cons 'operation (concat "vcs.publish." action)) (cons 'action action)
             (cons 'proposal proposal) (cons 'workspaceId (che-workspace-id workspace))
             (cons 'repositoryRoot root) (cons 'sourceRoot source)
@@ -206,6 +213,14 @@
           (list :resource (concat "repository:"
                                   (secure-hash 'sha256 (alist-get 'sourceRoot plan)))
                 :mode 'write :exclusive t))))
+
+(defun che-tool-vcs-publish--lease-conflict-p (text)
+  "Recognize only all-refused stale-lease porcelain TEXT."
+  (let ((lines (seq-filter (lambda (line) (string-match-p "^[!*+= -]\t" line))
+                           (split-string text "\n" t))))
+    (and lines (seq-every-p (lambda (line)
+                             (and (string-prefix-p "!\t" line)
+                                  (string-match-p "(stale info)" line))) lines))))
 
 (defun che-tool-vcs-publish--nonfastforward-p (text)
   "Recognize only an all-refused non-fast-forward porcelain TEXT."
@@ -314,13 +329,20 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                                                   (funcall (nth 2 step) text)))
                                               (next))
                                           (fail phase
-                                                (if (and (equal phase "push")
+                                                (cond
+                                                 ((and (equal phase "push")
+                                                       (eq (che-execution-record-status step-record) 'failed)
+                                                       (che-tool-vcs--argument (alist-get 'proposal plan) "expectedRemoteHead")
+                                                       (che-tool-vcs-publish--lease-conflict-p
+                                                        (che-tool-vcs--decode (apply #'concat (nreverse chunks)))))
+                                                  "lease-conflict-refused")
+                                                 ((and (equal phase "push")
                                                          (eq (che-execution-record-status step-record) 'failed)
                                                          (che-tool-vcs-publish--nonfastforward-p
                                                           (che-tool-vcs--decode
                                                            (apply #'concat (nreverse chunks)))))
-                                                    "non-fast-forward-refused"
-                                                  (che-tool-vcs-publish--failure-cause phase step-record))))
+                                                    "non-fast-forward-refused")
+                                                 (t (che-tool-vcs-publish--failure-cause phase step-record)))))
                                       (che-tool-vcs-head-changed (fail phase "head-changed"))
                                       (error (fail phase "postcondition-refused")))))))
                          (setq record step-record)
@@ -428,6 +450,15 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
       (error "Publication path postcondition differs"))
     paths))
 
+(defun che-tool-vcs-publish--push-argv (proposal facts)
+  "Build one exact ordinary or leased feature push from PROPOSAL and FACTS."
+  (let ((lease (che-tool-vcs--argument proposal "expectedRemoteHead"))
+        (target (alist-get 'targetRef facts)))
+    (append '("push" "--porcelain")
+            (when lease (list (concat "--force-with-lease=" target ":" lease)))
+            (list (che-tool-vcs--argument proposal "remote")
+                  (concat (che-tool-vcs--argument proposal "expectedHead") ":" target)))))
+
 (defun che-tool-vcs-publish--run-async (arguments success _failure)
   "Execute the exact approved publication in ARGUMENTS."
   (let* ((plan (car arguments)) (session (che-tool-vcs--state-session))
@@ -467,9 +498,9 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                   (error "Publication receipt differs from the approved plan"))
                 (setq push-request
                       (che-execution-request-from-context
-                       (list "git" "--no-pager" "--literal-pathspecs" "-C" (alist-get 'repositoryRoot plan)
-                             "push" "--porcelain" (che-tool-vcs--argument proposal "remote")
-                             (concat expected ":" (alist-get 'targetRef (alist-get 'facts plan))))
+                       (append (list "git" "--no-pager" "--literal-pathspecs" "-C"
+                                     (alist-get 'repositoryRoot plan))
+                               (che-tool-vcs-publish--push-argv proposal (alist-get 'facts plan)))
                        :backend 'local :policy 'local :network t
                        :directory (alist-get 'repositoryRoot plan)
                        :environment (copy-sequence process-environment)
@@ -527,7 +558,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
                        (lambda (text) (che-tool-vcs-publish--path-set text paths))))))
              (lambda (ids) (result "verified" action ids))
              (lambda (phase reason ids)
-               (result (if (equal reason "non-fast-forward-refused") "refused"
+               (result (if (member reason '("non-fast-forward-refused" "lease-conflict-refused")) "refused"
                          (pcase effect
                            ((or "commit" "push") "unknown") ("stage" "partial") (_ "refused")))
                        phase ids reason))
@@ -539,7 +570,7 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
   (che-tool-forge-register
    (make-che-forged-tool
     :id 'vcs_publish :name "VCS Publish" :language 'elisp :owner 'vcs
-    :description "Sign literal leaves in this owned worktree or ordinarily push its signed HEAD. commit accepts exactly operation, workspaceId, expectedHead, paths, message; push accepts exactly operation, workspaceId, expectedHead, remote, branch. Do not pass branch to commit. Detached HEAD can be committed before pushing to a named nondefault branch. Requires exact approval. No force, unsigned fallback, reset or shell arguments."
+    :description "Sign literal leaves in this owned worktree or publish its signed HEAD to a nondefault feature. commit accepts exactly operation, workspaceId, expectedHead, paths, message; push accepts exactly operation, workspaceId, expectedHead, remote, branch and optional expectedRemoteHead for an explicitly authorized exact force-with-lease. Do not pass branch to commit. Detached HEAD can be committed before pushing to a named nondefault branch. Requires exact approval. No unconditional force, default branch, unsigned fallback, reset or shell arguments."
     :parameters
     '((:name "operation" :type "string" :required t :enum ("commit" "push"))
       (:name "workspaceId" :type "string" :required t)
@@ -547,7 +578,8 @@ REQUEST-PHASE identifies the one approved PUBLICATION-REQUEST effect step."
       (:name "paths" :type "array" :required nil :items ((type . "string")))
       (:name "message" :type "string" :required nil)
       (:name "remote" :type "string" :required nil)
-      (:name "branch" :type "string" :required nil))
+      (:name "branch" :type "string" :required nil)
+      (:name "expectedRemoteHead" :type "string" :required nil))
     :sensitivity 'restricted :effects '(read write) :idempotency 'non-idempotent
     :prepare-function #'che-tool-vcs-publish--prepare
     :async-prepare-function #'che-tool-vcs-publish--prepare-async

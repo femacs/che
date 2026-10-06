@@ -918,13 +918,12 @@ at different moments.
 
 **Before the wall.** When a request would take more than
 `che-context-compact-at-ratio` of the usable window, the older part of the
-conversation is replaced by a summary.  The summary is written by the session's
-own model (`che-context-auto-summary`, default `model`), which is asked to
-keep exact paths, identifiers and error text in fixed sections; when that
-request cannot be made or fails, the local digest takes its place, so the turn
-is never made worse by trying.  `/compact` runs the same summarization on
-demand.  Nothing is deleted from the session: the summary records the message
-it covers, and the conversation as recorded stays whole.
+conversation is replaced by a local deterministic digest during preparation of
+an actual request. Completed, failed, stopped and cancelled runs never start a
+background model summary after their terminal event. `/compact` explicitly asks
+the session model for a bounded summary; controlled overflow recovery retains its
+existing model-summary path. Nothing is deleted from the session: summaries
+record the covered message anchor, and recorded conversation stays whole.
 `che-context-compaction-keep-share` decides how much recent history stays
 verbatim; the default keeps roughly a sixth of the window.
 
@@ -1491,24 +1490,45 @@ See `../../specs/0021-structured-work-context.md`, `specs/0022-durable-work-plan
 
 ## External Capabilities
 
+### Session Runtime Build
+
+For source checkouts, run `make compile-session-runtime` in an isolated batch
+before starting a new runtime. It compiles the publication, nested-delta and
+Session modules only after all source digests remain unchanged. Compilation does
+not reload an existing Emacs. Newer source takes precedence over stale bytecode.
+Do not compile inside UI callbacks or change tool schemas during a frozen Run.
+`tests/spike/20261006-publication-bytecode.el` measures bounded encoding with and
+without bytecode and requires exact byte equality; it is not a full UI benchmark.
+
 ### Local Content Search
 
 Recursive local content search (`files_find`) runs in a cancellable worker.
 By default it visits at most 5000 entries, reads at most 64 MiB in total and
 returns at most 200 matching files, within a 25-second deadline. Check
 `truncated`, `limit-reason` and `skipped-files` before drawing conclusions.
-Narrow the directory and `file_pattern` regex when a limit is reached. This
-prevents a broad search of logs or project trees from blocking the Emacs UI.
+Narrow the directory and literal `filename_suffix` when a limit is reached.
+Search execution remains outside the Emacs UI thread.
 
-`files_grep` searches a known file using Emacs regular expressions. Alternatives
-need a backslash before the pipe; JSON must escape that backslash:
+Both search tools accept `terms`: a nonempty list of literal keywords. `match`
+is `any` (default), `all`, `prefix`, or `suffix`; all terms must match on the
+same line. Prefix/suffix require one term. Matching is case-sensitive; punctuation
+is ordinary text and no editor regexp syntax is exposed. Queries are limited to
+64 terms, 1024 characters per term and 4096 characters total, without newlines.
+Files are decoded as UTF-8. `files_grep` searches a known file:
 
 ```json
-{"pattern":"alpha\\|beta","path":"src/example.el","context_lines":2}
+{"terms":["alpha","beta"],"match":"any","path":"src/example.el","context_lines":2}
 ```
 
-A plain `alpha|beta` searches for a literal pipe. Check the dialect and scope
-before treating a zero-match result as evidence that code is absent.
+To search for an actual pipe, use `"terms":["alpha|beta"]`. To discover Python
+files containing both keywords on a line:
+
+```json
+{"directory":"src","terms":["alpha","beta"],"match":"all","filename_suffix":".py"}
+```
+
+Zero matches describe the supplied query and searched scope; skipped or truncated
+files cannot establish absence.
 
 Configured-remote ref queries in dangerous mode use the existing user SSH
 configuration, trusted hosts and optional SSH agent. They run asynchronously with

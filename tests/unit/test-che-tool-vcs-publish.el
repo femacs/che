@@ -733,6 +733,61 @@
       (should (zerop (hash-table-count che-authorization--receipts)))
       (should (zerop (hash-table-count che-execution--network-authorizations))))))
 
+
+(ert-deftest che-tool-vcs-publish-exact-lease-replaces-only-matching-feature ()
+  "Real signed history replacement passes, but a stale lease preserves the ref."
+  (che-publish-test--fixture
+    (with-temp-file (expand-file-name "fixture.txt" owned) (insert "rewritten\n"))
+    (che-publish-test--git owned "add" "fixture.txt")
+    (che-publish-test--git owned "commit" "--amend" "-S" "-qm" "test: rewritten")
+    (let* ((head (che-publish-test--git owned "rev-parse" "HEAD"))
+           (call (che-publish-test--call "push" head '("remote" . "origin")
+                                       '("branch" . "feat/fixture")
+                                       (cons "expectedRemoteHead" seed)))
+           (result (che-publish-test--execute call session)))
+      (should (equal "verified" (alist-get 'status result)))
+      (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/feat/fixture")))
+      (che-publish-test--git owned "commit" "--amend" "-S" "-qm" "test: newer rewrite")
+      (let* ((new-head (che-publish-test--git owned "rev-parse" "HEAD"))
+             (stale (che-publish-test--execute
+                     (che-publish-test--call "push" new-head '("remote" . "origin")
+                                            '("branch" . "feat/fixture")
+                                            (cons "expectedRemoteHead" seed)) session)))
+        (should (equal "refused" (alist-get 'status stale)))
+        (should (equal "lease-conflict-refused" (alist-get 'reason stale)))
+        (should (equal head (che-publish-test--git remote "rev-parse" "refs/heads/feat/fixture")))))))
+
+(ert-deftest che-tool-vcs-publish-lease-is-explicit-and-feature-only ()
+  "Malformed leases, commit leases and default-target leases are refused."
+  (che-publish-test--fixture
+    (dolist (bad '(nil "HEAD" "" "*" "abcd"))
+      (should-error (che-tool-vcs-publish--base
+                     (plist-get (che-publish-test--call
+                                 "push" seed '("remote" . "origin") '("branch" . "feat/fixture")
+                                 (cons "expectedRemoteHead" bad)) :arguments))))
+    (should-error (che-tool-vcs-publish--base
+                   (plist-get (che-publish-test--call "commit" seed '("paths" . ["fixture.txt"])
+                               '("message" . "test") (cons "expectedRemoteHead" seed)) :arguments)))
+    (let ((failure (should-error
+                    (che-publish-test--execute
+                     (che-publish-test--call "push" seed '("remote" . "origin")
+                                            '("branch" . "main") (cons "expectedRemoteHead" seed)) session)
+                    :type 'ert-test-failed)))
+      (should (string-match-p "observe-default" (format "%s" failure)))
+      (should (equal seed (che-publish-test--git remote "rev-parse" "refs/heads/main"))))))
+
+(ert-deftest che-tool-vcs-publish-ordinary-and-lease-argv ()
+  "The sealed target and full expected object enter the exact approval command."
+  (let* ((head (make-string 40 ?a)) (old (make-string 40 ?b))
+         (proposal `(("expectedHead" . ,head) ("remote" . "origin")))
+         (facts '((targetRef . "refs/heads/feat/example"))))
+    (should (equal (che-tool-vcs-publish--push-argv proposal facts)
+                   (list "push" "--porcelain" "origin" (concat head ":refs/heads/feat/example"))))
+    (should (equal (che-tool-vcs-publish--push-argv
+                    (append proposal (list (cons "expectedRemoteHead" old))) facts)
+                   (list "push" "--porcelain" (concat "--force-with-lease=refs/heads/feat/example:" old)
+                         "origin" (concat head ":refs/heads/feat/example"))))))
+
 (provide 'test-che-tool-vcs-publish)
 ;;; test-che-tool-vcs-publish.el ends here
 

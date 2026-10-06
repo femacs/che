@@ -2120,12 +2120,12 @@ steps spent on the question left the correction two."
 (ert-deftest che-agent-context-tool-call-restores-session-decoded-object-keys ()
   "Native Session decoding must not make a valid sealed call unrestorable."
   (let* ((call '(("id" . "call-restored") ("name" . "files_find")
-                ("arguments" . (("directory" . "/tmp/") ("pattern" . "needle")))))
+                ("arguments" . (("directory" . "/tmp/") ("terms" . ["needle"])))))
          (decoded (che-session--decoded-json-value
                    (json-parse-string (json-encode call) :object-type 'hash-table
                                       :array-type 'array))))
     (should (equal '(:id "call-restored" :name "files_find"
-                        :arguments (("directory" . "/tmp/") ("pattern" . "needle")))
+                        :arguments (("directory" . "/tmp/") ("terms" . ["needle"])))
                    (che-agent--restore-context-tool-call decoded)))
     (should-error (che-agent--restore-context-tool-call
                    (append decoded '(("name" . "duplicate")))))

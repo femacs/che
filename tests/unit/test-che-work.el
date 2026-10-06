@@ -352,6 +352,32 @@
      (let ((che-tool-caller-current-session other))
        (should-error (che-work-task-output "task-1") :type 'error)))))
 
+(ert-deftest che-work-task-observations-preserve-null-scalars ()
+  "Running task wire results distinguish null from empty arrays and exit zero."
+  (che-test-with-temp-dir
+   (let* ((log-file (expand-file-name "quiet.log" temp-dir))
+          (che-work--tasks (make-hash-table :test 'equal))
+          (task (make-che-work-task :id "typed" :status 'running
+                                    :log-file log-file)))
+     (with-temp-file log-file)
+     (puthash "typed" task che-work--tasks)
+     (let ((summary (che-work-task-summary task))
+           (output (che-work-task-output "typed")))
+       (should (eq (alist-get 'exitCode summary) :json-null))
+       (should (eq (alist-get 'exitCode output) :json-null))
+       (should (eq (alist-get 'endedAt output) :json-null))
+       (let ((wire (che-mdp-encode-tool-result output)))
+         (should (string-match-p "exitCode: null" wire))
+         (should (string-match-p "endedAt: null" wire))
+         (should (string-match-p "terminal: false" wire))))
+     (setf (che-work-task-status task) 'succeeded
+           (che-work-task-exit-code task) 0
+           (che-work-task-ended-at task) "2026-10-06T00:00:00Z")
+     (let ((wire (che-mdp-encode-tool-result (che-work-task-output "typed"))))
+       (should (string-match-p "exitCode: 0" wire))
+       (should (string-match-p "terminal: true" wire))
+       (should-not (string-match-p "endedAt: null" wire))))))
+
 (ert-deftest che-work-task-output-distinguishes-empty-running-and-success ()
   "A quiet successful command is terminal, not an invitation to rerun it."
   (che-test-with-temp-dir

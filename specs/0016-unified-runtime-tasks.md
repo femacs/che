@@ -256,6 +256,10 @@ Agent/tool-caller path, not by calling the process adapter directly.
 `programming_task_output` return one structured observation. The observation
 contains `id`, `status`, `terminal`, `exitCode`, `output`, `offset`,
 `nextOffset`, `totalBytes`, `truncated`, `startedAt` and `endedAt`.
+Public task observations preserve JSON value types: `exitCode` is an integer
+or null while no exit is observed; optional `startedAt`/`endedAt` are strings or
+null. They must never serialize absent scalar values as empty arrays. Internal
+process state may use nil, but the result projection translates it explicitly.
 
 `task_output` is always immediate. Waiting is a separate asynchronous
 `task_await(task_id, timeout_ms)` operation. The runtime converts the relative

@@ -53,6 +53,11 @@ HEAD, remote, branch and number. Keep at most32 records with a ten-minute lifeti
 eviction/expiry refuses later resolution and requires a fresh read. This is local
 membership evidence, not remote CAS, a durable approval or a second Run authority.
 No observation is issued for conflicts or failed/partial reads.
+A model-facing successful thread read includes `observationUse`, stating that its
+identifier permits one resolution and a fresh thread read is required afterwards.
+Refusals distinguish absent-or-consumed, stale, foreign scope and a thread not in
+the observed unresolved set using closed cause codes, without private error text.
+
 
 ## Resolve
 

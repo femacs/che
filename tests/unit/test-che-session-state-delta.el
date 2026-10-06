@@ -122,4 +122,45 @@
     (should-error (che-session-delta-expand (che-test-delta-raw '((kind . "reuse"))) :absent))
     (should-error (che-session-delta-expand (che-test-delta-raw '((kind . "reuse"))) previous 65))))
 
+(ert-deftest che-session-state-delta-detached-json-objects-collapse-to-reuse ()
+  "Detached hash objects compare by ordered JSON content, not Lisp identity."
+  (let* ((fixture '((body . [((id . "one") (result . "same"))
+                            ((id . "two") (result . :json-false))])
+                   (null)))
+         (old (che-test-delta-raw fixture))
+         (next (che-test-delta-raw fixture)))
+    (should-not (equal old next))
+    (should (equal (che-session-delta-build next old) '((kind . "reuse"))))
+    (let ((changed (che-test-delta-raw fixture)))
+      (puthash "result" "changed" (aref (gethash "body" changed) 1))
+      (let ((patch (che-test-delta-raw (che-session-delta-build changed old))))
+        (should (equal (json-encode (che-session-delta-expand patch old))
+                       (json-encode changed)))
+        (should (equal (gethash "result" (aref (gethash "body" old) 1)) :json-false))))
+    (dolist (fixture '(((null) (body . [((id . "one") (result . "same"))
+                                       ((id . "two") (result . :json-false))]))
+                       ((body . [((id . "one") (result . "same"))]))))
+      (let* ((next (che-test-delta-raw fixture))
+             (patch (che-session-delta-build next old)))
+        (should-not (equal patch '((kind . "reuse"))))
+        (should (equal (json-encode (che-session-delta-expand (che-test-delta-raw patch) old))
+                       (json-encode next)))))))
+
+(ert-deftest che-session-state-delta-cloned-object-tail-has-bounded-patch ()
+  "Appending one result does not repeat unchanged detached object members."
+  (let* ((rows (cl-loop for index below 100
+                        collect (list (cons 'id index)
+                                      (cons 'output (make-string 1024 ?x))
+                                      (cons 'status "done"))))
+         (old (che-test-delta-raw (list (cons 'rows (vconcat rows)))))
+         (next (che-test-delta-raw
+                (list (cons 'rows (vconcat (append rows '(((id . 100) (output . "new")))))))))
+         (patch (che-session-delta-build next old))
+         (wire (json-encode patch)))
+    (should (< (string-bytes wire) 3000))
+    (should (equal (json-encode (che-session-delta-expand (che-test-delta-raw patch) old))
+                   (json-encode next)))
+    (message "DETACHED-OBJECT-DELTA full=%d patch=%d"
+             (string-bytes (json-encode next)) (string-bytes wire))))
+
 (provide 'test-che-session-state-delta)

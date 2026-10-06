@@ -10,6 +10,10 @@
                   ("Publication plan identity or digest changed" . "publication-identity-changed")
                   ("Publication HEAD observation differs" . "head-changed")
                   ("Conversation observation absent, stale or foreign" . "conversation-observation-invalid")
+                  ("Thread observation absent or consumed" . "thread-observation-absent-or-consumed")
+                  ("Thread observation stale" . "thread-observation-stale")
+                  ("Thread observation scope differs" . "thread-observation-scope-differs")
+                  ("Thread is not an observed unresolved member" . "thread-not-observed-unresolved")
                   ("private-credential=fixture-secret" . "unclassified")))
     (let ((checks 0) success refused)
       (cl-letf (((symbol-function 'che-tool-pr-state--plan)
@@ -54,8 +58,8 @@
                   "observe-upstream-remote"
                   (che-execution-record-create :status 'cancelled :attempts '((:exit-code 1)))))))
 
-(ert-deftest che-pr-state-native-missing-upstream-keeps-cause ()
-  "A real local config exit must reach the caller without hosting requests."
+(ert-deftest che-pr-state-native-partial-upstream-keeps-cause ()
+  "Partial upstream configuration refuses locally before any hosting request."
   (che-publish-test--fixture
     (che-publish-test--git source "config" "--unset-all" "branch.feat/fixture.remote")
     (let (prepared refused handle)
@@ -72,9 +76,32 @@
                 (accept-process-output nil 0.01)))
             (should-not prepared)
             (should (equal refused
-                           "PR state preparation refused at observe-upstream-remote: local-upstream-remote-absent"))
-            (should (= 4 (hash-table-count che-execution--records))))
+                           "PR state preparation refused at observe-upstream-ref: postcondition-refused"))
+            (should (= 5 (hash-table-count che-execution--records))))
         (when handle (che-tool-caller-cancel-handle handle))))))
+
+
+(ert-deftest che-pr-state-local-head-diagnostic-does-not-imply-host-drift ()
+  "Real local conflicts distinguish workspace from tracking ref before host access."
+  (che-publish-test--fixture
+    (che-publish-test--git owned "commit" "--allow-empty" "-S" "-qm" "test: local head")
+    (let ((head (che-publish-test--git owned "rev-parse" "HEAD")))
+      (dolist (case `((,seed . "local workspace HEAD") (,head . "local published tracking HEAD")))
+        (let (prepared refused handle)
+          (unwind-protect
+              (progn
+                (setq handle (che-tool-pr-state--prepare-async
+                              (che-tool-forge-get 'pr_inspect)
+                              (che-pr-state-test--call "pr_inspect" (car case))
+                              (lambda (value) (setq prepared value))
+                              (lambda (value) (setq refused value))))
+                (let ((deadline (+ (float-time) 5)))
+                  (while (and (not prepared) (not refused) (< (float-time) deadline))
+                    (accept-process-output nil 0.01)))
+                (should-not prepared)
+                (should (string-match-p (regexp-quote (cdr case)) refused))
+                (should (string-match-p "no hosted PR metadata has been read" refused)))
+            (when handle (che-tool-caller-cancel-handle handle))))))))
 
 (provide 'test-che-tool-vcs-z-preparation-diagnostics)
 ;;; test-che-tool-vcs-z-preparation-diagnostics.el ends here
