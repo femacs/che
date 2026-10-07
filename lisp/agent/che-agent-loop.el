@@ -242,6 +242,13 @@
        (evidence (type . "array") (items (type . "string")) (maxItems . 8))
        (next_action (type . "string") (minLength . 1) (maxLength . 1000))
        (repeat_calls (type . "integer") (minimum . 0) (maximum . 24))
+       (repeat_call
+        (type . "object")
+        (description . "Required for positive repeat_calls only: exact observation tool and arguments. Unrelated calls do not consume this allowance.")
+        (properties (name (type . "string") (minLength . 1))
+                    (arguments (type . "object")))
+        (required . ["name" "arguments"])
+        (additionalProperties . :json-false))
        (stop_condition (type . "string") (minLength . 1) (maxLength . 1000)))
       (required . ["objective" "finding" "evidence" "next_action" "repeat_calls" "stop_condition"])
       (additionalProperties . :json-false))))
@@ -258,7 +265,9 @@
    " progress. Novel output is evidence, not proof of relevance: state how it"
    " advances the user's goal. Command changes and bookkeeping alone are not"
    " progress. For necessary polling or repeated sampling, declare repeat_calls"
-   " before starting, with its reason in finding and a concrete stop_condition."
+   " before starting, with repeat_call naming the exact observation and arguments,"
+   " its reason in finding and a concrete stop_condition. Unrelated calls remain"
+   " subject to review; an active allowance cannot change targets."
    " The total repeat allowance is 24 calls between real mutations/verifications;"
    " rewording reports cannot renew it. Permission refusals and overall budgets"
    " always remain enforced. Stop or report a blocker if evidence no longer"
@@ -2737,8 +2746,8 @@ refused tool be retried with a new directory until the run looped."
               (che-agent--progress-canonical-value item omitted-fields)) value))
    (t value)))
 
-(defun che-agent--progress-inspection-key (call)
-  "Hash actual inspection semantics rather than only scheduler resources."
+(defun che-agent--progress-operation-key (call)
+  "Hash declared operation semantics without preparing or authorizing CALL."
   (let* ((arguments (plist-get call :arguments))
          (name (plist-get call :name))
          (process-p (member name '("process_run" "process_pipeline")))
@@ -2747,16 +2756,21 @@ refused tool be retried with a new directory until the run looped."
               (progn
                 (require 'che-tool-process)
                 (che-tool-process--normalized-plan call))
-            arguments))
-         (resources
-          (sort (delete-dups
-                 (mapcar (lambda (access) (format "%s" (plist-get access :resource)))
-                         (che-tool-caller-call-resource-accesses call))) #'string<)))
+            arguments)))
     (secure-hash 'sha256
                  (prin1-to-string
-                  (list name resources
-                        (che-agent--progress-canonical-value
-                         semantics (and process-p '("digest" "timeoutMs"))))))))
+                  (list name (che-agent--progress-canonical-value
+                              semantics (and process-p '("digest" "timeoutMs"))))))))
+
+(defun che-agent--progress-inspection-key (call)
+  "Hash actual operation semantics and scheduler resources for CALL."
+  (let ((resources
+         (sort (delete-dups
+                (mapcar (lambda (access) (format "%s" (plist-get access :resource)))
+                        (che-tool-caller-call-resource-accesses call))) #'string<)))
+    (secure-hash 'sha256
+                 (prin1-to-string (list (che-agent--progress-operation-key call)
+                                       resources)))))
 
 (defun che-agent--progress-result-digest (result &optional call)
   "Hash task observations in RESULT, excluding runtime envelopes for CALL."
@@ -2846,6 +2860,8 @@ progress, and remains subject to inspection review and unchanged-retry policy."
              (_contract-recovered
               (when (and (not refusal) (not (car failures)))
                 (che-agent-progress-recover-contract state (plist-get call :name))))
+             (inspection-key (and (eq observation-kind 'inspection)
+                                  (che-agent--progress-inspection-key call)))
              (event
               (unless (and refusal-key (gethash refusal-key observed-refusals))
                 (when refusal-key (puthash refusal-key t observed-refusals))
@@ -2853,12 +2869,14 @@ progress, and remains subject to inspection review and unchanged-retry policy."
                  state observation-kind
                  (pcase observation-kind
                    ('refusal refusal-key)
-                   ('inspection (concat (che-agent--progress-inspection-key call) ":" digest))
+                   ('inspection (concat inspection-key ":" digest))
                    (_ nil))
-                 (and refusal
-                      (plist-put (copy-sequence refusal) :tool
-                                 (or (plist-get refusal :tool)
-                                     (plist-get call :name) "tool")))))))
+                 (if refusal
+                     (plist-put (copy-sequence refusal) :tool
+                                (or (plist-get refusal :tool)
+                                    (plist-get call :name) "tool"))
+                   (and (eq observation-kind 'inspection)
+                        (list :inspection-key (che-agent--progress-operation-key call))))))))
         (unless (or refusal (car failures) (eq kind 'neutral))
           (che-agent-progress-record-evidence
            state (che-agent-tool-call-id call) digest))
@@ -3118,7 +3136,8 @@ TRUNCATED is non-nil when tool calls were refused for length."
              failed
              (message
               (condition-case err
-                  (che-agent-progress-report state (plist-get call :arguments))
+                  (che-agent-progress-report state (plist-get call :arguments)
+                                             #'che-agent--progress-operation-key)
                 (error (setq failed t)
                        (concat "Error: " (error-message-string err))))))
         (when (and was-reminded (not failed)

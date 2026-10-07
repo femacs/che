@@ -24,12 +24,27 @@
     (error "Invalid workflow path"))
   path)
 
+(defun che-tool-pr-workflow--validate-binding (args)
+  "Validate explicit workflow binding without inferring an upstream PR."
+  (let ((binding (che-tool-vcs--argument args "runBinding")))
+    (unless (member binding '(nil "owned-pr" "repository"))
+      (error "Invalid workflow binding"))
+    (if (equal binding "repository")
+        (progn
+          (che-tool-vcs-publish--oid (che-tool-vcs--argument args "runHead"))
+          (che-tool-pr-state--string (che-tool-vcs--argument args "runBranch") 512))
+      (when (or (assoc-string "runHead" args) (assoc-string "runBranch" args))
+        (error "Repository run identity requires repository binding")))))
+
 (defun che-tool-pr-workflow--scope (plan)
   "Return immutable complete PLAN scope for the observed run."
   (let ((proposal (alist-get 'proposal plan)))
     (json-encode (list (che-tool-pr-state--thread-scope plan)
                        (che-tool-vcs--argument proposal "runId")
-                       (che-tool-vcs--argument proposal "workflowPath")))))
+                       (che-tool-vcs--argument proposal "workflowPath")
+                       (or (che-tool-vcs--argument proposal "runBinding") "owned-pr")
+                       (che-tool-vcs--argument proposal "runHead")
+                       (che-tool-vcs--argument proposal "runBranch")))))
 
 (defun che-tool-pr-workflow--member (plan)
   "Validate PLAN's actual replay membership and return its detached observation."
@@ -45,9 +60,11 @@
                        :null-object nil)))
 
 (defun che-tool-pr-workflow--remember (plan data)
-  "Issue membership only for a completed pull_request_target DATA observation."
+  "Issue membership only for a completed matching explicit run binding."
   (when (and (equal (alist-get 'status data) "completed")
-             (equal (alist-get 'event data) "pull_request_target"))
+             (equal (alist-get 'event data)
+                    (if (equal (che-tool-vcs--argument (alist-get 'proposal plan) "runBinding")
+                               "repository") "workflow_run" "pull_request_target")))
     (when (>= (hash-table-count che-tool-pr-workflow--observations) 32)
       (let (oldest oldest-time)
         (maphash (lambda (key record)
@@ -103,14 +120,19 @@
   (let* ((proposal (alist-get 'proposal plan))
          (repo (alist-get 'repository plan))
          (api-repo (concat "https://api.github.com/repos/" repo))
-         (head (che-tool-vcs--argument proposal "expectedHead"))
-         (branch (che-tool-vcs--argument proposal "branch"))
+         (repository-binding (equal (che-tool-vcs--argument proposal "runBinding") "repository"))
+         (head (che-tool-vcs--argument proposal (if repository-binding "runHead" "expectedHead")))
+         (branch (che-tool-vcs--argument proposal (if repository-binding "runBranch" "branch")))
          (remote (che-tool-vcs--argument proposal "remote")))
     (and (= (alist-get 'id data) (che-tool-vcs--argument proposal "runId"))
          (equal (alist-get 'path data) (che-tool-vcs--argument proposal "workflowPath"))
          (equal (alist-get 'repository data) repo) (equal (alist-get 'headRepository data) repo)
          (equal (alist-get 'headSha data) head) (equal (alist-get 'headBranch data) branch)
-         (= 1 (seq-count
+         (if repository-binding
+             (and (equal (alist-get 'event data) "workflow_run")
+                  (equal (concat "refs/remotes/" remote "/" branch)
+                         (alist-get 'defaultRef (alist-get 'facts plan))))
+           (= 1 (seq-count
                (lambda (pr)
                  (and (= (alist-get 'number pr) (che-tool-vcs--argument proposal "number"))
                       (equal (alist-get 'headSha pr) head) (equal (alist-get 'headRef pr) branch)
@@ -118,7 +140,7 @@
                       (equal (alist-get 'baseRepository pr) api-repo)
                       (equal (concat "refs/remotes/" remote "/" (alist-get 'baseRef pr))
                              (alist-get 'defaultRef (alist-get 'facts plan)))))
-               (alist-get 'pullRequests data))))))
+               (alist-get 'pullRequests data)))))))
 
 (defun che-tool-pr-workflow--ack (text)
   "Require the fixed replay endpoint's HTTP201 acknowledgement in TEXT."

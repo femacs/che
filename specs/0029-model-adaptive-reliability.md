@@ -196,8 +196,10 @@ control `progress_report`, sent alone as a Model Response tool call. Ordinary
 turns must perform work rather than periodic reporting. The model is asked for
 a report only after a local anomaly reminder or to declare necessary repetition;
 there is no separate model-based stagnation judge. It requires
-exactly `objective`, `finding`, `evidence` (up to eight successful tool-call IDs),
-`next_action`, `repeat_calls` (0..24) and `stop_condition`. Successful tool results
+`objective`, `finding`, `evidence` (up to eight successful tool-call IDs),
+`next_action`, `repeat_calls` (0..24) and `stop_condition`. A positive allowance
+also requires `repeat_call`, an object with exactly `name` and `arguments` for
+the intended observation. Zero-repeat reports omit it. Successful tool results
 show a `Progress call ID` naming the exact tool-call ID accepted here. Lifecycle
 `Evidence ID`, execution IDs and task IDs have separate owners and are not report
 references. Unknown references are rejected with an explicit namespace explanation
@@ -232,7 +234,13 @@ Before polling, sampling or another necessary repeated operation, the model can
 request a positive repeat allowance, explaining why in `finding` and stating a
 concrete stop condition. It need not invent new evidence for an intentional wait.
 The allowance totals at most 24 calls between real mutations/verifications and is
-consumed by inspection calls regardless of their command. Allocated and consumed
+bound to the normalized operation identity of `repeat_call`, excluding result
+content so a changing poll result remains eligible. Only matching inspections
+consume the allowance. Unrelated searches, commands or bookkeeping remain subject
+to ordinary review; they cannot borrow polling intent. While calls remain, another
+report cannot change the target. Target validation and normalization must finish
+before any counter or evidence mutation. The bounded durable shape includes only
+the operation digest, not duplicate arguments. Allocated and consumed
 calls cannot be renewed by more reports, new wording or a restart. After exhaustion,
 ordinary review thresholds resume. The stop condition is a model obligation, not an
 arbitrary expression executed by the runtime. The request does not grant authority,

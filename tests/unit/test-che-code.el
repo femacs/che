@@ -51,7 +51,7 @@
   (let ((prompt (che-code--compose-system-prompt)))
     (should (string-match-p
              (regexp-quote
-              "Use the narrowest deterministic verification that covers the changed behavior")
+              "Verify task criteria with the narrowest sufficient check")
              prompt))
     (should (string-match-p
              (regexp-quote
@@ -71,6 +71,8 @@
       (should (string-match-p "Exclude delivered candidates" prompt))
       (should (string-match-p "continue within the authorized scope" prompt))
       (should (string-match-p "Pre-existing behavior that violates explicit acceptance criteria remains in scope" prompt))
+      (should (string-match-p "use authorized probes for required runtime behavior" prompt))
+      (should (string-match-p "Report nonessential evidence limits and stop when criteria are met" prompt))
       (should (string-match-p "never weaken those criteria or their regression assertions" prompt))
       (should (string-match-p "Preserve user work" prompt)))))
 

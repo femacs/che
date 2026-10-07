@@ -53,6 +53,7 @@ research, and never advances either refusal threshold.")
   (review-count 0)
   (repeat-remaining 0)
   (repeat-spent 0)
+  repeat-key
   evidence
   used-evidence
   findings
@@ -66,7 +67,7 @@ research, and never advances either refusal threshold.")
   '((lastInspectionKey . last-inspection-key)
     (sameInspectionCount . same-inspection-count)
     (reviewCount . review-count) (repeatRemaining . repeat-remaining)
-    (repeatSpent . repeat-spent) (evidence . evidence)
+    (repeatSpent . repeat-spent) (repeatKey . repeat-key) (evidence . evidence)
     (usedEvidence . used-evidence) (findings . findings)
     (lastRefusalKey . last-refusal-key) (sameRefusalCount . same-refusal-count)
     (warningCount . warning-count) (reminder . reminder) (stopReason . stop-reason)))
@@ -112,6 +113,10 @@ research, and never advances either refusal threshold.")
          (t (unless (or (null value) (stringp value))
               (error "Invalid durable progress string"))))
         (setf (cl-struct-slot-value 'che-agent-progress-state slot state) value)))
+    (when (and (> (che-agent-progress-state-repeat-remaining state) 0)
+               (not (and (stringp (che-agent-progress-state-repeat-key state))
+                         (not (string-blank-p (che-agent-progress-state-repeat-key state))))))
+      (error "Invalid durable repetition target"))
     (unless (<= (+ (che-agent-progress-state-repeat-spent state)
                    (che-agent-progress-state-repeat-remaining state))
                 che-agent-progress-repeat-budget)
@@ -125,8 +130,9 @@ research, and never advances either refusal threshold.")
     (setf (che-agent-progress-state-evidence state)
           (seq-take (che-agent-progress-state-evidence state) 32))))
 
-(defun che-agent-progress-report (state arguments)
+(defun che-agent-progress-report (state arguments &optional normalize-call)
   "Validate a model progress report in ARGUMENTS against STATE.
+NORMALIZE-CALL maps a declared repeat call to its operation digest.
 Reports never clear refusal counters or replenish repetition allowance."
   (let* ((fields '("objective" "finding" "evidence" "next_action"
                    "repeat_calls" "stop_condition"))
@@ -135,12 +141,15 @@ Reports never clear refusal counters or replenish repetition allowance."
          (repeat (funcall get "repeat_calls"))
          (finding (funcall get "finding"))
          (finding-key (and (stringp finding) (secure-hash 'sha256 finding)))
-         digests)
+         (target (funcall get "repeat_call"))
+         repeat-key digests)
     (unless (and (listp arguments)
                  (seq-every-p (lambda (entry) (stringp (car-safe entry))) arguments)
                  (equal (sort (mapcar #'car arguments) #'string<)
-                        (sort (copy-sequence fields) #'string<)))
-      (error "Invalid progress_report: provide exactly objective, finding, evidence, next_action, repeat_calls and stop_condition"))
+                        (sort (if (assoc "repeat_call" arguments)
+                                  (cons "repeat_call" (copy-sequence fields))
+                                (copy-sequence fields)) #'string<)))
+      (error "Invalid progress_report: provide objective, finding, evidence, next_action, repeat_calls and stop_condition; repeat_call is only for positive repeat_calls"))
     (dolist (key '("objective" "finding" "next_action" "stop_condition"))
       (let ((value (funcall get key)))
         (unless (and (stringp value) (not (string-blank-p value)))
@@ -154,6 +163,29 @@ Reports never clear refusal counters or replenish repetition allowance."
     (unless (and (integerp repeat) (<= 0 repeat che-agent-progress-repeat-budget))
       (error "Invalid progress_report: repeat_calls must be an integer between 0 and %d"
              che-agent-progress-repeat-budget))
+    (if (> repeat 0)
+        (progn
+          (unless (and (listp target) (= (length target) 2)
+                       (equal (sort (mapcar #'car target) #'string<)
+                              '("arguments" "name"))
+                       (stringp (cdr (assoc "name" target)))
+                       (not (string-blank-p (cdr (assoc "name" target))))
+                       (listp (cdr (assoc "arguments" target)))
+                       (seq-every-p (lambda (entry) (stringp (car-safe entry)))
+                                    (cdr (assoc "arguments" target)))
+                       (functionp normalize-call))
+            (error "Positive repeat_calls requires repeat_call with name and arguments"))
+          (setq repeat-key
+                (funcall normalize-call
+                         (list :name (cdr (assoc "name" target))
+                               :arguments (cdr (assoc "arguments" target)))))
+          (unless (and (stringp repeat-key) (not (string-empty-p repeat-key)))
+            (error "Invalid repeat_call operation identity"))
+          (when (and (> (che-agent-progress-state-repeat-remaining state) 0)
+                     (not (equal repeat-key (che-agent-progress-state-repeat-key state))))
+            (error "Active repetition allowance cannot change its observation target")))
+      (when (assoc "repeat_call" arguments)
+        (error "Zero repeat_calls must omit repeat_call")))
     (when (che-agent-progress-state-stop-reason state)
       (error "A terminal progress stop cannot be reopened"))
     (dolist (ref (append refs nil))
@@ -201,6 +233,8 @@ Reports never clear refusal counters or replenish repetition allowance."
             (delete-dups
              (append digests (che-agent-progress-state-used-evidence state))))
       (push finding-key (che-agent-progress-state-findings state)))
+    (when (> repeat 0)
+      (setf (che-agent-progress-state-repeat-key state) repeat-key))
     (cl-incf (che-agent-progress-state-repeat-remaining state) repeat)
     (setf (che-agent-progress-state-review-count state) 0
           (che-agent-progress-state-same-inspection-count state) 0
@@ -230,7 +264,7 @@ Keep refusal counts and stop boundaries; do not demand the accepted report again
              "Call progress_report alone with objective, finding, evidence "
              "(successful Progress call IDs), next_action, repeat_calls and stop_condition. "
              "Explain how the finding advances the task. For necessary repeated "
-             "observations declare bounded repeat_calls before continuing. "
+             "observations declare bounded repeat_calls with repeat_call before continuing. "
              "This does not resolve any permission refusal or extend global budgets.")
      (che-agent-progress-state-review-count state)
      (che-agent-progress-state-same-inspection-count state))))
@@ -245,6 +279,7 @@ refused call is the loop the refusal count exists to end."
         (che-agent-progress-state-review-count state) 0
         (che-agent-progress-state-repeat-remaining state) 0
         (che-agent-progress-state-repeat-spent state) 0
+        (che-agent-progress-state-repeat-key state) nil
         (che-agent-progress-state-evidence state) nil
         (che-agent-progress-state-used-evidence state) nil
         (che-agent-progress-state-findings state) nil
@@ -316,7 +351,7 @@ the next."
           "a concrete blocker. Call progress_report alone with objective, finding, "
           "successful tool-call IDs as evidence, next_action, repeat_calls and "
           "stop_condition. For intentional polling or sampling, declare a bounded "
-          "repeat_calls allowance; it cannot be renewed without real progress.")
+          "repeat_calls allowance with repeat_call; it cannot be renewed without real progress.")
          reason))
   (list :event 'stagnation-detected
         :reason reason
@@ -379,7 +414,9 @@ stagnation event."
     ('neutral nil)
     ((or 'inspection 'activity)
      (if (and (eq kind 'inspection)
-              (> (che-agent-progress-state-repeat-remaining state) 0))
+              (> (che-agent-progress-state-repeat-remaining state) 0)
+              (equal (or (plist-get detail :inspection-key) key)
+                     (che-agent-progress-state-repeat-key state)))
          (progn
            (cl-decf (che-agent-progress-state-repeat-remaining state))
            (cl-incf (che-agent-progress-state-repeat-spent state))

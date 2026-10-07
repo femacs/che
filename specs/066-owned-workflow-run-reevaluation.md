@@ -16,9 +16,15 @@ query/program, log/artifact download or credential change is allowed.
 Accept observation only when run id/path, canonical repository/head repository,
 published expected HEAD/branch and exactly one associated numbered PR
 head/base identities match this owned Session/Task scope. Valid identity drift
-is conflict, malformed/duplicate/incomplete output refused. Only a completed
-pull_request_target run yields a process-local replay membership observation.
-The scope includes Session/Task/repository/workspace/HEAD/upstream/PR/run/path;
+is conflict, malformed/duplicate/incomplete output refused. The default runBinding=owned-pr accepts only a completed pull_request_target
+run for replay. An explicit runBinding=repository instead requires runHead and
+runBranch to match the actual same-repository run; runBranch must be the observed
+default branch and event must be workflow_run. This supports downstream evaluator
+workflows whose own SHA belongs to the default branch. This binding makes no
+associated PR, upstream-event, gate-success or readiness claim. The active Task
+must independently verify the workflow purpose and its relationship to the goal.
+Only a completed matching run yields process-local replay membership.
+The scope includes Session/Task/repository/workspace/HEAD/upstream/PR/run/path/runBinding/runHead/runBranch;
 bound retention32 and lifetime600seconds. No guessed check id/URL yields authority.
 
 ## Replay

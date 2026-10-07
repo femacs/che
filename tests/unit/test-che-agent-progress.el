@@ -50,7 +50,7 @@
     (dotimes (_ 2) (che-agent-progress-observe state 'refusal "files_read:boundary" refusal))
     (dotimes (i 12) (che-agent-progress-observe state 'inspection (format "observation-%d" i)))
     (che-agent-progress-record-evidence state "read-1" "observed-result")
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
       (che-agent-progress-test--report 0 ["read-1"] "Located the missing task boundary"))
     (let ((text (che-agent-progress-test--request-text state)))
       (should (string-match-p "files_read:boundary" text))
@@ -420,13 +420,21 @@ the same tool are different operations."
     (setcdr (assq 'repeatRemaining data) 25)
     (should-error (che-agent-progress-state-from-alist data))))
 
+(defun che-agent-progress-test--submit (state arguments)
+  "Submit ARGUMENTS with a deterministic pure-state operation normalizer."
+  (che-agent-progress-report state arguments (lambda (_) "poll")))
+
 (defun che-agent-progress-test--report (&optional repeats evidence finding)
-  (list (cons "objective" "Find the cause")
-        (cons "finding" (or finding "A bounded observation is needed"))
-        (cons "evidence" (or evidence []))
-        (cons "next_action" "Observe then decide")
-        (cons "repeat_calls" (or repeats 0))
-        (cons "stop_condition" "Stop when state settles or budget expires")))
+  (append
+   (list (cons "objective" "Find the cause")
+         (cons "finding" (or finding "A bounded observation is needed"))
+         (cons "evidence" (or evidence []))
+         (cons "next_action" "Observe then decide")
+         (cons "repeat_calls" (or repeats 0))
+         (cons "stop_condition" "Stop when state settles or budget expires"))
+   (when (> (or repeats 0) 0)
+     (copy-tree '(("repeat_call" . (("name" . "files_read")
+                                     ("arguments" . (("path" . "poll"))))))))))
 
 (ert-deftest che-agent-progress-changing-commands-requires-task-review ()
   (let ((state (che-agent-progress-state-create)))
@@ -439,12 +447,12 @@ the same tool are different operations."
 
 (ert-deftest che-agent-progress-repeat-intent-is-bounded-and-durable ()
   (let ((state (che-agent-progress-state-create)))
-    (che-agent-progress-report state (che-agent-progress-test--report 24))
+    (che-agent-progress-test--submit state (che-agent-progress-test--report 24))
     (dotimes (_ 12) (che-agent-progress-observe state 'inspection "poll"))
     (setq state (che-agent-progress-state-from-alist
                  (che-agent-progress-state-to-alist state)))
     (should (= 12 (che-agent-progress-state-repeat-remaining state)))
-    (should-error (che-agent-progress-report state (che-agent-progress-test--report 1)))
+    (should-error (che-agent-progress-test--submit state (che-agent-progress-test--report 1)))
     (dotimes (_ 12) (che-agent-progress-observe state 'inspection "poll"))
     (should-not (che-agent-progress-state-stop-reason state))
     (dotimes (_ 12) (che-agent-progress-observe state 'inspection "poll"))
@@ -457,33 +465,33 @@ the same tool are different operations."
          (report (che-agent-progress-test--report 0 ["read-1"] finding)))
     (che-agent-progress-record-evidence state "read-1" "successful-result")
     (let* ((before (che-agent-progress-state-to-alist state))
-           (failure (should-error (che-agent-progress-report state report)))
+           (failure (should-error (che-agent-progress-test--submit state report)))
            (message (error-message-string failure)))
       (should (string-match-p "finding has 1033 characters; maximum 1000" message))
       (should-not (string-match-p "private-diagnostic-content-marker" message))
       (should (equal before (che-agent-progress-state-to-alist state))))
     (setcdr (assoc "finding" report) (make-string 1000 ?x))
-    (che-agent-progress-report state report)
+    (che-agent-progress-test--submit state report)
     (should (member (secure-hash 'sha256 (make-string 1000 ?x))
                     (che-agent-progress-state-findings state)))))
 
 (ert-deftest che-agent-progress-report-needs-new-successful-evidence ()
   (let ((state (che-agent-progress-state-create)))
-    (should-error (che-agent-progress-report state (che-agent-progress-test--report)))
-    (should-error (che-agent-progress-report state
+    (should-error (che-agent-progress-test--submit state (che-agent-progress-test--report)))
+    (should-error (che-agent-progress-test--submit state
                     (che-agent-progress-test--report 0 ["missing"])))
     (che-agent-progress-record-evidence state "call-1" "output-1")
     (dotimes (_ 6) (che-agent-progress-observe state 'inspection "same"))
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
       (che-agent-progress-test--report 0 ["call-1"] "Found cause"))
     (should-not (che-agent-progress-state-reminder state))
     (che-agent-progress-record-evidence state "call-2" "output-1")
-    (should-error (che-agent-progress-report state
+    (should-error (che-agent-progress-test--submit state
                     (che-agent-progress-test--report 0 ["call-2"] "Reworded cause")))
     (che-agent-progress-record-evidence state "call-3" "output-2")
-    (should-error (che-agent-progress-report state
+    (should-error (che-agent-progress-test--submit state
                     (che-agent-progress-test--report 0 ["call-3"] "Found cause")))
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
       (che-agent-progress-test--report 0 ["call-3"] "Confirmed narrow candidate"))
     (should (= 0 (che-agent-progress-state-review-count state)))))
 
@@ -491,12 +499,12 @@ the same tool are different operations."
   (let ((state (che-agent-progress-state-create))
         (refusal (che-agent-progress-test--refusal "files_read" 'boundary)))
     (dotimes (_ 2) (che-agent-progress-observe state 'refusal "read:boundary" refusal))
-    (che-agent-progress-report state (che-agent-progress-test--report 10))
+    (che-agent-progress-test--submit state (che-agent-progress-test--report 10))
     (should (= 2 (che-agent-progress-state-same-refusal-count state)))
     (should (che-agent-progress-state-reminder state))
     (dotimes (_ 2) (che-agent-progress-observe state 'refusal "read:boundary" refusal))
     (should (che-agent-progress-state-stop-reason state))
-    (should-error (che-agent-progress-report state (che-agent-progress-test--report 1)))))
+    (should-error (che-agent-progress-test--submit state (che-agent-progress-test--report 1)))))
 
 (ert-deftest che-agent-progress-distinct-process-semantics-and-prepared-calls ()
   (require 'che-tool-process)
@@ -588,8 +596,9 @@ the same tool are different operations."
                         '(:content "done")) calls))
                 ((symbol-function 'che-tool-caller-execute-async)
                  (lambda (&rest _) (setq ordinary t) (error "No mixed call may execute"))))
-        (setq run (che-agent-start
+        (setq run (che-agent-test--start-and-settle
                    (list :provider 'kimi-code
+                         :session (che-session-create "Progress control" 'kimi-code)
                          :messages (list (che-agent-test--user-message))
                          :on-event #'ignore))))
       (should-not (che-agent-run-state-reason run))
@@ -614,10 +623,12 @@ the same tool are different operations."
                       '(:content "done")) calls))
               ((symbol-function 'che-tool-caller-execute-async)
                (lambda (&rest _) (setq ordinary t) (error "Not an ordinary tool"))))
-      (setq run (che-agent-start
+      (setq run (che-agent-test--start-and-settle
                  (list :provider 'kimi-code
+                         :session (che-session-create "Progress control" 'kimi-code)
                        :messages (list (che-agent-test--user-message))
                        :on-event #'ignore))))
+    (should-not (che-agent-run-state-reason run))
     (should (che-agent-run-state-done run))
     (should-not ordinary)
     (should (= 8 (che-agent-progress-state-repeat-remaining
@@ -657,15 +668,15 @@ the same tool are different operations."
 
 (ert-deftest che-agent-progress-evidence-report-cannot-clear-refusal-or-replenish-intent ()
   (let ((state (che-agent-progress-state-create)))
-    (che-agent-progress-report state (che-agent-progress-test--report 24))
+    (che-agent-progress-test--submit state (che-agent-progress-test--report 24))
     (dotimes (_ 24) (che-agent-progress-observe state 'inspection "poll"))
     (che-agent-progress-observe state 'refusal "read:boundary"
       (che-agent-progress-test--refusal "read" 'boundary))
     (che-agent-progress-record-evidence state "read" "new-result")
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
       (che-agent-progress-test--report 0 ["read"] "State finally settled"))
     (should (= 1 (che-agent-progress-state-same-refusal-count state)))
-    (should-error (che-agent-progress-report state (che-agent-progress-test--report 1)))
+    (should-error (che-agent-progress-test--submit state (che-agent-progress-test--report 1)))
     (should (equal (che-agent-progress-state-to-alist state)
                    (che-agent-progress-state-to-alist
                     (che-agent-progress-state-from-alist
@@ -691,13 +702,13 @@ the same tool are different operations."
           (cl-loop for i below 127 collect (format "used-%d" i)))
     (che-agent-progress-record-evidence state "new-1" "new-result-1")
     (che-agent-progress-record-evidence state "new-2" "new-result-2")
-    (should-error (che-agent-progress-report state
+    (should-error (che-agent-progress-test--submit state
                     (che-agent-progress-test--report 0 ["new-1" "new-2"] "Two findings")))
     (should (= 127 (length (che-agent-progress-state-used-evidence state))))
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
       (che-agent-progress-test--report 0 ["new-1"] "One finding"))
     (should (= 128 (length (che-agent-progress-state-used-evidence state))))
-    (should-error (che-agent-progress-report state
+    (should-error (che-agent-progress-test--submit state
                     (che-agent-progress-test--report 0 ["new-2"] "Another finding")))))
 
 (ert-deftest che-agent-progress-unstructured-process-outcomes-remain-observable ()
@@ -707,10 +718,10 @@ the same tool are different operations."
 (ert-deftest che-agent-progress-durable-json-roundtrip-preserves-consumption ()
   (let ((state (che-agent-progress-state-create))
         (json-object-type 'alist) (json-key-type 'symbol) (json-array-type 'vector))
-    (che-agent-progress-report state (che-agent-progress-test--report 8))
+    (che-agent-progress-test--submit state (che-agent-progress-test--report 8))
     (dotimes (_ 3) (che-agent-progress-observe state 'inspection "poll"))
     (che-agent-progress-record-evidence state "call" "result")
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
       (che-agent-progress-test--report 0 ["call"] "A new state was observed"))
     (let ((restored (che-agent-progress-state-from-alist
                      (json-read-from-string
@@ -766,14 +777,14 @@ the same tool are different operations."
           (che-agent-progress-state-repeat-spent state) 3)
     (let* ((before (copy-tree (che-agent-progress-state-to-alist state) t))
            (failure (should-error
-                     (che-agent-progress-report state
+                     (che-agent-progress-test--submit state
                        (che-agent-progress-test--report 0 ["event-other"] "Found cause"))))
            (text (error-message-string failure)))
       (should (string-match-p "Progress call ID" text))
       (should (string-match-p "Lifecycle Evidence IDs are not progress references" text))
       (should (string-match-p "provider-opaque-id" text))
       (should (equal before (che-agent-progress-state-to-alist state))))
-    (should (che-agent-progress-report state
+    (should (che-agent-progress-test--submit state
               (che-agent-progress-test--report 0 ["provider-opaque-id"] "Found cause")))
     (should (= 2 (che-agent-progress-state-same-refusal-count state)))
     (should (= 3 (che-agent-progress-state-repeat-spent state)))))
@@ -786,7 +797,7 @@ the same tool are different operations."
                                           (format "private-result-%d" i)))
     (setf (che-agent-progress-state-used-evidence state) '("private-result-11"))
     (let ((text (error-message-string
-                 (should-error (che-agent-progress-report state
+                 (should-error (che-agent-progress-test--submit state
                                  (che-agent-progress-test--report 0 ["event-bad"] "Cause"))))))
       (should (string-match-p "opaque-10" text))
       (should (string-match-p "opaque-03" text))
@@ -795,7 +806,7 @@ the same tool are different operations."
           (mapcar (lambda (entry) (aref entry 1))
                   (che-agent-progress-state-evidence state)))
     (let ((text (error-message-string
-                 (should-error (che-agent-progress-report state
+                 (should-error (che-agent-progress-test--submit state
                                  (che-agent-progress-test--report 0 ["event-bad"] "Cause"))))))
       (should (string-match-p "No unused successful Progress call IDs are retained" text))
       (should-not (string-match-p "opaque-" text)))))
@@ -830,7 +841,7 @@ the same tool are different operations."
                                 (che-agent-progress-test--refusal "process_run" 'boundary))
     (che-agent-progress--warning state "inspection review")
     (che-agent-progress-record-evidence state "fresh" "new evidence")
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
                               (che-agent-progress-test--report 0 ["fresh"] "New finding"))
     (should-not (che-agent-progress-state-reminder state))
     (should (= 1 (che-agent-progress-state-same-refusal-count state)))
@@ -846,7 +857,7 @@ the same tool are different operations."
                                   (che-agent-progress-test--refusal "process_run" 'boundary)))
     (che-agent-progress--warning state "inspection review")
     (che-agent-progress-record-evidence state "fresh" "new evidence")
-    (che-agent-progress-report state
+    (che-agent-progress-test--submit state
                               (che-agent-progress-test--report 0 ["fresh"] "New finding"))
     (should (= 2 (che-agent-progress-state-same-refusal-count state)))
     (should (string-match-p "refusal is a boundary" (che-agent-progress-state-reminder state)))
@@ -881,3 +892,86 @@ the same tool are different operations."
       (should (= (nth 2 case) (che-agent-progress-state-same-refusal-count state)))
       (should (= 4 (che-agent-progress-state-review-count state)))
       (when (= 0 (nth 2 case)) (should-not (che-agent-progress-state-reminder state))))))
+
+(ert-deftest che-agent-progress-repeat-target-does-not-exempt-unrelated-inspections ()
+  "Polling intent cannot subsidize a changing sequence of source searches."
+  (let* ((state (che-agent-progress-state-create))
+         (run (che-agent--run-create :progress-state state))
+         (target '(:id "poll" :name "files_read" :arguments (("path" . "poll")))))
+    (cl-letf (((symbol-function 'che-tool-caller-call-resource-accesses)
+               (lambda (_) '((:resource "file:poll" :mode read)))))
+      (che-agent-progress-report state (che-agent-progress-test--report 8)
+                                #'che-agent--progress-operation-key)
+      (dotimes (i 12)
+        (che-agent--observe-progress
+         run (list (list :id (format "search-%d" i) :name "files_grep"
+                         :arguments (list (cons "path" "poll")
+                                          (cons "terms" (vector (format "new-%d" i))))))
+         '("new source result") '(nil) '(nil) '(untracked)))
+      (should (= 12 (che-agent-progress-state-review-count state)))
+      (should (che-agent-progress-review-reminder state))
+      (should (= 8 (che-agent-progress-state-repeat-remaining state)))
+      (should (= 0 (che-agent-progress-state-repeat-spent state)))
+      (dotimes (i 8)
+        (che-agent--observe-progress run (list target) (list (format "state-%d" i))
+                                    '(nil) '(nil) '(untracked)))
+      (should (= 0 (che-agent-progress-state-repeat-remaining state)))
+      (should (= 8 (che-agent-progress-state-repeat-spent state)))
+      (should (= 12 (che-agent-progress-state-review-count state)))
+      (should-not (che-agent-progress-state-stop-reason state)))))
+
+(ert-deftest che-agent-progress-repeat-target-argument-drift-is-not-polling ()
+  "The same tool on a different file cannot consume a polling declaration."
+  (let* ((state (che-agent-progress-state-create))
+         (run (che-agent--run-create :progress-state state)))
+    (cl-letf (((symbol-function 'che-tool-caller-call-resource-accesses)
+               (lambda (_) '((:resource "file:poll" :mode read)))))
+      (che-agent-progress-report state (che-agent-progress-test--report 8)
+                                #'che-agent--progress-operation-key)
+      (dotimes (i 24)
+        (che-agent--observe-progress
+         run (list (list :id (format "read-%d" i) :name "files_read"
+                         :arguments (list (cons "path" (format "source-%d" i)))))
+         '("source") '(nil) '(nil) '(untracked)))
+      (should (che-agent-progress-state-stop-reason state))
+      (should (= 8 (che-agent-progress-state-repeat-remaining state)))
+      (should (= 0 (che-agent-progress-state-repeat-spent state))))))
+
+(ert-deftest che-agent-progress-repeat-target-validation-is-atomic ()
+  (let* ((state (che-agent-progress-state-create))
+         (report (che-agent-progress-test--report 8)))
+    (che-agent-progress-test--submit state report)
+    (let ((before (copy-tree (che-agent-progress-state-to-alist state) t)))
+      (should-error
+       (che-agent-progress-report state report (lambda (_) "other-target")))
+      (should (equal before (che-agent-progress-state-to-alist state)))
+      (setcdr (assoc "repeat_call" report) '(("name" . "files_read")))
+      (should-error (che-agent-progress-test--submit state report))
+      (should (equal before (che-agent-progress-state-to-alist state))))))
+
+(ert-deftest che-agent-progress-repeat-target-required-only-for-positive-intent ()
+  (let ((state (che-agent-progress-state-create))
+        (report (che-agent-progress-test--report 8)))
+    (setq report (assoc-delete-all "repeat_call" report))
+    (should-error (che-agent-progress-test--submit state report))
+    (should (= 0 (che-agent-progress-state-repeat-remaining state)))
+    (setq report (che-agent-progress-test--report 0 ["fresh"] "Found cause"))
+    (che-agent-progress-record-evidence state "fresh" "result")
+    (push '("repeat_call" . (("name" . "files_read") ("arguments" . nil))) report)
+    (should-error (che-agent-progress-test--submit state report))
+    (should-not (che-agent-progress-state-used-evidence state))))
+
+(ert-deftest che-agent-progress-repeat-target-survives-json-and-real-progress ()
+  (let ((state (che-agent-progress-state-create))
+        (json-object-type 'alist) (json-key-type 'symbol) (json-array-type 'vector))
+    (che-agent-progress-test--submit state (che-agent-progress-test--report 8))
+    (che-agent-progress-observe state 'inspection "poll")
+    (setq state (che-agent-progress-state-from-alist
+                 (json-read-from-string (json-encode (che-agent-progress-state-to-alist state)))))
+    (should (equal "poll" (che-agent-progress-state-repeat-key state)))
+    (che-agent-progress-observe state 'inspection "unrelated")
+    (should (= 7 (che-agent-progress-state-repeat-remaining state)))
+    (should (= 1 (che-agent-progress-state-review-count state)))
+    (che-agent-progress-observe state 'progress)
+    (should-not (che-agent-progress-state-repeat-key state))
+    (should (= 0 (che-agent-progress-state-repeat-remaining state)))))
