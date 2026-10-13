@@ -1178,16 +1178,20 @@ request.  `successor-run' is retained for the scheduler after RUN settles."
       (when-let* ((session (che-agent-run-state-session run))
                   (run-id (che-agent-run-state-run-id run))
                   (record (che-run-intervention-current session run-id)))
-        (if (and (eq kind 'next-step)
-                 (eq 'held (che-run-intervention-state record)))
-            (che-run-intervention-request
-             session run-id (che-run-intervention-revision record)
-             'resume
-             (che-agent--intervention-operation-id run 'incorporate-resume)
-             :execution-context (che-agent--execution-context run)
-             :committed-continuation
-             (lambda (_record) (che-agent-continue-intervention run)))
-          (che-agent--persist-execution-context run)))
+        (che-agent--after-publication
+         run 'incorporate
+         (lambda ()
+           (let ((record (che-run-intervention-current session run-id)))
+             (if (and (eq kind 'next-step)
+                      (eq 'held (che-run-intervention-state record)))
+                 (che-run-intervention-request
+                  session run-id (che-run-intervention-revision record)
+                  'resume
+                  (che-agent--intervention-operation-id run 'incorporate-resume)
+                  :execution-context (che-agent--execution-context run)
+                  :committed-continuation
+                  (lambda (_record) (che-agent-continue-intervention run)))
+               (che-agent--persist-execution-context run))))))
       message)))
 
 (defun che-agent-follow-up (run message)

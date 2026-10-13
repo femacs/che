@@ -1170,7 +1170,8 @@ on screen, where the marker would be noise.  It belongs on the wire only."
              status 'error)))
     (che-agent--release-result-values run)
     (setf (che-agent-run-state-tool-result-references run) nil)
-    (setf (che-agent-run-state-done run) t
+    (setf (che-agent-run-state-context-preparation-handle run) nil
+          (che-agent-run-state-done run) t
           (che-agent-run-state-status run) status
           (che-agent-run-state-reason run) reason)
     (let ((successor-inputs
@@ -1499,7 +1500,7 @@ again even though the native create tool has already disappeared."
            copy))))
    messages))
 
-(defun che-agent--request-messages (run &optional request-tool-overhead)
+(defun che-agent--request-messages (run &optional request-tool-overhead compaction-continuation)
   "Return request context for RUN with scoped fragments and reminders.
 
 The reminder is appended here rather than stored on the run: it describes
@@ -1541,7 +1542,8 @@ state and are rebuilt after compaction instead of entering the transcript."
                 (che-agent-run-state-model run)
                 (che-agent--options-for-turn run)
                 (+ context-overhead tool-overhead))
-               (che-agent-run-state-session run))
+               (che-agent-run-state-session run)
+               compaction-continuation)
             (che-log-timing-mark "budget-compact")))
          (messages
           (prog1 (che-agent--insert-context-messages
@@ -1868,6 +1870,8 @@ A request timeout has unknown computation cost and never triggers replay."
 (cl-defun che-agent--dispatch-model (run stream &optional retry-attempt)
 	  "Dispatch RUN through the unified model runtime using STREAM when non-nil.
 RETRY-ATTEMPT counts transport retries for this one model turn."
+          (when (che-agent-run-state-context-preparation-handle run)
+            (cl-return-from che-agent--dispatch-model nil))
 	  (when-let ((blocker (che-agent--requirement-blocker run)))
 	    (che-agent--block-for-requirement run blocker)
 	    (cl-return-from che-agent--dispatch-model nil))
@@ -1885,9 +1889,33 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
 		 (tool-overhead
 		  (che-context-budget-measure-tool-schemas
 		   (plist-get options :tools)))
-		 (request-messages
-		  (prog1 (che-agent--request-messages run tool-overhead)
-		    (che-log-timing-mark "budget"))))
+         (session (che-agent-run-state-session run))
+         (run-id (che-agent-run-state-run-id run))
+         (step (che-agent-run-state-step run))
+         (request-messages
+          (condition-case pending
+              (prog1
+                  (che-agent--request-messages
+                   run tool-overhead
+                   (when session
+                     (lambda (published)
+                       (when (eq published (che-agent-run-state-context-preparation-handle run))
+                         (setf (che-agent-run-state-context-preparation-handle run) nil)
+                         ;; The owned continuation runs after adoption, before handle notification.
+                         (when (and (che-session-store-handle-published published)
+                                    (eq session (che-agent-run-state-session run))
+                                    (equal run-id (che-agent-run-state-run-id run))
+                                    (= step (che-agent-run-state-step run))
+                                    (not (che-agent-run-state-cancelled run))
+                                    (not (che-agent-ending-p run)))
+                           (che-agent--dispatch-model run stream retry-attempt))))))
+                (che-log-timing-mark "budget"))
+            (che-context-compaction-pending
+             (let ((handle (cadr pending)))
+               (setf (che-agent-run-state-context-preparation-handle run) handle)
+               (che-agent--set-phase run 'preparing)
+               (che-agent--observe-storage run handle 'context-compaction))
+             (cl-return-from che-agent--dispatch-model nil)))))
 	    (let ((dispatch (lambda ()
 			      (setf (che-agent-run-state-handle run) nil)
 			      (che-agent--set-phase

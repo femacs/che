@@ -152,4 +152,57 @@
        (should (= 2 (che-goal-revision (che-goal-current session))))
        (should (equal (che-goal-id goal) (che-goal-id (che-goal-current session))))))))
 
+
+(ert-deftest che-goal-followup-budget-counts-natural-stops-only ()
+  "Tool turns and parse recovery leave the next natural-stop allowance intact."
+  (che-test-with-temp-dir
+   (let* ((session (che-goal-test--session))
+          (goal (che-goal-test--create session))
+          (che-goal-max-continuations-per-run 1)
+          (followup (che-ui--goal-followup-function session)))
+     (dotimes (_ 8)
+       (should-not (funcall followup '(:tool-calls ((:id "read" :name "read")))))
+       (should-not (funcall followup '(:parse-error "invalid response"))))
+     (should (= (che-goal-revision goal) (che-goal-revision (che-goal-current session))))
+     (should (string-match-p "selected Goal remains active" (funcall followup '(:content "unfinished"))))
+     (should-not (funcall followup '(:content "still unfinished")))
+     (che-test-store-wait (lambda () (> (che-goal-revision (che-goal-current session)) 1)))
+     (should (eq 'active (che-goal-status (che-goal-current session))))
+     (should (che-goal--get (che-goal-metadata (che-goal-current session)) 'needsAttention)))))
+
+(ert-deftest che-goal-followup-native-tools-preserve-later-continuation ()
+  "Actual tools consume no Goal slot; unfinished prose continues in the same Run."
+  (che-test-with-temp-dir
+   (let* ((session (che-goal-test--session))
+          (_goal (che-goal-test--create session))
+          (che-goal-max-continuations-per-run 1)
+          (che-tool-forge--registry (make-hash-table :test 'eq))
+          (calls (list nil)) run)
+     (che-capability-register-tools)
+     (che-test-register-tool
+      (make-che-forged-tool :id 'goal-budget-read :name "Goal Budget Read"
+                           :language 'elisp :effects '(read) :is-active t
+                           :async-function (lambda (_argv success _error)
+                                             (funcall success "observed") #'ignore)))
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
+                 '((:content "" :tool-calls ((:id "read-1" :name "goal-budget-read" :arguments nil)))
+                   (:content "" :tool-calls ((:id "read-2" :name "goal-budget-read" :arguments nil)))
+                   (:content "unfinished checkpoint")
+                   (:content "next checkpoint")) calls)))
+       (setq run
+             (che-agent-start
+              (list :provider 'kimi-code :model "k3-256k" :session session
+                    :messages (list (che-agent-test--user-message))
+                    :disabled-tools (seq-remove (lambda (id) (memq id '(goal-budget-read programming_goal_progress)))
+                                                (mapcar #'che-forged-tool-id (che-tool-forge-list)))
+                    :followup-fn (che-ui--goal-followup-function session))))
+       (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+       (should (= 4 (length (car calls))))
+       (should (eq 'completed (che-agent-run-state-status run)))
+       (should (seq-some
+                (lambda (m) (string-match-p "selected Goal remains active" (or (che-message-content m) "")))
+                (nth 3 (car calls))))
+       (should (eq 'active (che-goal-status (che-goal-current session))))))))
+
 (provide 'test-che-goal-storage)

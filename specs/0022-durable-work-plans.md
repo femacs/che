@@ -237,6 +237,13 @@ a bounded inspection request must not become a Goal/Plan/note mutation merely
 because its selected Goal remains active. Continuation guidance must explicitly
 preserve those constraints and may request lifecycle changes only when authorized.
 
+Only a natural model stop (no tool calls and no parse error) consumes an
+automatic Goal continuation slot. Ordinary tool turns and protocol recovery
+already continue through the Agent loop; they emit no Goal reminder, consume
+no Goal slot and cannot report continuation-budget exhaustion. After an actual
+natural stop the existing finite budget, scope checks and owned attention
+publication remain unchanged. This reminder does not itself complete a Goal.
+
 A caller may supply `:disabled-tools` to `che-agent-start` as a proper list of
 non-nil, non-keyword tool symbols. The list only narrows the resolved Session and
 profile policy. It is unioned with existing exclusions on a private execution

@@ -9,7 +9,9 @@ Provide closed native conversation_inspect, conversation_comment and
 conversation_comment_read operations for issue and pull-request ordinary comments.
 They reuse Specs061/062/063 owned workspace, local topology, exact one-use receipt,
 async execution, network authorization and bounded cleanup. They do not replace
-PR creation, readiness, checks, review-thread resolution or workflow replay.
+PR creation, readiness, checks, review-thread reply/resolution or workflow replay.
+An ordinary conversation comment cannot substitute for an in-thread review reply;
+the latter is the closed observed-thread operation defined by Spec064.
 No general authenticated process, arbitrary endpoint/query, review submission,
 issue creation, merge, deployment, credentials or repository settings authority.
 

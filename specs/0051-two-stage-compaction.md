@@ -135,9 +135,9 @@ overflow 恢复，不保留自动终止摘要配置、单飞注册表或后台�
 此修订替换成功终止可发自动摘要的旧策略；不改变摘要 ACK、工具原子组、
 冷恢复权限和 Spec073 仍待实现的稳定 epoch/分段历史合同。
 
-## Transient request windows
+## Explicit transient request windows
 
-The bounded fallback window treats an assistant tool-call message and all matching
+The manual/no-Session bounded fallback window treats an assistant tool-call message and all matching
 parallel tool replies as an indivisible exchange, including internal methods
 represented by native tool calls. It never chooses individual replies by size.
 The exact current user request and latest exchange are mandatory; optional
@@ -145,3 +145,44 @@ exchanges are admitted whole under the remaining token budget. If mandatory
 content cannot fit, the normal request budget check refuses the request instead
 of sending an incomplete tool protocol. Durable summaries still retain their
 existing safe-cut and publication contracts.
+
+## Local digest freshness
+
+The deterministic fallback is a bounded excerpt, not a lossless semantic summary.
+Each new digest reserves room for newly covered observations even when the prior
+summary fills the entire digest cap. It retains a bounded suffix of the prior
+digest and the newest covered message excerpts, in chronological order within
+each section. Unselected older excerpts remain in canonical Session history.
+The character cap includes section labels and separators; Unicode is counted by
+characters, not display columns. Empty new coverage does not fabricate progress.
+This replaces prefix-only truncation, which could permanently exclude every new
+observation after one long prior summary. It adds no model call, archive write,
+permission or additional per-turn window movement. Compaction anchors, exchange
+atomicity and ordered publication remain unchanged. Spec073 is still planned.
+
+## Owned Agent summary preparation
+
+A native Agent request with a Session uses committed summary coverage. When
+threshold preparation creates or reuses a pending summary, it suspends through
+the owning journal continuation, then rebuilds the request after publication.
+A physical ACK, handle observer, or temporary clipped view is not its send boundary.
+Only the same Run/Session/step may resume once. Duplicate preparation while
+suspended cannot queue another model request. Cancel/finish or failed publication
+cannot send through a late callback; normal pause/hold gates still apply.
+
+The native Session path does not substitute a per-request transient window when
+a summary is absent, disabled, blocked or cannot cover a safe prefix. It retains
+that prepared view and lets the final usable-window check refuse an actual
+overflow. No-session/manual bounded views keep their explicit transient behavior.
+This replaces only the native Session transient fallback; it does not activate
+Spec073 segmented history, indexed recall or capability-bound epoch metadata.
+No new model call, retry allowance or synchronous UI wait is introduced.
+
+
+Each newly published summary captures the exact user-message ID retained at its
+window boundary. Projection preserves that captured user alongside the tail even
+when a later user input arrives; the new input appends in the tail. The anchor is
+an ID in canonical history, never a duplicate message body. Missing/wrong-role
+anchors refuse rather than guessing another message. The next genuine compaction
+may select a new anchor. This prevents a new user input alone from changing the
+cached prefix and survives the sole owned cold reader.

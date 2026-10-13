@@ -197,18 +197,23 @@ flag means the latest session; :continue is then set as well."
 (defvar che-cli--request-message-id nil
   "Canonical user message owned by the current CLI ingress.")
 
-(defun che-cli--await-input (session)
-  "Wait in the batch CLI for SESSION's ordered input publication."
+(defun che-cli--await-input (session &optional handle)
+  "Wait for SESSION's input publication and check exact HANDLE when supplied."
   (unless noninteractive (error "CLI input waiting requires a batch runtime"))
   (let ((store (che-session-storage session)))
-    (while (and (> (che-session-store-pending store) 0)
+    (while (and (or (> (che-session-store-pending store) 0)
+                    (and handle (not (che-session-store-handle-done-p handle))))
                 (not (che-session-store-frozen-p store)))
       (accept-process-output nil 0.001))
+    (when (and handle (not (che-session-store-handle-published-p handle)))
+      (error "CLI input publication failed: %s (%s)"
+             (or (che-session-store-handle-reason handle) "No confirmed publication")
+             (che-session-store-handle-status handle)))
     (when (che-session-store-frozen-p store)
       (error "CLI input storage requires reconciliation"))))
 
 (defun che-cli--record-user (session prompt)
-  "Queue PROMPT as an ordered user message on SESSION and return it."
+  "Publish PROMPT as an ordered user message on SESSION and return it."
   (che-cli--await-input session)
   (let ((message (make-che-message
                   :id (che-session-new-message-id)
@@ -219,7 +224,9 @@ flag means the latest session; :continue is then set as well."
      message :category 'user
      :turn (1+ (seq-count (lambda (entry) (eq :user (che-message-role entry)))
                          (che-session-messages session))))
-    (che-session-append-messages-async session (list message))
+    (let ((handle (che-session-append-messages-async session (list message))))
+      (unless handle (error "CLI input has no storage submission"))
+      (che-cli--await-input session handle))
     message))
 
 (defun che-cli--run-agent (session)

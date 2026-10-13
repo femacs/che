@@ -430,3 +430,145 @@ a whole file to keep 120 characters of it."
                     (not (null (member "one-result" present)))))
         (should (eq (not (null (member "calls" present)))
                     (not (null (member "two-result" present)))))))))
+
+
+(ert-deftest che-context-digest-keeps-new-coverage-after-full-prior-summary ()
+  "A saturated prior summary must not crowd out newly covered progress."
+  (let* ((che-context-durable-summary-max-chars 400)
+         (prior `((summary . ,(concat (make-string 500 ?x)
+                                     " prior-recent-outcome"))))
+         (messages (list (make-che-message :id "new-outcome" :role :tool
+                                           :content "new-covered-outcome")))
+         (digest (che-context-digest-for-plan
+                  (list :previous prior :messages messages))))
+    (should (string-match-p "new-covered-outcome" digest))
+    (should (string-match-p "prior-recent-outcome" digest))
+    (should (<= (length digest) che-context-durable-summary-max-chars))))
+
+(ert-deftest che-context-digest-prefers-newest-covered-observations ()
+  "A long covered prefix cannot displace its most recent result."
+  (let* ((che-context-durable-summary-max-chars 400)
+         (messages
+          (append (cl-loop for n below 100 collect
+                           (make-che-message :id (format "old-%d" n) :role :tool
+                                             :content (concat "old-observation-"
+                                                              (make-string 150 ?x))))
+                  (list (make-che-message :id "newest" :role :tool
+                                          :content "newest-covered-outcome"))))
+         (digest (che-context-digest-for-plan (list :messages messages))))
+    (should (string-match-p "newest-covered-outcome" digest))
+    (should (<= (length digest) che-context-durable-summary-max-chars))))
+
+(ert-deftest che-context-digest-repeated-compaction-is-local-and-bounded ()
+  "Repeated local cuts retain new Unicode excerpts without model requests."
+  (let ((che-context-durable-summary-max-chars 200)
+        previous)
+    (cl-letf (((symbol-function 'che-llm-request-async)
+               (lambda (&rest _) (ert-fail "local digest must not dispatch"))))
+      (dotimes (n 4)
+        (let* ((marker (format "结果%d完成" n))
+               (digest (che-context-digest-for-plan
+                        (list :previous previous
+                              :messages (list (make-che-message
+                                               :id (format "result-%d" n)
+                                               :role :tool :content marker))))))
+          (should (string-match-p marker digest))
+          (should (<= (length digest) che-context-durable-summary-max-chars))
+          (setq previous (list (cons 'summary digest))))))))
+
+
+(ert-deftest che-context-digest-new-coverage-survives-publication-and-cold-read ()
+  "Only committed digest coverage appears live and in a fresh owned reader."
+  (che-test-with-temp-dir
+   (let* ((che-context-durable-summary-max-chars 400)
+          (session (che-session-create "Digest coverage" 'kimi-code "k3-256k"))
+          (messages (list (make-che-message :id "prior-covered" :role :user
+                                            :content "Original objective")
+                          (make-che-message :id "fresh-covered" :role :assistant
+                                            :content "fresh-covered-outcome"))))
+     (setf (che-session-messages session) messages)
+     (che-context-persist-compaction
+      session (list :cut 0 :messages (list (car messages)))
+      (concat (make-string 500 ?x) " retained-near-cut") "fixture")
+     (che-test-store-wait (lambda () (= 1 (length (che-session-summaries session)))))
+     (let* ((plan (list :cut 1 :messages (cdr messages)
+                        :previous (che-context--latest-session-summary session)))
+            (digest (che-context-digest-for-plan plan)))
+       (che-context-persist-compaction session plan digest "automatic")
+       (should (= 1 (length (che-session-summaries session))))
+       (che-test-store-wait (lambda () (= 2 (length (che-session-summaries session)))))
+       (let ((loaded (che-session-load (che-session-id session))))
+         (should loaded)
+         (should (equal digest (cdr (assq 'summary
+                                         (che-context--latest-session-summary loaded)))))
+         (should (string-match-p "fresh-covered-outcome" digest))
+         (should (= 2 (length (che-session-messages loaded)))))))))
+
+
+(ert-deftest che-context-summary-prefix-survives-new-user-input-and-cold-read ()
+  "A new input appends without dropping the user retained at compaction."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Stable summary user" 'kimi-code "k3-256k"))
+          (user (make-che-message :id "retained-request" :role :user :content "Original exact request"))
+          (covered (make-che-message :id "covered-result" :role :assistant :content "Covered result"))
+          (tail (make-che-message :id "retained-tail" :role :assistant :content "Recent result"))
+          (next (make-che-message :id "next-request" :role :user :content "Additional request"))
+          (history (list user covered tail)))
+     (setf (che-session-messages session) history)
+     (che-context-persist-compaction session (list :cut 1 :messages (list user covered))
+                                     "Observed earlier result" "automatic")
+     (che-test-store-wait (lambda () (che-session-summaries session)))
+     (let* ((first (che-context-prepare-messages history 1000 session))
+            (prefix (che-llm--format-messages first))
+            (handle (che-session-append-messages-async session (list next) nil)))
+       (che-test-store-wait (lambda () (che-session-store-handle-published-p handle)))
+       (let* ((loaded (che-session-load (che-session-id session)))
+              (second (che-context-prepare-messages (che-session-messages loaded) 1000 loaded)))
+         (should (equal (json-encode prefix)
+                        (json-encode (seq-take (che-llm--format-messages second) (length prefix)))))
+         (should (= 1 (seq-count (lambda (message) (equal "retained-request" (che-message-id message))) second)))
+         (should (= 1 (seq-count (lambda (message) (equal "next-request" (che-message-id message))) second))))
+       (dotimes (n 5)
+         (let ((handle (che-session-append-messages-async
+                        session (list (make-che-message :id (format "append-%d" n)
+                                                        :role :user :content (format "More input %d" n))) nil)))
+           (che-test-store-wait (lambda () (che-session-store-handle-published-p handle)))
+           (let ((prepared (che-context-prepare-messages (che-session-messages session) 1000 session)))
+             (should (equal (json-encode prefix)
+                            (json-encode (seq-take (che-llm--format-messages prepared) (length prefix))))))))
+       (should (= 1 (length (che-session-summaries session))))))))
+
+
+(ert-deftest che-context-native-preparation-keeps-full-view-without-summary ()
+  "Native preparation cannot silently move the window when compaction is disabled."
+  (let* ((che-context-auto-compact nil)
+         (messages (list (make-che-message :id "old" :role :user :content (make-string 2000 ?x))
+                         (make-che-message :id "latest" :role :user :content "Latest")))
+         (session (make-che-session :id "no-summary" :messages messages)))
+    (should (equal messages (che-context-prepare-messages messages 100 session #'ignore)))
+    (should-not (memq (car messages) (che-context-prepare-messages messages 100)))))
+
+(ert-deftest che-context-summary-missing-retained-user-refuses ()
+  "A broken retained anchor is not guessed or silently replaced by a newer user."
+  (let* ((messages (list (make-che-message :id "covered" :role :assistant :content "old result")
+                         (make-che-message :id "new-user" :role :user :content "new input")))
+         (session (make-che-session :id "missing-anchor" :messages messages))
+         (entry '((id . "owned-summary") (summary . "old excerpts")
+                  (metadata (throughMessageId . "covered")
+                            (retainedUserMessageId . "missing-user")))))
+    (setf (che-session-summaries session) (list entry))
+    (cl-letf (((symbol-function 'che-context--synchronize-summary-identities) #'ignore))
+      (should-error (che-context--apply-session-summary messages session)))))
+
+(ert-deftest che-context-summary-refused-publication-preserves-reason ()
+  "Native preparation refuses a failed summary instead of sending a clipped view."
+  (che-test-with-temp-dir
+   (let* ((messages (list (make-che-message :id "old" :role :user :content (make-string 2000 ?x))
+                          (make-che-message :id "new" :role :user :content "exact request")))
+          (session (che-session-create "Failed summary" 'kimi-code "k3-256k"))
+          (handle (che-session-store--handle-create :id "failed-summary" :status 'refused
+                                                   :reason "Fixture write refusal")))
+     (setf (che-session-messages session) messages)
+     (cl-letf (((symbol-function 'che-context-compact-session) (lambda (&rest _) handle)))
+       (let ((error (should-error (che-context-prepare-messages messages 100 session #'ignore))))
+         (should (string-match-p "Fixture write refusal" (error-message-string error))))))))

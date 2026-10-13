@@ -157,6 +157,46 @@
                        (car (last (che-session-messages
                                    (che-session-load (che-session-id session))))))))))))
 
+(ert-deftest che-cli-record-user-refuses-unpublished-input ()
+  "A terminal refusal without a frozen store never admits a model request."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save nil)
+          (session (che-session-create "Refused input" 'kimi-code))
+          (handle (che-session-store--handle-create
+                   :id "refused-input" :session-id (che-session-id session)
+                   :kind 'append-jsonl :status 'refused :reason "Writer startup refused"))
+          (requests 0))
+     (che-session-set-working-directory session temp-dir)
+     (unwind-protect
+         (cl-letf (((symbol-function 'che-cli--resolve-session)
+                    (lambda (_) session))
+                   ((symbol-function 'che-session-append-messages-async)
+                    (lambda (&rest _) handle))
+                   ((symbol-function 'che-agent-start)
+                    (lambda (&rest _) (cl-incf requests))))
+           (let ((failure (should-error
+                           (che-cli-run (list :format "text" :prompt "Must publish first"))
+                           :type 'error)))
+             (should (string-match-p "Writer startup refused"
+                                     (error-message-string failure))))
+           (should (= 0 requests))
+           (should-not (che-session-messages session)))
+       (che-test-store-close (che-session-storage session))))))
+
+(ert-deftest che-cli-record-user-returns-after-exact-publication ()
+  "The returned ingress message is already in the committed live history."
+  (che-test-with-temp-dir
+   (let* ((che-session-directory temp-dir)
+          (che-session-auto-save nil)
+          (session (che-session-create "Published ingress" 'kimi-code)))
+     (unwind-protect
+         (let ((user (che-cli--record-user session "Publish this input")))
+           (should (equal (che-message-id user)
+                          (che-message-id
+                           (car (last (che-session-messages session)))))))
+       (che-test-store-close (che-session-storage session))))))
+
 (defun test-che-cli--published-plan (session handle)
   "Return SESSION's Plan only after HANDLE confirms publication."
   (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))

@@ -322,3 +322,61 @@
          (should (eq 'error (che-agent-run-state-status run)))
          (should (eq 'refused (plist-get (che-agent-run-state-reason run) :storage-status)))
          (should (= cancelled 1)))))))
+
+(defun che-test-control-busy-incorporation (refuse)
+  "Exercise native queued input while the owned ACK check is pending."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "busy input" 'kimi-code "k3-256k"))
+          (create (symbol-function 'che-session-publication-seal-check))
+          (pending (list nil)) (requests 0) receiver run handle store
+          (first (make-che-message :id "busy-input-first" :role :user :content "first"))
+          (second (make-che-message :id "busy-input-second" :role :user :content "second")))
+     (cl-letf (((symbol-function 'che-model-request-events)
+                (lambda (_provider _messages callback _options)
+                  (cl-incf requests) (setq receiver callback) (lambda () nil))))
+       (setq run (che-agent-start (list :provider 'kimi-code :model "k3-256k"
+                                        :session session :messages (list (che-agent-test--user-message)))))
+       (che-test-store-wait (lambda () receiver))
+       (setq store (che-session-storage session))
+       (cl-letf (((symbol-function 'che-session-publication-seal-check)
+                  (lambda (operation)
+                    (che-test-control-delay-check (funcall create operation) pending))))
+         (setq handle (che-session-set-metadata-async session 'localProbe 1))
+         (che-test-store-wait (lambda () (car pending)))
+         (should (eq first (che-agent-incorporate run first)))
+         (should (eq second (che-agent-incorporate run second)))
+         (should (= 2 (length (che-agent-run-state-incorporation-queue run))))
+         (should (= requests 1))
+         (should-not (che-session-store-handle-published-p handle))
+         (if refuse (funcall (cdr pending)) (funcall (car pending))))
+       (if refuse
+           (progn
+             (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+             (should (eq 'error (che-agent-run-state-status run)))
+             (should (che-session-store-frozen-p store))
+             (should-not (che-session-store-handle-published-p handle))
+             (should (= requests 1)))
+         (che-test-store-wait
+          (lambda ()
+            (= 2 (length
+                  (append
+                   (che-run-intervention-execution-context-get
+                    (che-run-intervention-execution-context
+                     (che-run-intervention-current session (che-agent-run-state-run-id run)))
+                    'incorporationQueue) nil)))))
+         (should (che-session-store-handle-published-p handle))
+         (let ((queued (append
+                        (che-run-intervention-execution-context-get
+                         (che-run-intervention-execution-context
+                          (che-run-intervention-current session (che-agent-run-state-run-id run)))
+                         'incorporationQueue) nil)))
+           (should (equal '("busy-input-second" "busy-input-first")
+                          (mapcar (lambda (m) (che-run-intervention-execution-context-get m 'id)) queued))))
+         (che-agent-stop run 'fixture-cleanup)
+         (che-test-store-wait (lambda () (che-agent-run-state-done run))))))))
+
+(ert-deftest che-agent-publication-busy-incorporation-persists-ordered-inputs ()
+  (che-test-control-busy-incorporation nil))
+
+(ert-deftest che-agent-publication-busy-incorporation-refusal-fences-dispatch ()
+  (che-test-control-busy-incorporation t))

@@ -4,6 +4,7 @@
 (require 'che-tool-pr-merge)
 (require 'che-tool-pr-workflow)
 (require 'che-tool-conversation)
+(require 'che-tool-pr-thread-reply)
 
 (defvar che-tool-pr-state--thread-observations (make-hash-table :test #'equal)
   "Process-local scoped membership from successful native thread observations.")
@@ -18,11 +19,23 @@
            (mapcar (lambda (key) (che-tool-vcs--argument proposal key))
                    '("workspaceId" "expectedHead" "remote" "branch" "number"))))))
 
+(defun che-tool-pr-state--selected-threads (proposal)
+  "Validate PROPOSAL's ordered explicit set of 1..16 distinct thread ids."
+  (let ((value (che-tool-vcs--argument proposal "threadIds")))
+    (unless (and (or (vectorp value) (proper-list-p value))
+                 (<= 1 (length value) 16))
+      (error "Invalid selected thread set"))
+    (let ((ids (append value nil)))
+      (dolist (id ids) (che-tool-pr-state--string id 256))
+      (unless (= (length ids) (length (delete-dups (copy-sequence ids))))
+        (error "Duplicate selected thread"))
+      ids)))
+
 (defun che-tool-pr-state--thread-member (plan)
-  "Require PLAN's selected thread to belong to its scoped recent observation."
+  "Require PLAN's entire selected set to belong to its scoped recent observation."
   (let* ((proposal (alist-get 'proposal plan))
          (id (che-tool-vcs--argument proposal "observationId"))
-         (thread (che-tool-vcs--argument proposal "threadId"))
+         (threads (che-tool-pr-state--selected-threads proposal))
          (record (gethash id che-tool-pr-state--thread-observations)))
     (unless record (error "Thread observation absent or consumed"))
     (unless (and (<= 0 (- (float-time) (plist-get record :time)))
@@ -30,7 +43,8 @@
       (error "Thread observation stale"))
     (unless (equal (plist-get record :scope) (che-tool-pr-state--thread-scope plan))
       (error "Thread observation scope differs"))
-    (unless (member thread (plist-get record :unresolved))
+    (unless (seq-every-p (lambda (thread) (member thread (plist-get record :unresolved)))
+                         threads)
       (error "Thread is not an observed unresolved member"))))
 
 (defun che-tool-pr-state--remember-threads (plan observation)
@@ -48,6 +62,7 @@
                                  (random)))))
     (puthash id
              (list :time (float-time) :scope (che-tool-pr-state--thread-scope plan)
+                   :actor (copy-sequence (alist-get 'viewerLogin observation))
                    :unresolved
                    (mapcar (lambda (thread) (copy-sequence (alist-get 'id thread)))
                            (seq-filter (lambda (thread)
@@ -81,9 +96,17 @@
     (append nodes nil)))
 
 (defconst che-tool-pr-state--threads-query
-  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number state isDraft headRefOid headRefName baseRefName url reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(first:10){pageInfo{hasNextPage} nodes{id body}}}}}}}")
-(defconst che-tool-pr-state--resolve-query
-  "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}")
+  "query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){number state isDraft headRefOid headRefName baseRefName url reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(first:10){pageInfo{hasNextPage} nodes{id body author{login}}}}}}}}")
+(defun che-tool-pr-state--resolve-query (count)
+  "Generate one fixed aliased mutation template for validated COUNT."
+  (unless (and (integerp count) (<= 1 count 16)) (error "Invalid resolution count"))
+  (concat "mutation("
+          (mapconcat (lambda (index) (format "$id%d:ID!" index)) (number-sequence 0 (1- count)) ",")
+          "){"
+          (mapconcat (lambda (index)
+                       (format "resolve%d:resolveReviewThread(input:{threadId:$id%d}){thread{id isResolved}}"
+                               index index))
+                     (number-sequence 0 (1- count)) " ") "}"))
 
 (defconst che-tool-pr-state--checks-query
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number state isDraft headRefOid headRefName baseRefName url reviewDecision statusCheckRollup{commit{oid} contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{id name status conclusion detailsUrl} ... on StatusContext{id context state targetUrl}}}}}}}")
@@ -137,7 +160,9 @@
 (defun che-tool-pr-state--threads-data (data)
   "Validate one complete GraphQL DATA observation; return ordinary PR fields."
   (che-tool-pr-state--fields data '(data))
-  (let* ((body (che-tool-pr-state--fields (alist-get 'data data) '(repository)))
+  (let* ((body (che-tool-pr-state--fields (alist-get 'data data) '(viewer repository)))
+         (viewer (che-tool-pr-state--fields (alist-get 'viewer body) '(login)))
+         (actor (che-tool-conversation--actor (alist-get 'login viewer)))
          (repo (che-tool-pr-state--fields (alist-get 'repository body) '(pullRequest)))
          (pr (che-tool-pr-state--fields
               (alist-get 'pullRequest repo)
@@ -155,13 +180,17 @@
         (unless (or (null line) (and (integerp line) (<= 1 line 2147483647)))
           (error "Invalid thread line")))
       (dolist (comment (che-tool-pr-state--connection (alist-get 'comments thread) 10))
-        (che-tool-pr-state--fields comment '(id body))
+        (che-tool-pr-state--fields comment '(id body author))
+        (when (alist-get 'author comment)
+          (che-tool-conversation--actor
+           (alist-get 'login (che-tool-pr-state--fields (alist-get 'author comment) '(login)))))
         (let ((id (che-tool-pr-state--string (alist-get 'id comment) 256)))
           (when (member id comments-seen) (error "Duplicate hosted comment")) (push id comments-seen))
         (unless (and (stringp (alist-get 'body comment))
                      (<= (length (alist-get 'body comment)) 16384))
           (error "Invalid comment body"))))
-    (cons (cons 'threads threads) (assq-delete-all 'reviewThreads (copy-tree pr)))))
+    (cons (cons 'viewerLogin actor)
+          (cons (cons 'threads threads) (assq-delete-all 'reviewThreads (copy-tree pr))))))
 
 (defun che-tool-pr-state--thread-summary (observation)
   "Project counts and pending identities from complete validated OBSERVATION."
@@ -186,8 +215,12 @@
     (if thread-id
         (let* ((thread (seq-find (lambda (entry) (equal thread-id (alist-get 'id entry))) threads))
                (comments (and thread (append (alist-get 'nodes (alist-get 'comments thread)) nil)))
-               (index (or (che-tool-vcs--argument proposal "commentIndex") 0))
-               (comment (nth index comments))
+               (comment-id (che-tool-vcs--argument proposal "commentId"))
+               (index (if comment-id
+                          (cl-position comment-id comments :test #'equal
+                                       :key (lambda (entry) (alist-get 'id entry)))
+                        (or (che-tool-vcs--argument proposal "commentIndex") 0)))
+               (comment (and index (nth index comments)))
                (body (and comment (alist-get 'body comment)))
                (start (or (che-tool-vcs--argument proposal "bodyOffset") 0))
                (size (length body))
@@ -201,6 +234,7 @@
                               (commentIndex . ,index)
                               (commentFound . ,(if comment t :json-false))
                               (commentId . ,(and comment (alist-get 'id comment)))
+                              (commentAuthor . ,(and comment (alist-get 'login (alist-get 'author comment))))
                               (bodyOffset . ,start) (bodyLength . ,size)
                               (outOfRange . ,(if (> start size) t :json-false))
                               (body . ,(and comment (substring body (min start size) end)))
@@ -229,26 +263,29 @@
                        (nextOffset . ,(and (< (+ offset 4) total) (+ offset 4)))))))))
 
 (defun che-tool-pr-state--resolve-data (plan text)
-  "Require mutation TEXT to acknowledge only PLAN's exact selected thread."
-  (let* ((data (json-parse-string text :object-type 'alist :array-type 'list
+  "Require TEXT to acknowledge every exact selected member in PLAN."
+  (let* ((ids (che-tool-pr-state--selected-threads (alist-get 'proposal plan)))
+         (keys (cl-loop for index below (length ids) collect (intern (format "resolve%d" index))))
+         (data (json-parse-string text :object-type 'alist :array-type 'list
                                   :null-object nil :false-object :json-false))
          (_ (che-tool-pr-state--fields data '(data)))
-         (body (che-tool-pr-state--fields (alist-get 'data data) '(resolveReviewThread)))
-         (result (che-tool-pr-state--fields (alist-get 'resolveReviewThread body) '(thread)))
-         (thread (che-tool-pr-state--fields (alist-get 'thread result) '(id isResolved))))
-    (unless (and (equal (alist-get 'id thread)
-                        (che-tool-vcs--argument (alist-get 'proposal plan) "threadId"))
-                 (eq t (alist-get 'isResolved thread)))
-      (error "Thread mutation acknowledgement differs"))))
+         (body (che-tool-pr-state--fields (alist-get 'data data) keys)))
+    (cl-mapc (lambda (key id)
+               (let* ((result (che-tool-pr-state--fields (alist-get key body) '(thread)))
+                      (thread (che-tool-pr-state--fields (alist-get 'thread result) '(id isResolved))))
+                 (unless (and (equal id (alist-get 'id thread)) (eq t (alist-get 'isResolved thread)))
+                   (error "Thread mutation acknowledgement differs"))))
+             keys ids)
+    t))
 
 (defun che-tool-pr-state--base (name args)
   "Reconstruct closed NAME operation and native ownership from ARGS."
-  (unless (member name (append '("pr_inspect" "pr_ready" "pr_threads" "pr_thread_resolve" "pr_checks"
+  (unless (member name (append '("pr_inspect" "pr_ready" "pr_threads" "pr_thread_reply" "pr_thread_resolve" "pr_checks"
                         "pr_merge_inspect" "pr_merge" "pr_merge_status"
                         "pr_workflow_inspect" "pr_workflow_rerun") che-tool-conversation--names))
     (error "Unknown PR state tool"))
   (let* ((optional-fields (cond ((equal name "pr_threads")
-                                  '("offset" "threadId" "commentIndex" "bodyOffset"))
+                                  '("offset" "threadId" "commentIndex" "commentId" "bodyOffset"))
                                 ((member name '("pr_workflow_inspect" "pr_workflow_rerun"))
                                  '("runBinding" "runHead" "runBranch"))))
          (fields (append '("workspaceId" "expectedHead" "remote" "branch" "number")
@@ -257,7 +294,8 @@
                         (when (member name che-tool-conversation--names) '("targetKind"))
                         (when (equal name "conversation_comment") '("observationId" "expectedActor" "body"))
                         (when (equal name "conversation_comment_read") '("commentId"))
-                        (when (equal name "pr_thread_resolve") '("observationId" "threadId"))
+                        (when (equal name "pr_thread_resolve") '("observationId" "threadIds"))
+                        (when (equal name "pr_thread_reply") '("observationId" "threadId" "expectedActor" "body"))
                         (when (member name '("pr_workflow_inspect" "pr_workflow_rerun"))
                           '("runId" "workflowPath"))
                         (when (equal name "pr_workflow_rerun") '("observationId" "expectedAttempt")))))
@@ -267,6 +305,10 @@
     (when (equal name "pr_threads")
       (let ((thread (che-tool-vcs--argument args "threadId")))
         (when (assoc-string "threadId" args) (che-tool-pr-state--string thread 256))
+        (when (assoc-string "commentId" args)
+          (che-tool-pr-state--string (che-tool-vcs--argument args "commentId") 256)
+          (unless thread (error "Comment selectors require a thread"))
+          (when (assoc-string "commentIndex" args) (error "Conflicting comment selectors")))
         (when (and thread (assoc-string "offset" args))
           (error "Thread content cannot select an index offset"))
         (dolist (field '(("offset" . 100) ("commentIndex" . 9) ("bodyOffset" . 16384)))
@@ -282,9 +324,10 @@
         (error "PR state requires one positive number")))
     (when (member name che-tool-conversation--names)
       (che-tool-conversation--validate name args))
+    (when (equal name "pr_thread_reply") (che-tool-pr-thread-reply--validate args))
     (when (equal name "pr_thread_resolve")
-      (dolist (key '("observationId" "threadId"))
-        (che-tool-pr-state--string (che-tool-vcs--argument args key) 256)))
+      (che-tool-pr-state--string (che-tool-vcs--argument args "observationId") 256)
+      (che-tool-pr-state--selected-threads args))
     (when (member name '("pr_workflow_inspect" "pr_workflow_rerun"))
       (che-tool-pr-workflow--validate-binding args)
       (che-tool-pr-workflow--positive (che-tool-vcs--argument args "runId"))
@@ -304,6 +347,7 @@
                                             ("pr_checks" . "pr.checks")
                                             ("pr_workflow_inspect" . "pr.workflow.inspect")
                                             ("pr_workflow_rerun" . "pr.workflow.rerun")
+                                            ("pr_thread_reply" . "pr.thread.reply")
                                             ("pr_thread_resolve" . "pr.thread.resolve")))))
           (cons 'tool name) (cons 'proposal (copy-tree args))
           (cons 'vcsBase
@@ -334,6 +378,7 @@
                 (error "PR state repository differs")))
           (when repository (error "Unobserved PR state repository")))
         (unless (equal expected prepared) (error "PR state identity or digest changed"))
+        (when (and facts (equal name "pr_thread_reply")) (che-tool-pr-thread-reply--member expected))
         (when (and facts (equal name "pr_thread_resolve"))
           (che-tool-pr-state--thread-member expected))
         (when (and facts (equal name "pr_merge")) (che-tool-pr-merge--member expected))
@@ -401,6 +446,7 @@
                          ("Publication HEAD observation differs" . "head-changed")
                          ("Invalid publication observation fields" . "invalid-observation")
                          ("Conversation observation absent, stale or foreign" . "conversation-observation-invalid")
+                         ("Thread reply actor differs" . "thread-reply-actor-differs")
                          ("Thread observation absent or consumed" . "thread-observation-absent-or-consumed")
                          ("Thread observation stale" . "thread-observation-stale")
                          ("Thread observation scope differs" . "thread-observation-scope-differs")
@@ -434,9 +480,13 @@
                                  che-tool-pr-state--threads-query))
               "-f" (concat "owner=" (car parts)) "-f" (concat "name=" (cadr parts))
               "-F" (format "number=%d" (che-tool-vcs--argument proposal "number")))))
+     ((equal name "pr_thread_reply") (che-tool-pr-thread-reply--argv plan))
      ((equal name "pr_thread_resolve")
-      (list "gh" "api" "graphql" "-f" (concat "query=" che-tool-pr-state--resolve-query)
-            "-f" (concat "id=" (che-tool-vcs--argument proposal "threadId"))))
+      (let ((ids (che-tool-pr-state--selected-threads proposal)))
+        (append (list "gh" "api" "graphql" "-f"
+                      (concat "query=" (che-tool-pr-state--resolve-query (length ids))))
+                (cl-loop for id in ids for index from 0
+                         append (list "-f" (format "id%d=%s" index id))))))
      (t
       (append (list "gh" "pr" (if (equal name "pr_inspect") "view" "ready")
                     (number-to-string (che-tool-vcs--argument proposal "number"))
@@ -461,7 +511,7 @@
                      ((equal (alist-get 'tool plan) "pr_merge_inspect") (che-tool-pr-merge--inspection data))
                      (checks-p (che-tool-pr-state--checks-data data)) (t data)))
          (keys (append '(number state isDraft headRefOid headRefName baseRefName url)
-                       (when threads-p '(threads))
+                       (when threads-p '(threads viewerLogin))
                        (when checks-p '(reviewDecision checkHead checks)))))
     (unless (and (listp data) (= (length data) (length keys))
                  (= (length (delete-dups (mapcar #'car data))) (length keys))
@@ -520,7 +570,7 @@
                                  "conversation_inspect" "conversation_comment_read")))
          (receipt che-approval-current-receipt) (session (che-tool-vcs--state-session))
          (call (list :name name :arguments (list (cons "__normalized_plan" plan))))
-         request submitted observation observation-id)
+         request submitted observation observation-id resolution-acknowledged)
     (cl-labels
         ((cleanup ()
            (che-authorization-discard-receipt receipt)
@@ -532,11 +582,17 @@
                                (phase . ,phase) (reason . ,reason)
                                ,@(when (and (equal name "pr_threads") (equal status "observed"))
                                    `((threadSummary . ,(che-tool-pr-state--thread-summary observation))
-                                     (observationUse . "One pr_thread_resolve only; read pr_threads again before any subsequent resolution.")))
+                                     (observationUse . "One pr_thread_reply with the observed viewerLogin, or one pr_thread_resolve with1..16 verified threadIds. Both consume this observation; independently read pr_threads before the next effect.")))
                                ,@(if (and (equal name "pr_threads") (equal status "observed"))
                                      (che-tool-pr-state--thread-view plan observation)
                                    `((observation . ,(and (equal status "observed") observation))))
                                (observationId . ,(and (equal status "observed") observation-id))
+                               ,@(when (equal name "pr_thread_reply") `((reply . ,observation)))
+                               ,@(when (equal name "pr_thread_resolve")
+                                   `((resolution . ((threadIds . ,(vconcat (che-tool-pr-state--selected-threads
+                                                                          (alist-get 'proposal plan))))
+                                                     (acknowledged . ,(if resolution-acknowledged t :json-false))
+                                                     (readbackRequired . t)))))
                                ,@(when (equal status "conflict")
                                    `((conflictObservation .
                                       ,(che-tool-pr-state--conflict-identity plan observation))))
@@ -599,6 +655,10 @@
                                              (che-tool-pr-merge--member plan)
                                              (remhash (che-tool-vcs--argument (alist-get 'proposal plan) "observationId")
                                                       che-tool-pr-merge--observations))
+                                           (when (equal name "pr_thread_reply")
+                                             (che-tool-pr-thread-reply--member plan)
+                                             (remhash (che-tool-vcs--argument (alist-get 'proposal plan) "observationId")
+                                                      che-tool-pr-state--thread-observations))
                                            (when (equal name "pr_thread_resolve")
                                              (che-tool-pr-state--thread-member plan)
                                              ;; Consume the observation before an effect may start.
@@ -623,8 +683,10 @@
                                       (setq observation (che-tool-conversation--data plan text))
                                       (unless (che-tool-conversation--matches-p plan observation)
                                         (error "Comment acknowledgement identity differs")))
+                                     ((equal name "pr_thread_reply")
+                                      (setq observation (che-tool-pr-thread-reply--data plan text)))
                                      ((equal name "pr_thread_resolve")
-                                      (che-tool-pr-state--resolve-data plan text))
+                                      (setq resolution-acknowledged (che-tool-pr-state--resolve-data plan text)))
                                      ((equal name "pr_workflow_rerun")
                                       (che-tool-pr-workflow--ack text)))))))
                      (lambda (ids)
@@ -655,7 +717,7 @@
               (plist-put handle :cancel (lambda () (funcall cancel) (cleanup)))))
         (error (result "refused" "authority" nil) nil)))))
 
-(dolist (name '(pr_inspect pr_ready pr_threads pr_thread_resolve pr_checks
+(dolist (name '(pr_inspect pr_ready pr_threads pr_thread_reply pr_thread_resolve pr_checks
                pr_merge_inspect pr_merge pr_merge_status
                pr_workflow_inspect pr_workflow_rerun
                conversation_inspect conversation_comment conversation_comment_read))
@@ -673,6 +735,7 @@
                                     (pr_checks . "Read Pull Request Checks")
                                     (pr_workflow_inspect . "Inspect Pull Request Workflow Run")
                                     (pr_workflow_rerun . "Replay Observed Pull Request Workflow")
+                                    (pr_thread_reply . "Reply To Review Thread")
                                     (pr_thread_resolve . "Resolve Review Thread"))))
     :language 'elisp :owner 'vcs
     :description (cond
@@ -695,9 +758,11 @@
                    ((eq name 'pr_checks)
                     "Read complete bounded check contexts and reviewDecision at the owned published PR HEAD. Point-in-time evidence only; no aggregate pass, required-check inventory, rerun, merge or deployment authority. Null rollup means no checks reported.")
                    ((eq name 'pr_threads)
-                    "Read complete hosted review evidence with bounded output. Default: four-thread index page with marked previews; pass offset=nextOffset for later pages. Pass threadId plus optional commentIndex/bodyOffset to read lossless 1024-character comment slices until hasMore=false. Counts/membership cover the whole validated collection. Read full findings and verify code/tests before resolution; no merge/CAS authority.")
+                    "Read complete hosted review evidence with bounded output. Default: four-thread index page with marked previews; pass offset=nextOffset for later pages. Pass threadId plus optional commentIndex/bodyOffset to read lossless 1024-character comment slices until hasMore=false; use commentId instead of commentIndex for exact reply readback. Counts/membership cover the whole validated collection. Read full findings and verify code/tests before resolution; no merge/CAS authority.")
+                   ((eq name 'pr_thread_reply)
+                    "Post one literal reply inside an actually observed unresolved review thread. Requires its fresh observationId, threadId, actual viewerLogin as expectedActor and body. One exact receipt, no retry or automatic resolve. Submitted or unknown needs independent pr_threads(threadId, commentId) body/author readback; never replace it with a top-level PR comment.")
                    ((eq name 'pr_thread_resolve)
-                    "Resolve one actually observed unresolved review thread using its scoped observationId. Verify the finding against code/tests first. Exact distinct outbound approval; submitted needs fresh pr_threads readback. No remote HEAD CAS, automatic retry, comments or merge.")
+                    "Resolve 1..16 explicitly selected, independently verified unresolved threads from one scoped observationId. threadIds is a distinct ordered array; use a singleton to close one finding. One exact selected-set approval and one host request. Submitted or partial/unknown needs fresh pr_threads readback for every selected id before another set; no automatic retry, comments, merge or remote HEAD CAS.")
                    (t (if (eq name 'pr_inspect)
                      "Inspect one numbered GitHub PR at this owned published feature HEAD. Exact outbound approval; identity drift is conflict. Point-in-time metadata only, no CI or merge authority."
                    "Mark one numbered GitHub PR ready for review. Inspect identity first and read back after submitted. No server SHA CAS; unknown effects require inspection. Exact approval, no retry, merge or reviewers.")))
@@ -711,6 +776,8 @@
                              :description "Index offset 0..100; omitted means 0. Cannot combine with threadId.")
                             (:name "threadId" :type "string" :required nil
                              :description "Exact indexed thread id for comment content.")
+                            (:name "commentId" :type "string" :required nil
+                             :description "Exact comment id for independent reply readback; requires threadId, excludes commentIndex.")
                             (:name "commentIndex" :type "integer" :required nil
                              :description "Comment index 0..9, default 0; requires threadId.")
                             (:name "bodyOffset" :type "integer" :required nil
@@ -730,9 +797,18 @@
                             (:name "body" :type "string" :required t)))
                         (when (eq name 'conversation_comment_read)
                           '((:name "commentId" :type "integer" :required t)))
+                        (when (eq name 'pr_thread_reply)
+                          '((:name "observationId" :type "string" :required t)
+                            (:name "threadId" :type "string" :required t)
+                            (:name "expectedActor" :type "string" :required t)
+                            (:name "body" :type "string" :required t
+                             :description "Literal nonempty reply, at most16384UTF8 bytes; no NUL or normalization.")))
                         (when (eq name 'pr_thread_resolve)
                           '((:name "observationId" :type "string" :required t)
-                            (:name "threadId" :type "string" :required t)))
+                            (:name "threadIds" :type "array" :required t
+                             :description "1..16 distinct ids from this observation, each finding independently verified; singleton allowed."
+                             :schema ((type . "array") (minItems . 1) (maxItems . 16) (uniqueItems . t)
+                                      (items . ((type . "string") (minLength . 1) (maxLength . 256)))))))
                         (when (memq name '(pr_workflow_inspect pr_workflow_rerun))
                           '((:name "runId" :type "integer" :required t)
                             (:name "workflowPath" :type "string" :required t)

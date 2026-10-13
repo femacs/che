@@ -16,6 +16,8 @@
 (require 'json)
 (require 'subr-x)
 
+(define-error 'che-context-compaction-pending "Context summary publication pending")
+
 (defcustom che-context-max-tokens 131072
   "Fallback token budget when a caller omits an explicit limit.
 
@@ -379,17 +381,45 @@ wants to dump or re-summarize that range does not have to guess it again."
               :messages (cl-subseq messages start (1+ safe-cut))
               :previous latest)))))
 
+(defun che-context--digest-recent-excerpts (messages max-chars)
+  "Return newest MESSAGES excerpts in order within MAX-CHARS."
+  (let ((remaining (max 0 max-chars))
+        (pending (reverse messages))
+        lines)
+    (while (and pending (> remaining 0))
+      (let* ((line (che-context--summarize-message (pop pending)))
+             (cost (+ (length line) (if lines 1 0))))
+        (if (<= cost remaining)
+            (progn (push line lines) (cl-decf remaining cost))
+          (unless lines
+            (push (substring line 0 (min remaining (length line))) lines))
+          (setq remaining 0))))
+    (string-join lines "\n")))
+
 (defun che-context--durable-summary-text (previous messages)
-  "Build a deterministic durable summary from PREVIOUS and MESSAGES."
-  (let* ((previous-text (and previous (cdr (assoc 'summary previous))))
-         (lines
-          (append
-           (when (and previous-text (not (string-blank-p previous-text)))
-             (list (format "Previous summary: %s" previous-text)))
-           (mapcar #'che-context--summarize-message messages))))
-    (truncate-string-to-width
-     (mapconcat #'identity lines "\n")
-     che-context-durable-summary-max-chars nil nil t)))
+  "Build bounded local excerpts from PREVIOUS and newly covered MESSAGES."
+  (let* ((cap (max 0 che-context-durable-summary-max-chars))
+         (prior (cdr (assoc 'summary previous)))
+         (prior (and (stringp prior) (not (string-blank-p prior)) prior)))
+    (if (null messages)
+        (if prior (substring prior (max 0 (- (length prior) cap))) "")
+      (let* ((prior-label "Earlier excerpts:\n")
+             (recent-label "New excerpts:\n")
+             (prior-cap (if prior (min (/ cap 3)
+                                      (max 0 (- cap (length recent-label) 1))) 0))
+             (prior-section
+              (when (> prior-cap (length prior-label))
+                (concat prior-label
+                        (substring prior
+                                   (max 0 (- (length prior)
+                                             (- prior-cap (length prior-label))))))))
+             (recent-cap (- cap (if prior-section
+                                    (1+ (length prior-section)) 0)
+                            (length recent-label)))
+             (recent (che-context--digest-recent-excerpts messages recent-cap))
+             (text (concat (when prior-section (concat prior-section "\n"))
+                           recent-label recent)))
+        (substring text 0 (min cap (length text)))))))
 
 (defun che-context-digest-for-plan (plan)
   "Return the deterministic digest that covers PLAN.
@@ -415,6 +445,12 @@ impossible."
     (che-session-add-summary
      session summary
      `((throughMessageId . ,(che-message-id through))
+       (retainedUserMessageId . ,(when-let* ((user
+                                             (car (last (seq-filter
+                                                         (lambda (message)
+                                                           (eq :user (che-message-role message)))
+                                                         (che-session-messages session))))))
+                                  (che-message-id user)))
        (messageCount . ,(1+ cut))
        (kind . ,kind)
        (identitySnapshot . ,(che-runtime-identity-capture session))
@@ -499,12 +535,22 @@ durable record and defaults to \"automatic\"."
              :timestamp (current-time)
              :metadata (list :durable-summary t
                              :through-message-id through-id)))
-           (let* ((current-user (car (last (seq-filter
+           (let* ((retained-id (alist-get 'retainedUserMessageId
+                                          (che-context--summary-metadata entry)))
+                  (current-user (car (last (seq-filter
                                           (lambda (message) (eq :user (che-message-role message)))
                                           conversation))))
+                  (retained-user (if retained-id
+                                     (seq-find (lambda (message)
+                                                 (equal retained-id (che-message-id message)))
+                                               conversation)
+                                   current-user))
                   (tail (nthcdr (1+ index) conversation)))
-             (if (and current-user (not (memq current-user tail)))
-                 (cons current-user tail)
+             (when (and retained-id (not (and retained-user
+                                             (eq :user (che-message-role retained-user)))))
+               (error "Context retained user anchor is missing or invalid: %s" retained-id))
+             (if (and retained-user (not (memq retained-user tail)))
+                 (cons retained-user tail)
                tail))))))))
 
 (defun che-context-compact-session-with-llm
@@ -904,8 +950,13 @@ carrying code capability, so it is in the same variable as any other."
 
 ;;;###autoload
 (cl-defun che-context-prepare-messages
-    (msgs &optional max-tokens session)
-  "Prepare MSGS for API request, optionally using durable SESSION state."
+    (msgs &optional max-tokens session continuation)
+  "Prepare MSGS under MAX-TOKENS and durable SESSION coverage.
+CONTINUATION opts into committed Agent preparation. It receives the published
+handle if preparation suspends with `che-context-compaction-pending'. That path
+does not substitute a transient sliding window for committed coverage."
+  (unless (or (null continuation) (functionp continuation))
+    (error "Invalid context publication continuation"))
   (unless (cl-every #'che-message-p msgs)
     (cl-return-from che-context-prepare-messages msgs))
   (let ((max (or max-tokens che-context-max-tokens)))
@@ -922,12 +973,25 @@ carrying code capability, so it is in the same variable as any other."
              (head (and predecessor
                         (plist-get (che-session-store-candidate-sealed predecessor) :session)))
              (pending (and head (che-context--latest-session-summary head))))
-        (unless (and pending (equal through (che-context--summary-through-id pending)))
-          (che-context-compact-session session max))))
+        (let ((handle
+               (if (and pending (equal through (che-context--summary-through-id pending)))
+                   (che-session-store-candidate-handle predecessor)
+                 (che-context-compact-session session max))))
+          (when (and continuation handle
+                     (not (che-session-store-handle-published-p handle)))
+            (unless (eq (che-session-store-handle-status handle) 'queued)
+              (error "Context summary publication failed: %s"
+                     (or (che-session-store-handle-reason handle)
+                         (che-session-store-handle-status handle))))
+            (unless (che-session-store--chain-continuation
+                     store (lambda (_value published) (funcall continuation published)))
+              (error "Context summary has no owned publication continuation"))
+            (signal 'che-context-compaction-pending (list handle))))))
     (let ((prepared (if session
                         (che-context--apply-session-summary msgs session)
                       msgs)))
-      (if (<= (che-context-total-tokens prepared) max)
+      (if (or (and session continuation)
+              (<= (che-context-total-tokens prepared) max))
           prepared
         (che-context--recent-window-with-summary prepared max)))))
 

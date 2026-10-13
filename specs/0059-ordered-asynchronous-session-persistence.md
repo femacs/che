@@ -520,6 +520,15 @@ controls and cancellation after context ACK. Context updates without a dispatch
 continuation still join the write order but cannot start work. This changes no
 Run Stage, incorporation point, capability permission or budget semantics.
 
+Mid-run incorporation retains its typed input queue and admission point while
+an owned publication verification is pending. Its context save or held-run
+resume joins that publication's control admission instead of preparing a new
+candidate synchronously. Repeated inputs keep their original queue ordering;
+one deferred context admission may capture all currently queued inputs. The
+normal next-step boundary still commits the applied inputs before model
+transport. Failed verification fences dispatch through the existing control
+failure path; it never reports a successful save or resumes the held request.
+
 Initial Run open also returns an owned asynchronous handle. Its detached record
 is not live Session authority before ACK, regardless of auto-save preference.
 After publication it emits the existing opened event, then notifies the optional

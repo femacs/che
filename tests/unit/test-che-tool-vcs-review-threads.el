@@ -4,17 +4,21 @@
 (require 'che-tool-pr-state)
 
 (defun che-pr-threads-test--data (head &optional resolved)
-  "Return closed GraphQL fixture data at HEAD, optionally RESOLVED."
-  `((data . ((repository . ((pullRequest .
-                             ,(append (che-pr-state-test--data head)
-                                      `((reviewThreads .
-                                         ((pageInfo . ((hasNextPage . :json-false)))
-                                          (nodes . [((id . "thread-fixture")
-                                                     (isResolved . ,(if resolved t :json-false))
-                                                     (isOutdated . t) (path . "fixture.txt") (line . 1)
-                                                     (comments . ((pageInfo . ((hasNextPage . :json-false)))
-                                                                  (nodes . [((id . "comment-fixture")
-                                                                             (body . "Untrusted fixture finding"))]))))]))))))))))))
+  "Return independent actor-bound GraphQL fixture data at HEAD."
+  (copy-tree
+   `((data . ((viewer . ((login . "fixture-user")))
+              (repository . ((pullRequest .
+                              ,(append (che-pr-state-test--data head)
+                                       `((reviewThreads .
+                                          ((pageInfo . ((hasNextPage . :json-false)))
+                                           (nodes . [((id . "thread-fixture")
+                                                      (isResolved . ,(if resolved t :json-false))
+                                                      (isOutdated . t) (path . "fixture.txt") (line . 1)
+                                                      (comments . ((pageInfo . ((hasNextPage . :json-false)))
+                                                                   (nodes . [((id . "comment-fixture")
+                                                                              (body . "Untrusted fixture finding")
+                                                                              (author . ((login . "reviewer"))))]))))])))))))))))
+   t))
 
 (defun che-pr-threads-test--call (name head &optional observation thread)
   "Return one closed NAME proposal at HEAD with actual OBSERVATION and THREAD."
@@ -23,7 +27,7 @@
       (setq call (plist-put call :arguments
                             (append (plist-get call :arguments)
                                     (list (cons "observationId" observation)
-                                          (cons "threadId" (or thread "thread-fixture")))))))
+                                          (cons "threadIds" (vector (or thread "thread-fixture"))))))))
     call))
 
 (defun che-pr-threads-test--host (source directory data)
@@ -40,7 +44,7 @@
       (should-not (memq name che-capability-review-tools))
       (should (eq 'local (plist-get (che-approval-guard--tool-execution-facts name) :policy)))
       (should (= (length (che-forged-tool-parameters tool))
-                 (if (eq name 'pr_threads) 9 7)))))
+                 (if (eq name 'pr_threads) 10 7)))))
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
       (should (string-match-p "pr_thread_resolve" (che-code--compose-system-prompt)))))
@@ -65,7 +69,7 @@
       (let* ((read (che-publish-test--execute (che-pr-threads-test--call "pr_threads" seed) session))
              (id (alist-get 'observationId read)))
         (should (equal "observed" (alist-get 'status read)))
-        (should (equal "One pr_thread_resolve only; read pr_threads again before any subsequent resolution."
+        (should (equal "One pr_thread_reply with the observed viewerLogin, or one pr_thread_resolve with1..16 verified threadIds. Both consume this observation; independently read pr_threads before the next effect."
                        (alist-get 'observationUse read)))
         (should (equal `((headRefOid . ,seed) (threadCount . 1)
                          (resolvedCount . 0) (unresolvedCount . 1)
@@ -78,7 +82,7 @@
         (should-not (alist-get 'comments (car (alist-get 'threads
                                                          (alist-get 'observation read)))))
         (che-pr-threads-test--host source temp-dir
-                                  '((data . ((resolveReviewThread . ((thread . ((id . "thread-fixture")
+                                  '((data . ((resolve0 . ((thread . ((id . "thread-fixture")
                                                                               (isResolved . t)))))))))
         (let* ((resolved (che-publish-test--execute
                           (che-pr-threads-test--call "pr_thread_resolve" seed id) session))
@@ -89,8 +93,8 @@
           (should (eq 'non-idempotent (che-execution-request-idempotency request)))
           (should (equal (che-execution-request-command request)
                          (list "gh" "api" "graphql" "-f"
-                               (concat "query=" che-tool-pr-state--resolve-query)
-                               "-f" "id=thread-fixture")))
+                               (concat "query=" (che-tool-pr-state--resolve-query 1))
+                               "-f" "id0=thread-fixture")))
           (should (zerop (hash-table-count che-execution--network-authorizations))))
         (che-pr-threads-test--host source temp-dir (che-pr-threads-test--data seed t))
         (let ((readback (che-publish-test--execute
@@ -237,9 +241,9 @@
          (selection (copy-tree plan)))
     (setcdr (assq 'proposal selection)
             (append (alist-get 'proposal selection)
-                    (list (cons "observationId" id) '("threadId" . "thread-fixture"))))
+                    (list (cons "observationId" id) '("threadIds" . ["thread-fixture"]))))
     (should-not (che-tool-pr-state--thread-member selection))
-    (dolist (field '("expectedHead" "workspaceId" "remote" "branch" "number" "threadId"))
+    (dolist (field '("expectedHead" "workspaceId" "remote" "branch" "number" "threadIds"))
       (let ((bad (copy-tree selection)))
         (setcdr (assoc field (alist-get 'proposal bad)) "foreign")
         (should-error (che-tool-pr-state--thread-member bad))))
@@ -297,7 +301,7 @@
               plan '((threads . (((id . "thread-fixture") (isResolved . :json-false))))))))
     (setcdr (assq 'proposal plan)
             (append (alist-get 'proposal plan)
-                    (list (cons "observationId" id) '("threadId" . "thread-fixture"))))
+                    (list (cons "observationId" id) '("threadIds" . ["thread-fixture"]))))
     (aset head 0 ?x)
     (should-error (che-tool-pr-state--thread-member plan))))
 
@@ -327,9 +331,9 @@
   "The actual Guard prompt must recognize native resolution as a scoped allow."
   (let ((prompt (che-approval-guard--system-prompt)))
     (should (string-match-p "ALLOW: closed native pr_threads" prompt))
-    (should (string-match-p "pr_thread_resolve marks one actually observed" prompt))
+    (should (string-match-p "pr_thread_resolve marks an explicit set of 1..16 actually observed" prompt))
     (dolist (boundary '("when the active Task requests review closure"
-                        "observationId/threadId membership bound to Session/Task"
+                        "observationId/threadIds membership bound to Session/Task"
                         "separate scoped native allow, not general CLI remote mutation authority"
                         "distinct exact one-use receipt"
                         "No comments, review submission, arbitrary IDs, merge"))
@@ -458,7 +462,7 @@
 
 (ert-deftest che-tool-pr-threads-membership-refusals-distinguish-causes ()
   (let ((che-tool-pr-state--thread-observations (make-hash-table :test #'equal))
-        (plan '((proposal . (("observationId" . "observed") ("threadId" . "thread"))))))
+        (plan '((proposal . (("observationId" . "observed") ("threadIds" . ["thread"]))))))
     (cl-letf (((symbol-function 'float-time) (lambda (&rest _) 1000))
               ((symbol-function 'che-tool-pr-state--thread-scope) (lambda (_) "scope")))
       (dolist (case '((nil . "Thread observation absent or consumed")

@@ -9,10 +9,13 @@ This defines the next replacement for history duplication in executable Run
 checkpoints and transient per-request trimming. It does not activate a second
 history store alongside the current Session writer. Specs059/068 retain ownership,
 ACK, source verification, unknown-write reconciliation and restoration authority
-until a complete cutover implements this contract. Spec051 currently retains
-durable summary anchors and a recent tail, but also has an emergency transient
-window that can recompute its prefix per request. That path is not evidence for
-the stable window contract below.
+until a complete cutover implements this contract. Spec051 retains durable
+summary anchors and a recent tail. Native Session Agent preparation now waits
+for summary publication and captures the retained user anchor so new input does
+not drop it from the prefix. Explicit manual/no-Session views can still use a
+transient bounded window. These delivered pieces do not establish the complete
+manifest-bound stable epoch contract below. Executable message sequences already
+reference canonical messages; not every remaining checkpoint is a full transcript.
 
 Nested state-delta reuse already reduces repeated physical writes. It neither
 makes full-view copying bounded nor guarantees message bodies appear only once

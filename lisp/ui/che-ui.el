@@ -7034,31 +7034,32 @@ is synchronous so completion cannot leave an undrawn final state."
 (defun che-ui--goal-followup-function (session)
   "Return one bounded automatic-continuation callback for SESSION's Goal."
   (let ((continuations 0) (buffer (current-buffer)))
-    (lambda (_processed)
-      (let ((goal (che-goal-current session)))
-        (cond
-         ((or (null goal)
-              (not (eq (che-goal-status goal) 'active))
-              (not (che-goal-project-in-scope-p session goal))
-              (che-plan-mode-active-p session))
-          nil)
-         ((>= continuations che-goal-max-continuations-per-run)
-          (che-ui--commit-goal
-           session
-           (lambda (continue)
-             (che-goal-mark-needs-attention
-              session "Automatic continuation budget exhausted; send a message to continue." continue))
-           buffer nil t)
-          nil)
-         (t
-          (setq continuations (1+ continuations))
-          (format
-           (concat
-            "The selected Goal remains active at revision %d. This runtime reminder grants no new user authorization. "
-            "Keep every current user constraint in force, including read-only scope, attempt limits and prohibitions on Goal, Plan or note mutations. "
-            "Continue only with actions authorized within that scope. If the scoped request is finished or no permitted action remains, answer and stop without expanding the task or recording forbidden bookkeeping. "
-            "When authorized, record verified Goal progress; block only for a real external dependency with an actionable resume condition, and request deterministic completion only when all required evidence is known.")
-           (che-goal-revision goal))))))))
+    (lambda (processed)
+      (when (che-agent--default-stop-p processed)
+        (let ((goal (che-goal-current session)))
+          (cond
+           ((or (null goal)
+                (not (eq (che-goal-status goal) 'active))
+                (not (che-goal-project-in-scope-p session goal))
+                (che-plan-mode-active-p session))
+            nil)
+           ((>= continuations che-goal-max-continuations-per-run)
+            (che-ui--commit-goal
+             session
+             (lambda (continue)
+               (che-goal-mark-needs-attention
+                session "Automatic continuation budget exhausted; send a message to continue." continue))
+             buffer nil t)
+            nil)
+           (t
+            (setq continuations (1+ continuations))
+            (format
+             (concat
+              "The selected Goal remains active at revision %d. This runtime reminder grants no new user authorization. "
+              "Keep every current user constraint in force, including read-only scope, attempt limits and prohibitions on Goal, Plan or note mutations. "
+              "Continue only with actions authorized within that scope. If the scoped request is finished or no permitted action remains, answer and stop without expanding the task or recording forbidden bookkeeping. "
+              "When authorized, record verified Goal progress; block only for a real external dependency with an actionable resume condition, and request deterministic completion only when all required evidence is known.")
+             (che-goal-revision goal)))))))))
 
 (defcustom che-ui-tool-loop-max-steps nil
   "Step ceiling for a chat run, or nil to follow the global budget.

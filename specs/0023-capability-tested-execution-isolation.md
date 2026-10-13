@@ -188,14 +188,20 @@ All preparation and execution remain asynchronous and cancellable.
 
 ## Native Review Threads
 
-Spec064 adds closed pr_threads read and pr_thread_resolve for an actually observed
-unresolved thread in the requested review-closure Task. Native membership binds
+Spec064 adds closed pr_threads read and pr_thread_resolve for an explicit set of1..16 actually observed
+unresolved threads in the requested review-closure Task. Native membership binds
 Session/Task, canonical repository, workspace, signed published HEAD and number.
 This is a separate scoped native allow; the general CLI allowance remains read-only.
-Guard adjudication precedes issuance of a distinct exact one-use receipt, and native
+Guard adjudication, when enabled, precedes issuance of a distinct exact one-use receipt, and native
 execution rechecks membership and consumes its observation before an effect can
-start. A fresh read verifies submitted or unknown outcomes. No arbitrary thread
-IDs, comments, reviews, merge, credential changes or protection bypass are allowed.
+start. Its exact receipt binds the entire ordered threadIds selection. A partial
+set acknowledgement remains unknown; no whole-set or suffix retry is allowed.
+A fresh read verifies every selected id after submitted or unknown. Spec064 also permits one pr_thread_reply to an observed unresolved thread,
+with the captured viewerLogin as expectedActor and a sealed literal body. It consumes
+its observation separately from resolution. A submitted ACK requires independent
+pr_threads readback by exact commentId; it does not close the finding. No arbitrary
+thread IDs, generic comments, formal reviews, merge, credential changes or protection
+bypass are allowed. Configured dangerous consent does not require model adjudication.
 
 ## Signed native integration
 

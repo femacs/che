@@ -95,7 +95,7 @@ beyond the tokens the retry costs."
   content tool-events tool-calls tool-results
   tool-result-references
   raw-request raw-response
-  handle cancelled done status reason
+  handle context-preparation-handle cancelled done status reason
   phase safe-checkpoint-at-ms safe-checkpoint-basis
   (run-stage 'working)
   (stream-resume-attempts 0)
