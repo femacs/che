@@ -23,7 +23,8 @@
 ;;
 ;; Failures are classified here, not at call sites: dns, connect, tls,
 ;; http and mid-stream-close.  Slowness while the connection stays
-;; alive is only ever noticed, never cancelled.  Per-endpoint health records turn
+;; alive is noticed first and bounded by its frozen idle threshold.
+;; Per-endpoint health records turn
 ;; repeated transport failures into a temporary cooldown so a provider
 ;; with several base URLs falls to the next line while the broken one
 ;; recovers; a half-open trial after cooldown restores it on success.
@@ -44,10 +45,8 @@
 (defcustom che-stream-slow-notice-seconds 120
   "Idle seconds after which a live request is noted as slower than expected.
 
-A notice is all this ever is: while the connection is alive the request
-keeps waiting.  A slow first token (a reasoning model prefilling a large
-context) or a slow stretch mid-stream is a common, legitimate thing; the
-reader deserves to know it is slow, not to have it killed."
+A notice does not itself cancel the request.  The independently configured
+idle threshold and connection profile deadline still apply."
   :type 'number
   :group 'che-stream-net)
 
@@ -62,6 +61,14 @@ reader deserves to know it is slow, not to have it killed."
 This bounds only the phase where no connection exists at all; once the
 endpoint has answered, nothing here cancels a slow response."
   :type 'number
+  :group 'che-stream-net)
+
+(defcustom che-stream-idle-timeout 300
+  "Seconds without received bytes after connection before an idle failure.
+Nil disables this boundary.  Headers and SSE heartbeats count as activity.
+The value is frozen per request; its watchdog checks asynchronously.  This
+is distinct from the connection profile's absolute request deadline."
+  :type '(choice (const :tag "Disabled" nil) number)
   :group 'che-stream-net)
 
 (defcustom che-stream-endpoint-failure-threshold 3
@@ -379,6 +386,9 @@ per-chunk UTF-8 decoding in the SSE layer safe."
     ('mid-stream-close
      (format "Connection to %s closed mid-stream%s: the relay or upstream link is unstable. Retry with C-c C-g."
              host detail))
+    ('idle-timeout
+     (format "No bytes from %s for %s seconds; stream idle limit reached."
+             host detail))
     (_ detail)))
 
 (defun che-stream-net--finalize (proc &optional deleted-locally)
@@ -521,11 +531,7 @@ per-chunk UTF-8 decoding in the SSE layer safe."
         (che-stream-net--finalize proc))))))
 
 (defun che-stream-net--start-watchdog (proc)
-  "Arm the slowness watcher for PROC.
-
-The watcher notices and never cancels: a request whose connection is
-alive keeps waiting.  Its only output is a diagnostics record the live
-status surfaces, so a slow stretch reads as slow instead of stuck."
+  "Arm PROC's asynchronous slowness and frozen idle-limit watcher."
   (process-put
    proc 'che-stream-net-watchdog
    (run-at-time
@@ -533,21 +539,36 @@ status surfaces, so a slow stretch reads as slow instead of stuck."
     (lambda (process)
       (when (and (process-live-p process)
                  (process-get process 'che-stream-net-started-at)
-                 (not (process-get process 'che-stream-net-slow-noticed)))
+                 (not (process-get process 'che-stream-net-finished))
+                 (not (process-get process 'che-stream-terminal)))
         (let ((idle (- (float-time)
                        (or (process-get process
                                         'che-stream-net-last-byte)
-                           (float-time)))))
-          (when (> idle che-stream-slow-notice-seconds)
-            (process-put process 'che-stream-net-slow-noticed t)
-            (when-let ((request-id (process-get process 'che-request-id)))
-              (che-request-diagnostics-record
-               request-id 'stream-slow
-               :summary
-               (che-stream-net--message
-                'slow
-                (process-get process 'che-stream-net-host)
-                (format "%s" che-stream-slow-notice-seconds))))))))
+                           (float-time))))
+              (limit (process-get process 'che-stream-net-idle-timeout)))
+          (if (and (numberp limit) (> limit 0) (>= idle limit))
+              (progn
+                (process-put process 'che-stream-terminal
+                             (list :status 'error :class 'idle-timeout
+                                   :message (che-stream-net--message
+                                             'idle-timeout
+                                             (process-get process 'che-stream-net-host)
+                                             (format "%s" limit))))
+                (che-stream-net-endpoint-record-failure
+                 (process-get process 'che-stream-net-endpoint-key) 'idle-timeout)
+                (delete-process process)
+                (che-stream-net--finalize process))
+            (when (and (> idle che-stream-slow-notice-seconds)
+                       (not (process-get process 'che-stream-net-slow-noticed)))
+              (process-put process 'che-stream-net-slow-noticed t)
+              (when-let* ((request-id (process-get process 'che-request-id)))
+                (che-request-diagnostics-record
+                 request-id 'stream-slow
+                 :summary
+                 (che-stream-net--message
+                  'slow
+                  (process-get process 'che-stream-net-host)
+                  (format "%s" che-stream-slow-notice-seconds)))))))))
    proc)))
 
 ;; ------------------------------------------------------------------
@@ -595,6 +616,7 @@ without parsing event strings."
           (process-put proc 'che-stream-net-endpoint-key key)
           (process-put proc 'che-stream-net-on-data on-data)
           (process-put proc 'che-stream-net-on-terminal on-terminal)
+          (process-put proc 'che-stream-net-idle-timeout che-stream-idle-timeout)
           (process-put
            proc 'che-stream-net-request
            (che-stream-net--build-request host port path headers body-bin))

@@ -37,7 +37,7 @@
 (declare-function che-execution-record-request "che-execution" (record))
 (declare-function che-execution-request-session-id "che-execution" (request))
 (declare-function che-execution-request-task-id "che-execution" (request))
-(declare-function che-goal-link-plan "che-goal"
+(declare-function che-goal--prepare-link-plan "che-goal"
                   (session plan-id &optional message))
 
 (defgroup che-work-plan nil
@@ -378,8 +378,8 @@
 
 (defun che-work-plan--notify-goal (session plan event)
   "Record PLAN lifecycle EVENT in SESSION's selected Goal, if active."
-  (when (fboundp 'che-goal-link-plan)
-    (che-goal-link-plan
+  (when (fboundp 'che-goal--prepare-link-plan)
+    (che-goal--prepare-link-plan
      session (che-work-plan-id plan)
      (format "Work plan lifecycle event: %s at revision %d."
              event (che-work-plan-revision plan)))))

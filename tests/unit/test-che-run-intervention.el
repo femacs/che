@@ -35,6 +35,74 @@
        ("obj" . ((:path . "x") ("n" . 1)))))
     "9ff9fbd0a2a5f4e75b58b1c62fae0ba21a93069367843f7c62428df887fce65b")))
 
+(ert-deftest che-run-intervention-terminal-marker-is-part-of-owned-commit ()
+  "Close and stop settle their marker without borrowing foreign authority."
+  (dolist (outcome '(completed error stopped))
+    (dolist (relation '(running finished foreign successor untracked))
+      (che-test-with-temp-dir
+       (let* ((che-task--registry (make-hash-table :test #'equal))
+              (che-task--loaded-p t)
+              (che-task-auto-save nil)
+              (session (che-run-intervention-test--session))
+              (parent
+               (che-task-adopt
+                :id "marker-parent" :kind 'agent :title "Parent"
+                :status (if (eq relation 'finished) 'completed 'running)
+                :session-id (if (eq relation 'foreign) "foreign-session"
+                              (che-session-id session))))
+              (task
+               (che-task-adopt :id "marker-child" :parent-id (che-task-id parent)
+                                :kind 'agent :title "Child" :status 'running
+                                :session-id (che-session-id session)))
+              (marker (pcase relation
+                        ('successor "successor-marker")
+                        ('untracked "native-owner")
+                        (_ (che-task-id task))))
+              (expected (pcase relation
+                          ('running (che-task-id parent))
+                          ((or 'successor 'untracked) marker)
+                          (_ nil)))
+              observed)
+         (che-run-intervention-test--mutate
+          #'che-run-intervention-open session "marker-run"
+          :task-id (unless (eq relation 'untracked) (che-task-id task)))
+         (let ((handle (che-session-update-metadata-async
+                        session (list (cons 'activeTaskId marker)) nil)))
+           (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+           (should (che-session-store-handle-committed-p handle)))
+         (when (eq outcome 'stopped)
+           (che-run-intervention-test--mutate
+            #'che-run-intervention-request session "marker-run" 1 'stop "marker-stop"))
+         (let* ((continuation
+                 (lambda (_record)
+                   (setq observed
+                         (list 'called
+                               (che-session-metadata-get session 'activeTaskId)))))
+                (handle
+                 (if (eq outcome 'stopped)
+                     (che-run-intervention-complete-stop
+                      session "marker-run" 2 "marker-terminal" nil
+                      :committed-continuation continuation)
+                   (che-run-intervention-close
+                    session "marker-run" 1 "marker-terminal" outcome
+                    :committed-continuation continuation))))
+           (should-not observed)
+           (should (equal marker (che-session-metadata-get session 'activeTaskId)))
+           (che-run-intervention-test--settle session "marker-run" handle)
+           (che-test-store-wait
+            (lambda () (or observed (che-session-store-handle-reason handle))))
+           (should-not (che-session-store-handle-reason handle))
+           (should observed)
+           (should (equal expected (cadr observed)))
+           (should (equal expected (che-session-metadata-get session 'activeTaskId)))
+           (unless expected
+             (should-not (assq 'activeTaskId (che-session-metadata session))))
+           (che-session-store-close (che-session-storage session))
+           (let ((loaded (che-session-load (che-session-id session))))
+             (should loaded)
+             (should (equal expected
+                            (che-session-metadata-get loaded 'activeTaskId))))))))))
+
 (ert-deftest che-run-intervention-round-trips-one-authoritative-record ()
   "Run control persists in session metadata without another store."
   (che-test-with-temp-dir

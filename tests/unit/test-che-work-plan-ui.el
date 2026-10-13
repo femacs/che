@@ -113,8 +113,7 @@
    (let ((session (che-work-plan-ui-test--session)))
      (che-work-plan-create
       session "Work" '(((id . "work") (title . "Do work"))))
-     (che-goal-create
-      session "Goal" '(((id . "goal") (title . "Goal evidence")))
+     (che-goal-test--mutate session #'che-goal-create "Goal" '(((id . "goal") (title . "Goal evidence")))
       "Goal evidence is known")
      (with-temp-buffer
        (setq-local che--current-session session)
@@ -144,8 +143,7 @@
                   (expand-file-name "lisp/work.el" default-directory)
                   :operation 'added :turn-id "turn-1"))
       '("lisp/work.el"))
-     (che-goal-create
-      session "完成跨轮目标"
+     (che-goal-test--mutate session #'che-goal-create "完成跨轮目标"
       '(((id . "state") (title . "状态可恢复"))
         ((id . "tests") (title . "测试全部通过")))
       "全部必要条件都有可解析证据")
@@ -179,13 +177,13 @@
      (with-temp-buffer
        (setq-local che--current-session session)
        (che-ui-setup-buffer session)
-       (che-ui--command-goal "完成 Goal :: 验证测试通过")
+       (che-goal-test--wait (che-ui--command-goal "完成 Goal :: 验证测试通过"))
        (should (eq 'active (che-goal-status (che-goal-current session))))
-       (che-ui--command-goal "pause")
+       (che-goal-test--wait (che-ui--command-goal "pause"))
        (should (eq 'paused (che-goal-status (che-goal-current session))))
-       (che-ui--command-goal "resume")
+       (che-goal-test--wait (che-ui--command-goal "resume"))
        (should (eq 'active (che-goal-status (che-goal-current session))))
-       (che-ui--command-goal "clear")
+       (che-goal-test--wait (che-ui--command-goal "clear"))
        (should-not (che-goal-current session))
        (should (= 1 (length (che-goal-list session))))))))
 
@@ -220,14 +218,15 @@
        (should-not (string-match-p "Plan \\[[^]]+\\]"
                                    (che-work-plan-ui-test--region)))))))
 
-(ert-deftest che-ui-stopped-run-respects-per-run-goal-exclusion ()
+(ert-deftest che-ui-terminal-run-respects-per-run-goal-exclusion ()
   "Terminal attention writes use the run policy without changing Goal lifecycle."
   (che-test-with-temp-dir
    (let ((che-session-auto-save nil))
-     (dolist (disabled '(nil (programming_goal_progress)))
+     (dolist (case '((stopped nil) (stopped (programming_goal_progress))
+                    (error nil) (error (programming_goal_progress))))
+       (let ((status (car case)) (disabled (cadr case)))
        (let* ((session (che-work-plan-ui-test--session))
-              (goal (che-goal-create
-                     session "Observe only"
+              (goal (che-goal-test--mutate session #'che-goal-create "Observe only"
                      '(((id . "done") (title . "Evidence is known")))
                      "Evidence is known"))
               (before (che-goal-revision goal))
@@ -239,8 +238,11 @@
               (handler (che-ui--make-agent-event-handler
                         session nil nil "scope-request" 'kimi-code "k3-256k")))
          (cl-letf (((symbol-function 'che-ui--finalize-response) #'ignore))
-           (funcall handler (list :type 'agent-end :run run :status 'stopped
+           (funcall handler (list :type 'agent-end :run run :status status
                                   :reason 'budget :content "scoped result")))
+         (unless disabled
+           (che-test-store-wait
+            (lambda () (> (che-goal-revision (che-goal-current session)) before))))
          (let ((current (che-goal-current session)))
            (should (eq 'active (che-goal-status current)))
            (if disabled
@@ -249,20 +251,56 @@
                                                 'needsAttention)))
              (should (= (1+ before) (che-goal-revision current)))
              (should (che-goal--get (che-goal-metadata current)
-                                   'needsAttention)))))))))
+                                   'needsAttention))))))))))
+
+(ert-deftest che-goal-successful-stream-retry-continues-the-same-run ()
+  "Recovery reaches normal Goal continuation without a new Task or user input."
+  (che-test-with-temp-dir
+   (let* ((che-session-auto-save nil)
+          (session (che-work-plan-ui-test--session))
+          (goal (che-goal-test--mutate session #'che-goal-create "Continue after recovery"
+                 '(((id . "done") (title . "Evidence is known")))
+                 "Required evidence is known"))
+          callbacks scheduled run)
+     (cl-letf (((symbol-function 'che-model-request-events)
+                (lambda (_provider _messages callback _options)
+                  (push callback callbacks) 'model-handle))
+               ((symbol-function 'run-at-time)
+                (lambda (_delay _repeat function &rest arguments)
+                  (setq scheduled (lambda () (apply function arguments)))
+                  'retry-timer)))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :transport 'stream
+                        :messages (list (make-che-message :role :user :content "Work"))
+                        :followup-fn (che-ui--goal-followup-function session))))
+       (funcall (car callbacks)
+                (che-model-event-create
+                 :type 'error :payload '(:class idle-timeout :message "idle")))
+       (should (functionp scheduled))
+       (funcall scheduled)
+       (funcall (car callbacks)
+                (che-model-event-create
+                 :type 'completed :payload '(:result (:content "Recovered step"))))
+       (should (= 3 (length callbacks)))
+       (should-not (che-agent-run-state-done run))
+       (should (equal (che-goal-id goal) (che-goal-id (che-goal-current session))))
+       (should-not (che-goal--get (che-goal-metadata (che-goal-current session))
+                                 'needsAttention))
+       (che-agent-cancel run)))))
 
 (ert-deftest che-goal-automatic-continuation-is-bounded-and-auditable ()
   "Goal continuation stops at its own budget and leaves needs-attention state."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-ui-test--session))
           (che-goal-max-continuations-per-run 1))
-     (che-goal-create
-      session "Continue Goal"
+     (che-goal-test--mutate session #'che-goal-create "Continue Goal"
       '(((id . "done") (title . "Evidence is known")))
       "Required evidence is known")
      (let ((callback (che-ui--goal-followup-function session)))
        (should (stringp (funcall callback nil)))
        (should-not (funcall callback nil)))
+     (che-test-store-wait
+      (lambda () (che-goal--get (che-goal-metadata (che-goal-current session)) 'needsAttention)))
      (let ((goal (che-goal-current session)))
        (should (eq 'active (che-goal-status goal)))
        (should (string-match-p
@@ -289,8 +327,7 @@
                :id (format "m-%d" index) :role :user
                :content (format "transcript line %d" index)
                :timestamp (current-time))))
-           (che-goal-create
-            session "Stable Goal"
+           (che-goal-test--mutate session #'che-goal-create "Stable Goal"
             '(((id . "stable-goal") (title . "Stable Goal evidence")))
             "Stable Goal evidence is known")
            (che-work-plan-create

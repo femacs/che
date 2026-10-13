@@ -724,6 +724,36 @@ up work they had not finished. `che-agent-budget-nearing-ratio` (default
 nil and follow the global budget. Set one only to hold that display to a
 tighter ceiling.
 
+## Stream Recovery
+
+Native streaming distinguishes connection failures, a silent connection, and
+the connection profile's absolute request deadline. `che-stream-idle-timeout`
+defaults to 300 seconds without received bytes after connection; set it to nil
+to disable this idle boundary. Headers and SSE heartbeats reset it. The value
+is frozen at request start and checked asynchronously by the stream watchdog.
+The slow-stream notice is informational and does not itself cancel a request.
+
+Classified idle failures use the existing bounded retry policy. Before payload,
+`che-agent-model-transport-retries` defaults to 4 with delays `(2 5 10 20)`.
+After partial payload, `che-agent-model-stream-resume-retries` defaults to 2
+restarts of that model turn. Partial text and tool arguments are discarded;
+completed external work is retained. A successful turn releases its retry
+budget for the next turn, and an active Goal continues through its normal
+success path without another user message.
+
+An exhausted retry budget, absolute request deadline or non-retryable error
+ends the Run visibly. An authorized active Goal records that it needs attention;
+the runtime does not create another Run to reset the budget. Explicit private
+curl routes retain their connection profile deadline rather than this native
+idle watchdog. Increasing Goal continuation limits does not increase transport
+retry limits.
+
+Goal creation, progress and lifecycle changes share the ordered Session writer.
+Slash-command reports and native tool results appear after commit acknowledgement;
+failed or cancelled writes leave the visible Goal unchanged. Failure attention
+uses that same path. A storage refusal remains visible and does not prevent the
+UI from closing the finished turn.
+
 ## Context Budget
 
 The step budget is a count this client picks; the context window is a

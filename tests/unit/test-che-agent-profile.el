@@ -387,9 +387,8 @@
     (let ((che-task-auto-save nil)
           (che-task--registry (make-hash-table :test 'equal)))
       (dolist (disabled '(nil (programming_goal_progress)))
-        (let* ((session (make-che-session :id "tracking-goal"))
-               (goal (che-goal-create
-                      session "Preserve scoped objective"
+        (let* ((session (make-che-session :id (if disabled "tracking-goal-disabled" "tracking-goal-enabled")))
+               (goal (che-goal-test--mutate session #'che-goal-create "Preserve scoped objective"
                       '(((id . "done") (title . "Evidence is known")))
                       "Evidence is known"))
                (before (che-goal-revision goal))
@@ -398,7 +397,12 @@
                  (list :session session :provider 'kimi-code :model "k3-256k"
                        :run-id "tracking-scope" :disabled-tools disabled)))
                (task (che-agent--create-task prepared))
-               (current (che-goal-current session)))
+               (current (progn
+                          (unless disabled
+                            (che-test-store-wait
+                             (lambda () (member (che-task-id task)
+                                                (che-goal-task-ids (che-goal-current session))))))
+                          (che-goal-current session))))
           (should (eq (che-task-status task) 'running))
           (if disabled
               (progn (should (= before (che-goal-revision current)))

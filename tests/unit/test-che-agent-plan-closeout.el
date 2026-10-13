@@ -17,13 +17,13 @@
 
 (defun che-agent-plan-closeout-test--plan (session &optional task-id terminal)
   "Create a real Plan in SESSION for TASK-ID, completing it when TERMINAL."
-  (let ((plan (che-work-plan-create
+  (let ((plan (che-test-plan-mutate #'che-work-plan-create
                session "Verify work" '(((id . "verify") (title . "Verify")))
                :task-id task-id)))
     (when terminal
-      (setq plan (che-work-plan-start-first-ready
+      (setq plan (che-test-plan-mutate #'che-work-plan-start-first-ready
                   session (che-work-plan-id plan) (che-work-plan-revision plan)))
-      (setq plan (che-work-plan-transition-item
+      (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                   session (che-work-plan-id plan) (che-work-plan-revision plan)
                   "verify" 'completed :evidence '("test:proof"))))
     plan))
@@ -99,9 +99,9 @@
    (let* ((_old (che-agent-plan-closeout-test--plan session nil t))
           (task (che-agent-plan-closeout-test--task session))
           (owned (che-agent-plan-closeout-test--plan session (che-task-id task))))
-     (setq owned (che-work-plan-start-first-ready
+     (setq owned (che-test-plan-mutate #'che-work-plan-start-first-ready
                   session (che-work-plan-id owned) (che-work-plan-revision owned)))
-     (setq owned (che-work-plan-transition-item
+     (setq owned (che-test-plan-mutate #'che-work-plan-transition-item
                   session (che-work-plan-id owned) (che-work-plan-revision owned)
                   "verify" 'blocked :blocker-reason "needs evidence"))
      (che-agent-plan-closeout-test--plan session "other-task")
@@ -121,7 +121,7 @@
      (let* ((_old (che-agent-plan-closeout-test--plan session nil t))
             (task (che-agent-plan-closeout-test--task session))
             (new (che-agent-plan-closeout-test--plan session (che-task-id task))))
-       (che-work-plan-cancel session (che-work-plan-id new)
+       (che-test-plan-mutate #'che-work-plan-cancel session (che-work-plan-id new)
                              (che-work-plan-revision new))
        (che-agent--record-plan-closeout task session outcome)
        (should (eq (if (eq outcome 'cancelled) 'satisfied 'failed)
@@ -196,7 +196,7 @@
            (che-agent-run-state-task-id run) "foreign-task")
      (should-not (che-agent--work-plan-budget-reminder run))
      (setf (che-agent-run-state-task-id run) "scoped-task")
-     (che-work-plan-cancel session (che-work-plan-id plan)
+     (che-test-plan-mutate #'che-work-plan-cancel session (che-work-plan-id plan)
                            (che-work-plan-revision plan))
      (should-not (che-agent--work-plan-budget-reminder run)))))
 

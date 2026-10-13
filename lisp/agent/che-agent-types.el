@@ -93,6 +93,7 @@ beyond the tokens the retry costs."
   turn
   turn-open
   content tool-events tool-calls tool-results
+  tool-result-references
   raw-request raw-response
   handle cancelled done status reason
   phase safe-checkpoint-at-ms safe-checkpoint-basis

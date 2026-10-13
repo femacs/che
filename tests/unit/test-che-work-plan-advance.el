@@ -11,7 +11,7 @@
           (session (che-work-plan-test--session))
           (che-work-plan-evidence-resolver-functions
            (list (lambda (_session _task id) (equal id "test:passed"))))
-          (plan (che-work-plan-create
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Ready DAG"
                  '(((id . "later") (title . "Later")
                     (dependencies . ["first" "middle"]))
@@ -20,23 +20,27 @@
                    ((id . "middle") (title . "Middle")
                     (dependencies . ["first"])))))
           events publications)
-     (setq plan (che-work-plan-start-first-ready
+     (setq plan (che-test-plan-mutate #'che-work-plan-start-first-ready
                  session (che-work-plan-id plan) 1))
      (let ((prior plan)
-           (replace (symbol-function 'che-work-plan--replace)))
+           (replace (symbol-function 'che-work-plan--replace))
+           (emit (symbol-function 'che-event-emit)))
        (cl-letf (((symbol-function 'che-work-plan--replace)
                   (lambda (owner candidate)
                     (push (che-work-plan-revision candidate) publications)
                     (funcall replace owner candidate)))
-                 ((symbol-function 'che-work-plan--emit)
-                  (lambda (type candidate &optional item _extra)
-                    (push (list type (che-work-plan-revision candidate)
-                                (and item (che-work-plan-item-id item))
-                                (che-work-plan-item-status
-                                 (che-work-plan--item
-                                  (che-work-plan-current session) "independent")))
-                          events))))
-         (setq plan (che-work-plan-transition-item
+                 ((symbol-function 'che-event-emit)
+                  (lambda (type &rest arguments)
+                    (if (eq 'work-plan (plist-get arguments :source))
+                        (let ((payload (plist-get arguments :payload)))
+                          (push (list type (alist-get 'revision payload)
+                                      (alist-get 'itemId payload)
+                                      (che-work-plan-item-status
+                                       (che-work-plan--item
+                                        (che-work-plan-current session) "independent")))
+                                events))
+                      (apply emit type arguments)))))
+         (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                      session (che-work-plan-id plan) 2 "first" 'completed
                      :evidence '("test:passed"))))
        (should (eq 'in-progress
@@ -65,17 +69,17 @@
    (let* ((session (che-work-plan-test--session))
           (che-work-plan-evidence-resolver-functions
            (list (lambda (_session _task id) (equal id "test:passed"))))
-          (plan (che-work-plan-create session "Authority"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "Authority"
                                       (che-work-plan-test--items))))
-     (setq plan (che-work-plan-start-first-ready
+     (setq plan (che-test-plan-mutate #'che-work-plan-start-first-ready
                  session (che-work-plan-id plan) 1))
      (let ((before (che-work-plan-to-alist plan)))
        (should-error
-        (che-work-plan-transition-item
+        (che-test-plan-mutate #'che-work-plan-transition-item
          session (che-work-plan-id plan) 2 "inspect" 'completed
          :evidence '("unknown:evidence")) :type 'che-work-plan-invalid)
        (should-error
-        (che-work-plan-transition-item
+        (che-test-plan-mutate #'che-work-plan-transition-item
          session (che-work-plan-id plan) 1 "inspect" 'completed
          :evidence '("test:passed")) :type 'che-work-plan-stale-revision)
        (should (equal before
@@ -87,14 +91,18 @@
    (let* ((session (che-work-plan-test--session))
           (che-work-plan-evidence-resolver-functions
            (list (lambda (_session _task id) (equal id "test:passed"))))
-          (plan (che-work-plan-create session "Last"
+          (plan (che-test-plan-mutate #'che-work-plan-create session "Last"
                                       '(((id . "last") (title . "Last")))))
+          (emit (symbol-function 'che-event-emit))
           events)
-     (setq plan (che-work-plan-start-first-ready
+     (setq plan (che-test-plan-mutate #'che-work-plan-start-first-ready
                  session (che-work-plan-id plan) 1))
-     (cl-letf (((symbol-function 'che-work-plan--emit)
-                (lambda (type &rest _) (push type events))))
-       (setq plan (che-work-plan-transition-item
+     (cl-letf (((symbol-function 'che-event-emit)
+                (lambda (type &rest arguments)
+                  (if (eq 'work-plan (plist-get arguments :source))
+                      (push type events)
+                    (apply emit type arguments)))))
+       (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                    session (che-work-plan-id plan) 2 "last" 'completed
                    :evidence '("test:passed"))))
      (should (eq 'completed (che-work-plan-status plan)))
@@ -107,17 +115,17 @@
    (let* ((session (che-work-plan-test--session))
           (che-work-plan-evidence-resolver-functions
            (list (lambda (_session _task id) (equal id "test:passed"))))
-          (plan (che-work-plan-create
+          (plan (che-test-plan-mutate #'che-work-plan-create
                  session "Blocked"
                  '(((id . "first") (title . "First"))
                    ((id . "blocked") (title . "Blocked"))
                    ((id . "ready") (title . "Ready"))))))
-     (setq plan (che-work-plan-start-first-ready
+     (setq plan (che-test-plan-mutate #'che-work-plan-start-first-ready
                  session (che-work-plan-id plan) 1))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 2 "blocked" 'blocked
                  :blocker-reason "requires authorization"))
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 3 "first" 'completed
                  :evidence '("test:passed")))
      (should (eq 'blocked (che-work-plan-status plan)))
@@ -137,13 +145,13 @@
            (list (lambda (owner _task id)
                    (and (eq owner session) (equal id "test:passed")))))
           (requests 0)
-          run)
+          run events)
      (che-session-metadata-set session 'code-enabled t)
      (che-capability-register-tools)
-     (let ((plan (che-work-plan-create
+     (let ((plan (che-test-plan-mutate #'che-work-plan-create
                   session "Close proven work"
                   (che-work-plan-test--items t))))
-       (che-work-plan-start-first-ready session (che-work-plan-id plan) 1))
+       (che-test-plan-mutate #'che-work-plan-start-first-ready session (che-work-plan-id plan) 1))
      (cl-letf (((symbol-function 'che-llm-request-async)
                 (lambda (_provider _messages callback &optional _options _error-callback)
                   (cl-incf requests)
@@ -169,11 +177,24 @@
                    (che-agent-start
                     (list :provider 'kimi-code :session session
                           :messages (list (che-agent-test--user-message))
-                          :project-root temp-dir :max-steps 6)))
-             (let ((deadline (+ (float-time) 5)))
-               (while (and (eq 'running (che-agent-run-state-status run))
-                           (< (float-time) deadline))
-                 (accept-process-output nil 0.01)))
+                          :project-root temp-dir :max-steps 6
+                          :disabled-tools
+                          (mapcar #'che-forged-tool-id
+                                  (seq-remove
+                                   (lambda (tool)
+                                     (eq 'programming_plan_transition
+                                         (che-forged-tool-id tool)))
+                                   (che-tool-forge-list)))
+                          :on-event (lambda (event)
+                                      (push (plist-get event :type) events)))))
+             (condition-case failure
+                 (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+               (ert-test-failed
+                (message "Plan closure status=%S reason=%S requests=%S phase=%S events=%S"
+                         (che-agent-run-state-status run)
+                         (che-agent-run-state-reason run) requests
+                         (che-agent-run-state-phase run) (seq-take events 12))
+                (signal (car failure) (cdr failure))))
              (ert-info ((format "status=%S reason=%S results=%S"
                                 (che-agent-run-state-status run)
                                 (che-agent-run-state-reason run)
@@ -185,7 +206,7 @@
              (should (= 5 (che-work-plan-revision
                            (che-work-plan-current session))))
              (should (= 3 (length (che-agent-run-state-tool-results run)))))
-         (when (and run (eq 'running (che-agent-run-state-status run)))
+         (when (and run (not (che-agent-run-state-done run)))
            (che-agent-cancel run)))))))
 
 (provide 'test-che-work-plan-advance)

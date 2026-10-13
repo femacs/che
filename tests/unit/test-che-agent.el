@@ -20,6 +20,19 @@ car collects the messages of every request."
           (funcall success next)))
       'stub-handle)))
 
+(defun che-agent-test--retain-reference (run text)
+  "Produce TEXT with its native receipt before the fixture references it."
+  (let (complete reference)
+    (setq reference
+          (che-session-store-admit-result
+           (che-session-storage (che-agent-run-state-session run))
+           (che-agent-run-state-run-id run) text
+           (lambda (ref _handle)
+             (che-session-remember-result (che-agent-run-state-session run) ref text)
+             (setq complete t))))
+    (che-test-store-wait (lambda () complete))
+    (che-run-intervention--json-value reference)))
+
 (defun che-agent-test--start-and-settle (config)
   "Run CONFIG to terminal settlement while the fixture's transport stub is bound."
   (let ((run (che-agent-start config)))
@@ -288,6 +301,54 @@ car collects the messages of every request."
         :payload '(:result (:content "完整答案" :reasoning ""))))
       (should (che-agent-run-state-done run))
       (should (eq (che-agent-run-state-status run) 'completed)))))
+
+(ert-deftest che-agent-idle-timeout-is-typed-retryable ()
+  "Only an owned idle classification permits bounded retransmission."
+  (should (che-agent--transient-model-error-p "silent stream" 'idle-timeout))
+  (should-not (che-agent--transient-model-error-p "silent stream" 'timeout))
+  (should-not (che-agent--transient-model-error-p "stalled")))
+
+(ert-deftest che-agent-stream-resume-budget-belongs-to-one-model-turn ()
+  "A successful turn releases its resume budget for the next new turn."
+  (let ((che-agent-model-stream-resume-retries 1)
+        callbacks scheduled run (followups 0))
+    (cl-letf (((symbol-function 'che-model-request-events)
+               (lambda (_provider _messages callback _options)
+                 (push callback callbacks) 'model-handle))
+              ((symbol-function 'run-at-time)
+               (lambda (_delay _repeat function &rest arguments)
+                 (setq scheduled (lambda () (apply function arguments)))
+                 'retry-timer)))
+      (setq run (che-agent-start
+                 (list :provider 'kimi-code :transport 'stream
+                       :messages (list (che-agent-test--user-message))
+                       :followup-fn
+                       (lambda (_processed)
+                         (when (< (cl-incf followups) 3) "Continue the same goal.")))))
+      (dotimes (_ 3)
+        (setq scheduled nil)
+        (funcall (car callbacks)
+                 (che-model-event-create :type 'text-delta
+                                         :payload '(:delta "discarded partial")))
+        (funcall (car callbacks)
+                 (che-model-event-create :type 'error
+                                         :payload '(:message "closed mid-stream" :class mid-stream-close)))
+        (ert-info ((format "step=%s followups=%s status=%s reason=%s"
+                           (che-agent-run-state-step run) followups
+                           (che-agent-run-state-status run)
+                           (che-agent-run-state-reason run)))
+          (should-not (che-agent-run-state-done run)))
+        (should (functionp scheduled))
+        (funcall scheduled)
+        (funcall (car callbacks)
+                 (che-model-event-create
+                  :type 'completed :payload '(:result (:content "complete")))))
+      (should (= 6 (length callbacks)))
+      (should (eq 'completed (che-agent-run-state-status run)))
+      (should-not (seq-some
+                   (lambda (message)
+                     (string-match-p "discarded partial" (or (che-message-content message) "")))
+                   (che-agent-run-state-messages run))))))
 
 (ert-deftest che-agent-resume-is-bounded ()
   "Repeated mid-stream cuts eventually fail the turn for real."
@@ -1227,7 +1288,7 @@ car collects the messages of every request."
                  (list (list :content che-agent-test--tool-call-mdp)
                        '(:content "done")) calls)))
        (setq run
-             (che-agent-start
+             (che-agent-test--start-and-settle
               (list :provider 'kimi-code
                     :messages (list (che-agent-test--user-message))
                     :session session))))
@@ -2567,18 +2628,16 @@ steps spent on the question left the correction two."
           (tools (list (list :name "budget-tool"
                              :description (make-string 400 ?d))))
           (tool-cost (che-context-budget-measure-tool-schemas tools))
-          callback sent-messages)
+          callback sent-messages run)
      (cl-letf (((symbol-function 'che-model-request-events)
                 (lambda (_provider messages receiver _options)
                   (setq callback receiver
                         sent-messages messages)
-                  'model-handle))
-               ((symbol-function 'che-context-window-for-model)
-                (lambda (&rest _) 1000)))
-       (che-agent-start
-        (list :provider 'kimi-code :model "k3-256k" :session session
-              :messages (list (che-agent-test--user-message))
-              :request-options (list :tools tools)))
+                  'model-handle)))
+       (setq run (che-agent-start
+                  (list :provider 'kimi-code :model "k3-256k" :session session
+                        :messages (list (che-agent-test--user-message))
+                        :request-options (list :tools tools))))
        (che-test-store-wait (lambda () callback))
        (let ((estimated (che-context-budget-current-snapshot session)))
          (should estimated)
@@ -2604,7 +2663,9 @@ steps spent on the question left the correction two."
          (should (= 30
                     (che-context-budget-snapshot-provider-output reported)))
          (should (eq 'provider-reported
-                     (che-context-budget-snapshot-measurement reported))))))))
+                     (che-context-budget-snapshot-measurement reported))))
+       (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+       (should (eq 'completed (che-agent-run-state-status run)))))))
 
 (ert-deftest che-agent-runtime-context-preserves-wire-history-prefix ()
   "Changing runtime state leaves the serialized growing history intact."
@@ -3349,7 +3410,8 @@ steps spent on the question left the correction two."
                 (lambda (&rest _) "no-model")))
        (setq run (che-agent-start
                   (list :provider 'kimi-code :model "k3-256k" :session session
-                        :messages (list message)))))
+                        :messages (list message))))
+       (che-test-store-wait (lambda () (equal (che-agent-run-state-handle run) "no-model"))))
      (unwind-protect
          (progn
            (dotimes (i 20)
@@ -3361,7 +3423,7 @@ steps spent on the question left the correction two."
                                                  :tool-calls (list call)))
                     (tool (che-agent--make-tool-message run call result)))
                (dolist (m (list assistant tool))
-                 (che-session-add-message session m)
+                 (che-agent-test--settle-storage (che-session-append-messages-async session (list m)))
                  (setf (che-agent-run-state-messages run)
                        (append (che-agent-run-state-messages run) (list m))))
                (che-agent--remember-tool-history run (list call) (list result))))
@@ -3378,6 +3440,8 @@ steps spent on the question left the correction two."
                           (list (cons 'calls (che-run-intervention-execution-context-get context 'toolCalls))
                                 (cons 'results (che-run-intervention-execution-context-get context 'toolResults)))))
                         45000))
+             (che-test-store-wait
+              (lambda () (zerop (che-session-store-pending (che-session-storage session)))))
              (che-agent--restore-execution-context restored context)
              (should (equal (che-agent-run-state-tool-calls restored)
                             (che-agent-run-state-tool-calls run)))
@@ -3456,7 +3520,8 @@ steps spent on the question left the correction two."
            (should (equal (json-encode before)
                           (json-encode (che-run-intervention-to-alist
                                         (che-run-intervention-current session run-id)))))
-           (setcdr (assoc "toolResults" context) ["real new result"])
+           (setcdr (assoc "toolResults" context)
+                   (vector (che-agent-test--retain-reference run "real new result")))
            (setq context (che-run-intervention-seal-execution-context context))
            (let* ((handle (che-run-intervention-set-execution-context
                            session run-id revision context))
@@ -3497,8 +3562,9 @@ steps spent on the question left the correction two."
                 (previous (che-run-intervention-current session run-id))
                 (old-context (che-run-intervention-execution-context previous))
                 (old-copy (che-run-intervention--deep-copy old-context))
-                (input (che-run-intervention--deep-copy old-context)))
-           (setcdr (assoc "toolResults" input) (vector "fresh result"))
+                (input (che-run-intervention--deep-copy old-context))
+                (reference (che-agent-test--retain-reference run "fresh result")))
+           (setcdr (assoc "toolResults" input) (vector reference))
            (setq input (che-run-intervention-seal-execution-context input))
            (let* ((revision (che-run-intervention-revision previous))
                   (updated
@@ -3517,7 +3583,7 @@ steps spent on the question left the correction two."
              (let* ((stored (che-run-intervention-current session run-id))
                     (context (che-run-intervention-execution-context stored))
                     (bad (che-run-intervention--deep-copy context)))
-               (should (equal ["fresh result"]
+               (should (equal (vector reference)
                               (cdr (assoc "toolResults" context))))
                (should-error
                 (che-run-intervention-set-execution-context
@@ -4216,8 +4282,9 @@ nothing to call."
 
 (ert-deftest che-agent-receipt-calibration-budgets-history-and-schema-once ()
   "Request projection scales history and supplied schema cost, without leakage."
-  (let* ((che-session-auto-save nil)
-         (session (make-che-session :id "request-calibration"))
+  (che-test-with-temp-dir
+   (let* ((che-session-auto-save nil)
+         (session (che-session-create "Request calibration" 'kimi "model"))
          (message (make-che-message :id "user" :role :user :content "abcd"))
          (run (che-agent--run-create :provider 'kimi :model "model"
                                     :progress-state (che-agent-progress-state-create)
@@ -4235,12 +4302,14 @@ nothing to call."
               ((symbol-function 'che-agent-budget-reminder) (lambda (&rest _) nil))
               ((symbol-function 'che-context-budget-reminder) (lambda (_) nil)))
       (che-agent--request-messages run 100)
+      (che-test-store-wait
+       (lambda () (che-context-budget-current-snapshot session)))
       (let ((snapshot (che-context-budget-current-snapshot session)))
         (should (= 206 (che-context-budget-snapshot-estimated-used snapshot)))
         (should (= 2.0 (alist-get 'requestScale
                                  (che-session-metadata-get
                                   session 'contextBudgetCalibration)))))
-      (should (= 1 (che-context-count-tokens "abcd"))))))
+      (should (= 1 (che-context-count-tokens "abcd")))))))
 
 (ert-deftest che-agent-open-plan-is-a-bounded-completion-barrier ()
   "A prose answer schedules plan settlement instead of reporting success."
@@ -4529,8 +4598,7 @@ budget chatter in the saved history."
           (calls (list nil))
           run)
      (che-session-set-working-directory session temp-dir)
-     (che-goal-create
-      session "Finish the cross-turn Goal"
+     (che-goal-test--mutate session #'che-goal-create "Finish the cross-turn Goal"
       '(((id . "verified") (title . "Verification passes")))
       "The required verification evidence is known")
      (che-work-note-upsert
@@ -4990,32 +5058,17 @@ per piece for that to stop being true."
         (funcall saved-success '(:content "done"))
         (should (che-agent-run-state-done run))))))
 
-(ert-deftest che-agent-completed-tool-history-bounds-large-results ()
-  "A large inspection cannot inflate every later restart checkpoint."
-  (let ((che-tool-forge--registry (make-hash-table :test 'eq))
-        (che-agent-max-steps 'unlimited)
-        (che-tool-caller-result-max-chars 8000)
-        (large (concat "HEAD" (make-string (* 1024 1024) ?x) "TAIL"))
-        run)
-    (che-test-register-tool
-     (make-che-forged-tool
-      :id 'large-history-probe :name "Large History Probe"
-      :language 'elisp :parameters nil :effects '(read)
-      :async-function (lambda (_argv success _error) (funcall success large) #'ignore)
-      :is-active t :usage-count 0))
-    (cl-letf (((symbol-function 'che-llm-request-async)
-               (che-agent-test--stub-transport
-                '((:content "" :tool-calls
-                   ((:id "large-1" :name "large-history-probe" :arguments nil)))
-                  (:content "done")) (list nil))))
-      (setq run (che-agent-start
-                 (list :provider 'kimi-code :model "k3-256k"
-                       :messages (list (che-agent-test--user-message))))))
-    (let ((result (car (che-agent-run-state-tool-results run))))
-      (should (che-agent-run-state-done run))
-      (should (<= (length result) (+ che-tool-caller-result-max-chars 128)))
-      (should (string-match-p "HEAD" (substring result 0 (min 100 (length result)))))
-      (should (string-suffix-p "TAIL" result)))))
+(ert-deftest che-agent-completed-tool-history-bounds-count-with-full-results ()
+  "Recent history stays at eight occurrences without truncating returned payloads."
+  (let* ((large (concat "HEAD" (make-string 40000 ?x) "TAIL"))
+         (run (che-agent--run-create)))
+    (dotimes (i 12)
+      (che-agent--remember-tool-history
+       run (list (list :id (format "call-%d" i) :name "lookup")) (list large)))
+    (should (= 8 (length (che-agent-run-state-tool-results run))))
+    (should (= 8 (length (che-agent-run-state-tool-calls run))))
+    (should (equal "call-4" (plist-get (car (che-agent-run-state-tool-calls run)) :id)))
+    (should (equal large (car (che-agent-run-state-tool-results run))))))
 
 (ert-deftest che-agent-task-admission-retains-live-session-on-start-and-failure ()
   "Native Task start and admission failure publish their captured Session."

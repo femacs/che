@@ -76,7 +76,8 @@
   (approval-mode 'inherit) ; manual, guarded, dangerous, or inherit
   authorizations        ; Session-scoped exact authorizations; never persisted
   metadata              ; Additional metadata alist keyed by symbols
-  storage-root)         ; Transient, frozen ordered-owner root; never persisted
+  storage-root          ; Transient, frozen ordered-owner root; never persisted
+  result-values)        ; Private verified payload lookup; never persisted
 
 (cl-defstruct che-message
   id                    ; Unique identifier
@@ -592,11 +593,38 @@ The fresh outer view and message spine do not mutate either input."
                                       (nreverse appended))))
     composed))
 
+(defun che-session-result-key (reference)
+  "Return the four-field data lookup key for normalized REFERENCE."
+  (mapcar (lambda (key) (alist-get key reference)) '(sessionId runId sha256 bytes)))
+
+(defun che-session-remember-result (session reference text)
+  "Retain verified TEXT for REFERENCE privately, without granting effect authority."
+  (unless (and (equal (che-session-id session) (alist-get 'sessionId reference))
+               (stringp text))
+    (error "Foreign Session result value"))
+  (unless (hash-table-p (che-session-result-values session))
+    (setf (che-session-result-values session) (make-hash-table :test #'equal)))
+  (let* ((table (che-session-result-values session))
+         (key (che-session-result-key reference)))
+    (when (and (>= (hash-table-count table) 65536) (not (gethash key table)))
+      (error "Excessive Session result values"))
+    (puthash key text table)))
+
+(defun che-session-result-value (session reference)
+  "Return privately verified REFERENCE bytes, never re-reading or authorizing effects."
+  (let* ((table (che-session-result-values session))
+         (value (and (hash-table-p table)
+                     (gethash (che-session-result-key reference) table 'missing))))
+    (unless (stringp value) (error "Unattached Session result value"))
+    value))
+
 (defun che-session--detached-session (session)
   "Return SESSION with independently owned mutable durable values.
 The observer copy cannot alias the sealed candidate or the caller's strings,
 message records, nested metadata or vectors."
-  (che-session-store--copy-detached session))
+  (let ((source (copy-che-session session)))
+    (setf (che-session-result-values source) nil)
+    (che-session-store--copy-detached source)))
 
 (defun che-session--storage-context (context)
   "Return CONTEXT as committed storage context, or nil when none was supplied.

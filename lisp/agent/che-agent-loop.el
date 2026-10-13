@@ -311,10 +311,50 @@
         (last (append (che-agent-run-state-tool-calls run) calls)
               che-agent-tool-history-limit)
         (che-agent-run-state-tool-results run)
-        (mapcar (lambda (text)
-                  (and text (che-tool-caller-truncate-result text)))
-                (last (append (che-agent-run-state-tool-results run) results)
-                      che-agent-tool-history-limit))))
+        (last (append (che-agent-run-state-tool-results run) results)
+              che-agent-tool-history-limit)))
+
+(defun che-agent--release-result-values (run &optional keep)
+  "Release only RUN's old eight-slot lookup entries absent from KEEP."
+  (let* ((session (che-agent-run-state-session run))
+         (table (and session (che-session-result-values session))))
+    (when (hash-table-p table)
+      (dolist (entry (che-agent-run-state-tool-result-references run))
+        (let ((reference (cdr entry)))
+          (when (and reference (not (member reference (mapcar #'cdr keep))))
+            (remhash (che-session-result-key reference) table)))))))
+
+(defun che-agent--retained-tool-results (run)
+  "Produce each new full result once before its referencing checkpoint is queued."
+  (let* ((session (che-agent-run-state-session run))
+         (store (and session (che-session-storage session)))
+         (old (che-agent-run-state-tool-result-references run))
+         retained)
+    (dolist (text (che-agent-run-state-tool-results run))
+      (when text
+        (unless (and store (stringp text)) (error "Unowned executable tool result")))
+      (let ((previous (and text (assoc text (append retained old)))))
+        (push
+         (cond
+          ((null text) (cons nil nil))
+          (previous previous)
+          (t
+           (let* ((payload (copy-sequence text))
+                  (reference
+                   (che-session-store-admit-result
+                    store (che-agent-run-state-run-id run) payload
+                    (lambda (reference _handle)
+                      (when (and (not (che-agent-run-state-done run))
+                                 (member reference
+                                         (mapcar #'cdr (che-agent-run-state-tool-result-references run))))
+                        (che-session-remember-result session reference payload)))
+                    (lambda (handle) (che-agent--observe-storage run handle 'result)))))
+             (unless reference (error "Executable tool result producer refused"))
+             (cons payload reference))))
+         retained)))
+    (che-agent--release-result-values run retained)
+    (setf (che-agent-run-state-tool-result-references run) (nreverse retained))
+    (vconcat (mapcar #'cdr (che-agent-run-state-tool-result-references run)))))
 
 (defun che-agent--execution-context (run)
   "Return RUN's sealed, non-secret executable restart context."
@@ -358,8 +398,7 @@
                     (mapcar #'che-session--serialize-tool-call
                             (last (che-agent-run-state-tool-calls run)
                                   che-agent-tool-history-limit))))
-     (toolResults . ,(vconcat (last (che-agent-run-state-tool-results run)
-                                   che-agent-tool-history-limit)))
+     (toolResults . ,(che-agent--retained-tool-results run))
      (pendingResponseRef . ,(che-agent-run-state-pending-response-ref run))
      (goalProjectionRevision . ,(che-agent-run-state-goal-projection-revision
                                   run))
@@ -1129,6 +1168,8 @@ on screen, where the marker would be noise.  It belongs on the wire only."
                           :requested-status status
                           :cause (error-message-string err))
              status 'error)))
+    (che-agent--release-result-values run)
+    (setf (che-agent-run-state-tool-result-references run) nil)
     (setf (che-agent-run-state-done run) t
           (che-agent-run-state-status run) status
           (che-agent-run-state-reason run) reason)
@@ -1670,7 +1711,7 @@ single pending piece becomes the delta without being copied."
   "Return non-nil when transport CLASS or unclassified MESSAGE is retryable.
 A request timeout has unknown computation cost and never triggers replay."
   (if class
-      (memq class '(dns connect tls mid-stream-close http-5xx))
+      (memq class '(dns connect tls mid-stream-close idle-timeout http-5xx))
     (and (stringp message)
          (not (string-match-p
                "timed? out\\|timeout\\|stalled\\|exited abnormally with code 28\\b"
@@ -1723,8 +1764,9 @@ A request timeout has unknown computation cost and never triggers replay."
   "Admit completed PAYLOAD after RUN's owned publication boundary."
   (unless (che-agent-ending-p run)
     (condition-case err
-        (let ((store (che-session-storage (che-agent-run-state-session run))))
-          (if (not (che-session-store-publication store))
+        (let* ((session (che-agent-run-state-session run))
+               (store (and session (che-session-storage session))))
+          (if (not (and store (che-session-store-publication store)))
               (che-agent--commit-completed-model-result
                run stream stream-content stream-reasoning payload request-id)
             (let ((owned (che-session-store--copy-detached payload))
@@ -1829,6 +1871,8 @@ RETRY-ATTEMPT counts transport retries for this one model turn."
 	  (when-let ((blocker (che-agent--requirement-blocker run)))
 	    (che-agent--block-for-requirement run blocker)
 	    (cl-return-from che-agent--dispatch-model nil))
+	  (unless retry-attempt
+	    (setf (che-agent-run-state-stream-resume-attempts run) 0))
 	  (let* ((options (plist-put (che-agent--options-for-turn run) :stream stream))
 		 (timeout (che-llm--request-timeout
 			   (list :connection-profile (plist-get options :connection-profile))
@@ -3343,8 +3387,15 @@ TRUNCATED is non-nil when tool calls were refused for length."
 
 (defun che-agent--restore-execution-context (run context)
   "Restore RUN's executable fields from validated durable CONTEXT."
-  (let ((get (lambda (key)
-               (che-run-intervention-execution-context-get context key))))
+  (let* ((get (lambda (key)
+                (che-run-intervention-execution-context-get context key)))
+         (references
+          (mapcar (lambda (reference)
+                    (and reference
+                         (mapcar (lambda (key)
+                                   (cons key (che-run-intervention-execution-context-get reference key)))
+                                 '(sessionId runId sha256 bytes))))
+                  (append (funcall get 'toolResults) nil))))
     (setf
      (che-agent-run-state-messages run)
      (che-agent--restore-message-sequence
@@ -3386,7 +3437,12 @@ TRUNCATED is non-nil when tool calls were refused for length."
                    (append (funcall get 'toolCalls) nil))
            che-agent-tool-history-limit)
      (che-agent-run-state-tool-results run)
-     (last (append (funcall get 'toolResults) nil) che-agent-tool-history-limit)
+     (mapcar (lambda (reference)
+               (and reference
+                    (che-session-result-value (che-agent-run-state-session run) reference)))
+             references)
+     (che-agent-run-state-tool-result-references run)
+     (cl-mapcar #'cons (che-agent-run-state-tool-results run) references)
      (che-agent-run-state-pending-response-ref run)
      (funcall get 'pendingResponseRef)
      (che-agent-run-state-goal-projection-revision run)

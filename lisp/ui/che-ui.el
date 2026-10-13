@@ -3914,55 +3914,77 @@ mode the reader cannot see."
                            (plist-get projection :unblock-condition)))))
        "\n"))))
 
+(defun che-ui--commit-goal (session start &optional buffer run quiet)
+  "Publish START's Goal result in its original BUFFER after owned ACK.
+Admission and settlement failures remain visible without interrupting UI cleanup."
+  (let ((buffer (or buffer (current-buffer))))
+    (cl-labels ((report (text)
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer
+                      (when (eq session che--current-session)
+                        (che-ui--insert-system-message text))))))
+      (condition-case err
+          (let ((handle
+                 (funcall start
+                          (lambda (goal)
+                            (unless quiet (report (che-ui--goal-report goal)))))))
+            (if (che-session-store-handle-p handle)
+                (progn
+                  (when (che-agent-run-state-p run)
+                    (che-agent--observe-storage run handle 'goal))
+                  (che-session-store-handle-then
+                   handle
+                   (lambda (settled)
+                     (when (or (not (che-session-store-handle-committed-p settled))
+                               (che-session-store-handle-reason settled))
+                       (report (format "Goal change %s: %s"
+                                       (che-session-store-handle-status settled)
+                                       (or (che-session-store-handle-reason settled)
+                                           "not committed")))))))
+              (unless quiet (report (che-ui--goal-report (che-goal-current session)))))
+            handle)
+        (error (report (format "Goal change failed: %s" (error-message-string err))) nil)))))
+
 (defun che-ui--command-goal (arg)
-  "Inspect or control the selected Goal according to ARG."
+  "Inspect or asynchronously control the selected Goal according to ARG."
   (let* ((session che--current-session)
          (request (string-trim (or arg "")))
          (current (and session (che-goal-current session))))
     (condition-case err
         (cond
-         ((null session)
-          (user-error "No active chat session"))
+         ((null session) (user-error "No active chat session"))
          ((string-empty-p request)
           (che-ui--insert-system-message (che-ui--goal-report current)))
          ((member (downcase request) '("pause" "resume" "cancel" "clear"))
-          (unless current
-            (user-error "No selected Goal"))
-          (pcase (downcase request)
-            ("pause"
-             (setq current
-                   (che-goal-pause session (che-goal-id current)
-                                    (che-goal-revision current))))
-            ("resume"
-             (setq current
-                   (che-goal-resume session (che-goal-id current)
-                                     (che-goal-revision current))))
-            ("cancel"
-             (setq current
-                   (che-goal-cancel session (che-goal-id current)
-                                     (che-goal-revision current))))
-            ("clear"
-             (che-goal-clear session)
-             (setq current nil)))
-          (che-ui--insert-system-message (che-ui--goal-report current)))
+          (unless current (user-error "No selected Goal"))
+          (che-ui--commit-goal
+           session
+           (lambda (continue)
+             (pcase (downcase request)
+               ("pause" (che-goal-pause session (che-goal-id current)
+                                        (che-goal-revision current) continue))
+               ("resume" (che-goal-resume session (che-goal-id current)
+                                          (che-goal-revision current) continue))
+               ("cancel" (che-goal-cancel session (che-goal-id current)
+                                          (che-goal-revision current) continue))
+               ("clear" (che-goal-clear session continue))))
+           nil che-ui--active-agent-run))
          ((string-match
            "\\`\\(.+?\\)[[:space:]]+::[[:space:]]+\\(.+\\)\\'" request)
           (let ((objective (string-trim (match-string 1 request)))
                 (stopping (string-trim (match-string 2 request))))
-            (setq current
-                  (che-goal-create
-                   session objective
-                   `(((id . "outcome") (title . ,stopping)))
-                   stopping
-                   :sources '("slash-command")
-                   :project-root (che-session-working-directory session)))
-            (che-ui--insert-system-message (che-ui--goal-report current))))
-         (t
-          (che-ui--insert-system-message
-           "Usage: /goal OBJECTIVE :: STOPPING CONDITION | pause | resume | cancel | clear")))
-      ((che-goal-invalid che-goal-transition-invalid che-goal-scope-mismatch
-        che-goal-stale-revision che-goal-evidence-invalid user-error)
-       (che-ui--insert-system-message (error-message-string err))))))
+            (che-ui--commit-goal
+             session
+             (lambda (continue)
+               (che-goal-create session objective
+                                `(((id . "outcome") (title . ,stopping))) stopping
+                                :sources '("slash-command")
+                                :project-root (che-session-working-directory session)
+                                :committed-continuation continue))
+             nil che-ui--active-agent-run)))
+         (t (che-ui--insert-system-message
+             "Usage: /goal OBJECTIVE :: STOPPING CONDITION | pause | resume | cancel | clear")))
+      (error (che-ui--insert-system-message (error-message-string err))))))
 
 (defun che-ui--plan-mode-report (state)
   "Return a compact user-facing report for planning STATE."
@@ -7011,7 +7033,7 @@ is synchronous so completion cannot leave an undrawn final state."
 
 (defun che-ui--goal-followup-function (session)
   "Return one bounded automatic-continuation callback for SESSION's Goal."
-  (let ((continuations 0))
+  (let ((continuations 0) (buffer (current-buffer)))
     (lambda (_processed)
       (let ((goal (che-goal-current session)))
         (cond
@@ -7021,8 +7043,12 @@ is synchronous so completion cannot leave an undrawn final state."
               (che-plan-mode-active-p session))
           nil)
          ((>= continuations che-goal-max-continuations-per-run)
-          (che-goal-mark-needs-attention
-           session "Automatic continuation budget exhausted; send a message to continue.")
+          (che-ui--commit-goal
+           session
+           (lambda (continue)
+             (che-goal-mark-needs-attention
+              session "Automatic continuation budget exhausted; send a message to continue." continue))
+           buffer nil t)
           nil)
          (t
           (setq continuations (1+ continuations))
@@ -7630,7 +7656,7 @@ that may be reused by an isolated automatic-title request."
             (with-current-buffer ui-buffer
               (che-ui--performance-report
                (che-ui--agent-task-outcome event))))
-          (when (and (eq (plist-get event :status) 'stopped)
+          (when (and (memq (plist-get event :status) '(stopped error))
                      (che-session-tool-enabled-p
                       (if-let* ((run (plist-get event :run)))
                           (che-agent-run-execution-session run)
@@ -7639,16 +7665,26 @@ that may be reused by an isolated automatic-title request."
                      (che-goal-current session)
                      (eq (che-goal-status (che-goal-current session))
                          'active))
-            (che-goal-mark-needs-attention
+            (che-ui--commit-goal
              session
-             (pcase (plist-get event :reason)
+             (lambda (continue)
+               (che-goal-mark-needs-attention
+                session
+                (if (eq (plist-get event :status) 'error)
+                 (format "Agent failed: %s; inspect the error before continuing."
+                         (truncate-string-to-width
+                          (format "%s" (or (plist-get event :reason) "Unknown error"))
+                          256 nil nil t))
+               (pcase (plist-get event :reason)
                ('active-plan-unclosed
                 "The Agent stopped with an open durable work plan.")
                ('work-plan-blocked
                 "The Agent stopped because its durable work plan is blocked.")
                ('requirement-blocked
                 "The Agent stopped because a governed requirement blocks continuation.")
-               (_ "Agent step budget exhausted; send a message to continue."))))
+               (_ "Agent step budget exhausted; send a message to continue.")))
+                continue))
+             ui-buffer (plist-get event :run) t))
           ;; After the status branches, and outside them, because waiting
           ;; meant waiting for an outcome and every one of these is one.
           (when (buffer-live-p ui-buffer)

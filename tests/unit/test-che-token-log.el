@@ -161,7 +161,7 @@
                           :receipt-parent-facts))))
 (ert-deftest che-token-log-error-class-is-bounded-without-raw-content ()
   "Error receipts preserve classification and identity, not sensitive payload."
-  (dolist (class '(timeout dns connect tls http http-5xx mid-stream-close
+  (dolist (class '(timeout dns connect tls http http-5xx mid-stream-close idle-timeout
                   nil unknown-error "timeout" (quote timeout)))
     (let ((che-token-log--requests (make-hash-table :test 'equal))
           (che-token-log--usage (make-hash-table :test 'equal)) record)
@@ -177,7 +177,7 @@
       (should (equal "run" (alist-get 'runId record)))
       (should (equal "test" (alist-get 'keySuffix record)))
       (should (equal (alist-get 'errorClass record)
-                     (and (memq class '(timeout dns connect tls http http-5xx mid-stream-close))
+                     (and (memq class '(timeout dns connect tls http http-5xx mid-stream-close idle-timeout))
                           (symbol-name class))))
       (should-not (assoc 'inputTokens record))
       (should-not (string-match-p "PRIVATE" (json-encode record)))

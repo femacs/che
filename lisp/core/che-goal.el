@@ -300,7 +300,7 @@
           (che-goal--list (che-session-metadata-get session 'goals))))
 
 (defun che-goal--save (session goals selected-id)
-  "Persist GOALS and SELECTED-ID in SESSION."
+  "Prepare GOALS and SELECTED-ID in detached SESSION metadata."
   (setq goals
         (seq-take
          (sort goals (lambda (left right)
@@ -311,8 +311,6 @@
    session 'goals (vconcat (mapcar #'che-goal-to-alist goals)))
   (che-session-metadata-set session 'selectedGoalId selected-id)
   (setf (che-session-updated-at session) (current-time))
-  (when (and (boundp 'che-session-auto-save) che-session-auto-save)
-    (che-session-save-state session))
   goals)
 
 (defun che-goal--session-goals (session)
@@ -320,7 +318,7 @@
   (che-goal--raw-session-goals session))
 
 (defun che-goal--replace (session goal &optional selected-id)
-  "Persist GOAL in SESSION and return it."
+  "Replace GOAL in detached SESSION metadata and return it."
   (let* ((goals (che-goal--session-goals session))
          (rest (cl-remove (che-goal-id goal) goals
                           :key #'che-goal-id :test #'equal)))
@@ -342,7 +340,136 @@
       (evidenceCount . ,(length (che-goal-evidence goal))))
     extra)))
 
+(defvar che-goal--evidence-session nil
+  "Canonical evidence owner while a detached Goal candidate is prepared.")
+
+(defun che-goal--commit-mutation (session prepare continuation)
+  "Prepare detached Goal metadata and publish results only after owned ACK."
+  (unless (or (null continuation) (functionp continuation))
+    (signal 'che-goal-invalid '("invalid Goal continuation")))
+  (let* ((store (che-session-storage session))
+         (predecessor (che-session--owned-predecessor store))
+         (source (if predecessor
+                     (plist-get (che-session-store-candidate-sealed predecessor) :session)
+                   session))
+         (candidate (copy-che-session source))
+         (emit (symbol-function 'che-event-emit))
+         events goal)
+    (setf (che-session-metadata candidate)
+          (che-session-store--copy-detached (che-session-metadata source)))
+    (let ((che-goal--evidence-session session))
+      (cl-letf (((symbol-function 'che-event-emit)
+                 (lambda (&rest arguments)
+                   (push (che-session-store--copy-detached arguments) events))))
+        (setq goal (funcall prepare candidate))))
+    (unless (equal (che-session-metadata source)
+                   (che-session-metadata candidate))
+      (setq goal (and goal (che-goal--clone goal))
+            events (nreverse events))
+      (che-session-update-metadata-async
+       session (che-session-metadata candidate)
+       (seq-remove (lambda (key) (assq key (che-session-metadata candidate)))
+                   (mapcar #'car (che-session-metadata source)))
+       (lambda (&rest _args)
+         (dolist (event events) (apply emit event))
+         (when continuation
+           (funcall continuation (and goal (che-goal--clone goal)))))))))
+
 (cl-defun che-goal-create
+    (session objective success-criteria stopping-condition
+             &key constraints non-goals sources verification-spec project-root
+             metadata committed-continuation)
+  "Commit a new Goal contract, returning an owned handle."
+  (che-goal--commit-mutation
+   session
+   (lambda (candidate)
+     (che-goal--prepare-create
+      candidate objective success-criteria stopping-condition
+      :constraints constraints :non-goals non-goals :sources sources
+      :verification-spec verification-spec :project-root project-root
+      :metadata metadata))
+   committed-continuation))
+
+(cl-defun che-goal-progress
+    (session goal-id expected-revision
+             &key checkpoint message criterion-id evidence plan-id task-id
+             committed-continuation)
+  "Commit bounded Goal progress using EXPECTED-REVISION."
+  (che-goal--commit-mutation
+   session
+   (lambda (candidate)
+     (che-goal--prepare-progress
+      candidate goal-id expected-revision :checkpoint checkpoint :message message
+      :criterion-id criterion-id :evidence evidence :plan-id plan-id :task-id task-id))
+   committed-continuation))
+
+(defun che-goal-select (session goal-id &optional committed-continuation)
+  "Commit Goal select, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-select candidate goal-id))
+   committed-continuation))
+
+(defun che-goal-mark-needs-attention (session reason &optional committed-continuation)
+  "Commit Goal mark-needs-attention, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-mark-needs-attention candidate reason))
+   committed-continuation))
+
+(defun che-goal-link-plan (session plan-id &optional message committed-continuation)
+  "Commit Goal link-plan, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-link-plan candidate plan-id message))
+   committed-continuation))
+
+(defun che-goal-link-task (session task-id &optional committed-continuation)
+  "Commit Goal link-task, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-link-task candidate task-id))
+   committed-continuation))
+
+(defun che-goal-pause (session goal-id expected-revision &optional committed-continuation)
+  "Commit Goal pause, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-pause candidate goal-id expected-revision))
+   committed-continuation))
+
+(defun che-goal-resume (session goal-id expected-revision &optional committed-continuation)
+  "Commit Goal resume, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-resume candidate goal-id expected-revision))
+   committed-continuation))
+
+(defun che-goal-unblock (session goal-id expected-revision message evidence &optional committed-continuation)
+  "Commit Goal unblock, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-unblock candidate goal-id expected-revision message evidence))
+   committed-continuation))
+
+(defun che-goal-block (session goal-id expected-revision reason unblock-condition &optional committed-continuation)
+  "Commit Goal block, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-block candidate goal-id expected-revision reason unblock-condition))
+   committed-continuation))
+
+(defun che-goal-complete (session goal-id expected-revision &optional committed-continuation)
+  "Commit Goal complete, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-complete candidate goal-id expected-revision))
+   committed-continuation))
+
+(defun che-goal-cancel (session goal-id expected-revision &optional committed-continuation)
+  "Commit Goal cancel, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-cancel candidate goal-id expected-revision))
+   committed-continuation))
+
+(defun che-goal-clear (session &optional committed-continuation)
+  "Commit Goal clear, returning an owned handle or nil for a no-op."
+  (che-goal--commit-mutation
+   session (lambda (candidate) (che-goal--prepare-clear candidate ))
+   committed-continuation))
+
+(cl-defun che-goal--prepare-create
     (session objective success-criteria stopping-condition
              &key constraints non-goals sources verification-spec project-root
              metadata)
@@ -405,13 +532,14 @@
     (signal 'che-goal-scope-mismatch nil))
   goal)
 
-(defun che-goal-select (session goal-id)
+(defun che-goal--prepare-select (session goal-id)
   "Select GOAL-ID in SESSION."
   (let ((goal (or (che-goal-find session goal-id)
                   (signal 'che-goal-invalid '("unknown Goal")))))
     (che-goal--assert-project-scope session goal)
-    (che-goal--save session (che-goal--session-goals session) goal-id)
-    (che-goal--emit 'goal-selected goal)
+    (unless (equal goal-id (che-session-metadata-get session 'selectedGoalId))
+      (che-goal--save session (che-goal--session-goals session) goal-id)
+      (che-goal--emit 'goal-selected goal))
     goal))
 
 (defun che-goal--check-revision (goal expected)
@@ -440,7 +568,8 @@
 
 (defun che-goal--evidence-known-p (session id)
   "Return non-nil when ID is known and session-scoped."
-  (che-work-plan-evidence-known-p session nil id))
+  (che-work-plan-evidence-known-p
+   (or che-goal--evidence-session che-work-plan--evidence-session session) nil id))
 
 (defun che-goal--validate-evidence (session evidence)
   "Validate EVIDENCE for SESSION and return a de-duplicated copy."
@@ -457,7 +586,7 @@
   (seq-take (delete-dups (append values (and value (list value))))
             che-goal-max-links))
 
-(cl-defun che-goal-progress
+(cl-defun che-goal--prepare-progress
     (session goal-id expected-revision
              &key checkpoint message criterion-id evidence plan-id task-id)
   "Record bounded progress against GOAL-ID at EXPECTED-REVISION."
@@ -516,7 +645,7 @@
        (planId . ,plan-id) (taskId . ,task-id)))
     goal))
 
-(defun che-goal-mark-needs-attention (session reason)
+(defun che-goal--prepare-mark-needs-attention (session reason)
   "Mark SESSION's active Goal as needing attention for bounded REASON."
   (when-let ((current (che-goal-current session)))
     (when (and (eq (che-goal-status current) 'active)
@@ -535,26 +664,26 @@
           (che-goal--emit 'goal-continuation-budget-exhausted goal)
           goal)))))
 
-(defun che-goal-link-plan (session plan-id &optional message)
+(defun che-goal--prepare-link-plan (session plan-id &optional message)
   "Link PLAN-ID to SESSION's active Goal, if any."
   (when-let ((goal (che-goal-current session)))
     (when (and (eq (che-goal-status goal) 'active)
                (che-goal-project-in-scope-p session goal))
-      (che-goal-progress
+      (che-goal--prepare-progress
        session (che-goal-id goal) (che-goal-revision goal)
        :message (or message "A work plan was linked to this Goal.")
        :plan-id plan-id))))
 
-(defun che-goal-link-task (session task-id)
+(defun che-goal--prepare-link-task (session task-id)
   "Link TASK-ID to SESSION's active Goal, if any."
   (when-let ((goal (che-goal-current session)))
     (when (and (eq (che-goal-status goal) 'active)
                (che-goal-project-in-scope-p session goal))
-      (che-goal-progress
+      (che-goal--prepare-progress
        session (che-goal-id goal) (che-goal-revision goal)
        :message "A runtime task was linked to this Goal." :task-id task-id))))
 
-(defun che-goal-pause (session goal-id expected-revision)
+(defun che-goal--prepare-pause (session goal-id expected-revision)
   "Pause GOAL-ID at EXPECTED-REVISION."
   (let* ((goal (che-goal--mutable-copy session goal-id expected-revision))
          (now (che-goal--now)))
@@ -568,7 +697,7 @@
     (che-goal--emit 'goal-paused goal)
     goal))
 
-(defun che-goal-resume (session goal-id expected-revision)
+(defun che-goal--prepare-resume (session goal-id expected-revision)
   "Resume paused or blocked GOAL-ID at EXPECTED-REVISION."
   (let* ((goal (che-goal--mutable-copy session goal-id expected-revision))
          (old-status (che-goal-status goal))
@@ -586,7 +715,7 @@
                      goal)
     goal))
 
-(defun che-goal-unblock (session goal-id expected-revision message evidence)
+(defun che-goal--prepare-unblock (session goal-id expected-revision message evidence)
   "Unblock GOAL-ID with bounded MESSAGE and known session EVIDENCE.
 
 Only a blocked Goal may change; paused Goals remain operator-controlled."
@@ -617,7 +746,7 @@ Only a blocked Goal may change; paused Goals remain operator-controlled."
       (che-goal--emit 'goal-unblocked goal `((evidenceCount . ,(length known))))
       goal)))
 
-(defun che-goal-block
+(defun che-goal--prepare-block
     (session goal-id expected-revision reason unblock-condition)
   "Block GOAL-ID with REASON and UNBLOCK-CONDITION."
   (let* ((goal (che-goal--mutable-copy session goal-id expected-revision))
@@ -652,7 +781,7 @@ Only a blocked Goal may change; paused Goals remain operator-controlled."
                     (che-goal-criterion-evidence criterion)))))
         (che-goal-success-criteria goal))))
 
-(defun che-goal-complete (session goal-id expected-revision)
+(defun che-goal--prepare-complete (session goal-id expected-revision)
   "Complete GOAL-ID only when deterministic evidence satisfies it."
   (let* ((goal (che-goal--mutable-copy session goal-id expected-revision))
          (now (che-goal--now)))
@@ -670,7 +799,7 @@ Only a blocked Goal may change; paused Goals remain operator-controlled."
     (che-goal--emit 'goal-completed goal)
     goal))
 
-(defun che-goal-cancel (session goal-id expected-revision)
+(defun che-goal--prepare-cancel (session goal-id expected-revision)
   "Cancel GOAL-ID at EXPECTED-REVISION."
   (let* ((goal (che-goal--mutable-copy session goal-id expected-revision))
          (now (che-goal--now)))
@@ -681,12 +810,13 @@ Only a blocked Goal may change; paused Goals remain operator-controlled."
     (che-goal--emit 'goal-cancelled goal)
     goal))
 
-(defun che-goal-clear (session)
+(defun che-goal--prepare-clear (session)
   "Clear SESSION's selected Goal without deleting history."
   (let ((goal (che-goal-current session)))
-    (che-goal--save session (che-goal--session-goals session) nil)
-    (when goal (che-goal--emit 'goal-cleared goal))
-    goal))
+    (when goal
+      (che-goal--save session (che-goal--session-goals session) nil)
+      (che-goal--emit 'goal-cleared goal))
+    nil))
 
 (defun che-goal-remaining-criteria (goal)
   "Return required unsatisfied criteria in GOAL."

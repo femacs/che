@@ -412,9 +412,10 @@
   "A new Run cannot mutate an old Task's Plan or scan its evidence journal."
   (che-test-with-temp-dir
    (let* ((session (che-work-plan-test--session))
-          (plan (che-work-plan-create session "Scoped" (che-work-plan-test--items)))
+          (plan (che-test-plan-mutate #'che-work-plan-create
+                 session "Scoped" (che-work-plan-test--items)))
           wire-read)
-     (setq plan (che-work-plan-transition-item
+     (setq plan (che-test-plan-mutate #'che-work-plan-transition-item
                  session (che-work-plan-id plan) 1 "inspect" 'in-progress))
      (let ((che-execution-current-context '(:task-id "task-2")))
        (cl-letf (((symbol-function 'che-session-wire-read-all)
@@ -437,7 +438,7 @@
        (should (eq 'completed
                    (che-work-plan-item-status
                     (car (che-work-plan-items
-                          (che-work-plan-transition-item
+                          (che-test-plan-mutate #'che-work-plan-transition-item
                            session (che-work-plan-id plan) 2 "inspect" 'completed
                            :evidence '("event-same-task")))))))))))
 
@@ -537,11 +538,13 @@
    (let* ((session (che-work-plan-test--session))
           (che-task--registry (make-hash-table :test 'equal))
           (che-task--loaded-p t) (che-task-auto-save nil)
-          (old (che-work-plan-create session "Old task" (che-work-plan-test--items)))
+          (old (che-test-plan-mutate #'che-work-plan-create
+                session "Old task" (che-work-plan-test--items)))
           (before (che-work-plan-to-alist old)))
      (che-task-adopt :id "task-1" :session-id (che-session-id session) :status 'blocked)
      (che-session-metadata-set session 'activeTaskId "task-2")
-     (let ((new (che-work-plan-create session "Successor task" (che-work-plan-test--items))))
+     (let ((new (che-test-plan-mutate #'che-work-plan-create
+                 session "Successor task" (che-work-plan-test--items))))
        (should (equal "task-2" (che-work-plan-task-id new)))
        (should (equal before (che-work-plan-to-alist
                              (che-work-plan-find session (che-work-plan-id old)))))

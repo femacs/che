@@ -83,7 +83,7 @@
          (append `((phase . ,(symbol-name type))) facts
                  (when (eq type 'error)
                    (let ((class (plist-get payload :class)))
-                     `((errorClass . ,(and (memq class '(timeout dns connect tls http http-5xx mid-stream-close))
+                     `((errorClass . ,(and (memq class '(timeout dns connect tls http http-5xx mid-stream-close idle-timeout))
                                           (symbol-name class))))))
                  (when snapshot
                    (cons '(usageKind . "cumulative-snapshot") snapshot)))))

@@ -783,19 +783,22 @@ could manage plans but neither read code nor run a shell."
         (error "Each criterion requires title, optional id and boolean required")))
     items))
 
-(defun che-capability-programming-goal-create
-    (objective criteria stopping-condition &optional constraints non-goals sources)
-  "Create a durable Goal contract from native criterion and string arrays."
-  (let ((criteria (che-capability--native-goal-criteria criteria))
-        (constraints (che-capability--native-string-list constraints "constraints"))
-        (non-goals (che-capability--native-string-list non-goals "non_goals"))
-        (sources (che-capability--native-string-list sources "sources"))
-        (session (che-capability--work-plan-session)))
-    (che-goal-to-alist
-     (che-goal-create
-      session objective criteria stopping-condition
-      :constraints constraints :non-goals non-goals :sources sources
-      :project-root (che-session-working-directory session)))))
+(defun che-capability-programming-goal-create (argv success error-callback)
+  "Commit a Goal contract from ARGV and report only its committed result."
+  (cl-destructuring-bind (objective criteria stopping-condition &optional constraints non-goals sources) argv
+    (let ((criteria (che-capability--native-goal-criteria criteria))
+          (constraints (che-capability--native-string-list constraints "constraints"))
+          (non-goals (che-capability--native-string-list non-goals "non_goals"))
+          (sources (che-capability--native-string-list sources "sources"))
+          (session (che-capability--work-plan-session)))
+      (che-capability--state-async
+       session
+       (lambda (continue)
+         (che-goal-create session objective criteria stopping-condition
+                          :constraints constraints :non-goals non-goals :sources sources
+                          :project-root (che-session-working-directory session)
+                          :committed-continuation continue))
+       success error-callback nil #'che-goal-to-alist))))
 
 (defun che-capability-programming-goal-read (&optional goal-id)
   "Read GOAL-ID or the selected Goal."
@@ -812,36 +815,47 @@ could manage plans but neither read code nor run a shell."
    (mapcar #'che-goal-to-alist
            (che-goal-list (che-capability--work-plan-session)))))
 
-(defun che-capability-programming-goal-progress
-    (goal-id revision &optional checkpoint message criterion-id evidence
-             plan-id task-id)
-  "Record Goal progress using an observed REVISION."
-  (let ((evidence (che-capability--native-string-list evidence "evidence")))
-    (che-goal-to-alist
-     (che-goal-progress
-      (che-capability--work-plan-session) goal-id revision
-      :checkpoint checkpoint :message message :criterion-id criterion-id
-      :evidence evidence :plan-id plan-id :task-id task-id))))
+(defun che-capability-programming-goal-progress (argv success error-callback)
+  "Commit Goal progress using the observed revision in ARGV."
+  (cl-destructuring-bind (goal-id revision &optional checkpoint message criterion-id evidence plan-id task-id) argv
+    (let ((evidence (che-capability--native-string-list evidence "evidence"))
+          (session (che-capability--work-plan-session)))
+      (che-capability--state-async
+       session (lambda (continue)
+                 (che-goal-progress session goal-id revision
+                                    :checkpoint checkpoint :message message
+                                    :criterion-id criterion-id :evidence evidence
+                                    :plan-id plan-id :task-id task-id
+                                    :committed-continuation continue))
+       success error-callback nil #'che-goal-to-alist))))
 
-(defun che-capability-programming-goal-block
-    (goal-id revision reason unblock-condition)
-  "Block a Goal with an actionable reason and unblock condition."
-  (che-goal-to-alist
-   (che-goal-block (che-capability--work-plan-session)
-                    goal-id revision reason unblock-condition)))
+(defun che-capability-programming-goal-block (argv success error-callback)
+  "Commit a Goal blocker and report it after ACK."
+  (cl-destructuring-bind (goal-id revision reason unblock-condition) argv
+    (let ((session (che-capability--work-plan-session)))
+      (che-capability--state-async
+       session (lambda (continue)
+                 (che-goal-block session goal-id revision reason unblock-condition continue))
+       success error-callback nil #'che-goal-to-alist))))
 
-(defun che-capability-programming-goal-unblock (goal-id revision message evidence)
-  "Unblock a blocked Goal with MESSAGE and known native EVIDENCE."
-  (che-goal-to-alist
-   (che-goal-unblock
-    (che-capability--work-plan-session) goal-id revision message
-    (che-capability--native-string-list evidence "evidence"))))
+(defun che-capability-programming-goal-unblock (argv success error-callback)
+  "Commit an evidenced Goal unblock and report it after ACK."
+  (cl-destructuring-bind (goal-id revision message evidence) argv
+    (let ((session (che-capability--work-plan-session))
+          (evidence (che-capability--native-string-list evidence "evidence")))
+      (che-capability--state-async
+       session (lambda (continue)
+                 (che-goal-unblock session goal-id revision message evidence continue))
+       success error-callback nil #'che-goal-to-alist))))
 
-(defun che-capability-programming-goal-complete (goal-id revision)
-  "Complete a Goal only after deterministic evidence verification."
-  (che-goal-to-alist
-   (che-goal-complete
-    (che-capability--work-plan-session) goal-id revision)))
+(defun che-capability-programming-goal-complete (argv success error-callback)
+  "Commit Goal completion only after deterministic evidence verification."
+  (cl-destructuring-bind (goal-id revision) argv
+    (let ((session (che-capability--work-plan-session)))
+      (che-capability--state-async
+       session (lambda (continue)
+                 (che-goal-complete session goal-id revision continue))
+       success error-callback nil #'che-goal-to-alist))))
 
 (defun che-capability--state-async (session start success error-callback &optional after-commit formatter)
   "Run START with an ACK-only result callback and return owned cancellation."
@@ -860,7 +874,7 @@ could manage plans but neither read code nor run a shell."
                     (or (not (che-session-store-handle-committed-p settled))
                         (che-session-store-handle-reason settled)))
            (funcall error-callback
-                    (format "Plan commit %s: %s"
+                    (format "State commit %s: %s"
                             (che-session-store-handle-status settled)
                             (or (che-session-store-handle-reason settled) "not committed")))))))
     (lambda ()
@@ -1461,7 +1475,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
      (:name "constraints" :type "array" :required nil :items ((type . "string")))
      (:name "non_goals" :type "array" :required nil :items ((type . "string")))
      (:name "sources" :type "array" :required nil :items ((type . "string"))))
-   #'che-capability-programming-goal-create 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-goal-create)
   (che-capability--register-tool
    'programming_goal_read "Programming Goal Read"
    "Read the selected durable Goal or one known Goal id."
@@ -1484,7 +1498,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
       :items ((type . "string")))
      (:name "plan_id" :type "string" :required nil)
      (:name "task_id" :type "string" :required nil))
-   #'che-capability-programming-goal-progress 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-goal-progress)
   (che-capability--register-tool
    'programming_goal_block "Programming Goal Block"
    "Block an active Goal only for a real external or user-action dependency, with an actionable unblock condition."
@@ -1492,7 +1506,7 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
      (:name "revision" :type "integer" :required t)
      (:name "reason" :type "string" :required t)
      (:name "unblock_condition" :type "string" :required t))
-   #'che-capability-programming-goal-block 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-goal-block)
   (che-capability--register-tool
    'programming_goal_unblock "Programming Goal Unblock"
    (concat "Clear a blocked Goal after obtaining evidence that its recorded "
@@ -1506,13 +1520,13 @@ When DATE is non-nil, keep entries whose timestamp contains DATE."
       :schema ((type . "array") (minItems . 1) (maxItems . ,che-goal-max-links)
                (items . ((type . "string"))))
       :description "Exact known session Evidence IDs supporting the unblock condition."))
-   #'che-capability-programming-goal-unblock 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-goal-unblock)
   (che-capability--register-tool
    'programming_goal_complete "Programming Goal Complete"
    "Request deterministic Goal completion. The call fails unless every required criterion has known scoped evidence and the stopping predicate passes."
    '((:name "goal_id" :type "string" :required t)
      (:name "revision" :type "integer" :required t))
-   #'che-capability-programming-goal-complete 'project '(state))
+   #'ignore 'project '(state) #'che-capability-programming-goal-complete)
   (che-capability--register-tool
    'programming_plan_mode_enter "Programming Plan Mode Enter"
    "Enter read-only Plan Mode only when the user explicitly requests planning without implementation. Never call this as a prerequisite for programming_plan_create; ordinary coding uses a durable work plan without Plan Mode. This tool cannot approve, reject, cancel, or leave Plan Mode."

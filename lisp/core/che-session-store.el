@@ -588,7 +588,7 @@ OBSERVER receives the owned producer handle on admission, even on refusal."
                            (cons 'sha256 (secure-hash 'sha256 data))
                            (cons 'bytes (length data))))
          (handle (che-session-store-submit
-                  store 'put-result bytes
+                  store 'put-result data
                   :run-id run-id
                   :continuation
                   (and continuation
@@ -1305,7 +1305,8 @@ Return a detached result handle.
                    (che-session-store-journal-mutation-kind-p kind))
               (and (null preparation)
                    (if (eq kind 'resolve-results) (vectorp bytes)
-                     (and (stringp bytes) (> (length bytes) 0)))))
+                     (and (stringp bytes)
+                          (or (eq kind 'put-result) (> (length bytes) 0))))))
     (error "Invalid Session storage candidate payload"))
   (when (memq kind '(put-result resolve-results))
     (unless (and (stringp run-id) (< 0 (length run-id) 257))

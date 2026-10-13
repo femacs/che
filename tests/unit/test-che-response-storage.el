@@ -896,7 +896,9 @@
                                        (string-suffix-p ".jsonl" file))
                               (error "owned terminal write refusal"))))))
            (session (che-session-create "Failed terminal write" 'gpt-4o))
-           (_record (che-test-response-open session "run-terminal-refusal"))
+           (_marker (che-session-metadata-set session 'activeTaskId "terminal-owner"))
+           (_record (che-test-response-open session "run-terminal-refusal"
+                                            :task-id "terminal-owner"))
            (store (che-session-storage session))
            (continued 0) events)
       (che-event-add-observer
@@ -914,6 +916,8 @@
             (should (che-session-store-frozen-p store))
             (should (zerop continued))
             (should-not events)
+            (should (equal "terminal-owner"
+                           (che-session-metadata-get session 'activeTaskId)))
             (should (eq 'running (che-run-intervention-state
                                  (che-run-intervention-current session "run-terminal-refusal")))))
         (che-test-store-close store))))))
@@ -1847,7 +1851,7 @@
             (che-test-writer-wrapper temp-dir '(advice-add 'write-region :before
                                                           (lambda (&rest _args) (sleep-for 0.1)))))
            (session (che-session-create "Atomic Plan" 'gpt-4o))
-           (goal (che-goal-create session "Finish" '(((id . "verify") (title . "Verified"))) "Verified"))
+           (goal (che-goal-test--mutate session #'che-goal-create "Finish" '(((id . "verify") (title . "Verified"))) "Verified"))
            (emit (symbol-function 'che-event-emit))
            events plan store)
       (unwind-protect

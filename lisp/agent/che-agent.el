@@ -736,9 +736,7 @@ Events are delivered synchronously through :on-event.  The final
                            (plist-put event :closeout-id
                                       (che-closeout-id closeout))
                            :closeout
-                           (che-closeout-summary closeout))))
-                  (che-agent--set-active-task-id
-                   session previous-active-id))
+                           (che-closeout-summary closeout)))))
                 (when on-event
                   (funcall on-event event)))
               :should-stop-fn (plist-get config :should-stop-fn)

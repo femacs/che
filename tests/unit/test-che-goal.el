@@ -18,10 +18,22 @@
   '(((id . "implementation") (title . "Implementation is complete"))
     ((id . "verification") (title . "Canonical tests pass"))))
 
+(defun che-goal-test--wait (handle)
+  "Await HANDLE's actual publication while fixture bindings remain active."
+  (when handle
+    (should (che-session-store-handle-p handle))
+    (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+    (should (che-session-store-handle-committed-p handle)))
+  handle)
+
+(defun che-goal-test--mutate (session operation &rest arguments)
+  "Await OPERATION's actual committed handle and return selected Goal state."
+  (che-goal-test--wait (apply operation session arguments))
+  (when-let* ((goal (che-goal-current session))) (che-goal--clone goal)))
+
 (defun che-goal-test--create (session)
   "Create a standard Goal in SESSION."
-  (che-goal-create
-   session "Finish the durable Goal mode" (che-goal-test--criteria)
+  (che-goal-test--mutate session #'che-goal-create "Finish the durable Goal mode" (che-goal-test--criteria)
    "All required criteria have known verification evidence"
    :constraints '("Preserve existing behavior")
    :non-goals '("Do not publish a release")
@@ -55,6 +67,7 @@
                                     :content "Keep the original history"
                                     :timestamp (current-time))))
      (che-session-add-message session message)
+     (che-goal-test--wait (che-session-save-async session))
      (let* ((file (che-session--file-name (che-session-id session)))
             (before (with-temp-buffer (insert-file-contents file)
                                       (buffer-string)))
@@ -62,7 +75,7 @@
        (cl-letf (((symbol-function 'che-session-save)
                   (lambda (&rest _) (error "Goal rewrote message history"))))
          (setq goal (che-goal-test--create session))
-         (setq goal (che-goal-progress session (che-goal-id goal)
+         (setq goal (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal)
                                        (che-goal-revision goal)
                                        :checkpoint "State persisted")))
        (let* ((after (with-temp-buffer (insert-file-contents file)
@@ -83,13 +96,13 @@
   (che-test-with-temp-dir
    (let ((session (che-goal-test--session)))
      (should-error
-      (che-goal-create session "" (che-goal-test--criteria) "Stop")
+      (che-goal-test--mutate session #'che-goal-create "" (che-goal-test--criteria) "Stop")
       :type 'che-goal-invalid)
      (should-error
-      (che-goal-create session "Objective" nil "Stop")
+      (che-goal-test--mutate session #'che-goal-create "Objective" nil "Stop")
       :type 'che-goal-invalid)
      (should-error
-      (che-goal-create session "Objective" (che-goal-test--criteria) "")
+      (che-goal-test--mutate session #'che-goal-create "Objective" (che-goal-test--criteria) "")
       :type 'che-goal-invalid))))
 
 (ert-deftest che-goal-project-scope-fails-closed-without-content-leakage ()
@@ -104,24 +117,22 @@
      (make-directory root-a t)
      (make-directory root-b t)
      (make-symbolic-link root-a root-a-link)
-     (che-session-set-working-directory session root-a)
+     (che-goal-test--wait (che-session-update-metadata-async session (list (cons 'working-directory root-a)) nil))
      (setq goal
-           (che-goal-create
-            session objective (che-goal-test--criteria) "Stop safely"
+           (che-goal-test--mutate session #'che-goal-create objective (che-goal-test--criteria) "Stop safely"
             :project-root root-a))
-     (che-session-set-working-directory session root-a-link)
+     (che-goal-test--wait (che-session-update-metadata-async session (list (cons 'working-directory root-a-link)) nil))
      (should (che-goal-project-in-scope-p session goal))
      (setq goal
-           (che-goal-progress
-            session (che-goal-id goal) (che-goal-revision goal)
+           (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) (che-goal-revision goal)
             :checkpoint "private checkpoint"))
-     (che-session-set-working-directory session root-b)
+     (che-goal-test--wait (che-session-update-metadata-async session (list (cons 'working-directory root-b)) nil))
      (should-error
-      (che-goal-progress session (che-goal-id goal)
+      (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal)
                           (che-goal-revision goal) :message "continue")
       :type 'che-goal-scope-mismatch)
      (should-error
-      (che-goal-complete session (che-goal-id goal)
+      (che-goal-test--mutate session #'che-goal-complete (che-goal-id goal)
                           (che-goal-revision goal))
       :type 'che-goal-scope-mismatch)
      (setq fragment (che-goal-context-fragment session)
@@ -152,7 +163,7 @@
           (session (che-goal-test--session))
           (session-id (che-session-id session))
           (goal (che-goal-test--create session))
-          (plan
+          (plan-handle
            (che-work-plan-create
             session "Implement and verify"
             '(((id . "implement") (title . "Implement")
@@ -164,33 +175,35 @@
            (che-work-note-upsert
             session-id "decision.scope" '((choice . "session-and-project"))
             :kind 'decision :scope 'session :scope-id session-id
-            :source-kind 'agent :source-id "turn:1")))
-     (setf (che-session-messages session)
-           (cl-loop for index from 1 to 20
-                    collect
-                    (make-che-message
-                     :id (format "before-%d" index)
-                     :role (if (cl-oddp index) :user :assistant)
-                     :content (format "message %d %s"
-                                      index (make-string 180 ?x)))))
-     (should (che-context-compact-session session 100 nil "goal-test-1"))
-     (setf (che-session-messages session)
-           (append
-            (che-session-messages session)
-            (cl-loop for index from 1 to 12
-                     collect
-                     (make-che-message
-                      :id (format "after-%d" index)
-                      :role (if (cl-oddp index) :user :assistant)
-                      :content (format "later %d %s"
-                                       index (make-string 180 ?y))))))
-     (should (che-context-compact-session session 100 nil "goal-test-2"))
+            :source-kind 'agent :source-id "turn:1"))
+          (plan (progn (che-goal-test--wait plan-handle) (che-work-plan-current session))))
+     (che-goal-test--wait
+      (che-session-append-messages-async
+       session (cl-loop for index from 1 to 20
+                        collect (make-che-message
+                                 :id (format "before-%d" index)
+                                 :role (if (cl-oddp index) :user :assistant)
+                                 :timestamp (current-time)
+                                 :content (format "message %d %s" index (make-string 180 ?x))))))
+     (che-goal-test--wait (che-context-compact-session session 100 nil "goal-test-1"))
+     (che-goal-test--wait
+      (che-session-append-messages-async
+       session (cl-loop for index from 1 to 12
+                        collect (make-che-message
+                                 :id (format "after-%d" index)
+                                 :role (if (cl-oddp index) :user :assistant)
+                                 :timestamp (current-time)
+                                 :content (format "later %d %s" index (make-string 180 ?y))))))
+     (che-goal-test--wait (che-context-compact-session session 100 nil "goal-test-2"))
      (should (>= (length (che-session-summaries session)) 2))
-     (che-session-save session)
+     (che-goal-test--wait (che-session-save-async session))
+     (che-test-store-close (che-session-storage session))
      (clrhash che-work-context--stores)
      (let* ((loaded (che-session-load session-id))
             (restored-goal (che-goal-current loaded))
-            (restored-plan (che-work-plan-recover-current loaded))
+            (restored-plan (progn
+                             (che-goal-test--wait (che-work-plan-recover-current loaded))
+                             (che-work-plan-current loaded)))
             (note-fragments
              (che-work-note-fragments
               session-id `(:session-id ,session-id
@@ -223,13 +236,11 @@
                         (member evidence-id '("test:implementation"
                                               "test:verification")))))))
      (should-error
-      (che-goal-progress
-       session (che-goal-id goal) 1
+      (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) 1
        :criterion-id "implementation" :evidence '("unknown:evidence"))
       :type 'che-goal-evidence-invalid)
      (setq goal
-           (che-goal-progress
-            session (che-goal-id goal) 1
+           (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) 1
             :checkpoint "Core state machine implemented"
             :message "Implementation evidence recorded"
             :criterion-id "implementation"
@@ -253,21 +264,19 @@
            (list (lambda (_session _task-id evidence-id)
                    (member evidence-id '("test:implementation"
                                          "test:verification"))))))
-     (should-error (che-goal-complete session (che-goal-id goal) 1)
+     (should-error (che-goal-test--mutate session #'che-goal-complete (che-goal-id goal) 1)
                    :type 'che-goal-evidence-invalid)
      (setq goal
-           (che-goal-progress
-            session (che-goal-id goal) 1
+           (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) 1
             :criterion-id "implementation"
             :evidence '("test:implementation")))
-     (should-error (che-goal-complete session (che-goal-id goal) 2)
+     (should-error (che-goal-test--mutate session #'che-goal-complete (che-goal-id goal) 2)
                    :type 'che-goal-evidence-invalid)
      (setq goal
-           (che-goal-progress
-            session (che-goal-id goal) 2
+           (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) 2
             :criterion-id "verification"
             :evidence '("test:verification")))
-     (setq goal (che-goal-complete session (che-goal-id goal) 3))
+     (setq goal (che-goal-test--mutate session #'che-goal-complete (che-goal-id goal) 3))
      (should (eq 'completed (che-goal-status goal)))
      (should (= 4 (che-goal-revision goal)))
      (should (che-goal-completed-at goal)))))
@@ -277,22 +286,22 @@
   (che-test-with-temp-dir
    (let* ((session (che-goal-test--session))
           (goal (che-goal-test--create session)))
-     (setq goal (che-goal-pause session (che-goal-id goal) 1))
+     (setq goal (che-goal-test--mutate session #'che-goal-pause (che-goal-id goal) 1))
      (should (eq 'paused (che-goal-status goal)))
      (should-error
-      (che-goal-progress session (che-goal-id goal) 2 :message "advance")
+      (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) 2 :message "advance")
       :type 'che-goal-transition-invalid)
-     (should-error (che-goal-resume session (che-goal-id goal) 1)
+     (should-error (che-goal-test--mutate session #'che-goal-resume (che-goal-id goal) 1)
                    :type 'che-goal-stale-revision)
-     (setq goal (che-goal-resume session (che-goal-id goal) 2))
+     (setq goal (che-goal-test--mutate session #'che-goal-resume (che-goal-id goal) 2))
      (setq goal
-           (che-goal-block session (che-goal-id goal) 3
+           (che-goal-test--mutate session #'che-goal-block (che-goal-id goal) 3
                             "Needs user credentials"
                             "User supplies a scoped credential"))
      (should (eq 'blocked (che-goal-status goal)))
      (should (equal "Needs user credentials"
                     (che-goal-blocker-reason goal)))
-     (setq goal (che-goal-resume session (che-goal-id goal) 4))
+     (setq goal (che-goal-test--mutate session #'che-goal-resume (che-goal-id goal) 4))
      (should (eq 'active (che-goal-status goal)))
      (should-not (che-goal-blocker-reason goal)))))
 
@@ -301,7 +310,7 @@
   (che-test-with-temp-dir
    (let* ((session (che-goal-test--session))
           (goal (che-goal-test--create session)))
-     (che-goal-clear session)
+     (che-goal-test--mutate session #'che-goal-clear)
      (should-not (che-goal-current session))
      (should (che-goal-find session (che-goal-id goal)))
      (should (= 1 (length (che-goal-list session)))))))
@@ -311,8 +320,8 @@
   (che-test-with-temp-dir
    (let* ((session (che-goal-test--session))
           (goal (che-goal-test--create session)))
-     (che-goal-link-plan session "plan-1")
-     (che-goal-link-task session "task-1")
+     (che-goal-test--mutate session #'che-goal-link-plan "plan-1")
+     (che-goal-test--mutate session #'che-goal-link-task "task-1")
      (setq goal (che-goal-current session))
      (should (= 3 (che-goal-revision goal)))
      (should (equal '("plan-1") (che-goal-plan-ids goal)))
@@ -333,7 +342,7 @@
                              (che-context-fragment-payload fragment)))
      (should (string-match-p "Canonical tests pass"
                              (che-context-fragment-payload fragment)))
-     (setq goal (che-goal-pause session (che-goal-id goal) 1))
+     (setq goal (che-goal-test--mutate session #'che-goal-pause (che-goal-id goal) 1))
      (setq fragment (che-goal-context-fragment session))
      (should (string-match-p "Do not advance or resume"
                              (che-context-fragment-payload fragment))))))
@@ -344,10 +353,9 @@
    (let* ((che-session-wire--sequences (make-hash-table :test 'equal))
           (che-session-wire--sizes (make-hash-table :test 'equal))
           (session (che-goal-test--session))
-          (goal (che-goal-create
-                 session "Sensitive objective" (che-goal-test--criteria)
+          (goal (che-goal-test--mutate session #'che-goal-create "Sensitive objective" (che-goal-test--criteria)
                  "Sensitive stopping condition")))
-     (che-goal-pause session (che-goal-id goal) 1)
+     (che-goal-test--mutate session #'che-goal-pause (che-goal-id goal) 1)
      (let ((records (che-session-wire-read-all (che-session-id session))))
        (should (equal '("goal-created" "goal-selected" "goal-paused")
                       (mapcar (lambda (record) (alist-get 'kind record))
@@ -365,7 +373,7 @@
    (let* ((session (che-goal-test--session))
           (goal (che-goal-test--create session))
           (reason "Continuation budget exhausted")
-          (marked (che-goal-mark-needs-attention session reason))
+          (marked (che-goal-test--mutate session #'che-goal-mark-needs-attention reason))
           (revision (che-goal-revision marked))
           (saved 0) (emitted 0))
      (should (= revision 2))
@@ -374,16 +382,16 @@
                ((symbol-function 'che-goal--emit)
                 (lambda (&rest _) (cl-incf emitted))))
        (dotimes (_ 3)
-         (should (= revision (che-goal-revision
-                             (che-goal-mark-needs-attention session reason))))))
+         (should-not (che-goal-mark-needs-attention session reason))
+         (should (= revision (che-goal-revision (che-goal-current session))))))
      (should (= saved 0))
      (should (= emitted 0))
-     (setq goal (che-goal-progress session (che-goal-id goal) revision
+     (setq goal (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) revision
                                    :message "Verified progress"))
      (should (= (che-goal-revision goal) (1+ revision)))
-     (setq goal (che-goal-mark-needs-attention session "A distinct interruption"))
+     (setq goal (che-goal-test--mutate session #'che-goal-mark-needs-attention "A distinct interruption"))
      (should (= (che-goal-revision goal) (+ revision 2)))
-     (should-error (che-goal-progress session (che-goal-id goal) revision
+     (should-error (che-goal-test--mutate session #'che-goal-progress (che-goal-id goal) revision
                                       :message "Stale write")
                    :type 'che-goal-stale-revision))))
 
@@ -395,11 +403,11 @@
           (goal (che-goal-test--create session))
           (che-work-plan-evidence-resolver-functions
            (list (lambda (_session _task id) (equal id "test:available")))))
-     (setq goal (che-goal-block session (che-goal-id goal) 1
+     (setq goal (che-goal-test--mutate session #'che-goal-block (che-goal-id goal) 1
                                 "Tool unavailable" "Tool succeeds"))
      (let* ((before (che-goal-to-alist goal))
             (contract (copy-tree (che-goal-success-criteria goal))))
-       (setq goal (che-goal-unblock session (che-goal-id goal) 2
+       (setq goal (che-goal-test--mutate session #'che-goal-unblock (che-goal-id goal) 2
                                     "Tool succeeded" '("test:available" "test:available")))
        (should (= 3 (che-goal-revision goal)))
        (should (eq 'active (che-goal-status goal)))
@@ -422,18 +430,18 @@
            (list (lambda (_session _task id) (equal id "test:available")))))
      (dolist (status '(active blocked paused cancelled))
        (pcase status
-         ('blocked (setq goal (che-goal-block session (che-goal-id goal)
+         ('blocked (setq goal (che-goal-test--mutate session #'che-goal-block (che-goal-id goal)
                                               (che-goal-revision goal) "Blocked" "Tool succeeds")))
-         ('paused (setq goal (che-goal-pause session (che-goal-id goal) (che-goal-revision goal))))
-         ('cancelled (setq goal (che-goal-cancel session (che-goal-id goal) (che-goal-revision goal)))))
+         ('paused (setq goal (che-goal-test--mutate session #'che-goal-pause (che-goal-id goal) (che-goal-revision goal))))
+         ('cancelled (setq goal (che-goal-test--mutate session #'che-goal-cancel (che-goal-id goal) (che-goal-revision goal)))))
        (let ((before (che-goal-to-alist (che-goal-current session)))
              (revision (che-goal-revision goal)))
          (dolist (evidence '(nil ("unknown:evidence") ("test:available")))
            (when (or (not (eq status 'blocked)) (not (equal evidence '("test:available"))))
-             (should-error (che-goal-unblock session (che-goal-id goal) revision
+             (should-error (che-goal-test--mutate session #'che-goal-unblock (che-goal-id goal) revision
                                              "Tool succeeded" evidence))
              (should (equal before (che-goal-to-alist (che-goal-current session))))))
-         (should-error (che-goal-unblock session (che-goal-id goal) (1- revision)
+         (should-error (che-goal-test--mutate session #'che-goal-unblock (che-goal-id goal) (1- revision)
                                          "Tool succeeded" '("test:available")))
          (should (equal before (che-goal-to-alist (che-goal-current session)))))))))
 
@@ -444,12 +452,12 @@
           (goal (che-goal-test--create session))
           (che-work-plan-evidence-resolver-functions
            (list (lambda (_session _task id) (equal id "test:available")))))
-     (setq goal (che-goal-block session (che-goal-id goal) 1 "Blocked" "Tool succeeds"))
+     (setq goal (che-goal-test--mutate session #'che-goal-block (che-goal-id goal) 1 "Blocked" "Tool succeeds"))
      (let ((before (che-goal-to-alist (che-goal-current session))))
-       (should-error (che-goal-unblock session (che-goal-id goal) 2 "" '("test:available"))
+       (should-error (che-goal-test--mutate session #'che-goal-unblock (che-goal-id goal) 2 "" '("test:available"))
                      :type 'che-goal-invalid)
        (make-directory (expand-file-name "foreign" temp-dir))
-       (che-session-set-working-directory session (expand-file-name "foreign" temp-dir))
-       (should-error (che-goal-unblock session (che-goal-id goal) 2 "Tool succeeded" '("test:available"))
+       (che-goal-test--wait (che-session-update-metadata-async session (list (cons 'working-directory (expand-file-name "foreign" temp-dir))) nil))
+       (should-error (che-goal-test--mutate session #'che-goal-unblock (che-goal-id goal) 2 "Tool succeeded" '("test:available"))
                      :type 'che-goal-scope-mismatch)
        (should (equal before (che-goal-to-alist (che-goal-current session))))))))

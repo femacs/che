@@ -1045,7 +1045,7 @@
            (che-tool-caller-current-session execution)
            (che-tool-caller-current-state-session execution))
        (let ((record
-              (che-capability-programming-goal-create
+              (che-capability-test--plan-call #'che-capability-programming-goal-create
                "Finish Goal mode"
                [(("id" . "tests") ("title" . "Tests pass"))]
                "All required tests have known evidence"
@@ -1152,16 +1152,18 @@ doing the work."
        (should (equal before (che-session-metadata session)))))))
 
 (ert-deftest che-capability-default-plan-read-refuses-foreign-task-but-keeps-explicit-history ()
-  (let* ((session (make-che-session :id "read-task-scope"))
-         (che-tool-caller-current-session session)
-         (che-tool-caller-current-state-session session)
-         (che-tool-caller-current-execution-context '(:task-id "successor")))
-    (che-session-metadata-set session 'activeTaskId "predecessor")
-    (let ((old (che-work-plan-create session "Historical" '(((id . "old") (title . "Old"))))))
-      (should-error (che-capability-programming-plan-read))
-      (should-error (che-capability-programming-plan-read ""))
-      (should (equal (che-work-plan-id old)
-                     (alist-get 'id (che-capability-programming-plan-read (che-work-plan-id old))))))))
+  (che-test-with-temp-dir
+   (let* ((session (make-che-session :id "read-task-scope"))
+          (che-tool-caller-current-session session)
+          (che-tool-caller-current-state-session session)
+          (che-tool-caller-current-execution-context '(:task-id "successor")))
+     (che-session-metadata-set session 'activeTaskId "predecessor")
+     (let ((old (che-test-plan-mutate #'che-work-plan-create
+                 session "Historical" '(((id . "old") (title . "Old"))))))
+       (should-error (che-capability-programming-plan-read))
+       (should-error (che-capability-programming-plan-read ""))
+       (should (equal (che-work-plan-id old)
+                      (alist-get 'id (che-capability-programming-plan-read (che-work-plan-id old)))))))))
 
 
 (ert-deftest che-capability-goal-unblock-advertises-native-evidence-and-transition ()
@@ -1192,15 +1194,15 @@ doing the work."
            (list (lambda (session _task id)
                    (and (eq session execution) (equal id "test:ready"))))))
      (che-session-set-working-directory execution temp-dir)
-     (let* ((record (che-capability-programming-goal-create
+     (let* ((record (che-capability-test--plan-call #'che-capability-programming-goal-create
                      "Complete work" [(("title" . "Complete actual work"))] "Known results"))
             (id (alist-get 'id record)))
-       (che-capability-programming-goal-block id 1 "Tool unavailable" "Tool succeeds")
+       (che-capability-test--plan-call #'che-capability-programming-goal-block id 1 "Tool unavailable" "Tool succeeds")
        (let ((before (che-goal-to-alist (che-goal-current execution))))
-         (should-error (che-capability-programming-goal-unblock
+         (should-error (che-capability-test--plan-call #'che-capability-programming-goal-unblock
                         id 2 "Tool succeeded" "[\"test:ready\"]"))
          (should (equal before (che-goal-to-alist (che-goal-current execution)))))
-       (let ((after (che-capability-programming-goal-unblock
+       (let ((after (che-capability-test--plan-call #'che-capability-programming-goal-unblock
                      id 2 "Tool succeeded" ["test:ready"])))
          (should (equal "active" (alist-get 'status after)))
          (should (= 3 (alist-get 'revision after)))

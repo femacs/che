@@ -18,6 +18,7 @@
 (require 'che-content)
 (require 'che-event)
 (require 'che-session)
+(require 'che-task)
 
 (defgroup che-run-intervention nil
   "Persistent control of one Agent run."
@@ -607,6 +608,26 @@ Callers preparing a commit must supply their own detached candidate Session."
       (che-session-save-state session))
     staged))
 
+(defun che-run-intervention--close-active-task-marker (session record)
+  "Release RECORD's foreground marker in the detached terminal SESSION."
+  (let ((task-id (che-run-intervention-task-id record)))
+    (when (and task-id
+               (memq (che-run-intervention-state record)
+                     che-run-intervention-terminal-states)
+               (equal task-id (che-session-metadata-get session 'activeTaskId)))
+      (let* ((task (and che-task--loaded-p
+                        (gethash task-id che-task--registry)))
+             (parent-id (and task (che-task-parent-id task)))
+             (parent (and parent-id (gethash parent-id che-task--registry)))
+             (replacement
+              (and parent (eq 'running (che-task-status parent))
+                   (equal (che-session-id session) (che-task-session-id parent))
+                   (copy-sequence (che-task-id parent)))))
+        (setf (che-session-metadata session)
+              (assq-delete-all 'activeTaskId (che-session-metadata session)))
+        (when replacement
+          (che-session-metadata-set session 'activeTaskId replacement))))))
+
 (defun che-run-intervention--stage-intervention-async
     (session record continuation &optional context)
   "Stage RECORD as sealed candidate, commit through ordered storage, then continue.
@@ -646,6 +667,7 @@ candidate never continues."
                        :key #'che-run-intervention-run-id :test #'equal))
            (records (cons record rest)))
       (che-run-intervention--stage-records candidate records))
+    (che-run-intervention--close-active-task-marker candidate record)
     (let* ((kind (if (che-session-store-established-p store)
                      'append-jsonl 'replace-jsonl))
            (seal (che-session--seal-candidate
@@ -1355,9 +1377,16 @@ Callers must normalize their input before calling this internal helper."
              (seq-every-p #'che-run-intervention--execution-tool-call-valid-p
                           (append tool-calls nil))
              (or (vectorp tool-results) (listp tool-results))
-             (seq-every-p (lambda (value)
-                            (or (null value) (stringp value)))
-                          (append tool-results nil))
+             (seq-every-p
+              (lambda (value)
+                (or (null value)
+                    (and (listp value) (= (length value) 4)
+                         (equal session-id (che-run-intervention--get value 'sessionId))
+                         (equal run-id (che-run-intervention--get value 'runId))
+                         (che-session-store--sha256-p (che-run-intervention--get value 'sha256))
+                         (integerp (che-run-intervention--get value 'bytes))
+                         (>= (che-run-intervention--get value 'bytes) 0))))
+              (append tool-results nil))
              (che-run-intervention--optional-id-p pending-response-ref)
              (che-run-intervention--execution-options-valid-p
               (che-run-intervention--get normalized 'requestOptions))

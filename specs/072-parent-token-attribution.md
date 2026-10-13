@@ -35,8 +35,8 @@ extra prompt or model call. Existing unclassified historical rows remain unchang
 attribution from matching session events must be explicitly qualified in reports.
 
 Error receipts retain errorClass from canonical transport classification only
-for timeout, dns, connect, tls, http, http-5xx and mid-stream-close. Missing or
-unknown classifications stay null; do not infer a class from error prose.
+for timeout, dns, connect, tls, http, http-5xx, mid-stream-close and idle-timeout.
+Missing or unknown classifications stay null; do not infer a class from error prose.
 No raw error message, partial model content or credentials are copied into the
 receipt. An error without usage retains unknown computation/billing cost.
 

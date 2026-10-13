@@ -261,7 +261,10 @@
                    (dolist (key '(sessionId runId sha256 bytes))
                      (unless (equal (alist-get key ref) (alist-get key descriptor))
                        (error "Misordered restoration occurrence")))
-                   (aset values index (alist-get 'content record))))
+                   (aset values index (alist-get 'content record))
+                   (che-session-remember-result
+                    (che-session-restore-builder-session builder) ref
+                    (alist-get 'content record))))
                (cl-incf index))
              (push #'next (che-session-restore-builder-work builder)))
             (refs

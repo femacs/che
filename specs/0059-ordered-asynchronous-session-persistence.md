@@ -376,6 +376,31 @@ that continuation; cancellation and failure cannot authorize execution. Committe
 read APIs remain unchanged. All mutation callers must use the new contract;
 there is no synchronous write alternative for plan mutations.
 
+Public Goal mutations use the same owned metadata transaction contract, including
+create/select, progress, lifecycle changes, selection clearing, linkage and
+needs-attention observations. Return an owned handle, or nil for an exact no-op;
+an optional committed continuation receives a detached result Goal, or nil after
+clearing selection. Private preparation mutates only detached owned-head metadata,
+with no persistence I/O or lifecycle observer publication. Existing scope and
+evidence reads retain their contracts. Evidence resolution retains
+the canonical caller Session; prepared metadata is not new proof authority.
+All scope, revision, deterministic completion and authorization checks remain.
+Goal events and UI/tool success publish only after ACK. Failed/cancelled/unknown
+publication keeps live state unchanged and cannot continue effects.
+
+Plan-linked Goal preparation remains inside the Plan's single candidate, using
+the pure internal preparation method rather than a nested public write. Task
+linkage joins the native ordered startup chain. UI commands and native tools
+consume handles; a frozen writer or failed attention admission must be reported
+without skipping runtime UI cleanup. Duplicate attention against the owned head
+adds no revision, job or event. This replaces public synchronous Goal returns and
+writes; there is no synchronous alternative or owner-dependent fallback.
+
+This persistence change does not renew exhausted continuation/retry budgets,
+change providers, replay existing effects or add model requests. Spec037's finite
+transport/Goal policy remains unchanged. Owned Goal caller integration must finish
+before claiming durable failure attention or complete /goal recovery.
+
 Agent Plan recovery before capability freezing retains its caller-owned post-recovery
 continuation under the existing before-model safe boundary. After Plan ACK it
 settles pending observer controls and rechecks committed state/cancellation before
@@ -591,6 +616,14 @@ reports the runtime error; the physical commit is not relabeled as a failed writ
 The runtime status `closing` is only an effect fence projecting the owned terminal
 operation, not committed Run authority. `done` remains false until its settlement
 notification; consumers awaiting done must therefore wait for the actual result.
+
+Terminal Run admission releases its own Session `activeTaskId` in the same sealed
+candidate. If the admitted Task registry knows a running parent in that exact
+Session, restore that parent; otherwise remove the marker. Do not read Task files
+to discover a parent at this boundary. A foreign/successor marker and an untracked
+Run's native owner remain untouched. Failed publication cannot change the live
+marker. Terminal notifications and CLI exit must not rely on a later cleanup
+transaction to establish this state.
 Action-admission checks and late model/tool/boundary callbacks treat closing as
 ended for dispatch. Runtime ownership remains active until done, so UI consumers
 cannot mistake pending terminal settlement for an available replacement runtime. Reentrant finish cannot admit another terminal operation. Failed,
@@ -788,6 +821,14 @@ descriptor ownership remains Run-specific. No shared global attachment store or
 mutable validity cache substitutes for this contract. A new payload commits
 before any referencing Session checkpoint; absent payloads cannot be recreated
 by rerunning a completed tool.
+
+The Agent's recent completed-result window retains at most eight paired calls
+and full returned values. Its checkpoint producer admits each new payload before
+the referencing journal candidate, reuses retained immutable descriptors and seals
+only descriptors. Private verified-value lookup data is transient, excluded from
+Session capture/cloning, released as this window moves and after terminal settlement.
+It grants no integrity, publication, restart or permission authority. Full owned
+restoration installs verified values without rewriting the sealed descriptor context.
 
 New completed results are stored once at their producer. Subsequent checkpoints
 reuse immutable descriptors while still applying normal detached CAS and exact

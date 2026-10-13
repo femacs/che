@@ -278,15 +278,14 @@ timeout."
       (when (process-live-p pipe)
         (delete-process pipe)))))
 
-(ert-deftest che-stream-net-slow-stream-is-noticed-never-killed ()
-  "A silent but connected stream gets a slowness notice, not a timeout.
-The user asked for this explicitly: while the network connection is
-alive, an unusually long request is common and must not be cancelled."
+(ert-deftest che-stream-net-disabled-idle-limit-only-notices-a-slow-stream ()
+  "Disabling the idle boundary preserves indefinite slowness notices."
   (test-che-stream-net--with-server
    (lambda (_proc)
      ;; Accept the request and then say nothing for a long time.
      )
-   (let ((che-stream-slow-notice-seconds 0.5)
+   (let ((che-stream-idle-timeout nil)
+         (che-stream-slow-notice-seconds 0.5)
          (che-stream-slow-check-interval 0.2))
      ;; Bound before posting: `let' would evaluate the request with the
      ;; defaults, arming the watcher with the production interval.
@@ -515,6 +514,83 @@ rather than reviewed, which is how the duplicate stayed invisible."
         (should (> (- second (float-time)) 90))
         (should (> (- second (float-time)) (- first (float-time)))))))
   (che-stream-net-endpoint-health-clear))
+
+(ert-deftest che-stream-net-idle-timeout-settles-once-and-cleans-watchdog ()
+  "A connected silent request is finite and owns its terminal timer."
+  (test-che-stream-net--with-server
+   #'ignore
+   (let ((che-stream-idle-timeout 0.15)
+         (che-stream-slow-check-interval 0.02)
+         (terminals 0) terminal proc)
+     (unwind-protect
+         (progn
+           (setq proc
+                 (che-stream-net-post
+                  (format "http://127.0.0.1:%d/v1/chat/completions" port)
+                  nil "{}" #'ignore
+                  (lambda (_proc value)
+                    (cl-incf terminals) (setq terminal value))))
+           (should (test-che-stream-net--await (lambda () terminal)))
+           (should (eq 'idle-timeout (plist-get terminal :class)))
+           (should-not (process-live-p proc))
+           (che-stream-net--finalize proc)
+           (should (= 1 terminals))
+           (should-not (memq (process-get proc 'che-stream-net-watchdog)
+                             timer-list)))
+       (when (and proc (process-live-p proc)) (delete-process proc))))))
+
+(ert-deftest che-stream-net-idle-heartbeats-reset-the-frozen-limit ()
+  "Raw SSE heartbeats keep a request alive beyond its original idle limit."
+  (test-che-stream-net--with-server
+   #'ignore
+   (let ((che-stream-idle-timeout 0.3)
+         (che-stream-slow-check-interval 0.02)
+         proc terminal)
+     (unwind-protect
+         (progn
+           (setq proc (che-stream-net-post
+                       (format "http://127.0.0.1:%d/v1/x" port) nil "{}" #'ignore
+                       (lambda (_proc value) (setq terminal value))))
+           (should (test-che-stream-net--await
+                    (lambda () (process-get proc 'che-stream-net-started-at))))
+           (should (= 0.3 (process-get proc 'che-stream-net-idle-timeout)))
+           ;; Changing preferences after admission cannot change this request.
+           (setq che-stream-idle-timeout 0.01)
+           (che-stream-net--filter proc "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+           (dotimes (_ 6)
+             (sleep-for 0.08)
+             (che-stream-net--filter proc ": heartbeat\n\n")
+             (should (process-live-p proc))
+             (should-not terminal))
+           (should (test-che-stream-net--await (lambda () terminal)))
+           (should (eq 'idle-timeout (plist-get terminal :class))))
+       (when (and proc (process-live-p proc)) (delete-process proc))))))
+
+(ert-deftest che-stream-net-idle-watch-cannot-revive-cancelled-request ()
+  "A late owned watchdog callback cannot alter cancellation or fire twice."
+  (test-che-stream-net--with-server
+   #'ignore
+   (let ((che-stream-idle-timeout 0.3)
+         (che-stream-slow-check-interval 0.02)
+         proc terminal (count 0))
+     (unwind-protect
+         (progn
+           (setq proc (che-stream-net-post
+                       (format "http://127.0.0.1:%d/v1/x" port) nil "{}" #'ignore
+                       (lambda (_proc value) (cl-incf count) (setq terminal value))))
+           (should (test-che-stream-net--await
+                    (lambda () (process-get proc 'che-stream-net-started-at))))
+           (let* ((watchdog (process-get proc 'che-stream-net-watchdog))
+                  (callback (timer--function watchdog))
+                  (arguments (timer--args watchdog)))
+             (process-put proc 'che-stream-terminal '(:status cancelled))
+             (delete-process proc)
+             (che-stream-net--finalize proc)
+             (apply callback arguments)
+             (should (= 1 count))
+             (should (eq 'cancelled (plist-get terminal :status)))
+             (should-not (memq watchdog timer-list))))
+       (when (and proc (process-live-p proc)) (delete-process proc))))))
 
 (provide 'test-che-stream-net)
 ;;; test-che-stream-net.el ends here

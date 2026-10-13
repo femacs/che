@@ -29,7 +29,8 @@
     (setf (che-session-tool-config root) head
           (che-session-prompt-stack root) nil (che-session-context-window root) nil
           (che-session-recovery-state root) nil (che-session-authorizations root) nil
-          (che-session-storage-root root) nil)
+          (che-session-storage-root root) nil
+          (che-session-result-values root) nil)
     root))
 
 (defun che-session-publication-capture-create (session)
