@@ -1,8 +1,14 @@
 # Reading private token usage receipts
 
 Private JSONL receipts live in `~/.che/token-usage/`. Each request has dispatch,
-usage and completed/error records correlated by requestId. Count token values
-from usage records; do not sum dispatch and terminal records as extra requests.
+usage and completed/error records correlated by requestId. For each requestId,
+merge usage records in order, keeping the latest known
+value for each counter. Count that request once, then sum across requests. Never
+sum successive usage updates or dispatch and terminal records as extra requests.
+
+New usage receipts carry usageKind=cumulative-snapshot. Unchanged snapshots are
+omitted; partial updates retain known counters. Historical records may repeat
+the same provider totals, so the per-request merge also applies to old logs.
 
 keySuffix and keySha256 come from the final request's actual authentication
 headers. Compare the full hash for identity and show only the suffix; provider

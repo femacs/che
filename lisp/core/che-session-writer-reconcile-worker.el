@@ -42,7 +42,7 @@
          (size (alist-get 'bytes job)) (digest (alist-get 'sha256 job))
          (journal (expand-file-name (concat session-id ".jsonl") root)))
     (cond
-     ((equal kind "resolve-results") "read-unconfirmed")
+     ((member kind '("resolve-results" "read-journal")) "read-unconfirmed")
      ((equal kind "put-result")
       (let* ((parent (expand-file-name "results" root))
              (directory (expand-file-name session-id parent))

@@ -34,6 +34,24 @@
       (should-error (che-session-restore-value-take state))
       (che-session-restore-codec-close codec))))
 
+(ert-deftest che-restore-value-preserves-multiple-empty-arrays ()
+  "Independent empty JSON arrays may share Emacs's canonical empty vector."
+  (let* ((decoded (che-test-restore-value-source [[] [[]] []]))
+         (codec (car decoded))
+         (state (che-session-restore-value-create codec (cdr decoded))))
+    (should (equal (che-test-restore-value-complete state) [[] [[]] []]))
+    (che-session-restore-codec-close codec)))
+
+(ert-deftest che-restore-value-still-rejects-a-cyclic-nonempty-array ()
+  "The empty-vector exception cannot authorize recursive containers."
+  (let* ((decoded (che-test-restore-value-source [nil]))
+         (codec (car decoded)) (raw (cdr decoded))
+         (state (che-session-restore-value-create codec raw)))
+    (aset raw 0 raw)
+    (should-error (che-test-restore-value-complete state))
+    (should (che-session-restore-value-closed state))
+    (che-session-restore-codec-close codec)))
+
 (ert-deftest che-restore-value-large-object-does-not-rescan-or-finalize-a-collection ()
   (let ((source (make-hash-table :test #'equal)))
     (dotimes (index 2000) (puthash (format "field-%d" index) index source))

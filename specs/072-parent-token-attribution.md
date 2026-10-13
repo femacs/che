@@ -39,3 +39,15 @@ for timeout, dns, connect, tls, http, http-5xx and mid-stream-close. Missing or
 unknown classifications stay null; do not infer a class from error prose.
 No raw error message, partial model content or credentials are copied into the
 receipt. An error without usage retains unknown computation/billing cost.
+
+Usage receipts represent cumulative counters for one request, not additive
+stream deltas. Merge valid nonnegative integer updates into its last snapshot;
+missing or invalid fields do not erase previously known counters. Suppress an
+unchanged normalized snapshot, including a repeated provider usage frame. Mark
+new receipts with usageKind=cumulative-snapshot. Keep distinct request identities
+independent even when counters match. Retire the bounded snapshot with terminal
+request identity. Provider events and model requests remain unchanged.
+
+Reports merge historical usage updates by requestId, use its final known counters
+once, and then sum across requests. Never sum successive usage snapshots. Missing
+usage remains unknown; repeated snapshots do not imply extra provider requests.

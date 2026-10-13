@@ -198,7 +198,7 @@ what makes end-of-body decidable without content-length."
      (format "Host: %s\r\n" (if (memq port '(80 443))
                                 host
                               (format "%s:%s" host port)))
-     header-lines "\r\n"
+     (unless (string-empty-p header-lines) (concat header-lines "\r\n"))
      "Accept-Encoding: identity\r\n"
      (format "Content-Length: %d\r\n" (length body))
      "Connection: close\r\n"
@@ -349,7 +349,7 @@ per-chunk UTF-8 decoding in the SSE layer safe."
                                     (json-read-from-string
                                      (decode-coding-string body 'utf-8))))))
           (error nil))
-        (and (string-match-p "\\S" body)
+        (and (string-match-p "\\S-" body)
              (truncate-string-to-width
               (decode-coding-string body 'utf-8) 256 nil nil t))
         (format "HTTP %s" (process-get proc 'che-stream-net-status)))))
@@ -505,8 +505,10 @@ per-chunk UTF-8 decoding in the SSE layer safe."
     (che-stream-net--finalize proc))
    ((string-match-p "failed\\|broken pipe\\|deleted" event)
     (if (string-match-p "deleted" event)
-        ;; Local teardown (cancel) already settled.
-        (che-stream-net--finalize proc t)
+        ;; Deletion alone does not establish cancellation. Preserve an already
+        ;; named terminal result; otherwise classify received HTTP/body state
+        ;; or a connection that closed before any response.
+        (che-stream-net--finalize proc)
       (let ((class (che-stream-net--classify-connect-failure event)))
         (che-stream-net-endpoint-record-failure
          (process-get proc 'che-stream-net-endpoint-key) class)

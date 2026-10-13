@@ -622,6 +622,8 @@ borrowing whichever number a save happened to write."
                                        ;; The worker reports this shape.
                                        (list (cons 'sha256 (make-string 64 ?c))))
             (should (eq 'indeterminate (che-session-store-handle-status handle)))
+            (should (equal "commit acknowledgement does not match the sealed candidate"
+                           (che-session-store-handle-reason handle)))
             (should-not (che-session-store-handle-committed-p handle))
             (should (che-session-store-frozen-p store))
             (should-not published)
@@ -877,6 +879,87 @@ borrowing whichever number a save happened to write."
             (should (equal '(second first) published))
             (should (equal '(second first) continued))
             (should (= 2 (che-session-store-committed-revision store))))
+        (che-test-store-close store))))))
+
+(ert-deftest che-session-publication-check-new-ack-waits-for-scheduled-drain ()
+  "A real successor ACK cannot overtake an earlier retained publication."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "ACK drain race" 'default))
+           (store (che-session-storage session))
+           (settle (symbol-function 'che-session-store--settle))
+           resolve-first resolve-second first second third captured order)
+      (unwind-protect
+          (cl-letf (((symbol-function 'che-session-store--settle)
+                     (lambda (owner candidate status value &rest options)
+                       (if (and (not captured) (eq owner store) (eq status 'committed)
+                                (eq third (che-session-store-candidate-handle candidate)))
+                           (setq captured (list candidate status value))
+                         (apply settle owner candidate status value options)))))
+            (setq first
+                  (che-test-store-submit-replace
+                   session store :publication-check
+                   (lambda (_value _handle done) (setq resolve-first done) nil)
+                   :continuation (lambda (&rest _) (push 'first order))))
+            (setq second
+                  (che-test-store-submit-replace
+                   session store :publication-check
+                   (lambda (_value _handle done) (setq resolve-second done) nil)
+                   :continuation (lambda (&rest _) (push 'second order))))
+            (setq third
+                  (che-session-store-submit
+                   store 'put-result "{\"response\":\"unexecuted\"}" :run-id "run-ack"
+                   :continuation (lambda (&rest _) (push 'third order))))
+            (che-test-store-wait
+             (lambda () (and resolve-first captured (che-session-store-settlements store))))
+            (funcall resolve-first 'verified)
+            (should (che-session-store-drain-timer store))
+            ;; Deliver the worker's real result ACK before the drain timer runs.
+            (apply settle store captured)
+            (apply settle store captured)
+            (should-not (che-session-store-frozen-p store))
+            (should (equal '(first) order))
+            (should-not (che-session-store-handle-done-p second))
+            (should-not (che-session-store-handle-done-p third))
+            (che-test-store-wait (lambda () resolve-second))
+            (should-not (che-session-store-handle-done-p third))
+            (funcall resolve-second 'verified)
+            (che-test-store-wait (lambda () (che-session-store-handle-done-p third)))
+            (should (equal '(third second first) order))
+            (dolist (handle (list first second third))
+              (should (che-session-store-handle-published-p handle))))
+        (che-test-store-close store))))))
+
+(ert-deftest che-session-store-unretained-ack-overtake-still-refuses ()
+  "Queueing valid retained ACKs never authorizes an actual predecessor overtake."
+  (che-test-with-temp-dir
+   (che-test-store-isolated
+    (let* ((session (che-session-create "foreign ACK order" 'default))
+           (store (che-session-storage session))
+           (digest (make-string 64 ?a))
+           (first (che-session-store--candidate-create :id "first" :kind 'put-result
+                   :status 'queued :digest digest))
+           (second (che-session-store--candidate-create :id "second" :kind 'put-result
+                    :status 'queued :digest digest)) continued)
+      (unwind-protect
+          (progn
+            (dolist (candidate (list first second))
+              (setf (che-session-store-candidate-handle candidate)
+                    (che-session-store--handle-create
+                     :id (che-session-store-candidate-id candidate)
+                     :session-id (che-session-id session) :kind 'put-result :status 'queued)
+                    (che-session-store-candidate-continuation candidate)
+                    (lambda (&rest _) (setq continued t))))
+            (setf (che-session-store-candidates store) (list first second))
+            (che-session-store--settle store second 'committed `((sha256 . ,digest)))
+            (should (eq 'indeterminate
+                        (che-session-store-handle-status
+                         (che-session-store-candidate-handle second))))
+            (should (equal "commit overtook an unsettled predecessor"
+                           (che-session-store-handle-reason
+                            (che-session-store-candidate-handle second))))
+            (should (che-session-store-frozen-p store))
+            (should-not continued))
         (che-test-store-close store))))))
 
 (ert-deftest che-session-publication-check-close-fences-late-success ()

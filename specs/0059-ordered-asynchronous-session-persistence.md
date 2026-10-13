@@ -106,6 +106,14 @@ observer copying remain separate unaccepted costs. No GUI activation is implied.
 
 ### Sealed Candidate Publication Verification
 
+Retained physical acknowledgements remain FIFO across the gap between a
+publication completing and its scheduled drain callback. New arrivals join that
+queue until its owned drain takes them; they cannot bypass a retained predecessor.
+Duplicate arrivals do not reorder or duplicate publication. Frozen/closing stores
+preserve known physical outcomes while keeping effects closed. A genuine unretained
+predecessor overtake or mismatched digest still freezes storage, and its originating
+reason is retained on the failed handle for diagnostics.
+
 Every Session sealed commit joins the store-owned asynchronous publication gate.
 Its private submission bytes must match the sealed digest before submission;
 an independently retained digest also detects changes before post-ACK capture.

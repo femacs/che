@@ -239,10 +239,14 @@ forced a second copy of the request and rendering pipeline."
      (with-temp-file target-file (insert "# Spec\n"))
      (with-temp-buffer
        (setq-local che--current-session session)
-       (che-ui--track-tool-targets
-        `((:type tool-call
-           :tool "files_read"
-           :arguments (("path" . ,target-file)))))
+       (let ((handle
+              (che-ui--track-tool-targets
+               `((:type tool-call
+                  :tool "files_read"
+                  :arguments (("path" . ,target-file)))))))
+         (should-not (che-code-session-focus-file session))
+         (che-test-await (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-published-p handle)))
        (should (equal (che-code-session-focus-file session)
                       (file-truename target-file)))
        (should (member (file-truename target-file)
@@ -257,10 +261,15 @@ forced a second copy of the request and rendering pipeline."
      (with-temp-file target-file (insert "# Spec\n"))
      (with-temp-buffer
        (setq-local che--current-session session)
-       (che-ui--track-tool-targets
-        `((:type tool-call
-           :tool "files_read"
-           :arguments (("path" . ,target-file)))))
+       (let ((handle
+              (che-ui--track-tool-targets
+               `((:type tool-call
+                  :tool "files_read"
+                  :arguments (("path" . ,target-file)))))))
+         (should-not (che-ui--session-metadata-get :che-ui-preferred-target-path))
+         (should-not (che-code-session-focus-file session))
+         (che-test-await (lambda () (che-session-store-handle-done-p handle)))
+         (should (che-session-store-handle-published-p handle)))
        ;; The generic hint is still recorded; only the code state is not.
        (should (che-ui--session-metadata-get
                 :che-ui-preferred-target-path))
@@ -381,9 +390,9 @@ write to files, and the reply itself must not disappear."
 ;; Budgets
 ;; ------------------------------------------------------------------
 
-(ert-deftest che-code-tool-loop-default-is-production-sized ()
-  "Code capability defers to the global step budget."
+(ert-deftest che-code-tool-loop-default-defers-to-unlimited-budget ()
+  "Code capability inherits the anomaly-governed unlimited default."
   (should-not che-code-tool-loop-max-steps)
-  (should (>= che-agent-max-steps 300)))
+  (should (eq che-agent-max-steps 'unlimited)))
 
 ;;; test-che-code.el ends here

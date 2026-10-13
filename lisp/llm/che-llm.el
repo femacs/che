@@ -520,8 +520,9 @@ request field."
                    (che-llm--format-messages
                     messages
                     (che-llm--reasoning-replay-mode provider model))
-                   :stream stream
-                   :max_tokens max-tokens)))
+                   :stream stream)))
+        (when max-tokens
+          (setq payload (plist-put payload :max_tokens max-tokens)))
         (when (plist-member options :temperature)
           (setq payload
                 (plist-put payload :temperature
@@ -1601,9 +1602,10 @@ base64 data-URL images and base64 data-URL files."
                          (che-llm--format-messages
                           messages
                           (che-llm--reasoning-replay-mode provider model))
-                         :max_tokens max-tokens
                          :stream stream))
           (tools (plist-get options :tools)))
+      (when max-tokens
+        (setq payload (plist-put payload :max_tokens max-tokens)))
       (dolist (mapping '((:temperature . :temperature)
                          (:top-p . :top_p)
                          (:presence-penalty . :presence_penalty)

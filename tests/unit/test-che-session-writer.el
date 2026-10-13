@@ -587,6 +587,15 @@
              (should (eq (che-session-writer-status writer) 'indeterminate)))
          (che-test-writer-close writer))))))
 
+(ert-deftest che-session-writer-reconcile-journal-read-is-unconfirmed ()
+  "A cold journal-read receipt has no write effect to recover or replay."
+  (require 'che-session-writer-reconcile-worker)
+  (dolist (status '("received" "committed"))
+    (should (equal "read-unconfirmed"
+                   (che-session-writer-reconcile-worker--target
+                    temporary-file-directory "cold-read"
+                    `((kind . "read-journal") (status . ,status)))))))
+
 (ert-deftest che-session-writer-reconcile-read-does-not-republish-original-result ()
   (che-test-with-temp-dir
    (let* ((che-session-writer--owners (make-hash-table :test #'equal))

@@ -120,6 +120,25 @@
                       (buffer-string))
                     "source dirty")))))
 
+(ert-deftest che-workspace-startup-does-not-open-session-writers ()
+  "Registry startup cannot load and mutate cold Sessions before admission."
+  (che-test-with-temp-dir
+   (che-workspace-test--repository temp-dir)
+   (let* ((che-workspace-directory (expand-file-name "workspaces/" che-state-dir))
+          (che-worktree-directory (expand-file-name "worktrees/" che-state-dir))
+          (che-workspace--registry (make-hash-table :test 'equal))
+          (session (che-session-create "Cold workspace" 'test-model))
+          (workspace (che-workspace-test--settle #'che-workspace-enable-worktree session temp-dir)))
+     (che-workspace-save)
+     (clrhash che-workspace--registry)
+     (cl-letf (((symbol-function 'che-session-get)
+                (lambda (&rest _) (ert-fail "Startup loaded an unadmitted Session"))))
+       (che-workspace-initialize))
+     (should (= 1 (hash-table-count che-workspace--registry)))
+     (should (equal (che-workspace-id workspace)
+                    (che-workspace-id (che-workspace-get (che-session-id session)))))
+     (should (eq 'owned-active (che-workspace-status (che-workspace-get session)))))))
+
 (ert-deftest che-workspace-restart-reconciles-missing-owned-path ()
   "A missing worktree becomes attention state instead of being recreated."
   (che-test-with-temp-dir

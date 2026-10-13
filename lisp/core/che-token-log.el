@@ -12,6 +12,7 @@
 (defvar che-token-log--file nil)
 (defvar che-token-log--written 0)
 (defvar che-token-log--requests (make-hash-table :test 'equal))
+(defvar che-token-log--usage (make-hash-table :test 'equal))
 (defun che-token-log--acknowledge (worker text)
   "Count acknowledgements from the current owned WORKER only."
   (when (eq worker che-token-log--process)
@@ -54,26 +55,41 @@
                   (model . ,(che-llm-request-envelope-model envelope))
                   (keySuffix . ,(and (stringp key) (>= (length key) 4) (substring key -4)))
                   (keySha256 . ,(and (stringp key) (secure-hash 'sha256 key))))))
-    (when request (puthash request facts che-token-log--requests))
+    (when request
+      (remhash request che-token-log--usage)
+      (puthash request facts che-token-log--requests))
     (che-token-log-write (cons '(phase . "dispatch") facts))))
+(defun che-token-log--usage-snapshot (request payload)
+  "Merge known cumulative counters in PAYLOAD with REQUEST's last snapshot."
+  (let ((previous (gethash request che-token-log--usage)))
+    (mapcar (lambda (pair)
+              (let ((value (plist-get payload (cdr pair))))
+                (cons (car pair)
+                      (if (and (integerp value) (>= value 0))
+                          value
+                        (alist-get (car pair) previous)))))
+            '((inputTokens . :input-tokens) (outputTokens . :output-tokens)
+              (totalTokens . :total-tokens) (cacheReadTokens . :cache-read-tokens)
+              (cacheWriteTokens . :cache-write-tokens)))))
 (defun che-token-log-event (type request payload)
   "Retain normalized usage or a terminal outcome for REQUEST."
   (when (memq type '(usage completed error))
-    (let ((facts (or (gethash request che-token-log--requests) `((requestId . ,request)))))
-      (che-token-log-write
-       (append `((phase . ,(symbol-name type))) facts
-               (when (eq type 'error)
-                 (let ((class (plist-get payload :class)))
-                   `((errorClass . ,(and (memq class '(timeout dns connect tls http http-5xx mid-stream-close))
-                                        (symbol-name class))))))
-               (when (eq type 'usage)
-                 (mapcar (lambda (pair)
-                           (let ((value (plist-get payload (cdr pair))))
-                             (cons (car pair) (and (integerp value) (>= value 0) value))))
-                         '((inputTokens . :input-tokens) (outputTokens . :output-tokens)
-                           (totalTokens . :total-tokens) (cacheReadTokens . :cache-read-tokens)
-                           (cacheWriteTokens . :cache-write-tokens))))))
-      (when (memq type '(completed error)) (remhash request che-token-log--requests)))))
+    (let* ((facts (or (gethash request che-token-log--requests) `((requestId . ,request))))
+           (snapshot (when (eq type 'usage)
+                       (che-token-log--usage-snapshot request payload))))
+      (unless (and snapshot (equal snapshot (gethash request che-token-log--usage)))
+        (when snapshot (puthash request snapshot che-token-log--usage))
+        (che-token-log-write
+         (append `((phase . ,(symbol-name type))) facts
+                 (when (eq type 'error)
+                   (let ((class (plist-get payload :class)))
+                     `((errorClass . ,(and (memq class '(timeout dns connect tls http http-5xx mid-stream-close))
+                                          (symbol-name class))))))
+                 (when snapshot
+                   (cons '(usageKind . "cumulative-snapshot") snapshot)))))
+      (when (memq type '(completed error))
+        (remhash request che-token-log--requests)
+        (remhash request che-token-log--usage)))))
 (defun che-token-log-close ()
   "Close the owned writer input without blocking the caller."
   (when (process-live-p che-token-log--process)

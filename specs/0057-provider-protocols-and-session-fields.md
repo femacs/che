@@ -12,7 +12,7 @@ Status: implemented (2026-09-25; 三条线协议、兼容 provider 注册、请�
 
 | 符号 | 官方接口 | 请求体里 system 的位置 | tools 的位置 |
 | --- | --- | --- | --- |
-| `openai` | OpenAI Chat Completions：`POST {base}/chat/completions`，body 为 `model`、`messages`、`max_tokens`、`stream`，可选 `temperature`、`top_p`、penalty、`reasoning_effort`、`thinking`、`tools`、`tool_choice` | `messages` 里 `role: system` 的条目，保持调用方给出的顺序 | body 的 `tools`，OpenAI function 形状 |
+| `openai` | OpenAI Chat Completions：`POST {base}/chat/completions`，body 为 `model`、`messages`、`stream`，可选 `max_tokens`、`temperature`、`top_p`、penalty、`reasoning_effort`、`thinking`、`tools`、`tool_choice` | `messages` 里 `role: system` 的条目，保持调用方给出的顺序 | body 的 `tools`，OpenAI function 形状 |
 | `anthropic` | Anthropic Messages：`POST {base}/v1/messages`，body 为 `model`、`messages`、`max_tokens`、`stream` | 全部 `:system` 消息抽成顶层 `system` 字符串，块与块之间用空行拼接；`messages` 里只留 user / assistant / tool | body 的 `tools`，由 OpenAI function 形状转换成 Anthropic `name` / `description` / `input_schema` |
 | `gemini` | Gemini `generateContent`：URL 由 provider 的 `:request-url-fn` 生成 | 全部 `:system` 消息抽成 `systemInstruction.parts[0].text`，块与块之间用空行拼接 | 本协议的请求构造不附带 tools |
 
@@ -103,3 +103,7 @@ system 与 user 的分工不变。user 只放用户这一轮的话。会话标�
 - native tools 关闭时，system 正文含已启用工具的参数名。
 - 同一条 system 合同里，人设和规则先于会话 id；会话 id 先于记忆索引；显示名、开始时间不在会话身份段。
 - user 消息不因本设计加入会话字段。
+
+OpenAI-compatible requests omit `max_tokens` when neither request options nor
+provider configuration specifies an output limit. Absence must not become JSON
+null. Explicit limits and provider defaults remain numeric and unchanged.

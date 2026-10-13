@@ -720,7 +720,6 @@ attaching a workspace selects its directory; a later health check must not
 overwrite a working directory the user selected after that."
   (let* ((prior-status (che-workspace-status workspace))
          (owner-id (che-workspace-session-id workspace))
-         (session (or session (che-session-get owner-id)))
          (subject (or session owner-id))
          (observation (che-workspace-inspect
                        subject (che-workspace-id workspace))))
@@ -751,9 +750,7 @@ overwrite a working directory the user selected after that."
 (defun che-workspace-reconcile-all ()
   "Reconcile every loaded workspace without creating live resources."
   (dolist (workspace (che-workspace-list))
-    (che-workspace-reconcile
-     workspace
-     (che-session-get (che-workspace-session-id workspace))))
+    (che-workspace-reconcile workspace))
   (che-workspace-list))
 
 (cl-defun che-workspace-release

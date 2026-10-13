@@ -151,6 +151,70 @@ arrived (headers plus Content-Length body bytes)."
      (should (eq (plist-get terminal :class) 'http))
      (should (equal (plist-get terminal :message) "slow down")))))
 
+(defun test-che-stream-net--deleted-outcome (&optional response classified)
+  "Return terminal observations after a deleted event, preserving CLASSIFIED."
+  (let ((pipe (make-pipe-process :name "stream-net-deleted-stub" :noquery t))
+        observations)
+    (unwind-protect
+        (cl-letf (((symbol-function 'open-network-stream)
+                   (lambda (&rest _) pipe)))
+          (che-stream-net-post "http://192.0.2.1:81/v1/x" nil "{}" #'ignore
+                               (lambda (_proc terminal) (push terminal observations)))
+          (when response (che-stream-net--filter pipe response))
+          (when classified (process-put pipe 'che-stream-terminal classified))
+          (che-stream-net--sentinel pipe "deleted\n")
+          (che-stream-net--sentinel pipe "deleted\n")
+          observations)
+      (che-stream-net-endpoint-health-clear)
+      (when (process-live-p pipe) (delete-process pipe)))))
+
+(ert-deftest che-stream-net-unclassified-delete-reports-connection-failure ()
+  "A deletion without a named terminal result must settle rather than disappear."
+  (let ((outcomes (test-che-stream-net--deleted-outcome)))
+    (should (= 1 (length outcomes)))
+    (should (eq 'error (plist-get (car outcomes) :status)))
+    (should (eq 'connect (plist-get (car outcomes) :class)))
+    (should (string-match-p "before any response" (plist-get (car outcomes) :message)))))
+
+(ert-deftest che-stream-net-delete-preserves-buffered-http-error ()
+  "A deletion cannot hide a received provider rejection."
+  (let ((outcomes (test-che-stream-net--deleted-outcome
+                   (concat "HTTP/1.1 400 Bad Request\r\n"
+                           "Content-Type: application/json\r\n\r\n"
+                           "{\"error\":{\"message\":\"request rejected\"}}"))))
+    (should (= 1 (length outcomes)))
+    (should (eq 'http (plist-get (car outcomes) :class)))
+    (should (equal "request rejected" (plist-get (car outcomes) :message)))))
+
+(ert-deftest che-stream-net-delete-preserves-non-json-http-error ()
+  "Plaintext rejection and empty error bodies must settle without parser errors."
+  (dolist (case '(("provider unavailable" . "provider unavailable")
+                  (" \r\n\t" . "HTTP 404")))
+    (let ((outcomes (test-che-stream-net--deleted-outcome
+                     (concat "HTTP/1.1 404 Not Found\r\n\r\n" (car case)))))
+      (should (= 1 (length outcomes)))
+      (should (eq 'http (plist-get (car outcomes) :class)))
+      (should (equal (cdr case) (plist-get (car outcomes) :message))))))
+
+(ert-deftest che-stream-net-request-keeps-required-headers-before-body ()
+  "An empty optional-header list cannot terminate required headers early."
+  (dolist (headers '(nil (("Content-Type" . "application/json"))))
+    (let* ((request (che-stream-net--build-request "example.invalid" 443 "/" headers "{}"))
+           (boundary (string-match "\r\n\r\n" request))
+           (head (substring request 0 boundary))
+           (body (substring request (+ boundary 4))))
+      (should (string-match-p "Content-Length: 2" head))
+      (should (string-match-p "Connection: close" head))
+      (should (string-match-p "Accept-Encoding: identity" head))
+      (should (equal "{}" body)))))
+
+(ert-deftest che-stream-net-delete-preserves-explicit-terminal ()
+  "Cancellation or a previously named error stays authoritative and once-only."
+  (dolist (terminal '((:status cancelled) (:status error :class timeout :message "timed out")))
+    (let ((outcomes (test-che-stream-net--deleted-outcome nil terminal)))
+      (should (= 1 (length outcomes)))
+      (should (equal terminal (car outcomes))))))
+
 (ert-deftest che-stream-net-connect-failure-classifies-by-event ()
   "A refused or unresolvable connection classifies from the sentinel event."
   (dolist (case '(("failed with code 61\n" . connect)

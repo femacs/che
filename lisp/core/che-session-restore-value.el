@@ -57,7 +57,9 @@
       ('visit
        (pop (che-session-restore-value-work state))
        (let ((source (aref frame 1)) (parent (aref frame 2)) (slot (aref frame 3)))
-         (when (or (hash-table-p source) (vectorp source))
+         ;; Empty vectors share identity in Emacs and have no descendants.
+         (when (or (hash-table-p source)
+                   (and (vectorp source) (> (length source) 0)))
            (when (gethash source (che-session-restore-value-seen state))
              (error "Repeated restoration value container"))
            (puthash source t (che-session-restore-value-seen state)))

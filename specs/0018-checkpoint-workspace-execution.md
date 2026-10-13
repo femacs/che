@@ -78,6 +78,10 @@ path included.
 
 ## Workspace Contract
 
+Startup reconciliation observes the durable workspace registry by Session ID.
+It must not load cold Sessions or open their writers. Session publication requires
+an explicitly supplied owning Session after ordered storage admission.
+
 The unversioned `che-workspace` record makes `che-workspace` the sole owner of
 Agent-visible worktree operations. There is no migration, fallback or dual
 write. One inspection samples the durable registry, filesystem and one

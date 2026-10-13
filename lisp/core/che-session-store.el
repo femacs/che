@@ -298,7 +298,7 @@ Return non-nil when the phase ran or was absent, nil when it failed."
   (when (and (not (che-session-store-publication store))
              (che-session-store-settlements store))
     (let ((entry (pop (che-session-store-settlements store))))
-      (che-session-store--settle store (nth 0 entry) (nth 1 entry) (nth 2 entry)))))
+      (che-session-store--settle store (nth 0 entry) (nth 1 entry) (nth 2 entry) t))))
 
 (defun che-session-store--schedule-settlements (store)
   "Schedule one owned next-ACK callback, without opening an effect boundary."
@@ -451,23 +451,30 @@ This is a transient intent, never a writer job or a committed control handle."
            (setq inside nil)
            (che-session-store--finish-publication store candidate value 'refused)))))))
 
-(defun che-session-store--settle (store candidate status value)
-  "Record CANDIDATE's terminal STATUS, then publish in write order."
+(defun che-session-store--settle (store candidate status value &optional draining)
+  "Record CANDIDATE's terminal STATUS, then publish in write order.
+DRAINING identifies an ACK taken from the owned FIFO settlement queue."
   (when (eq (che-session-store-candidate-status candidate) 'queued)
     (unless (eq status 'committed)
       (che-session-store--clear-preparation candidate))
-    (unless (che-session-store-publication store)
+    (when (and (not (che-session-store-publication store))
+               (or draining (che-session-store-frozen-p store)))
       (let ((retained (seq-find (lambda (entry) (eq (car entry) candidate))
                                 (che-session-store-settlements store))))
         (when retained
           (setq status (nth 1 retained) value (nth 2 retained))
           (setf (che-session-store-settlements store)
                 (delq retained (che-session-store-settlements store))))))
-    (if (che-session-store-publication store)
-        (unless (seq-find (lambda (entry) (eq (car entry) candidate))
-                          (che-session-store-settlements store))
-          (setf (che-session-store-settlements store)
-                (append (che-session-store-settlements store) (list (list candidate status value)))))
+    (if (or (che-session-store-publication store)
+            (and (not draining) (not (che-session-store-frozen-p store))
+                 (or (che-session-store-settlements store)
+                     (che-session-store-drain-timer store))))
+        (progn
+          (unless (seq-find (lambda (entry) (eq (car entry) candidate))
+                            (che-session-store-settlements store))
+            (setf (che-session-store-settlements store)
+                  (append (che-session-store-settlements store) (list (list candidate status value)))))
+          (che-session-store--schedule-settlements store))
       (when (eq (che-session-writer-status (che-session-store-writer store))
               'indeterminate)
       (che-session-store--freeze store "unresolved storage owner"))
@@ -514,6 +521,9 @@ This is a transient intent, never a writer job or a committed control handle."
       (che-session-store--verify-publication store candidate value))
      ((eq status 'indeterminate)
       (che-session-store--freeze store "unresolved storage commit")
+      (setf (che-session-store-handle-reason
+             (che-session-store-candidate-handle candidate))
+            (che-session-store-frozen store))
       (when (eq (che-session-store-candidate-kind candidate) 'put-result)
         (remhash (che-session-store-candidate-digest candidate)
                  (che-session-store-payloads store))))

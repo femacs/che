@@ -10,6 +10,14 @@ custom-gateway's attribution headers. This spec defines one request-preparation
 contract so model routing, provider serialization and transport sending cannot
 silently disagree.
 
+### Network terminal classification
+
+A process deletion event alone is not cancellation evidence. Preserve an already
+named terminal result; otherwise classify buffered HTTP rejection, incomplete
+response, or connection closure before response. Settle once before releasing
+buffers. Neither a generic deletion nor diagnostics authorize model retries or
+replay of previously completed tools.
+
 ## Behavior Contract
 
 Every model HTTP request is prepared exactly once into a canonical request

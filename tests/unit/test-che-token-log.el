@@ -2,11 +2,56 @@
 (require 'ert)
 (require 'che-token-log)
 (require 'che-approval-guard)
+(ert-deftest che-token-log-usage-snapshots-merge-without-double-counting ()
+  "Repeated provider snapshots count once; partial changes retain known fields."
+  (let ((che-token-log--requests (make-hash-table :test 'equal))
+        (che-token-log--usage (make-hash-table :test 'equal))
+        records)
+    (cl-letf (((symbol-function 'che-token-log-write)
+               (lambda (row) (push (copy-tree row) records))))
+      (dolist (id '("first" "second"))
+        (che-token-log-dispatch
+         (che-llm-request--make-envelope
+          :provider 'fixture :model "fixture"
+          :headers '(("Authorization" . "Bearer fixture-key-1234"))
+          :identity (list :request-id id :purpose "agent"))))
+      (che-token-log-event 'usage "first"
+                           '(:input-tokens 100 :output-tokens 0
+                             :cache-read-tokens 80 :raw ((first . t))))
+      (che-token-log-event 'usage "first"
+                           '(:input-tokens 100 :output-tokens 0
+                             :cache-read-tokens 80 :raw ((repeated . t))))
+      (che-token-log-event 'usage "first"
+                           '(:output-tokens 20 :total-tokens 120))
+      (che-token-log-event 'usage "first"
+                           '(:input-tokens nil :output-tokens 20
+                             :cache-read-tokens -1 :total-tokens 120))
+      (che-token-log-event 'usage "second"
+                           '(:input-tokens 100 :output-tokens 20
+                             :total-tokens 120 :cache-read-tokens 80))
+      (che-token-log-event 'completed "first" nil)
+      (che-token-log-event 'error "second" '(:class timeout)))
+    (let* ((usage (cl-remove-if-not
+                   (lambda (row) (equal "usage" (alist-get 'phase row)))
+                   (nreverse records)))
+           (first (cl-remove-if-not
+                   (lambda (row) (equal "first" (alist-get 'requestId row)))
+                   usage)))
+      (should (= 3 (length usage)))
+      (should (= 2 (length first)))
+      (should (zerop (alist-get 'outputTokens (car first))))
+      (should (= 100 (alist-get 'inputTokens (cadr first))))
+      (should (= 80 (alist-get 'cacheReadTokens (cadr first))))
+      (should (= 20 (alist-get 'outputTokens (cadr first))))
+      (should (equal "cumulative-snapshot" (alist-get 'usageKind (cadr first)))))
+    (should (zerop (hash-table-count che-token-log--requests)))
+    (should (zerop (hash-table-count che-token-log--usage)))))
 (ert-deftest che-token-log-native-credential-and-usage ()
   (let* ((owned-directory (make-temp-file "che-token-log-test-" t))
          (che-token-log-directory (expand-file-name "new-ledger/" owned-directory))
          (che-token-log--process nil) (che-token-log--written 0)
          (che-token-log--requests (make-hash-table :test 'equal))
+         (che-token-log--usage (make-hash-table :test 'equal))
          (key "sk-fixture-secret-1234")
          (envelope (che-llm-request--make-envelope
                     :provider 'fixture :model "fixture"
@@ -53,7 +98,8 @@
                           :connection-session session :parent-task-id "forged")))
          (envelope (che-llm-request--make-envelope :identity identity :provider 'deepseek
                    :model "fixture" :headers '(("Authorization" . "Bearer fixture-key-1234"))))
-         (che-token-log--requests (make-hash-table :test 'equal)) records)
+         (che-token-log--requests (make-hash-table :test 'equal))
+         (che-token-log--usage (make-hash-table :test 'equal)) records)
     (should-not (plist-get identity :task-id))
     (should (equal "adapter-task" (plist-get identity :parent-task-id)))
     (cl-letf (((symbol-function 'che-token-log-write) (lambda (row) (push (copy-tree row) records))))
@@ -95,7 +141,8 @@
          (options (che-model-runtime--transport-options
                    (list :connection-session session :session-id "forged-session"
                          :receipt-parent-facts '(:session-id "child" :parent-task-id "forged"))))
-         (che-token-log--requests (make-hash-table :test 'equal)) records)
+         (che-token-log--requests (make-hash-table :test 'equal))
+         (che-token-log--usage (make-hash-table :test 'equal)) records)
     (should-not (plist-get options :connection-session))
     (should (equal "child" (plist-get options :session-id)))
     (che-session-metadata-set session 'parentTaskId "changed-after-runtime")
@@ -116,7 +163,8 @@
   "Error receipts preserve classification and identity, not sensitive payload."
   (dolist (class '(timeout dns connect tls http http-5xx mid-stream-close
                   nil unknown-error "timeout" (quote timeout)))
-    (let ((che-token-log--requests (make-hash-table :test 'equal)) record)
+    (let ((che-token-log--requests (make-hash-table :test 'equal))
+          (che-token-log--usage (make-hash-table :test 'equal)) record)
       (puthash "request" '((requestId . "request") (purpose . "agent")
                            (runId . "run") (keySuffix . "test"))
                che-token-log--requests)

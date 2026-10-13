@@ -1269,3 +1269,13 @@ credential has to leave the error before it leaves the transport."
 
 (provide 'test-che-llm)
 ;;; test-che-llm.el ends here
+
+(ert-deftest che-llm-openai-unset-output-limit-is-omitted ()
+  "Optional numeric output limits cannot become JSON null at the API boundary."
+  (let ((che-llm-providers nil)
+        (messages (list (make-che-message :role :user :content "fixture"))))
+    (che-llm-register-provider 'no-limit :name "Fixture" :model "fixture-model" :protocol 'openai)
+    (dolist (builder '(che-llm--build-request che-llm-build-openai-compatible-request))
+      (let ((payload (funcall builder 'no-limit messages nil)))
+        (should-not (plist-member payload :max_tokens)))
+      (should (= 64 (plist-get (funcall builder 'no-limit messages '(:max-tokens 64)) :max_tokens))))))
