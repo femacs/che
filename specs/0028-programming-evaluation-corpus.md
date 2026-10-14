@@ -166,6 +166,16 @@ a synchronous cancellation callback cannot replace task `timed-out` with Agent
 `cancelled` or erase in-flight evidence. A synchronous executor returns nil
 after completion. Ambiguous callable or result-shaped return values are invalid.
 
+The native coding executor admits the task prompt as one canonical user message
+before Agent startup. Only that input's committed publication continuation may
+start the Agent; storage outcome observation alone grants no dispatch authority.
+The same message ID/content is used by the request and cold Session history.
+Refused, failed, cancelled or indeterminate input publication dispatches no
+model request and retains the original storage reason. Cancelling admission
+fences late publication callbacks; it does not replay uncertain writes. Startup
+exceptions produce one explicit infrastructure error rather than leaving Eval
+waiting for a nonexistent Run. These rules preserve outer timeout/cancel authority.
+
 Final aggregation revalidates this contract independently for every live
 terminal status. Request count must be positive and equal the number of stored
 request identities. Every identity must have a request ID and match the frozen

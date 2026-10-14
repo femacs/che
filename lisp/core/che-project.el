@@ -217,22 +217,94 @@ coarse filesystem clock can produce for two writes in the same second."
                      :reason (error-message-string err)) diagnostics))))
     (list :includes includes :diagnostics (nreverse diagnostics))))
 
-(defun che-project--resolve-include (declaring path project-root)
-  "Resolve PATH from DECLARING inside PROJECT-ROOT, or return nil."
+(defun che-project--resolve-include (declaring path project-root &optional workspace read-root)
+  "Resolve PATH from DECLARING using PROJECT-ROOT and explicit READ-ROOT.
+WORKSPACE maps source-local dependencies to their current worktree copies."
   (let* ((candidate
           (if (string-prefix-p "/" path)
               (expand-file-name (substring path 1) project-root)
             (expand-file-name path (file-name-directory declaring))))
-         (resolved (and (file-exists-p candidate) (file-truename candidate))))
+         (source (plist-get workspace :source-root))
+         (counterpart
+          (and source (file-in-directory-p candidate source)
+               (expand-file-name (file-relative-name candidate source)
+                                 (plist-get workspace :path))))
+         (mapped (and counterpart (file-exists-p counterpart)))
+         (resolved (cond (mapped (file-truename counterpart))
+                         ((file-exists-p candidate) (file-truename candidate)))))
     (when (and resolved (file-regular-p resolved)
-               (file-in-directory-p resolved project-root))
+               (file-in-directory-p resolved
+                                    (if mapped (plist-get workspace :path)
+                                      (or read-root project-root))))
       resolved)))
+
+(defun che-project--owned-rule-workspace (directory session-id)
+  "Return the Session-owned instruction mapping for DIRECTORY, or nil.
+This reads registry identity only, never invokes Git or grants effects."
+  (when (and session-id (require 'che-workspace nil t))
+    (when-let* ((record (che-workspace-get session-id))
+                (_ (equal session-id (che-workspace-session-id record)))
+                (_ (memq (che-workspace-status record) '(owned-active dirty)))
+                (source (che-workspace-source-root record))
+                (path (che-workspace-path record))
+                (_ (and (file-directory-p source) (file-directory-p path)))
+                (source (file-name-as-directory (file-truename source)))
+                (path (file-name-as-directory (file-truename path)))
+                (_ (che-work-context--inside-p directory path)))
+      (list :id (che-workspace-id record) :session-id session-id
+            :source-root source :path path))))
+
+(defun che-project--workspace-instruction-files (target workspace)
+  "Discover one priority-selected rule graph for TARGET and WORKSPACE."
+  (let* ((source (plist-get workspace :source-root))
+         (path (plist-get workspace :path))
+         (files (append
+                 (che-project--global-files)
+                 (seq-remove
+                  (lambda (file) (che-work-context--inside-p file source))
+                  (che-project-collect-agents-files source))
+                 (seq-remove
+                  (lambda (file) (or (che-work-context--inside-p file path)
+                                     (che-work-context--inside-p file source)))
+                  (che-project-collect-agents-files path))))
+         (directory target) local)
+    (while (and directory (che-work-context--inside-p directory path))
+      (let* ((original (expand-file-name (file-relative-name directory path) source))
+             (selected
+              (seq-some
+               (lambda (name)
+                 (seq-find #'file-exists-p
+                           (list (expand-file-name name directory)
+                                 (expand-file-name name original))))
+               che-project-agents-file-names)))
+        (when selected (push selected local)))
+      (setq directory (file-name-directory (directory-file-name directory))))
+    (delete-dups (mapcar #'file-truename (append files local)))))
+
+(defun che-project--rule-location (file root workspace)
+  "Return logical scope and explicit read root for FILE in ROOT/WORKSPACE."
+  (let* ((directory (file-name-directory file))
+         (source (plist-get workspace :source-root))
+         (path (plist-get workspace :path))
+         (original (and source (not (che-work-context--inside-p directory path))
+                        (che-work-context--inside-p directory source)))
+         (ancestor (and source (che-work-context--inside-p source directory)
+                        (not (che-work-context--inside-p directory path)))))
+    (list :scope-id (cond (original
+                          (expand-file-name (file-relative-name directory source) path))
+                         (ancestor path) (t directory))
+          :read-root (cond (original source)
+                           ((not (che-work-context--inside-p directory root)) directory)
+                           (t root)))))
 
 (defun che-project--source-fragments
     (file content scope scope-id authority priority metadata)
   "Return independently attributable context fragments for FILE and CONTENT."
   (let* ((parts (che-context-resident-partition content))
-         (digest (secure-hash 'sha256 file))
+         ;; One source can be observed both at its physical directory and at an
+         ;; owned worktree's logical directory in the same request.  Do not let
+         ;; the former suppress the latter before scope selection.
+         (digest (secure-hash 'sha256 (prin1-to-string (list file scope scope-id))))
          fragments)
     (dolist (entry `((protected . ,(plist-get parts :resident))
                      (compactable . ,(plist-get parts :compactable))))
@@ -251,21 +323,28 @@ coarse filesystem clock can produce for two writes in the same second."
          fragments)))
     (nreverse fragments)))
 
-(defun che-project--build-instruction-graph (start-directory primary-files)
+(defun che-project--build-instruction-graph (start-directory primary-files &optional workspace)
   "Build a bounded instruction graph for START-DIRECTORY and PRIMARY-FILES."
-  (let* ((root (che-project--root start-directory primary-files))
+  (let* ((root (or (plist-get workspace :path)
+                   (che-project--root start-directory primary-files)))
          (queue
           (mapcar
            (lambda (file)
-             (let ((global (che-project--global-source-p file)))
+             (let ((global (che-project--global-source-p file))
+                   (location (che-project--rule-location file root workspace)))
                (list :file (file-truename file) :parent nil :depth 0
                      :global global
                      :scope (if global 'global 'directory)
-                     :scope-id (unless global (file-name-directory file))
+                     :scope-id (unless global (plist-get location :scope-id))
+                     :read-root (plist-get location :read-root)
+                     :include-root (if (and workspace
+                                            (not (che-work-context--inside-p
+                                                  file (plist-get workspace :path))))
+                                       (plist-get workspace :source-root) root)
                      :authority (if global 'user 'project))))
            primary-files))
          (seen (make-hash-table :test 'equal))
-         fragments edges diagnostics source-files
+         fragments edges diagnostics source-files include-bindings
          (bytes 0) (order 0))
     (while queue
       (let* ((entry (pop queue))
@@ -273,6 +352,8 @@ coarse filesystem clock can produce for two writes in the same second."
              (parent (plist-get entry :parent))
              (depth (plist-get entry :depth))
              (global (plist-get entry :global))
+             (read-root (plist-get entry :read-root))
+             (include-root (plist-get entry :include-root))
              (scope (plist-get entry :scope))
              (scope-id (plist-get entry :scope-id))
              (authority (plist-get entry :authority)))
@@ -298,16 +379,21 @@ coarse filesystem clock can produce for two writes in the same second."
                 (dolist (fragment
                          (reverse
                           (che-project--source-fragments
-                           file content scope scope-id authority order
+                           file content scope scope-id authority
+                           (or (plist-get entry :priority) order)
                            `((depth . ,depth) (parent . ,parent)
-                             (projectRoot . ,root)))))
+                             (projectRoot . ,root)
+                             (workspaceId . ,(plist-get workspace :id))))))
                   (push fragment fragments))
                 (dolist (diagnostic (plist-get parsed :diagnostics))
                   (push (append diagnostic (list :path file)) diagnostics))
                 (dolist (include (plist-get parsed :includes))
                   (let ((resolved
                          (and (not global)
-                              (che-project--resolve-include file include root))))
+                              (che-project--resolve-include
+                               file include include-root workspace read-root))))
+                    (unless global
+                      (push (list file include include-root read-root resolved) include-bindings))
                     (cond
                      ((null resolved)
                       (push (list :type 'include-refused :path include
@@ -322,29 +408,41 @@ coarse filesystem clock can produce for two writes in the same second."
                                     (list (list :file resolved :parent file
                                                 :depth (1+ depth)
                                                 :global nil :scope scope
+                                                :read-root read-root
+                                                :include-root include-root
+                                                :priority (or (plist-get entry :priority) order)
                                                 :scope-id scope-id
                                                 :authority authority)))))))))))))))
     (list :project-root root
           :fragments (nreverse fragments) :edges (nreverse edges)
           :diagnostics (nreverse diagnostics) :source-files (nreverse source-files)
-          :source-bytes bytes)))
+          :include-bindings (nreverse include-bindings) :source-bytes bytes)))
 
-(defun che-project-instruction-graph (start-directory)
+(defun che-project-instruction-graph (start-directory &optional workspace)
   "Return the cached scoped instruction graph for START-DIRECTORY."
   (let* ((target (file-name-as-directory (file-truename start-directory)))
-         (primary (che-project--instruction-files target))
+         (primary (if workspace (che-project--workspace-instruction-files target workspace)
+                    (che-project--instruction-files target)))
          (primary-stamps (and primary (che-project--stamps primary)))
-         (config (che-project--graph-config-identity))
-         (entry (gethash target che-project--graph-cache)))
+         (config (list (che-project--graph-config-identity) workspace))
+         (key (list target workspace))
+         (entry (gethash key che-project--graph-cache)))
     (if (and entry
              (equal config (plist-get entry :config))
              (equal primary-stamps (plist-get entry :primary-stamps))
-             (che-project--stamps-current-p (plist-get entry :source-stamps)))
+             (che-project--stamps-current-p (plist-get entry :source-stamps))
+             (seq-every-p
+              (lambda (binding)
+                (equal (nth 4 binding)
+                       (che-project--resolve-include
+                        (nth 0 binding) (nth 1 binding) (nth 2 binding)
+                        workspace (nth 3 binding))))
+              (plist-get (plist-get entry :graph) :include-bindings)))
         (plist-get entry :graph)
       (when primary
-        (let* ((graph (che-project--build-instruction-graph target primary))
+        (let* ((graph (che-project--build-instruction-graph target primary workspace))
                (sources (plist-get graph :source-files)))
-          (puthash target
+          (puthash key
                    (list :config config :primary-stamps primary-stamps
                          :source-stamps (che-project--stamps sources)
                          :graph graph)
@@ -354,9 +452,28 @@ coarse filesystem clock can produce for two writes in the same second."
 (defun che-project-context-fragments (directories &optional session-id)
   "Discover attributable rules for DIRECTORIES, deduplicating source identity.
 Use cached instruction graphs; report their diagnostics for SESSION-ID."
-  (let ((seen (make-hash-table :test 'equal)) fragments diagnostics (sources 0))
+  (let* ((mapping (seq-some (lambda (directory)
+                             (and directory (che-project--owned-rule-workspace
+                                             directory session-id))) directories))
+         ;; Root and cwd are deliberately separate runtime identities.  When
+         ;; discovery receives both, observe source-local rules in the owned
+         ;; worktree once, rather than also loading the source checkout copy.
+         (directories
+          (mapcar (lambda (directory)
+                    (if (and mapping directory
+                             (not (che-work-context--inside-p
+                                   directory (plist-get mapping :path)))
+                             (che-work-context--inside-p
+                              directory (plist-get mapping :source-root)))
+                        (expand-file-name
+                         (file-relative-name (file-truename directory)
+                                             (plist-get mapping :source-root))
+                         (plist-get mapping :path))
+                      directory)) directories))
+         (seen (make-hash-table :test 'equal)) fragments diagnostics (sources 0))
     (dolist (directory (delete-dups (delq nil directories)))
-      (when-let* ((graph (che-project-instruction-graph directory)))
+      (when-let* ((graph (che-project-instruction-graph
+                         directory (che-project--owned-rule-workspace directory session-id))))
         (setq sources (+ sources (length (plist-get graph :source-files)))
               diagnostics (append diagnostics (plist-get graph :diagnostics)))
         (dolist (fragment (plist-get graph :fragments))

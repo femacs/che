@@ -164,7 +164,10 @@
              (funcall
               (che-coding-eval-agent-executor
                'deepseek "deepseek-flash")
-              task workspace #'ignore)))
+              task workspace #'ignore))
+       (che-test-store-wait
+        (lambda () (equal 7 (alist-get 'steps (plist-get
+                   (funcall (che-coding-eval-executor-handle-snapshot handle)) :metadata))))))
      (let* ((snapshot
              (funcall (che-coding-eval-executor-handle-snapshot handle)))
             (metadata (plist-get snapshot :metadata)))
@@ -1108,6 +1111,168 @@
                    (che-coding-eval--model-name
                     'coding-eval-provider "model-v3")))))
 
+(ert-deftest che-coding-eval-publishes-the-task-input-before-starting-the-agent ()
+  "An Eval task must enter the canonical journal before native admission."
+  (che-test-with-temp-dir
+   (let* ((task (che-coding-eval-test--task temp-dir nil))
+          started config)
+     (cl-letf (((symbol-function 'che-agent-start)
+                (lambda (value) (setq started t config value) nil)))
+       (funcall (che-coding-eval-agent-executor 'kimi-code "k3-256k")
+                task temp-dir #'ignore)
+       (che-test-store-wait (lambda () started)))
+     (let* ((session (plist-get config :session))
+            (input (car (plist-get config :messages)))
+            (recorded (seq-find (lambda (message)
+                                 (equal (che-message-id message) (che-message-id input)))
+                               (che-session-messages session))))
+       (should recorded)
+       (should (eq (che-message-role recorded) :user))
+       (should (equal (che-message-content recorded) (che-message-content input)))
+       (let ((cold (che-session-load (che-session-id session))))
+         (should (seq-some (lambda (message) (equal (che-message-id message) (che-message-id input)))
+                           (che-session-messages cold))))))))
+
+(ert-deftest che-coding-eval-native-dispatch-can-recover-the-original-task-input ()
+  "Actual native dispatch has the same acknowledged user record as cold history."
+  (che-test-with-temp-dir
+   (let* ((task (che-coding-eval-test--task temp-dir nil))
+          (che-coding-eval-approval-mode 'dangerous)
+          session callback messages outcome run)
+     (let ((che-agent-event-functions
+            (list (lambda (event)
+                    (when (eq (plist-get event :type) 'agent-start)
+                      (setq run (plist-get event :run)
+                            session (che-agent-run-state-session run)))))))
+       (cl-letf (((symbol-function 'che-model-request-events)
+                  (lambda (_provider input receive options)
+                    (when-let* ((observe (plist-get options :event-observer)))
+                      (funcall observe (che-model-event-make
+                                        'started 'kimi-code "k3-256k" "fixture-eval-request" 1 nil)))
+                    (setq callback receive messages input) 'fixture-model)))
+         (funcall (che-coding-eval-agent-executor 'kimi-code "k3-256k")
+                  task temp-dir (lambda (&rest result) (setq outcome result)))
+         (unwind-protect
+             (progn
+               (che-test-store-wait (lambda () callback))
+               (should session)
+               (let ((original (seq-find (lambda (message)
+                                          (and (eq (che-message-role message) :user)
+                                               (string-prefix-p (che-coding-eval-task-prompt task)
+                                                                (che-message-content message))))
+                                        messages)))
+                 (should original)
+                 (should (seq-some (lambda (message) (equal (che-message-id message) (che-message-id original)))
+                                   (che-session-messages session)))
+                 (let ((cold (che-session-load (che-session-id session))))
+                   (should (seq-some (lambda (message) (equal (che-message-id message) (che-message-id original)))
+                                     (che-session-messages cold)))))
+               (funcall callback (che-model-event-create :type 'completed
+                                  :payload '(:result (:content "fixture complete" :reasoning "RETURNED-EVAL-REASONING"))))
+               (che-test-store-wait (lambda () outcome))
+               (should (eq (car outcome) 'completed))
+               (should (seq-some (lambda (message)
+                                  (equal (che-transcript-reasoning message) "RETURNED-EVAL-REASONING"))
+                                (che-session-messages session))))
+           (when (and run (che-agent-active-p run))
+             (che-agent-cancel run)
+             (che-test-store-wait (lambda () (che-agent-run-state-done run))))))))))
+
+(ert-deftest che-coding-eval-only-the-commit-continuation-admits-one-run ()
+  "A committed-handle observation alone cannot dispatch, and duplicate ACKs cannot redispatch."
+  (che-test-with-temp-dir
+   (let* ((task (che-coding-eval-test--task temp-dir nil))
+          (handle (che-session-store--handle-create :id "committed-input" :status 'committed :published t))
+          continuation (starts 0))
+     (cl-letf (((symbol-function 'che-session-append-messages-async)
+                (lambda (_session _messages committed &rest _context)
+                  (setq continuation committed) handle))
+               ((symbol-function 'che-agent-start)
+                (lambda (&rest _args) (cl-incf starts) nil)))
+       (funcall (che-coding-eval-agent-executor 'kimi-code "k3-256k") task temp-dir #'ignore)
+       (should (= starts 0))
+       (funcall continuation)
+       (funcall continuation))
+     (should (= starts 1)))))
+
+(ert-deftest che-coding-eval-input-refusal-retains-the-cause-with-zero-agent-starts ()
+  "Each unsuccessful ingress outcome settles once without model admission."
+  (che-test-with-temp-dir
+   (dolist (state '(refused failed cancelled indeterminate))
+     (let* ((task (che-coding-eval-test--task temp-dir nil))
+            (handle (che-session-store--handle-create :id "rejected-input" :status state
+                                                     :reason "specific ingress failure"))
+            (starts 0) results executor)
+       (cl-letf (((symbol-function 'che-session-append-messages-async)
+                  (lambda (&rest _args) handle))
+                 ((symbol-function 'che-agent-start)
+                  (lambda (&rest _args) (cl-incf starts))))
+         (setq executor
+               (funcall (che-coding-eval-agent-executor 'kimi-code "k3-256k")
+                        task temp-dir (lambda (&rest result) (push result results))))
+         (funcall (che-coding-eval-executor-handle-cancel executor)))
+       (should (= starts 0))
+       (should (= (length results) 1))
+       (should (eq (caar results) 'error))
+       (should (equal (alist-get 'failureReason (nth 2 (car results))) "specific ingress failure"))))))
+
+(ert-deftest che-coding-eval-cancelled-ingress-fences-late-commit-and-startup ()
+  "Cancelling the owned input cannot launch a Run on a late publication callback."
+  (che-test-with-temp-dir
+   (let* ((task (che-coding-eval-test--task temp-dir nil))
+          (handle (che-session-store--handle-create :id "queued-input" :status 'queued))
+          continuation results executor (starts 0))
+     (cl-letf (((symbol-function 'che-session-append-messages-async)
+                (lambda (_session _messages committed &rest _context)
+                  (setq continuation committed) handle))
+               ((symbol-function 'che-session-store-cancel)
+                (lambda (_store owned)
+                  (should (eq owned handle))
+                  (che-session-store--notify owned 'cancelled nil)))
+               ((symbol-function 'che-agent-start)
+                (lambda (&rest _args) (cl-incf starts))))
+       (setq executor (funcall (che-coding-eval-agent-executor 'kimi-code "k3-256k")
+                              task temp-dir (lambda (&rest result) (push result results))))
+       (should (= starts 0))
+       (should-not results)
+       (funcall (che-coding-eval-executor-handle-cancel executor))
+       (funcall continuation)
+       (funcall (che-coding-eval-executor-handle-cancel executor)))
+     (should (= starts 0))
+     (should (= (length results) 1))
+     (should (eq (caar results) 'cancelled)))))
+
+(ert-deftest che-coding-eval-input-submission-exception-is-an-explicit-single-outcome ()
+  "A pre-handle storage error preserves its cause and admits no Agent."
+  (che-test-with-temp-dir
+   (let* ((task (che-coding-eval-test--task temp-dir nil))
+          results (starts 0))
+     (cl-letf (((symbol-function 'che-session-append-messages-async)
+                (lambda (&rest _args) (error "specific input submission exception")))
+               ((symbol-function 'che-agent-start)
+                (lambda (&rest _args) (cl-incf starts))))
+       (funcall (che-coding-eval-agent-executor 'kimi-code "k3-256k")
+                task temp-dir (lambda (&rest result) (push result results))))
+     (should (= starts 0))
+     (should (= (length results) 1))
+     (should (eq (caar results) 'error))
+     (should (equal (alist-get 'failureReason (nth 2 (car results)))
+                    "specific input submission exception")))))
+
+(ert-deftest che-coding-eval-agent-startup-exception-is-an-explicit-single-outcome ()
+  "A committed input remains recoverable when startup raises before a Run exists."
+  (che-test-with-temp-dir
+   (let* ((task (che-coding-eval-test--task temp-dir nil))
+          results)
+     (cl-letf (((symbol-function 'che-agent-start)
+                (lambda (&rest _args) (error "specific admission exception"))))
+       (funcall (che-coding-eval-agent-executor 'kimi-code "k3-256k")
+                task temp-dir (lambda (&rest result) (push result results)))
+       (che-test-store-wait (lambda () results)))
+     (should (= (length results) 1))
+     (should (eq (caar results) 'error))
+     (should (equal (alist-get 'failureReason (nth 2 (car results))) "specific admission exception")))))
+
 (ert-deftest che-coding-eval-agent-binds-code-root-and-counts-tool-events ()
   "Live Eval uses its workspace as project context and records real events."
   (che-test-with-temp-dir
@@ -1132,7 +1297,8 @@
                 task temp-dir
                 (lambda (value _content details)
                   (setq status value
-                        metadata details))))
+                        metadata details)))
+       (che-test-store-wait (lambda () config)))
      (let ((session (plist-get config :session))
            (on-event (plist-get config :on-event))
            (model-observer
@@ -1174,7 +1340,7 @@
          :delivered-event-ids '("timer-event-eval-2"))
         che-timer--registry)
        (let ((plan
-              (che-work-plan-create
+              (che-test-plan-mutate #'che-work-plan-create
                session "Diagnose the bounded task"
                '(((id . "implement") (title . "Implement")
                   (acceptance . "Change is present"))
@@ -1182,18 +1348,16 @@
                   (acceptance . "Focused check passes")
                   (dependencies . ["implement"]))))))
          (setq plan
-               (che-work-plan-transition-item
+               (che-test-plan-mutate #'che-work-plan-transition-item
                 session (che-work-plan-id plan) (che-work-plan-revision plan)
                 "implement" 'in-progress))
          (setq plan
-               (che-work-plan-transition-item
+               (che-test-plan-mutate #'che-work-plan-transition-item
                 session (che-work-plan-id plan) (che-work-plan-revision plan)
                 "implement" 'completed :evidence '("verification:passed")))
-         (setq plan
-               (che-work-plan-transition-item
-                session (che-work-plan-id plan) (che-work-plan-revision plan)
-                "verify" 'in-progress))
-         (che-work-plan-transition-item
+         (should (eq (che-work-plan-item-status (che-work-plan--item plan "verify"))
+                     'in-progress))
+         (che-test-plan-mutate #'che-work-plan-transition-item
           session (che-work-plan-id plan) (che-work-plan-revision plan)
           "verify" 'blocked
           :blocker-reason "Declared verification remained unavailable"))
@@ -1272,7 +1436,7 @@
                                  (equal "verify" (alist-get 'id item)))
                                items)))
        (should (stringp (alist-get 'id plan)))
-       (should (= 5 (alist-get 'revision plan)))
+       (should (= 4 (alist-get 'revision plan)))
        (should (equal "blocked" (alist-get 'status plan)))
        (should-not (assq 'objective plan))
        (should (= 2 (length items)))
@@ -1341,7 +1505,8 @@
                 task temp-dir
                 (lambda (value _content details)
                   (setq status value
-                        metadata details))))
+                        metadata details)))
+       (che-test-store-wait (lambda () config)))
      (let ((on-event (plist-get config :on-event))
            (model-observer
             (plist-get (plist-get config :request-options)
@@ -1367,7 +1532,8 @@
        (funcall (che-coding-eval-agent-executor 'eval-provider "model")
                 task temp-dir
                 (lambda (value _content details)
-                  (setq status value metadata details))))
+                  (setq status value metadata details)))
+       (che-test-store-wait (lambda () config)))
      (funcall (plist-get config :on-event)
               '(:type agent-end :status completed :content "done"
                 :steps 1 :tool-calls nil :tool-results nil))
@@ -1413,7 +1579,8 @@
      (cl-letf (((symbol-function 'che-agent-start)
                 (lambda (value) (setq config value) nil)))
        (funcall (che-coding-eval-agent-executor 'eval-provider "model")
-                task temp-dir #'ignore))
+                task temp-dir #'ignore)
+       (che-test-store-wait (lambda () config)))
      (let* ((prompt (che-message-content
                      (car (plist-get config :messages))))
             (session (plist-get config :session))

@@ -5212,6 +5212,49 @@ per piece for that to stop being true."
      (should-not (seq-some (lambda (m) (string-match-p "ROOT-RULE" (che-message-content m)))
                           (che-session-messages session))))))
 
+(ert-deftest che-agent-owned-ancestor-rules-reach-the-native-request ()
+  "Built-in discovery supplies inherited rules without a model file-read call."
+  (che-project-test--with-owned-tree
+   (let* ((session (che-session-create "Owned instructions" 'kimi-code))
+          (che-approval-mode 'dangerous)
+          (calls (list nil)) events
+          (user (che-agent-test--user-message)))
+     (with-temp-file (expand-file-name "AGENTS.md" source) (insert "STALE-SOURCE-RULE"))
+     (with-temp-file (expand-file-name "AGENTS.md" work) (insert "CURRENT-WORKTREE-RULE"))
+     (setf (che-workspace-session-id record) (che-session-id session))
+     (puthash (che-session-id session) record che-workspace--registry)
+     (che-session-set-root-directory session source)
+     (che-session-set-working-directory session work)
+     (che-session-metadata-set session 'code-enabled t)
+     (setf (che-session-messages session) (list user))
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (che-agent-test--stub-transport
+                 '((:content "fixture finished" :reasoning "RETURNED-REASONING-CHECKPOINT"))
+                 calls)))
+       (che-agent-test--start-and-settle
+        (list :provider 'kimi-code :session session :messages (list user)
+              :project-root source :context-target-path work :track-task t :max-steps 2
+              :on-event (lambda (event) (push event events)))))
+     (should (= (length (car calls)) 1))
+     (let* ((request (car (car calls)))
+            (rule (seq-find (lambda (message)
+                              (string-match-p "ORIGIN-ANCESTOR-RULE"
+                                              (che-message-content message))) request)))
+       (should rule)
+       (should (equal (plist-get (che-message-metadata rule) :context-source-id)
+                      (file-truename (expand-file-name "AGENTS.md" parent))))
+       (let ((text (mapconcat #'che-message-content request "\n")))
+         (should (string-match-p "CURRENT-WORKTREE-RULE" text))
+         (should-not (string-match-p "STALE-SOURCE-RULE" text))))
+     (should (seq-some (lambda (message)
+                        (equal (che-transcript-reasoning message)
+                               "RETURNED-REASONING-CHECKPOINT"))
+                      (che-agent-test--appended events)))
+     (should-not (seq-some (lambda (message)
+                            (string-match-p "ORIGIN-ANCESTOR-RULE"
+                                            (che-message-content message)))
+                          (che-session-messages session))))))
+
 (ert-deftest che-agent-project-rules-follow-current-workspace-scope ()
   "A stale configured target cannot suppress the current workspace's rules."
   (che-test-with-temp-dir

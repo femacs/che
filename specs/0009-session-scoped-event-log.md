@@ -38,6 +38,11 @@ Status: implemented
 结构性的,不是手误——`%S` 打一个挂着 `:run` 的事件,打出来的是整个会话。wire 记录
 只写标量、标识符和有界摘要;真正的内容已经在 context 里了,wire 引用它,不复制它。
 
+终止事实归属于原 Session/Run/请求，不归属于 buffer。关闭或切换界面不取消结束记录的
+异步提交；提交确认后原会话仍可重放终止行、原因和 turn/step。请求诊断按原 request ID
+结束。界面清理只操作仍属于原 Session 和请求的 buffer，不能清空后续请求或其他会话的
+句柄。捕获原请求时间用于结束记录；当前可见 buffer 的计时不能代替它。
+
 ## Current Status
 
 `session_log` performs transcript-only queries in an owned asynchronous child.

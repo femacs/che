@@ -4,6 +4,177 @@
 (require 'test-helper)
 (require 'che-project)
 
+(defmacro che-project-test--with-owned-tree (&rest body)
+  "Run BODY in a relocated owned worktree with a separate source ancestry."
+  `(che-test-with-temp-dir
+    (require 'che-workspace)
+    (let* ((parent (expand-file-name "origin/" temp-dir))
+           (source (expand-file-name "repo/" parent))
+           (work (expand-file-name "isolated/work/" temp-dir))
+           (owner "instruction-owner")
+           (che-project-global-agents-file nil)
+           (che-project-shared-agents-files nil)
+           (che-project--graph-cache (make-hash-table :test 'equal))
+           (che-workspace--registry (make-hash-table :test 'equal))
+           (record (che-workspace-create-record
+                    :id "instruction-workspace" :session-id owner
+                    :source-root source :path work :status 'owned-active)))
+      (dolist (directory (list source work))
+        (make-directory (expand-file-name ".git" directory) t))
+      (puthash owner record che-workspace--registry)
+      (with-temp-file (expand-file-name "AGENTS.md" parent)
+        (insert "ORIGIN-ANCESTOR-RULE"))
+      ,@body)))
+
+(ert-deftest che-project-owned-ancestry-survives-relocation-and-scope-selection ()
+  "Physical rule provenance survives selection in the logical worktree scope."
+  (che-project-test--with-owned-tree
+   (let* ((fragments (che-project-context-fragments (list work) owner))
+          (inherited (seq-find (lambda (f) (string-match-p "ORIGIN-ANCESTOR-RULE"
+                                          (che-context-fragment-payload f))) fragments))
+          (bundle (che-context-bundle-build fragments :project-root work :target-path work)))
+     (should inherited)
+     (should (equal (che-context-fragment-source-path inherited)
+                    (file-truename (expand-file-name "AGENTS.md" parent))))
+     (should (equal (che-context-fragment-scope-id inherited) (file-truename work)))
+     (should (string-match-p "ORIGIN-ANCESTOR-RULE" (che-context-bundle-render bundle)))
+     (should-not (che-context-scope-matches-p
+                  'directory (che-context-fragment-scope-id inherited)
+                  (list :target-path source))))))
+
+(ert-deftest che-project-owned-rules-use-filename-priority-and-worktree-version ()
+  "One logical directory chooses one rule, preferring its current worktree copy."
+  (che-project-test--with-owned-tree
+   (with-temp-file (expand-file-name "AGENTS.md" source) (insert "SOURCE-AGENTS"))
+   (with-temp-file (expand-file-name "CLAUDE.md" work) (insert "WORK-CLAUDE"))
+   (let ((text (che-context-bundle-render
+                (che-context-bundle-build (che-project-context-fragments (list work) owner)
+                                          :project-root work :target-path work))))
+     (should (string-match-p "SOURCE-AGENTS" text))
+     (should-not (string-match-p "WORK-CLAUDE" text)))
+   (with-temp-file (expand-file-name "AGENTS.md" work) (insert "CURRENT-WORK-AGENTS"))
+   (let ((text (che-context-bundle-render
+                (che-context-bundle-build (che-project-context-fragments (list work) owner)
+                                          :project-root work :target-path work))))
+     (should (string-match-p "CURRENT-WORK-AGENTS" text))
+     (should-not (string-match-p "SOURCE-AGENTS" text))
+     (should-not (string-match-p "WORK-CLAUDE" text)))))
+
+(ert-deftest che-project-owned-nested-rules-never-leak-to-sibling ()
+  "An original nested rule remains confined to its corresponding worktree subtree."
+  (che-project-test--with-owned-tree
+   (dolist (directory (list (expand-file-name "nested" source)
+                           (expand-file-name "nested" work))) (make-directory directory))
+   (with-temp-file (expand-file-name "nested/AGENTS.md" source) (insert "NESTED-RULE"))
+   (let ((fragments (che-project-context-fragments (list (expand-file-name "nested" work)) owner)))
+     (should (string-match-p "NESTED-RULE"
+              (che-context-bundle-render (che-context-bundle-build fragments
+               :project-root work :target-path (expand-file-name "nested/file.el" work)))))
+     (should-not (string-match-p "NESTED-RULE"
+                  (che-context-bundle-render (che-context-bundle-build fragments
+                   :project-root work :target-path (expand-file-name "sibling/file.el" work))))))))
+
+(ert-deftest che-project-owned-mapping-rejects-foreign-released-and-unrelated-records ()
+  "Session identity/status control provenance; the worktree is no physical sandbox."
+  (che-project-test--with-owned-tree
+   (dolist (status '(released releasing needs-attention))
+     (setf (che-workspace-status record) status)
+     (should-not (seq-some (lambda (f) (string-match-p "ORIGIN-ANCESTOR-RULE"
+                                        (che-context-fragment-payload f)))
+                           (che-project-context-fragments (list work) owner))))
+   (setf (che-workspace-status record) 'dirty (che-workspace-session-id record) "other")
+   (should-not (che-project--owned-rule-workspace work owner))
+   (setf (che-workspace-session-id record) owner)
+   (should (che-project--owned-rule-workspace work owner))
+   (should-not (che-project--owned-rule-workspace parent owner))
+   (should (seq-some (lambda (f) (string-match-p "ORIGIN-ANCESTOR-RULE"
+                                  (che-context-fragment-payload f)))
+                     (che-project-context-fragments (list source) owner)))))
+
+(ert-deftest che-project-owned-dependencies-read-ancestor-and-current-worktree-copies ()
+  "Explicit rule reads outside the worktree retain scope and invalidate on counterpart creation."
+  (che-project-test--with-owned-tree
+   (with-temp-file (expand-file-name "shared.md" parent) (insert "ANCESTOR-DEPENDENCY"))
+   (with-temp-file (expand-file-name "rules.md" source) (insert "SOURCE-DEPENDENCY"))
+   (with-temp-file (expand-file-name "AGENTS.md" parent)
+     (insert "<!-- che-agents: {\"include\":[\"shared.md\",\"/rules.md\"]} -->\nANCESTOR"))
+   (let* ((mapping (che-project--owned-rule-workspace work owner))
+          (first (che-project-instruction-graph work mapping)))
+     (should (eq first (che-project-instruction-graph work mapping)))
+     (should-not (plist-get first :diagnostics))
+     (let ((text (che-project--render-fragments (plist-get first :fragments))))
+       (should (string-match-p "ANCESTOR-DEPENDENCY" text))
+       (should (string-match-p "SOURCE-DEPENDENCY" text)))
+     (with-temp-file (expand-file-name "rules.md" work) (insert "CURRENT-DEPENDENCY"))
+     (let* ((next (che-project-instruction-graph work mapping))
+            (text (che-project--render-fragments (plist-get next :fragments))))
+       (should-not (eq first next))
+       (should (string-match-p "CURRENT-DEPENDENCY" text))
+       (should-not (string-match-p "SOURCE-DEPENDENCY" text))))))
+
+(ert-deftest che-project-owned-includes-refuse-symlink-escape-without-restricting-rule-discovery ()
+  "The explicit read root is independent from effects but still excludes symlink escapes."
+  (che-project-test--with-owned-tree
+   (let ((outside (expand-file-name "outside.md" temp-dir)))
+     (with-temp-file outside (insert "ESCAPED-RULE"))
+     (make-symbolic-link outside (expand-file-name "link.md" parent))
+     (with-temp-file (expand-file-name "AGENTS.md" parent)
+       (insert "<!-- che-agents: {\"include\":[\"link.md\"]} -->\nANCESTOR"))
+     (let ((graph (che-project-instruction-graph work (che-project--owned-rule-workspace work owner))))
+       (should (seq-some (lambda (d) (eq (plist-get d :type) 'include-refused))
+                         (plist-get graph :diagnostics)))
+       (should-not (string-match-p "ESCAPED-RULE"
+                    (che-project--render-fragments (plist-get graph :fragments))))))))
+
+(ert-deftest che-project-owned-source-change-and-dirty-status-preserve-correct-cache ()
+  "Changing ownership provenance never serves the previous source's ancestry."
+  (che-project-test--with-owned-tree
+   (let* ((first (che-project-context-fragments (list source work) owner))
+          (selected (seq-filter (lambda (f) (string-match-p "ORIGIN-ANCESTOR-RULE"
+                                            (che-context-fragment-payload f))) first)))
+     (should (= 1 (length selected)))
+     (setf (che-workspace-status record) 'dirty)
+     (should (equal first (che-project-context-fragments (list source work) owner)))
+     (let* ((other-parent (expand-file-name "other/" temp-dir))
+            (other-source (expand-file-name "repo/" other-parent)))
+       (make-directory other-source t)
+       (with-temp-file (expand-file-name "AGENTS.md" other-parent) (insert "OTHER-ANCESTRY"))
+       (setf (che-workspace-source-root record) other-source)
+       (let ((text (che-project--render-fragments (che-project-context-fragments (list work) owner))))
+         (should (string-match-p "OTHER-ANCESTRY" text))
+         (should-not (string-match-p "ORIGIN-ANCESTOR-RULE" text)))))))
+
+(ert-deftest che-project-owned-nested-worktree-shadows-the-source-checkout ()
+  "A worktree inside its source checkout inherits ancestors once and shadows local rules."
+  (che-project-test--with-owned-tree
+   (setq work (expand-file-name ".worktrees/unit/" source))
+   (make-directory (expand-file-name ".git" work) t)
+   (setf (che-workspace-path record) work)
+   (with-temp-file (expand-file-name "AGENTS.md" source) (insert "OLD-SOURCE-COPY"))
+   (with-temp-file (expand-file-name "AGENTS.md" work) (insert "NESTED-WORKTREE-COPY"))
+   (let* ((fragments (che-project-context-fragments (list source work) owner))
+          (text (che-context-bundle-render (che-context-bundle-build fragments
+                                           :project-root work :target-path work))))
+     (should (= 1 (length (seq-filter (lambda (f) (string-match-p "ORIGIN-ANCESTOR-RULE"
+                                                   (che-context-fragment-payload f))) fragments))))
+     (should (string-match-p "NESTED-WORKTREE-COPY" text))
+     (should-not (string-match-p "OLD-SOURCE-COPY" text)))))
+
+(ert-deftest che-project-owned-ancestor-dependency-keeps-parent-precedence ()
+  "An inherited include cannot gain local-rule precedence from graph traversal order."
+  (che-project-test--with-owned-tree
+   (with-temp-file (expand-file-name "shared.md" parent) (insert "INHERITED-INCLUDE"))
+   (with-temp-file (expand-file-name "AGENTS.md" parent)
+     (insert "<!-- che-agents: {\"include\":[\"shared.md\"]} -->\nANCESTOR"))
+   (with-temp-file (expand-file-name "AGENTS.md" work) (insert "LOCAL-OVERRIDE"))
+   (let* ((fragments (che-project-context-fragments (list source work) owner))
+          (dependency (seq-find (lambda (f) (string-match-p "INHERITED-INCLUDE"
+                                           (che-context-fragment-payload f))) fragments))
+          (local (seq-find (lambda (f) (string-match-p "LOCAL-OVERRIDE"
+                                      (che-context-fragment-payload f))) fragments)))
+     (should (< (che-context-fragment-priority dependency)
+                (che-context-fragment-priority local))))))
+
 (defmacro che-project-test--with-tree (&rest body)
   "Create a nested project tree and run BODY with root/a/b bound."
   `(che-test-with-temp-dir

@@ -214,6 +214,192 @@ types reach this clause, several times per turn."
          (insert "!")
          (should (string-suffix-p "pending draft!" (buffer-string))))))))
 
+(ert-deftest che-ui-terminal-outcome-survives-a-closed-view ()
+  "Closing a view cannot discard its owning Session's durable ending."
+  (che-test-with-temp-dir
+   (dolist (status '(error cancelled completed))
+     (let* ((session (che-session-create "Closed view" 'kimi-code))
+            (buffer (generate-new-buffer " *closed-view*"))
+            handler
+            (request-id (che-request-diagnostics-create 'chat 'kimi-code "fixture")))
+       (unwind-protect
+           (progn
+             (with-current-buffer buffer
+               (setq-local che--current-session session)
+               (che-ui-setup-buffer session)
+               (setq che-ui--request-start-time (current-time))
+               (setq handler (che-ui--make-agent-event-handler
+                              session buffer che-ui--live-start request-id 'kimi-code "fixture")))
+             (kill-buffer buffer)
+             (cl-letf (((symbol-function 'che-session-title-request) #'ignore))
+               (funcall handler (list :type 'agent-end :turn 1 :step 2
+                                      :status status :reason "fixture terminal reason")))
+             (che-test-store-wait
+              (lambda () (seq-some (lambda (message)
+                                    (eq (che-transcript-category message) 'turn-outcome))
+                                  (che-session-messages session))))
+             (let* ((marker (car (last (che-session-messages session))))
+                    (outcome (pcase status ('error 'failed) (_ status))))
+               (should (eq (plist-get (che-message-metadata marker) :terminal-state) outcome))
+               (should (= (che-transcript-step marker) 2))
+               (let* ((reloaded (che-session-load (che-session-id session)))
+                      (cold (car (last (che-session-messages reloaded)))))
+                 (should (equal (che-message-id cold) (che-message-id marker)))
+                 (should (equal (plist-get (che-message-metadata cold) :terminal-state)
+                                (symbol-name outcome))))))
+         (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
+(ert-deftest che-ui-closed-view-ending-never-clears-another-live-request ()
+  "An ending records its own request without mutating the ambient Session view."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Old view" 'kimi-code))
+          (other (che-session-create "Live other view" 'kimi-code))
+          (old-buffer (generate-new-buffer " *old-view*"))
+          (request-id (che-request-diagnostics-create 'chat 'kimi-code "fixture"))
+          handler)
+     (unwind-protect
+         (progn
+           (with-current-buffer old-buffer
+             (setq-local che--current-session session)
+             (che-ui-setup-buffer session)
+             (setq che-ui--current-request-id request-id
+                   che-ui--request-start-time (current-time))
+             (setq handler (che-ui--make-agent-event-handler
+                            session old-buffer che-ui--live-start request-id 'kimi-code "fixture")))
+           (che-request-diagnostics-record request-id 'stream-started)
+           (kill-buffer old-buffer)
+           (with-temp-buffer
+             (setq-local che--current-session other)
+             (che-ui-setup-buffer other)
+             (setq che-ui--active-agent-run 'other-run
+                   che-ui--active-request-handle 'other-request
+                   che-ui--active-stream-process 'other-stream)
+             (funcall handler '(:type agent-end :turn 1 :step 1 :status error :reason "old failure"))
+             (che-test-store-wait (lambda () (che-session-messages session)))
+             (should (eq che-ui--active-agent-run 'other-run))
+             (should (eq che-ui--active-request-handle 'other-request))
+             (should (eq che-ui--active-stream-process 'other-stream))
+             (should-not (che-session-messages other))
+             (should (eq (che-request-trace-phase (che-request-diagnostics-get request-id)) 'failed))))
+       (when (buffer-live-p old-buffer) (kill-buffer old-buffer))))))
+
+(ert-deftest che-ui-old-ending-preserves-the-same-sessions-successor-request ()
+  "Session equality alone cannot grant a late ending ownership of a new request."
+  (che-test-with-temp-dir
+   (let* ((session (che-session-create "Successor request" 'kimi-code))
+          (old-id (che-request-diagnostics-create 'chat 'kimi-code "fixture"))
+          (new-id (che-request-diagnostics-create 'chat 'kimi-code "fixture")))
+     (with-temp-buffer
+       (setq-local che--current-session session)
+       (che-ui-setup-buffer session)
+       (setq che-ui--current-request-id old-id che-ui--request-start-time (current-time))
+       (let ((handler (che-ui--make-agent-event-handler
+                       session (current-buffer) che-ui--live-start old-id 'kimi-code "fixture")))
+         (che-request-diagnostics-record old-id 'stream-started)
+         (che-request-diagnostics-record new-id 'stream-started)
+         (setq che-ui--current-request-id new-id che-ui--active-agent-run 'successor-run
+               che-ui--active-request-handle 'successor-handle)
+         (funcall handler '(:type agent-end :turn 1 :step 1 :status error :reason "old request failed"))
+         (che-test-store-wait (lambda () (che-session-messages session)))
+         (should (equal che-ui--current-request-id new-id))
+         (should (eq che-ui--active-agent-run 'successor-run))
+         (should (eq che-ui--active-request-handle 'successor-handle))
+         (should (eq (che-request-trace-phase (che-request-diagnostics-get old-id)) 'failed))
+         (should-not (eq (che-request-trace-phase (che-request-diagnostics-get new-id)) 'failed)))))))
+
+(ert-deftest che-ui-native-tool-then-error-keeps-history-after-view-close ()
+  "Returned reasoning, a real async process and failure survive losing the view."
+  (che-test-with-temp-dir
+   (require 'che-tool-process)
+   (let* ((session (che-session-create "Observed native failure" 'kimi-code))
+          (buffer (generate-new-buffer " *observed-native-failure*"))
+          (che-approval-mode 'dangerous)
+          (che-files-allowed-directories (list temp-dir))
+          (che-agent-event-functions (list #'che-agent-wire-observe))
+          (che-agent-model-transport-retries 0)
+          (che-agent-model-stream-resume-retries 0)
+          (request-id (che-request-diagnostics-create 'chat 'kimi-code "fixture"))
+          (user (che-agent-test--user-message))
+          events requests handler failure run)
+     (che-session-set-root-directory session temp-dir)
+     (che-session-set-working-directory session temp-dir)
+     (che-session-metadata-set session 'code-enabled t)
+     (che-agent-test--settle-storage (che-session-append-messages-async session (list user)))
+     (unwind-protect
+         (progn
+           (with-current-buffer buffer
+             (setq-local che--current-session session)
+             (che-ui-setup-buffer session)
+             (setq che-ui--request-start-time (current-time)
+                   che-ui--current-request-id request-id)
+             (setq handler (che-ui--make-agent-event-handler
+                            session buffer che-ui--live-start request-id 'kimi-code "fixture")))
+           (cl-letf (((symbol-function 'che-llm-request-async)
+                      (lambda (_model messages success error _options)
+                        (push messages requests)
+                        (if (= (length requests) 1)
+                            (funcall success
+                             (list :content "Inspect the prerequisite."
+                                   :reasoning "RETURNED-REASONING-BEFORE-PROCESS"
+                                   :tool-calls
+                                   (list (list :id "native-process-1" :name "process_run"
+                                               :arguments
+                                               (che-tool-process-test--run-operation
+                                                temp-dir "/usr/bin/printf" '("OBSERVED-PROCESS-RESULT"))))))
+                          (setq failure error))
+                        'fixture-request)))
+             (setq run (che-agent-start
+                        (list :session session :provider 'kimi-code :messages (list user)
+                              :project-root temp-dir :context-target-path temp-dir
+                              :track-task t :max-steps 4
+                              :on-event (lambda (event)
+                                          (push event events)
+                                          (funcall handler event)))))
+             (che-test-store-wait (lambda () failure))
+             ;; Inspect the intermediate state before injecting the failure.
+             (should (= 2 (length requests)))
+             (should-not (che-agent-run-state-done run))
+             (should (seq-some (lambda (message)
+                                (equal (che-transcript-reasoning message)
+                                       "RETURNED-REASONING-BEFORE-PROCESS"))
+                              (che-agent-test--appended events)))
+             (should (seq-some (lambda (message)
+                                (and (eq (che-message-role message) :tool)
+                                     (string-match-p "OBSERVED-PROCESS-RESULT"
+                                                     (che-message-content message))))
+                              (car requests)))
+             (kill-buffer buffer)
+             (funcall failure "fixture nonretryable failure")
+             (che-test-store-wait (lambda () (che-agent-run-state-done run)))
+             (che-test-store-wait
+              (lambda () (seq-some (lambda (message)
+                                    (eq (che-transcript-category message) 'turn-outcome))
+                                  (che-session-messages session))))
+             ;; A late callback cannot replace the already published outcome.
+             (funcall failure "late failure must be ignored"))
+           (let* ((ending (seq-find (lambda (event) (eq (plist-get event :type) 'agent-end)) events))
+                  (marker (car (last (che-session-messages session))))
+                  (records (che-session-wire-read (che-session-id session)))
+                  (wire-end (seq-find (lambda (record) (equal (alist-get 'kind record) "agent-end")) records)))
+             (should (eq (plist-get ending :status) 'error))
+             (should (eq (che-task-status (che-task-get (che-agent-run-state-task-id run))) 'failed))
+             (should (= 1 (cl-count-if (lambda (event) (eq (plist-get event :type) 'agent-end)) events)))
+             (should (= 1 (cl-count-if (lambda (message)
+                                       (eq (che-transcript-category message) 'turn-outcome))
+                                     (che-session-messages session))))
+             (should (eq (plist-get (che-message-metadata marker) :terminal-state) 'failed))
+             (should (= (che-transcript-turn marker) (plist-get ending :turn)))
+             (should (= (che-transcript-step marker) (plist-get ending :step)))
+             (should (string-match-p "fixture nonretryable failure" (che-message-content marker)))
+             (should (equal (alist-get 'status (alist-get 'payload wire-end)) "error"))
+             (should (equal (alist-get 'reason (alist-get 'payload wire-end)) "fixture nonretryable failure"))
+             (should (eq (che-request-trace-phase (che-request-diagnostics-get request-id)) 'failed))
+             (let* ((cold (che-session-load (che-session-id session)))
+                    (reloaded (car (last (che-session-messages cold)))))
+               (should (equal (che-message-id marker) (che-message-id reloaded))))))
+       (when (and run (not (che-agent-run-state-done run))) (che-agent-cancel run))
+       (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 (ert-deftest che-ui-no-chunk-error-becomes-a-durable-terminal-outcome ()
   "A failed stream must remain explicit after the transient tail is gone."
   (che-test-with-temp-dir
@@ -233,6 +419,7 @@ types reach this clause, several times per turn."
          session (current-buffer)
          che-ui--live-start request-id 'deepseek "model")
         '(:type agent-end :turn 1 :step 0 :status error :reason "no chunks received"))
+       (che-test-store-wait (lambda () (che-session-messages session)))
        (let* ((marker (car (last (che-session-messages session))))
               (metadata (che-message-metadata marker)))
          (should (eq (che-transcript-category marker) 'turn-outcome))
@@ -242,7 +429,8 @@ types reach this clause, several times per turn."
        (should (eq (che-request-trace-phase
                     (che-request-diagnostics-get request-id))
                    'failed))
-       (che-session-save session)
+       ;; The terminal append has already published; a synchronous save cannot
+       ;; replace the ordered writer's commit acknowledgement.
        (let* ((reloaded (che-session-load (che-session-id session)))
               (marker (car (last (che-session-messages reloaded)))))
          (should (eq (che-transcript-category marker) 'turn-outcome))
@@ -698,6 +886,7 @@ left a tool result as the last thing in the conversation."
          che-ui--live-start request-id 'deepseek "model")
         '(:type agent-end :turn 1 :step 0 :status error
           :reason "Agent kept having the same refusal 4 times without changing approach (process_run: boundary)"))
+       (che-test-store-wait (lambda () (che-session-messages session)))
        (let ((marker (car (last (che-session-messages session)))))
          (should (eq (che-transcript-category marker) 'turn-outcome))
          (should (eq (plist-get (che-message-metadata marker) :terminal-state)

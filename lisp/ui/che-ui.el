@@ -1064,7 +1064,8 @@ session, renders as a transcript row, and is never sent to the model
                       :step-count steps))
      :turn turn :step steps :category 'turn-outcome)))
 
-(defun che-ui--record-terminal-marker (marker session)
+(cl-defun che-ui--record-terminal-marker
+    (marker session &optional (buffer (current-buffer)))
   "Persist MARKER in SESSION and project it into the status line.
 
 The session is passed in rather than read from the ambient current session: a
@@ -1080,8 +1081,7 @@ a row of its own and projected into the status line.
 Return the owned storage handle.  Only its commit continuation publishes the
 outcome and redraws the original Session buffer.  A delayed ACK cannot replace
 a successor's status line or draw into a buffer that switched Sessions."
-  (let ((buffer (current-buffer)))
-    (che-session-append-messages-async
+  (che-session-append-messages-async
      session (list marker)
      (lambda (&rest _settled)
        (when (buffer-live-p buffer)
@@ -1092,15 +1092,7 @@ a successor's status line or draw into a buffer that switched Sessions."
              (unless (che-ui--response-active-p)
                (setq che-ui--last-outcome (che-message-content marker))
                (che-ui--render-status-line))
-             (che-ui--redraw-conversation))))))))
-
-(defun che-ui--draw-terminal-marker-row (marker)
-  "Draw MARKER's row at the end of the conversation area.
-
-Only for terminal paths that never redraw the conversation: the row is
-already on the record, so appending it puts it on screen once."
-  (ignore marker)
-  (che-ui--append-recorded-messages))
+             (che-ui--redraw-conversation)))))))
 
 (defun che-ui--cleanup-request-state (&optional phase summary)
   "Clear current request state and optionally record PHASE and SUMMARY."
@@ -7355,10 +7347,25 @@ seven event types reach the clause that reports them."
 SESSION, CONTENT-START, and REQUEST-ID identify the pending
 assistant response being filled in.  PROVIDER and MODEL freeze the route
 that may be reused by an isolated automatic-title request."
-  (let ((tool-events nil))
+  (let* ((tool-events nil)
+         (request-start-time
+          (when (buffer-live-p ui-buffer)
+            (with-current-buffer ui-buffer
+              (and (boundp 'che-ui--request-start-time) che-ui--request-start-time))))
+         (owned-view-p
+          (lambda ()
+            (and (buffer-live-p ui-buffer)
+                 (eq (buffer-local-value 'che--current-session ui-buffer) session)
+                 (or (null request-id)
+                     (equal (buffer-local-value 'che-ui--current-request-id ui-buffer)
+                            request-id)))))
+         (terminal-marker
+          (lambda (outcome summary event)
+            (let ((che-ui--request-start-time request-start-time))
+              (che-ui--terminal-run-marker session outcome summary event)))))
     (lambda (event)
       (let ((type (plist-get event :type)))
-        (when (buffer-live-p ui-buffer)
+        (when (funcall owned-view-p)
           (with-current-buffer ui-buffer
             (che-ui--performance-record-event type)
             ;; Partial tool arguments have no visible state.  Projecting each
@@ -7578,39 +7585,43 @@ that may be reused by an isolated automatic-title request."
           (when (eq type 'stagnation-stopped)
             (message "Stagnation stop: %s" (che-ui--stagnation-note event))))
          ((eq type 'agent-end)
-          (setq che-ui--active-agent-run nil)
-          (setq che-ui--active-request-handle nil)
-          (setq che-ui--active-stream-process nil)
           (let* ((task-outcome (che-ui--agent-task-outcome event))
                  (task-error (plist-get event :task-outcome-error))
                  (summary
                   (che-ui--agent-outcome-summary
                    task-outcome (plist-get event :reason) task-error)))
-            (when (buffer-live-p ui-buffer)
-              (with-current-buffer ui-buffer
-                (che-ui--cleanup-request-state
+            (if (funcall owned-view-p)
+                (with-current-buffer ui-buffer
+                  (setq che-ui--active-agent-run nil
+                        che-ui--active-request-handle nil
+                        che-ui--active-stream-process nil)
+                  (che-ui--cleanup-request-state
+                   (if (eq (plist-get event :status) 'error) 'error task-outcome)
+                   summary))
+              (when request-id
+                (che-request-diagnostics-record
+                 request-id
                  (if (eq (plist-get event :status) 'error) 'error task-outcome)
-                 summary)))
+                 :summary summary)))
             (pcase (plist-get event :status)
               ((or 'completed 'stopped)
                (let ((reason (plist-get event :reason)))
-                 (when (buffer-live-p ui-buffer)
-                   (with-current-buffer ui-buffer
-                     (che-ui--record-terminal-marker
-                      (che-ui--terminal-run-marker
-                       session task-outcome summary event)
-                      session)))
+                 (che-ui--record-terminal-marker
+                  (funcall terminal-marker task-outcome summary event)
+                  session ui-buffer)
                  (message "%s" summary)
-                 (che-ui--finalize-response
-                  session ui-buffer content-start
-                  (list :content (plist-get event :content)
-                        :tool-events (plist-get event :tool-events)
-                        :stop-reason reason
-                        :tool-loop-limit-reached (eq reason 'max-steps)))
+                 (when (funcall owned-view-p)
+                   (with-current-buffer ui-buffer
+                     (che-ui--finalize-response
+                      session ui-buffer content-start
+                      (list :content (plist-get event :content)
+                            :tool-events (plist-get event :tool-events)
+                            :stop-reason reason
+                            :tool-loop-limit-reached (eq reason 'max-steps)))))
                  ;; The marker is on the record; redraw once so it renders
                  ;; from there, alongside the trailers the final draw left
                  ;; in the live tail.
-                 (when (buffer-live-p ui-buffer)
+                 (when (funcall owned-view-p)
                    (with-current-buffer ui-buffer
                      (che-ui--redraw-conversation))))
                  (when (eq task-outcome 'completed)
@@ -7620,14 +7631,9 @@ that may be reused by an isolated automatic-title request."
                       (che-ui--apply-generated-title
                        session ui-buffer title)))))
               ('cancelled
-               (when (buffer-live-p ui-buffer)
-                 (with-current-buffer ui-buffer
-                   (che-ui--record-terminal-marker
-                    (che-ui--terminal-run-marker
-                     session task-outcome summary event)
-                    session)
-                   (che-ui--draw-terminal-marker-row
-                    (car (last (che-session-messages session))))))
+               (che-ui--record-terminal-marker
+                (funcall terminal-marker task-outcome summary event)
+                session ui-buffer)
                (message "Response cancelled"))
               ('error
                ;; An error ends the turn like any other terminal state: the
@@ -7635,25 +7641,23 @@ that may be reused by an isolated automatic-title request."
                ;; conversation never ends on a tool result with the assistant
                ;; still looking like it is generating.  The detailed error row
                ;; is drawn last, because a redraw renders from the record.
-               (let ((marker (and (buffer-live-p ui-buffer)
-                                  (with-current-buffer ui-buffer
-                                    (che-ui--terminal-run-marker
-                                     session task-outcome summary event)))))
-                 (che-ui--finalize-response
-                  session ui-buffer content-start
-                  (list :content (plist-get event :content)
-                        :tool-events (plist-get event :tool-events)
-                        :stop-reason (plist-get event :reason)))
-                 (when (buffer-live-p ui-buffer)
+               (let ((marker (funcall terminal-marker task-outcome summary event)))
+                 (when (funcall owned-view-p)
                    (with-current-buffer ui-buffer
-                     (when marker
-                       (che-ui--record-terminal-marker marker session))
-                     (che-ui--redraw-conversation)))
-                 (che-ui--render-error
-                  ui-buffer
-                  (or (plist-get event :reason) "Unknown error"))))
-               (message "Error: %s" (plist-get event :reason))))
-          (when (buffer-live-p ui-buffer)
+                     (che-ui--finalize-response
+                      session ui-buffer content-start
+                      (list :content (plist-get event :content)
+                            :tool-events (plist-get event :tool-events)
+                            :stop-reason (plist-get event :reason)))))
+                 (che-ui--record-terminal-marker marker session ui-buffer)
+                 (when (funcall owned-view-p)
+                   (with-current-buffer ui-buffer
+                     (che-ui--redraw-conversation)
+                     (che-ui--render-error
+                      ui-buffer
+                      (or (plist-get event :reason) "Unknown error")))))
+               (message "Error: %s" (plist-get event :reason)))))
+          (when (funcall owned-view-p)
             (with-current-buffer ui-buffer
               (che-ui--performance-report
                (che-ui--agent-task-outcome event))))

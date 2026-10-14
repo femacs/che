@@ -1505,8 +1505,9 @@ These commands exist in the repository but are still being repaired and validate
 - **Streaming auto-follow** - the window follows live output only while you remain near the response edge
 - **Status discipline** - persistent status surfaces are reserved for blocking states; transient activity stays in the request panel or echo area
 - **Detailed request diagnostics** - `C-c C-s` opens the full current-request status buffer
-- **Project rooted guardrails** - Prompt and tool execution stay anchored to the active project root
+- **Programming effect policy** - Tool execution follows the selected effect and approval policy. A worktree or working directory is not a filesystem sandbox for built-in instruction discovery.
 - **Stacked project rules** - Shared `~/.agents/AGENTS.md` and `~/.config/che.md` sources precede optional `~/.che/AGENTS.md` and project ancestors. Configure shared sources with `che-project-shared-agents-files`. Sources retain identity, authority and scope; plain chat injects them too. Coding sessions default to the `code` tool profile unless a caller or Session selects another profile.
+- **Worktree rule inheritance** - An owned worktree preserves the source project's ancestor rules. CHE loads and caches these rules internally; the Agent does not need a shell read to obtain them. Current worktree copies take precedence at corresponding directories. Explicit ancestor-rule dependencies can be read outside the worktree without expanding programming effect permissions.
 
 ### Chat Mode Updates
 

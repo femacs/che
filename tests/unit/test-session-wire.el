@@ -447,7 +447,7 @@ answer it."
                  (list (list :content che-agent-test--tool-call-mdp)
                        '(:content "done"))
                  calls)))
-       (che-agent-start
+       (che-agent-test--start-and-settle
         (list :provider 'kimi-code
               :session session
               :messages (list (che-agent-test--user-message)))))
@@ -497,7 +497,7 @@ answer it."
      (cl-letf (((symbol-function 'che-llm-request-async)
                 (che-agent-test--stub-transport
                  '((:content "answer")) calls)))
-       (che-agent-start
+       (che-agent-test--start-and-settle
         (list :provider 'kimi-code
               :session session
               :messages (list (che-agent-test--user-message)))))
@@ -517,7 +517,7 @@ answer it."
                 (lambda (_model _messages _success error _options)
                   (funcall error "transport unavailable")
                   'stub-handle)))
-       (che-agent-start
+       (che-agent-test--start-and-settle
         (list :provider 'kimi-code
               :session session
               :messages (list (che-agent-test--user-message)))))
@@ -537,15 +537,17 @@ answer it."
   (che-test-with-wire
    (let* ((session (che-session-create "cancelled turn"))
           (che-agent-event-functions (list #'che-agent-wire-observe))
-          run)
+          run requested)
      (cl-letf (((symbol-function 'che-llm-request-async)
-                (lambda (&rest _args) 'stub-handle)))
+                (lambda (&rest _args) (setq requested t) 'stub-handle)))
        (setq run
              (che-agent-start
               (list :provider 'kimi-code
                     :session session
-                    :messages (list (che-agent-test--user-message))))))
-     (should (che-agent-cancel run))
+                    :messages (list (che-agent-test--user-message)))))
+       (che-test-store-wait (lambda () requested))
+       (should (che-agent-cancel run))
+       (che-test-store-wait (lambda () (che-agent-run-state-done run))))
      (let* ((records (che-session-wire-read (che-session-id session)))
             (ended (seq-filter
                     (lambda (record)

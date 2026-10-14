@@ -238,7 +238,7 @@
               (handler (che-ui--make-agent-event-handler
                         session nil nil "scope-request" 'kimi-code "k3-256k")))
          (cl-letf (((symbol-function 'che-ui--finalize-response) #'ignore))
-           (funcall handler (list :type 'agent-end :run run :status status
+           (funcall handler (list :type 'agent-end :run run :status status :turn 1 :step 0
                                   :reason 'budget :content "scoped result")))
          (unless disabled
            (che-test-store-wait

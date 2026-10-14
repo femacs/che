@@ -122,6 +122,8 @@ names for one instruction graph, not schema guessing or a second prompt authorit
 Each selected file becomes a separate instruction fragment whose directory
 defines a subtree scope. A co-located CLAUDE file does not duplicate an AGENTS
 source; explicit includes remain the way to compose additional instructions.
+Fragment identity includes its normalized scope, so discovering one physical
+source cannot suppress another valid logical placement before scope filtering.
 
 Shared user sources default to `~/.agents/AGENTS.md` and
 `~/.config/che.md`. They are explicit configured files, not a recursive
@@ -154,9 +156,24 @@ An AGENTS file may declare dependencies with a hidden JSON directive:
 <!-- che-agents: {"include":[".agents/00-entry/current.md"]} -->
 ```
 
+An owned worktree preserves the source project's instruction ancestry. The
+Session-owned active/dirty workspace record supplies the source root and worktree
+path; it is not a filesystem sandbox. Source ancestors apply to the worktree
+root, and source-local directories map to corresponding worktree directories.
+At each mapped directory the normal filename priority applies; for the same
+filename the worktree version wins. Provenance retains the actual source path.
+Foreign, released or nonmatching records cannot supply this mapping. Mapping
+and source changes invalidate the same instruction graph cache.
+
+Instruction reading and programming effects are separate policies. Loading a
+rule outside the worktree grants no file-write, process or network authority.
 Includes are relative to the declaring file unless project-root relative paths
-begin with `/`. They must resolve inside the trusted project root. Included
-files inherit the declaring fragment's scope and authority but keep their own
+begin with `/`. Project-local includes resolve inside their project root;
+an ancestor rule may include files inside its own declaring directory tree.
+Dependencies of source-local rules use an existing worktree counterpart before
+the source copy. This explicit read authority does not widen the rule's logical
+scope. Containment is checked after symlink resolution. Included
+files inherit the declaring fragment's scope, authority and priority but keep their own
 source path, digest and parent edge. Includes cannot grant wider scope.
 
 The loader enforces:

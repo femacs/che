@@ -2037,6 +2037,9 @@ Return the unique repetition/scenario key."
              (string-join (che-coding-eval-task-allowed-paths task) ", ")
              (che-coding-eval--execution-guidance task)
              (che-coding-eval--verification-guidance task)))
+           (input (make-che-message
+                   :id (che-session-new-message-id "coding-eval")
+                   :role :user :content prompt :timestamp (current-time)))
            (capabilities
             (che-coding-eval--capability-snapshot provider resolved-model))
            (first-usage nil)
@@ -2058,6 +2061,12 @@ Return the unique repetition/scenario key."
            (stagnation-recoveries 0)
            (stagnation-stops 0)
            (run nil)
+           (config nil)
+           (ingress nil)
+           (admitted nil)
+           (cancelled nil)
+           (completed nil)
+           (fail nil)
            (metadata-builder nil))
       (che-session-set-working-directory session workspace)
       (che-code-enable session workspace)
@@ -2113,7 +2122,8 @@ Return the unique repetition/scenario key."
               (profile . "code")
               (transport . "stream")
               (approvalMode . ,(symbol-name che-coding-eval-approval-mode))
-              (failureReason . ,(or identity-error failure-reason))
+              (failureReason . ,(or (and identities identity-error)
+                                    failure-reason identity-error))
               (firstRequestTokenUsage . ,first-usage)
               (finalRequestTokenUsage . ,final-usage)
               (totalTokenUsage .
@@ -2158,16 +2168,19 @@ Return the unique repetition/scenario key."
               (stagnationRecoveryCount . ,stagnation-recoveries)
               (stagnationStopCount . ,stagnation-stops)
               (verificationRetryCount . 0))))))
+      (setq fail
+            (lambda (reason &optional status)
+              (unless completed
+                (setq completed t)
+                (let ((snapshot (funcall metadata-builder reason nil nil nil)))
+                  (funcall done (or status 'error) "" (plist-get snapshot :metadata))))))
       (setq
-       run
-       (che-agent-start
+       config
         (append
          (list :provider provider :model resolved-model)
          (list
          :messages
-         (list (make-che-message
-                :id (che-session-new-message-id "coding-eval")
-                :role :user :content prompt :timestamp (current-time)))
+         (list input)
          :session session
          :profile 'code
          :project-root workspace
@@ -2208,7 +2221,8 @@ Return the unique repetition/scenario key."
                ('stagnation-detected (cl-incf stagnation-detections))
                ('stagnation-recovered (cl-incf stagnation-recoveries))
                ('stagnation-stopped (cl-incf stagnation-stops))))
-           (when (eq (plist-get event :type) 'agent-end)
+           (when (and (eq (plist-get event :type) 'agent-end) (not completed))
+             (setq completed t)
              (let ((snapshot
                     (funcall metadata-builder
                              (plist-get event :reason)
@@ -2221,9 +2235,41 @@ Return the unique repetition/scenario key."
                     (plist-get event :status)
                   'error)
                 (or (plist-get event :content) "")
-                (plist-get snapshot :metadata)))))))))
+                (plist-get snapshot :metadata))))))))
+      (setq ingress
+            (condition-case err
+                (che-session-append-messages-async
+                 session (list input)
+                 (lambda (&rest _published)
+                   (unless (or cancelled completed admitted)
+                     (setq admitted t)
+                     (condition-case start-error
+                         (setq run (che-agent-start config))
+                       (error (funcall fail (error-message-string start-error)))))))
+              (error (funcall fail (error-message-string err)) nil)))
+      (when ingress
+        (che-session-store-handle-then
+         ingress
+         (lambda (handle)
+           (when (and (not (che-session-store-handle-committed-p handle))
+                      (not cancelled) (not completed))
+             (funcall fail
+                      (or (che-session-store-handle-reason handle)
+                          (format "Eval input publication %s"
+                                  (che-session-store-handle-status handle))))))))
       (che-coding-eval-executor-handle-create
-       :cancel (lambda () (che-agent-cancel run))
+       :cancel
+       (lambda ()
+         (unless (or cancelled completed)
+           (setq cancelled t)
+           (if run
+               (che-agent-cancel run)
+             (progn
+               (when (and ingress (not (che-session-store-handle-done-p ingress)))
+                 (condition-case err
+                     (che-session-store-cancel (che-session-storage session) ingress)
+                   (error (che-log "Eval input cancellation: %s" (error-message-string err)))))
+               (funcall fail "Eval cancelled before Agent admission" 'cancelled)))))
        :snapshot
        (lambda ()
          (let ((snapshot
