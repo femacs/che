@@ -68,6 +68,10 @@ output never exceeds6144bytes; a token that would overflow the batch is deferred
 until its predecessor is consumed. Slices flush partial batches before yielding.
 Byte order, newline completion and exact comparisons are independent of these
 fragment boundaries. Error/cancel discards both buffered output and owned work.
+Pull encoders coalesce output until the6144byte bound, the current node/time
+slice ends, or the record stream completes. Scalar input substrings remain bounded
+at1024characters; output batching does not enlarge that primitive or authorize
+another slice before the consumer drains the outstanding fragment.
 It neither assembles a whole-history string nor writes files or authorizes a job.
 Inputs are privately captured and immutable. Quota/error/cancel discards cursor
 references and unconsumed output; completion means all fragments were consumed,

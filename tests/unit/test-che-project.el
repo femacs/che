@@ -25,6 +25,45 @@
      (should (= (length local) 2))
      (should (string-suffix-p "a/AGENTS.md" (nth 1 local))))))
 
+(ert-deftest che-project-shared-rules-reach-native-context-with-user-authority ()
+  "Shared CLI instructions survive scope selection outside the project tree."
+  (che-project-test--with-tree
+   (let* ((shared (expand-file-name "shared.md" root))
+          (workspace (expand-file-name "workspace" root))
+          (che-project-shared-agents-files (list shared shared))
+          (che-project-global-agents-file (expand-file-name "absent.md" root)))
+     (make-directory workspace)
+     (with-temp-file shared (insert "Installed CLI tools are available."))
+     (with-temp-file (expand-file-name "AGENTS.md" workspace)
+       (insert "Use the installed hosting CLI for review replies."))
+     (let* ((graph (che-project-instruction-graph workspace))
+            (fragments (plist-get graph :fragments))
+            (global (seq-find (lambda (f) (eq (che-context-fragment-authority f) 'user))
+                              fragments)))
+       (should (= (length (plist-get graph :source-files)) 2))
+       (should (equal (directory-file-name (plist-get graph :project-root)) workspace))
+       (should (eq (che-context-fragment-scope global) 'global))
+       (require 'che-agent)
+       (let ((message (che-agent--context-message global)))
+         (should (string-match-p "Installed CLI tools" (che-message-content message)))
+         (should (equal (plist-get (che-message-metadata message) :context-source-id)
+                        shared)))))))
+
+(ert-deftest che-project-shared-rule-set-change-invalidates-cached-graph ()
+  "Selecting a new shared source cannot return the preceding cached policy."
+  (che-project-test--with-tree
+   (let* ((one (expand-file-name "one.md" root))
+          (two (expand-file-name "two.md" root))
+          (che-project-global-agents-file nil)
+          (che-project-shared-agents-files (list one)))
+     (with-temp-file one (insert "SOURCE-ONE"))
+     (with-temp-file two (insert "SOURCE-TWO"))
+     (should (string-match-p "SOURCE-ONE" (che-project-instructions b)))
+     (setq che-project-shared-agents-files (list two))
+     (let ((text (che-project-instructions b)))
+       (should (string-match-p "SOURCE-TWO" text))
+       (should-not (string-match-p "SOURCE-ONE" text))))))
+
 (ert-deftest che-project-instructions-merge-with-source-annotations ()
   "Test merged instructions carry per file source annotations."
   (che-project-test--with-tree

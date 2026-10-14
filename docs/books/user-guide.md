@@ -1506,7 +1506,7 @@ These commands exist in the repository but are still being repaired and validate
 - **Status discipline** - persistent status surfaces are reserved for blocking states; transient activity stays in the request panel or echo area
 - **Detailed request diagnostics** - `C-c C-s` opens the full current-request status buffer
 - **Project rooted guardrails** - Prompt and tool execution stay anchored to the active project root
-- **Stacked project rules** - `AGENTS.md` files are collected from the filesystem root down to the working file (root first, deduplicated, capped at 32 KiB), plus an optional global `~/.che/AGENTS.md`; plain chat injects them too
+- **Stacked project rules** - Shared `~/.agents/AGENTS.md` and `~/.config/che.md` sources precede optional `~/.che/AGENTS.md` and project ancestors. Configure shared sources with `che-project-shared-agents-files`. Sources retain identity, authority and scope; plain chat injects them too. Coding sessions default to the `code` tool profile unless a caller or Session selects another profile.
 
 ### Chat Mode Updates
 

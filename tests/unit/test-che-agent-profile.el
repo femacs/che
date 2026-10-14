@@ -35,6 +35,74 @@
     (che-agent-profile-register
      (che-agent-profile-create :id 'missing :source 'test)))))
 
+(ert-deftest che-agent-profile-coding-default-preserves-explicit-role-and-policy ()
+  "Unprofiled coding gets a coding menu; explicit roles and exclusions survive."
+  (che-agent-profile-test--isolated
+   (che-agent-profile-test--register 'code :tools '(read write)
+                                     :tools-specified-p t)
+   (che-agent-profile-test--register 'review :tools '(read)
+                                     :tools-specified-p t)
+   (let* ((session (make-che-session
+                    :metadata '((code-enabled . t))
+                    :tool-config '(:disabled-tools (write))))
+          (config (list :provider 'demo :session session :messages nil))
+          (prepared (che-agent-profile-prepare-config config)))
+     (should (eq (che-agent-profile-id (plist-get prepared :profile-resolved)) 'code))
+     (should-not (che-session-tool-enabled-p (plist-get prepared :execution-session) 'write))
+     (should (equal (che-session-tool-config session) '(:disabled-tools (write))))
+     (let ((explicit (che-agent-profile-prepare-config
+                      (plist-put (copy-sequence config) :profile 'review))))
+       (should (eq (che-agent-profile-id (plist-get explicit :profile-resolved)) 'review)))
+     (setf (che-session-tool-config session) '(:profile review))
+     (should (eq (che-agent-profile-id
+                  (plist-get (che-agent-profile-prepare-config config) :profile-resolved))
+                 'review))
+     (setf (che-session-metadata session) nil
+           (che-session-tool-config session) nil)
+     (should-not (plist-get (che-agent-profile-prepare-config config) :profile-resolved)))))
+
+(ert-deftest che-agent-coding-request-includes-shared-project-rules-and-staged-tools ()
+  "Normal native admission projects both rule sources and the actual coding menu."
+  (che-test-with-temp-dir
+   (let* ((workspace (expand-file-name "workspace/" temp-dir))
+          (shared (expand-file-name "shared.md" temp-dir))
+          (che-project-shared-agents-files (list shared))
+          (che-project-global-agents-file (expand-file-name "absent.md" temp-dir))
+          (che-session-auto-save nil)
+          (session (che-session-create "Native rule admission" 'kimi-code))
+          (user (che-agent-test--user-message))
+          sent menu run)
+     (make-directory workspace)
+     (che-session-metadata-set session 'code-enabled t)
+     (setf (che-session-messages session) (list user))
+     (che-session-set-root-directory session workspace)
+     (che-session-set-working-directory session workspace)
+     (with-temp-file shared (insert "SHARED-CLI-HINT"))
+     (with-temp-file (expand-file-name "AGENTS.md" workspace)
+       (insert "PROJECT-CLI-HINT"))
+     (che-capability-register-profiles)
+     (cl-letf (((symbol-function 'che-llm-request-async)
+                (lambda (_provider messages success _error options)
+                  (setq sent messages menu (plist-get options :tools))
+                  (funcall success '(:content "done"))
+                  'stub)))
+       (setq run (che-agent-test--start-and-settle
+                  (list :provider 'kimi-code
+                        :session session :project-root workspace
+                        :messages (list user) :native-tools t :track-task t :max-steps 2))))
+     (should (eq (che-agent-profile-id (che-agent-run-state-profile run)) 'code))
+     (ert-info ((format "status=%s reason=%s" (che-agent-run-state-status run)
+                        (che-agent-run-state-reason run)))
+       (should sent))
+     (let ((text (mapconcat #'che-message-content sent "\n")))
+       (should (string-match-p "SHARED-CLI-HINT" text))
+       (should (string-match-p "PROJECT-CLI-HINT" text)))
+     (let ((schemas (prin1-to-string menu)))
+       (should (string-match-p "process_run" schemas))
+       (should (string-match-p "programming_capability_activate" schemas))
+       (should-not (string-match-p "daily_calendar_today" schemas)))
+     (should-not (che-session-tool-config session)))))
+
 (ert-deftest che-agent-profile-advertisement-narrows-without-changing-authority ()
   "A runtime tool menu can narrow, but cannot widen, profile authority."
   (che-agent-profile-test--isolated

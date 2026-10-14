@@ -113,7 +113,8 @@ sources has a different fragment digest and is never collapsed.
 
 ## Project Instruction Graph
 
-`che-project` discovers the optional global AGENTS source followed by project
+`che-project` discovers shared user instruction sources, the optional application
+global AGENTS source, followed by project
 instruction files from filesystem root to the target path. At each directory,
 the first existing name in the explicit priority list is selected: AGENTS.md,
 AGENTS.MD, agents.md, CLAUDE.md, CLAUDE.MD, claude.md. These are supported source
@@ -121,6 +122,31 @@ names for one instruction graph, not schema guessing or a second prompt authorit
 Each selected file becomes a separate instruction fragment whose directory
 defines a subtree scope. A co-located CLAUDE file does not duplicate an AGENTS
 source; explicit includes remain the way to compose additional instructions.
+
+Shared user sources default to `~/.agents/AGENTS.md` and
+`~/.config/che.md`. They are explicit configured files, not a recursive
+scan of user configuration. Existing sources are canonicalized and deduplicated
+with the application-global source and ancestors. They carry user authority and
+global scope even outside the project tree; project sources retain their own
+directory scope and project authority. All use the same graph, byte/file budget,
+source annotations and cache invalidation. An absent optional source is omitted;
+an existing unreadable source must not silently disappear. Shared sources do not
+change the trusted project root or authorize effects. Ordinary Markdown links
+are instructions for the Agent, not automatic dependency traversal.
+
+At native coding admission, an absent caller and Session profile selects the
+built-in `code` profile. Explicit caller and Session profiles take precedence;
+ordinary noncoding sessions retain their existing selection. Staging narrows the
+advertised menu, never grants tools excluded by Session policy. Core file edits
+and typed process calls remain available without requiring a plan; optional
+capabilities remain discoverable through normal capability activation.
+
+Native tool descriptions must distinguish a built-in function menu from installed
+external command capabilities. `process_run` can invoke installed executables with
+literal argv, within normal effect/approval/backend policy. An absent specialized
+function is not evidence that an authorized operation is impossible. The Agent
+may discover an executable or read its help through typed processes; inability,
+denial and missing installation remain observable results, not guessed capability.
 
 An AGENTS file may declare dependencies with a hidden JSON directive:
 

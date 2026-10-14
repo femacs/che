@@ -1138,7 +1138,8 @@ doing the work."
           (before nil))
      (che-session-metadata-set session 'activeTaskId "predecessor")
      (che-session-set-tool-config session (list :profile 'code))
-     (che-work-plan-create session "Old work" '(((id . "old") (title . "Old"))))
+     (che-test-plan-mutate #'che-work-plan-create
+                          session "Old work" '(((id . "old") (title . "Old"))))
      (setq before (copy-tree (che-session-metadata session)))
      (let* ((prepared (che-agent-profile-prepare-config
                        (list :session session :task-id "successor" :provider 'deepseek

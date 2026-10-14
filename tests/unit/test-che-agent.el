@@ -4958,7 +4958,7 @@ per piece for that to stop being true."
                  calls)))
        (setq run
              (che-agent-test--start-and-settle
-              (list :provider 'kimi-code :session session
+              (list :provider 'kimi-code :session session :profile 'all
                     :messages (list (che-agent-test--user-message))
                     :max-steps 2)))
        (should-not

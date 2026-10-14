@@ -10,8 +10,8 @@
 
 ;;; Commentary:
 
-;; Project instruction discovery following the pi resource-loader
-;; design: an optional global file first, then AGENTS.md files from
+;; Project instruction discovery: shared user sources and an optional
+;; application-global file first, then AGENTS.md files from
 ;; the filesystem root down to the start directory, root-most first.
 ;; Content is merged with source annotations and capped in size.
 
@@ -32,6 +32,26 @@
   "Optional global project instructions file included before local ones."
   :type 'file
   :group 'chat)
+
+(defcustom che-project-shared-agents-files
+  (list (expand-file-name "~/.agents/AGENTS.md")
+        (expand-file-name "~/.config/che.md"))
+  "Shared user instruction files loaded before application and project rules.
+Only these explicit files are read; their Markdown links are not traversed."
+  :type '(repeat file)
+  :group 'chat)
+
+(defun che-project--global-files ()
+  "Return existing canonical shared and application-global instruction files."
+  (delete-dups
+   (mapcar #'file-truename
+           (seq-filter #'file-exists-p
+                       (delq nil (append che-project-shared-agents-files
+                                         (list che-project-global-agents-file)))))))
+
+(defun che-project--global-source-p (file)
+  "Return non-nil when FILE belongs to configured user-global sources."
+  (member (file-truename file) (che-project--global-files)))
 
 (defcustom che-project-instructions-max-chars 32768
   "Maximum characters of merged project instructions."
@@ -76,9 +96,9 @@ paths root-most first, without duplicates."
   "Return the instruction files that apply to START-DIRECTORY."
   (delete-dups
    (append
-    (when (file-exists-p che-project-global-agents-file)
-      (list che-project-global-agents-file))
-    (che-project-collect-agents-files start-directory))))
+    (che-project--global-files)
+    (mapcar #'file-truename
+            (che-project-collect-agents-files start-directory)))))
 
 (defun che-project--merge-files (files)
   "Return FILES read and joined with a source annotation each, or nil."
@@ -129,6 +149,7 @@ files that were read and their modification times.")
 (defun che-project--graph-config-identity ()
   "Return configuration fields that change instruction graph semantics."
   (list che-project-agents-file-names che-project-global-agents-file
+        che-project-shared-agents-files
         che-project-instruction-max-depth che-project-instruction-max-files
         che-project-instruction-max-bytes))
 
@@ -169,7 +190,7 @@ coarse filesystem clock can produce for two writes in the same second."
         (when-let* ((local
                      (seq-find
                       (lambda (file)
-                        (not (equal file che-project-global-agents-file)))
+                        (not (che-project--global-source-p file)))
                       files)))
           (file-name-directory local))
         directory))))
@@ -236,7 +257,7 @@ coarse filesystem clock can produce for two writes in the same second."
          (queue
           (mapcar
            (lambda (file)
-             (let ((global (equal file che-project-global-agents-file)))
+             (let ((global (che-project--global-source-p file)))
                (list :file (file-truename file) :parent nil :depth 0
                      :global global
                      :scope (if global 'global 'directory)

@@ -548,7 +548,7 @@ the model where to look instead of only that something is missing."
 (defun che-tool-process-register-built-in-tools ()
   "Register the Agent-visible typed process tools."
   (dolist (spec '((process_run "Process Run"
-                   "Run one direct executable. Set operation=process_run. argv contains arguments only: executable=git, argv=[status,--short], never [git,status,--short]. Declare directory, timeoutMs and resources; no shell command strings.")
+                   "Run an installed executable, including CLI tools not represented by built-in functions. Discover a program with executable=which and argv=[program], or read its --help; missing functions do not imply missing external capabilities. Normal effect, approval and backend policy still applies. Set operation=process_run. argv contains arguments only: executable=git, argv=[status,--short], never [git,status,--short]. Declare directory, timeoutMs and resources; no shell command strings.")
                   (process_pipeline "Process Pipeline"
                    "Run a linear typed stdout-to-stdin process pipeline.")))
     (let ((id (nth 0 spec)))

@@ -183,7 +183,7 @@ The control-character class is the same one used by Emacs JSON encoding."
             (push bytes (che-session-publication-json-output-parts cursor))
             (cl-incf (che-session-publication-json-output-bytes cursor) (length bytes))
             (setf (che-session-publication-json-offset cursor) end)
-            (when (>= (che-session-publication-json-output-bytes cursor) 1024)
+            (when (>= (che-session-publication-json-output-bytes cursor) 6144)
               (che-session-publication-json--flush cursor))))
       (if (and (<= end (length expected))
                (eq t (compare-strings bytes nil nil expected start end nil)))

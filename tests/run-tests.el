@@ -138,6 +138,8 @@
                          (che-skill-user-directory . "skills/")))
           (set (car entry) (expand-file-name (cdr entry) che-test-run-root)))
         (setq che-tool-forge-directory (expand-file-name "tools/" che-test-run-root))
+        ;; Never import the operator's shared rules into deterministic fixtures.
+        (setq che-project-shared-agents-files nil)
         (setq che-edit-backup-directory (expand-file-name "backups/" che-test-run-root))
         (setq che-code-intel-index-directory (expand-file-name "index/" che-test-run-root))
         (setq che-log-file (expand-file-name "chat.log" che-test-run-root))

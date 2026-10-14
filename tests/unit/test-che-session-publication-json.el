@@ -357,3 +357,19 @@
     (should (equal expected (apply #'concat (nreverse chunks))))
     (should-not (che-session-publication-json-output-parts cursor))
     (should (= 0 (che-session-publication-json-output-bytes cursor)))))
+
+(ert-deftest che-publication-json-pull-coalesces-large-history-with-bounded-slices ()
+  "A large output must not require a new consumer turn per scalar substring."
+  (let* ((records (list `((text . ,(make-string (* 128 1024) ?a)))))
+         (expected (concat (encode-coding-string (json-encode (car records)) 'utf-8-unix) "\n"))
+         (cursor (che-session-publication-json-create-records-encoder records))
+         chunks)
+    ;; Freeze only the soft wall clock; node, scalar and output bounds remain real.
+    (cl-letf (((symbol-function 'float-time) (lambda (&rest _) 0.0)))
+      (while (eq 'pending (che-session-publication-json-outcome cursor))
+        (che-session-publication-json-step cursor)
+        (when-let* ((chunk (che-session-publication-json-take-chunk cursor)))
+          (should (<= (length chunk) 6144))
+          (push chunk chunks))))
+    (should (< (length chunks) 32))
+    (should (equal expected (apply #'concat (nreverse chunks))))))

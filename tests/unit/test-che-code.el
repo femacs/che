@@ -38,10 +38,10 @@
                  (string-match "Non-negotiable rules:" prompt))))))
 
 (ert-deftest che-code-default-task-rules-enforce-objective-execution ()
-  "Prioritize clear, accurate, verifiable task execution."
+  "Removing the ambiguity refusal leaves the other default interaction rules intact."
   (let ((text (string-join che-code-highest-priority-rules "\n")))
     Prioritize clear, accurate, verifiable task execution.
-    (should (string-match-p "Refuse wrong and ambiguous instructions" text))
+    (should-not (string-match-p "Refuse wrong and ambiguous instructions" text))
     Prioritize clear, accurate, verifiable task execution.
     (should (string-match-p "strike back directly and severely" text))
     (should (string-match-p "highest-priority system rule" text))))

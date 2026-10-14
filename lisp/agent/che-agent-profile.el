@@ -780,9 +780,15 @@ The original session and its message history are never mutated."
          (session-profile
           (and session
                (plist-get (che-session-tool-config session) :profile)))
-         (selected (or (plist-get config :profile) session-profile)))
+         (selected (or (plist-get config :profile) session-profile
+                       (and session
+                            (che-session-metadata-get session 'code-enabled)
+                            'code))))
     (if (null selected)
         config
+      (when (and (eq selected 'code)
+                 (not (gethash 'code che-agent-profile--registry)))
+        (require 'che-capability-packs))
       (let* ((project-root (or (plist-get config :project-root)
                                default-directory))
              (profile (che-agent-profile-resolve selected project-root))

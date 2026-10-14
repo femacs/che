@@ -64,6 +64,18 @@
                               (equal (plist-get param :name) "grammarVersion"))
                             params)))))
 
+(ert-deftest che-tool-process-can-discover-installed-executables ()
+  "External command discovery executes through the ordinary asynchronous tool."
+  (che-test-with-temp-dir
+   (let* ((result (che-tool-process-test--run
+                   (che-tool-process-test--run-operation temp-dir "which" '("which"))))
+          (description (che-forged-tool-description (che-tool-forge-get 'process_run))))
+     (let ((stage (car (alist-get 'stages result))))
+       (should (equal (alist-get 'status stage) "completed"))
+       (should (string-match-p "which" (alist-get 'stdout stage))))
+     (should (string-match-p "installed executable" description))
+     (should (string-match-p "Normal effect, approval and backend policy" description)))))
+
 (ert-deftest che-tool-process-outside-read-requires-exact-approval ()
   "A declared external read must not bypass the exact approval entrypoint."
   (che-test-with-temp-dir
