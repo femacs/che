@@ -18,7 +18,7 @@
   (che-publish-test--git source "config" "remote.origin.pushurl" "git@github.com:fixture/project.git")
   (let ((path (expand-file-name "gh" directory)))
     (with-temp-file path
-      (insert "#!/bin/sh\n" (or script "printf '%s\\n' 'https://github.com/fixture/project/pull/12'\n")))
+      (insert (concat "#!" (executable-find "sh") "\n") (or script "printf '%s\\n' 'https://github.com/fixture/project/pull/12'\n")))
     (set-file-modes path #o700)
     (setenv "PATH" (concat directory ":" (getenv "PATH")))))
 
@@ -27,7 +27,7 @@
     (should (equal "fixture/project" (che-tool-pr--repository url))))
   (dolist (url '("https://token@github.com/fixture/project.git" "https://github.com/fixture/project?token=x"
                  "https://github.com/fixture/project#x" "git@other.invalid:fixture/project.git"
-                 "/tmp/remote" "git@github.com:fixture/project.git\nhttps://github.com/other/project"
+                 "fixture/remote" "git@github.com:fixture/project.git\nhttps://github.com/other/project"
                  "https://github.com/fixture/.." "https://github.com/fixture/.git"))
     (should-error (che-tool-pr--repository url))))
 
@@ -128,7 +128,7 @@
     (should-not (memq 'pr_publish che-capability-review-tools))
     (dolist (language '(en zh-CN))
       (let ((che-language language) (che-prompt-language 'follow))
-        (should (string-match-p "pr_publish" (che-code--compose-system-prompt)))))))
+        (should (string-match-p "pr_publish" (che-tool-guidance-for-tools '(pr_publish pr_inspect pr_ready pr_merge_inspect pr_merge))))))))
 
 (ert-deftest che-tool-pr-schema-survives-frozen-snapshot ()
   (che-publish-test--fixture
@@ -181,7 +181,7 @@
     (let* ((process-environment (copy-sequence process-environment))
            (exec-path (cons temp-dir exec-path))
            (pid-file (expand-file-name "cli-child" temp-dir))
-           (foreign (make-process :name "pr-foreign" :command '("/bin/sleep" "10") :noquery t))
+           (foreign (make-process :name "pr-foreign" :command '("sleep" "10") :noquery t))
            handle result failure tick timer child record)
       (che-pr-test--host source temp-dir
                          (concat "sleep 10 &\nowned_child=$!\nprintf '%s' \"$owned_child\" > "
@@ -257,7 +257,7 @@
       (should (eq 'local (plist-get (che-approval-guard--tool-execution-facts name) :policy)))))
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
-      (should (string-match-p "pr_inspect before pr_ready" (che-code--compose-system-prompt))))))
+      (should (string-match-p "pr_inspect before pr_ready" (che-tool-guidance-for-tools '(pr_publish pr_inspect pr_ready pr_merge_inspect pr_merge)))))))
 
 (ert-deftest che-tool-pr-state-native-observe-and-ready-use-distinct-receipts ()
   (skip-unless (eq system-type 'darwin))
@@ -513,7 +513,7 @@
     (let* ((process-environment (copy-sequence process-environment))
            (exec-path (cons temp-dir exec-path))
            (pid-file (expand-file-name "cli-child" temp-dir))
-           (foreign (make-process :name "pr-foreign" :command '("/bin/sleep" "10") :noquery t))
+           (foreign (make-process :name "pr-foreign" :command '("sleep" "10") :noquery t))
            handle result failure tick timer child record)
       (che-pr-test--host source temp-dir
                          (concat "sleep 10 &\nowned_child=$!\nprintf '%s' \"$owned_child\" > "
@@ -609,7 +609,7 @@
     (should-error (che-tool-pr-merge--validate "pr_merge_status" '(("requestId" . "../12")))))
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
-      (should (string-match-p "pr_merge_inspect" (che-code--compose-system-prompt))))))
+      (should (string-match-p "pr_merge_inspect" (che-tool-guidance-for-tools '(pr_publish pr_inspect pr_ready pr_merge_inspect pr_merge)))))))
 
 (ert-deftest che-tool-pr-merge-hosted-rebase-refuses-before-effect ()
   "Reject even a constructed plan before producing outbound argv."

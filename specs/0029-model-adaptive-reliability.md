@@ -215,7 +215,9 @@ never successful evidence or mutations. Changed companion names or arguments
 cannot reset the progress_report refusal key. Existing refusal warning/stop
 thresholds and global budgets bound correction attempts; no new retry budget is
 allocated. A later valid standalone report follows the unchanged evidence and
-repeat-allowance rules and does not clear refusal counts. This replaces immediate
+repeat-allowance rules and clears the corrected contract refusal under the
+existing capability-recovery rule. Boundary and authorization refusals remain
+enforced. This replaces immediate
 termination on malformed progress-control shape only; Run Stage exclusivity and
 all other control contracts remain unchanged.
 
@@ -507,3 +509,7 @@ skips configured generated directories unless `include_ignored=true`, reads
 literal bytes rather than expanding archives, skips binary/oversized/unreadable
 files and reports the skipped count. Match counts describe returned matches,
 not all excluded files. These are resource bounds, independent of approval mode.
+
+Built-in prose composition follows Spec074: neutral fixed core, menu-scoped
+operational knowledge and distinct protocol branches precede runtime context.
+No prompt text weakens this specification's execution or evidence contracts.

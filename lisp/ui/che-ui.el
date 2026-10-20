@@ -1363,7 +1363,7 @@ that every property of a command is declared once."
   "Return the bounds of a slash command being typed, or nil.
 
 A `/' opening the input area is a command; the same character anywhere
-else is part of a path.  `/path/to/user' has a second slash and is a path
+else is part of a path.  A full filesystem path has a second slash and is a path
 again, so the ambiguity resolves as soon as there is enough to resolve
 it."
   (when-let* ((bounds (che-ui--input-token-bounds))
@@ -6380,16 +6380,11 @@ context remain typed fragments until request projection."
     (let* ((code-prompt (che-ui--code-capability-prompt che--current-session))
            (base-prompt (or code-prompt
                             (che-i18n-prompt 'assistant-persona
-                                              "You are a tool for the work in this project, not a person, coworker, or companion. State what you did, the evidence, and what is still unknown. Do not perform emotion, apology, flattery, or a relationship, and do not estimate effort in human time. Carry out the user's explicit instruction for this turn.")))
+                                              "You are a helpful assistant. Complete the requested work and report actual results, evidence and remaining uncertainty.")))
            (target-note (che-ui--followup-target-note))
-           (prompt (cond
-                    (target-note
-                     (format "%s\n\n%s" base-prompt target-note))
-                    (t
-                     base-prompt)))
            (system-prompt (che-tool-caller-build-system-prompt
-                           prompt (che-ui--step-limit)
-                           che--current-session)))
+                           base-prompt (che-ui--step-limit)
+                           che--current-session nil target-note)))
       (che-log "[TOOLS] System prompt: %s" system-prompt)
       (che-log "[TOOLS] Adding system message to %d user messages" (length messages))
       (cons (make-che-message
@@ -6397,7 +6392,8 @@ context remain typed fragments until request projection."
              :role :system
              :content system-prompt
              :timestamp (current-time)
-             :metadata (list :tool-system-prompt-base prompt))
+             :metadata (list :tool-system-prompt-base base-prompt
+                             :tool-system-prompt-runtime-tail target-note))
             messages))))
 
 (defun che-ui--session-directories-fragment (session root cwd active-target)

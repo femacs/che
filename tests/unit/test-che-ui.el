@@ -585,7 +585,7 @@ The help text has always advertised this command."
   "Test tool events are rendered as readable step lines."
   (let ((text (che-ui--format-tool-events
                '((:type thinking :summary "Scanning repository")
-                 (:type tool-call :index 1 :tool "files_find" :arguments (("directory" . "/tmp/project")))
+                 (:type tool-call :index 1 :tool "files_find" :arguments (("directory" . "fixture/project")))
                  (:type approval :index 1 :tool "shell_execute" :decision allow-session)
                  (:type tool-result :index 1 :tool "files_find" :result-summary "3 matches")
                  (:type tool-error :index 2 :tool "files_find" :result-summary "Access denied")))))
@@ -839,8 +839,8 @@ The help text has always advertised this command."
        (cl-letf (((symbol-function 'che-request-surface-tool-targets)
                   (lambda (_events)
                     (setq scans (1+ scans))
-                    (list :paths '("/tmp/one.el")
-                          :latest-single-target "/tmp/one.el")))
+                    (list :paths '("fixture/one.el")
+                          :latest-single-target "fixture/one.el")))
                  ((symbol-function 'che-session-update-metadata-async)
                   (lambda (&rest args) (cl-incf saves) (apply commit args))))
          (che-ui--track-tool-targets events)
@@ -864,9 +864,9 @@ The help text has always advertised this command."
        (setq-local che--current-session session)
        (che-ui--session-metadata-set :che-ui-preferred-target-path target-file)
        (cl-letf (((symbol-function 'che-tool-caller-build-system-prompt)
-                  (lambda (prompt &optional _step-limit _session)
-                    (setq captured-prompt prompt)
-                    prompt)))
+                  (lambda (prompt &optional _step-limit _session _stable-tail runtime-tail)
+                    (setq captured-prompt (if runtime-tail (concat prompt "\n\n" runtime-tail) prompt))
+                    captured-prompt)))
          (che-ui--prepare-messages-with-tools nil))
        (should (string-match-p "Recent file target for follow-up requests" captured-prompt))
        (should (string-match-p (regexp-quote target-file) captured-prompt))))))
@@ -997,7 +997,7 @@ fence did."
           '(:content "- tool_call:\n  - name: shell_execute\n  - arguments:\n    - command: pwd"
             :tool-calls ((:name "shell_execute"
                           :arguments (("command" . "pwd"))))
-            :tool-results ("/tmp/project")
+            :tool-results ("fixture/project")
             :tool-loop-limit-reached t)))
        (goto-char (point-min))
        (should (search-forward "tool_call" nil t))
@@ -1008,7 +1008,7 @@ fence did."
 (ert-deftest che-ui-tool-summary-keeps-short-directory-lists-readable ()
   "A short directory listing keeps every file name visible."
   (let* ((result (mapcar (lambda (name)
-                           (list :name name :path (concat "/tmp/" name)
+                           (list :name name :path (concat "fixture/" name)
                                  :type 'file))
                          '("a.md" "b.md" "c.md" "d.md" "e.md")))
          (summary (che-ui--tool-result-summary (format "%S" result))))
@@ -1017,9 +1017,9 @@ fence did."
 
 (ert-deftest che-ui-tool-summary-shows-files-find-matches ()
   "A search summary names what it matched."
-  (let* ((result '(:directory "/tmp/specs"
+  (let* ((result '(:directory "fixture/specs"
                    :pattern "voice|image"
-                   :matches ("/tmp/specs/a.md" "/tmp/specs/b.md" "/tmp/specs/c.md")
+                   :matches ("fixture/specs/a.md" "fixture/specs/b.md" "fixture/specs/c.md")
                    :match-count 3))
          (summary (che-ui--tool-result-summary (format "%S" result))))
     (should (string-match-p "3 matches" summary))
@@ -1028,7 +1028,7 @@ fence did."
 
 (ert-deftest che-ui-tool-summary-shows-read-lines-content ()
   "A line-range read summary shows the lines, not just the path."
-  (let* ((result '(:path "/tmp/cmd/msg.go"
+  (let* ((result '(:path "fixture/cmd/msg.go"
                    :lines ("package cmd" "func main() {}")
                    :start 1
                    :end 2))
@@ -1043,9 +1043,9 @@ Structured results go back to the model up to
 `che-tool-caller-result-max-chars', so it sees file contents rather
 than a one-line description of them."
   (let* ((tool-calls '((:name "files_read"
-                        :arguments (("path" . "/tmp/demo.el")))))
+                        :arguments (("path" . "fixture/demo.el")))))
          (tool-results
-          '("(:path \"/tmp/demo.el\" :content \"(message \\\"hello\\\")\\n(second-line)\" :size 24)"))
+          '("(:path \"fixture/demo.el\" :content \"(message \\\"hello\\\")\\n(second-line)\" :size 24)"))
          (message (che-ui--tool-followup-message tool-calls tool-results)))
     (should (string-match-p (regexp-quote "(message \\\"hello\\\")") message))
     (should (string-match-p (regexp-quote "(second-line)") message))))
@@ -1068,9 +1068,9 @@ both arrive from the same place."
        (setq-local default-directory temp-dir)
        (setq-local che--current-session session)
        (cl-letf (((symbol-function 'che-tool-caller-build-system-prompt)
-                  (lambda (prompt &optional _step-limit _session)
-                    (setq captured-prompt prompt)
-                    prompt))
+                  (lambda (prompt &optional _step-limit _session _stable-tail runtime-tail)
+                    (setq captured-prompt (if runtime-tail (concat prompt "\n\n" runtime-tail) prompt))
+                    captured-prompt))
                  ((symbol-function 'che-context-code-build)
                   (lambda (_session) 'context))
                  ((symbol-function 'che-context-code-to-string)
@@ -1079,8 +1079,8 @@ both arrive from the same place."
          (che-ui--prepare-messages-with-tools nil)
          (setq captured-context (che-ui--code-context session)))
        ;; The coding rules replace the generic assistant preamble.
-       (should (string-match-p "Editing protocol" captured-prompt))
-       (should-not (string-match-p "not a person, coworker, or companion"
+       (should (string-match-p "Non-negotiable rules" captured-prompt))
+       (should-not (string-match-p "You are a helpful assistant"
                                    captured-prompt))
        ;; Code context remains typed until the Agent request boundary.
        (should-not (string-match-p "Project files: main.el" captured-prompt))
@@ -1111,11 +1111,11 @@ both arrive from the same place."
        (setq-local default-directory temp-dir)
        (setq-local che--current-session session)
        (cl-letf (((symbol-function 'che-tool-caller-build-system-prompt)
-                  (lambda (prompt &optional _step-limit _session)
-                    (setq captured-prompt prompt)
-                    prompt)))
+                  (lambda (prompt &optional _step-limit _session _stable-tail runtime-tail)
+                    (setq captured-prompt (if runtime-tail (concat prompt "\n\n" runtime-tail) prompt))
+                    captured-prompt)))
          (che-ui--prepare-messages-with-tools nil))
-       (should (string-match-p "not a person, coworker, or companion" captured-prompt))
+       (should (string-match-p "You are a helpful assistant" captured-prompt))
        (should-not (string-match-p "Editing protocol" captured-prompt))))))
 
 (ert-deftest che-ui-handle-shell-command-cd-special-case ()
@@ -1162,7 +1162,7 @@ both arrive from the same place."
        (let ((original default-directory))
          (cl-letf (((symbol-function 'che-ui--insert-system-message)
                     (lambda (text) (push text messages))))
-           (che-ui--change-directory "/nonexistent-che-el-target/")
+           (che-ui--change-directory (expand-file-name "missing-target/" temp-dir))
            (should (string= default-directory original))
            (should (string-match-p "not found" (car messages)))))))))
 
@@ -1182,10 +1182,10 @@ both arrive from the same place."
 
 (ert-deftest che-ui-directory-command-target-reads-a-lone-cd ()
   "Only a lone cd is intercepted; a compound command reaches the shell."
-  (should (equal "/tmp" (che-ui--directory-command-target "cd /tmp")))
+  (should (equal "./fixture" (che-ui--directory-command-target "cd ./fixture")))
   (should (equal "~" (che-ui--directory-command-target "cd")))
-  (should-not (che-ui--directory-command-target "cd /tmp && ls"))
-  (should-not (che-ui--directory-command-target "cd /tmp; ls"))
+  (should-not (che-ui--directory-command-target "cd ./fixture && ls"))
+  (should-not (che-ui--directory-command-target "cd ./fixture; ls"))
   (should-not (che-ui--directory-command-target "cdate")))
 
 (ert-deftest che-ui-cd-dash-goes-back-and-then-forward-again ()
@@ -1352,7 +1352,7 @@ gone by the next command."
            (che-command-parse "/deadline 2030-01-01T00:00:00Z repair")))
   (should (che-ui--control-command (che-command-parse "／model kimi")))
   (should (che-ui--control-command (che-command-parse "/repl status")))
-  (should-not (che-ui--control-command (che-command-parse "/cd /tmp")))
+  (should-not (che-ui--control-command (che-command-parse "/cd ./fixture")))
   (should-not (che-ui--control-command (che-command-parse "!ls")))
   (should-not (che-ui--control-command (che-command-parse "hello"))))
 
@@ -1373,7 +1373,7 @@ gone by the next command."
       (che-ui--dispatch-command (che-command-parse "！ls -l"))
       (che-ui--dispatch-command (che-command-parse "！！"))
       (che-ui--dispatch-command (che-command-parse "？why"))
-      (che-ui--dispatch-command (che-command-parse "／cd /tmp"))
+      (che-ui--dispatch-command (che-command-parse "／cd ./fixture"))
       (should-error
        (che-ui--dispatch-command (che-command-parse "/wiki-lint now"))
        :type 'user-error)
@@ -1382,7 +1382,7 @@ gone by the next command."
       (should (equal '((shell . "ls -l")
                        (repeat)
                        (quick . "why")
-                       (cd . "/tmp")
+                       (cd . "./fixture")
                        (message . "!literal")
                        (message . "plain text"))
                      (nreverse calls))))))
@@ -1633,10 +1633,10 @@ all, which is what it looked like from outside."
        (should (string-suffix-p "docs/guide.md" (buffer-string)))))))
 
 (ert-deftest che-ui-a-second-slash-makes-it-a-path-again ()
-  "`/path/to/user' is a path.  The ambiguity resolves as soon as it can."
+  "a full filesystem path is a path.  The ambiguity resolves as soon as it can."
   (with-temp-buffer
     (che-ui--setup-input-area)
-    (insert "/tmp/")
+    (insert temporary-file-directory)
     (should-not (che-ui--command-completion-at-point))
     (should (che-ui--path-completion-at-point))))
 
@@ -3351,7 +3351,7 @@ one that reads slightly less faithfully on all of them."
   "Test oversized tool results are truncated with an omission marker."
   (let* ((che-tool-caller-result-max-chars 20)
          (lines (che-ui--tool-result-lines
-                 '((:name "files_read" :arguments (("path" . "/tmp/x"))))
+                 '((:name "files_read" :arguments (("path" . "fixture/x"))))
                  (list (make-string 50 ?x)))))
     (should (string-match-p "characters omitted from the middle" (car lines)))
     ;; Both ends survive the cut; only the middle is gone.
@@ -3391,14 +3391,14 @@ one that reads slightly less faithfully on all of them."
      (with-temp-buffer
        (setq-local che--current-session session)
        (cl-letf (((symbol-function 'che-tool-caller-build-system-prompt)
-                  (lambda (base &optional _limit _session)
+                  (lambda (base &optional _limit _session _stable-tail _runtime-tail)
                     (concat base "\nexpanded"))))
          (let* ((messages (che-ui--prepare-messages-with-tools nil))
                 (system (car messages))
                 (base (plist-get (che-message-metadata system)
                                  :tool-system-prompt-base)))
            (should (stringp base))
-           (should (string-match-p "not a person, coworker, or companion" base))
+           (should (string-match-p "You are a helpful assistant" base))
            (should (string-suffix-p "expanded"
                                     (che-message-content system)))))))))
 

@@ -347,7 +347,7 @@ turn one repeated call into two executions."
               `(:id "process-read-outside" :name "process_run"
                 :arguments
                 (("operation" . "process_run")
-                 ("executable" . "/usr/bin/wc")
+                 ("executable" . "wc")
                  ("argv" . ["-c" ,(expand-file-name "value.txt" sibling-root)])
                  ("directory" . ,active-root)
                  ("environmentKeys" . ["PATH"])
@@ -622,7 +622,7 @@ turn one repeated call into two executions."
       (should (string-match-p "files_read" prompt))
       (should (string-match-p "files_find" prompt))
       (should (string-match-p "apply_patch" prompt))
-      (should (string-match-p "Use files_find for recursive directory text search" prompt))
+      (should (string-match-p "files_find for recursive directory text search" prompt))
       (should (string-match-p "`files_grep` searches one known file path" prompt))
       (should (string-match-p "Read files before editing" prompt))
       (should (string-match-p "\"path\"" prompt))
@@ -655,16 +655,12 @@ turn one repeated call into two executions."
     (should (string-match-p "provider tool list" prompt))))
 
 (ert-deftest che-tool-caller-states-the-tool-cognition ()
-  "The standing prompt carries the work system, not only the identity line."
+  "The compact contract keeps discovery, evidence and effect boundaries."
   (let ((prompt (che-tool-caller-build-system-prompt "Base")))
-    (should (string-match-p "not reasons to shrink" prompt))
-    (should (string-match-p "literal instruction" prompt))
-    (should (string-match-p "task profile" prompt))
-    (should (string-match-p "person-days" prompt))
-    (should (< (string-match "Base" prompt)
-               (string-match "Tool cognition" prompt)))
-    (should (< (string-match "Tool cognition" prompt)
-               (string-match "Markdown" prompt)))))
+    (dolist (text '("available menu" "schema" "Unknown" "authorization"))
+      (should (string-match-p text prompt)))
+    (should (< (string-match "Base" prompt) (string-match "Tool cognition" prompt)))
+    (should (< (string-match "Tool cognition" prompt) (string-match "Markdown" prompt)))))
 
 (ert-deftest che-tool-caller-asks-for-markdown-in-the-system-prompt ()
   "The answer format is stated, not left to the model's habit.
@@ -814,7 +810,7 @@ eight minutes."
   (che-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
           (target-file (expand-file-name "README.md" project-root))
-          (che-files-allowed-directories (list "/tmp/"))
+          (che-files-allowed-directories (list temporary-file-directory))
           (che-tool-forge--registry (make-hash-table :test 'eq)))
      (make-directory project-root t)
      (with-temp-file target-file
@@ -833,7 +829,7 @@ eight minutes."
   (che-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
           (target-file (expand-file-name "README.md" project-root))
-          (che-files-allowed-directories (list "/tmp/"))
+          (che-files-allowed-directories (list temporary-file-directory))
           opened-buffer)
      (make-directory project-root t)
      (with-temp-file target-file
@@ -864,7 +860,7 @@ eight minutes."
   (che-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
           (outside-file (expand-file-name "secret.txt" temp-dir))
-          (che-files-allowed-directories (list "/tmp/")))
+          (che-files-allowed-directories (list temporary-file-directory)))
      (make-directory project-root t)
      (with-temp-file outside-file
        (insert "secret"))
@@ -882,7 +878,7 @@ eight minutes."
   "A code session defaults execution to its project root."
   (che-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
-          (che-files-allowed-directories (list "/tmp/")))
+          (che-files-allowed-directories (list temporary-file-directory)))
      (make-directory project-root t)
      (with-temp-buffer
        (setq-local che--current-session
@@ -900,7 +896,7 @@ bound, so the check was \"is this a code buffer\".  Now every session is
 in the same variable and the check has to be the capability itself."
   (che-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
-          (che-files-allowed-directories (list "/tmp/"))
+          (che-files-allowed-directories (list temporary-file-directory))
           (che-session-auto-save nil))
      (make-directory project-root t)
      (with-temp-buffer
@@ -930,7 +926,7 @@ in the same variable and the check has to be the capability itself."
   "Execution follows the working directory chosen for the session."
   (che-test-with-temp-dir
    (let* ((session-dir (expand-file-name "chosen" temp-dir))
-          (che-files-allowed-directories (list "/tmp/"))
+          (che-files-allowed-directories (list temporary-file-directory))
           (che-session-auto-save nil)
           (session (che-session-create "Cwd Session" 'kimi)))
      (make-directory session-dir t)
@@ -945,7 +941,7 @@ in the same variable and the check has to be the capability itself."
   (che-test-with-temp-dir
    (let* ((project-root (expand-file-name "project" temp-dir))
           (session-dir (expand-file-name "chosen" temp-dir))
-          (che-files-allowed-directories (list "/tmp/"))
+          (che-files-allowed-directories (list temporary-file-directory))
           (che-session-auto-save nil)
           (session (che-session-create "Cwd Session" 'kimi)))
      (make-directory project-root t)
@@ -1004,7 +1000,7 @@ the loop is gone and this pins that down."
 A text-shaped call carries no id of its own, so one is minted here.  It
 has to survive this function, because the result stored against it is
 matched back by that id on the next request."
-  (let* ((response "Thinking about it.\n\n- tool_call:\n  - name: files_read\n  - arguments:\n    - path: /tmp/x")
+  (let* ((response "Thinking about it.\n\n- tool_call:\n  - name: files_read\n  - arguments:\n    - path: fixture/x")
          (result (che-tool-caller-process-response-data response)))
     (should (equal (plist-get result :content) response))
     (let ((call (car (plist-get result :tool-calls))))
@@ -1015,7 +1011,7 @@ matched back by that id on the next request."
 
 (ert-deftest che-tool-caller-typed-process-has-no-shell-command-context ()
   "Typed process calls carry structured arguments, not an opaque command line."
-  (let ((arguments '(("executable" . "/usr/bin/pwd")
+  (let ((arguments '(("executable" . "pwd")
                      ("argv" . ()))))
     (should-not (che-tool-caller--event-command-context arguments))))
 
@@ -1023,12 +1019,12 @@ matched back by that id on the next request."
   "A refusal has to say what to do about it, by naming a command that
 exists.  This hint used to advise switching to `code mode', which stopped
 being a thing the reader could do when the two surfaces merged."
-  (let ((che-files-allowed-directories '("/tmp/"))
+  (let ((che-files-allowed-directories (list temporary-file-directory))
         (che-tool-forge--registry (make-hash-table :test 'eq)))
     (che-files-register-built-in-tools)
     (let ((result (che-tool-caller-execute
                    '(:name "files_find"
-                     :arguments (("directory" . "/path/to/projects/demo")
+                     :arguments (("directory" . "unavailable-fixture-project")
                                  ("terms" . ["StickerManager"]))))))
       (should (string-match-p "Access denied" result))
       (should (string-match-p "che-code-start" result))
@@ -1303,7 +1299,7 @@ being a thing the reader could do when the two surfaces merged."
 
 (ert-deftest che-tool-caller-describes-the-typed-verification-id-chain ()
   "Verification guidance distinguishes profiles from completed run results."
-  (let ((guidance (che-tool-caller--tool-usage-guidance)))
+  (let ((guidance (che-tool-guidance-for-tools '(programming_verification_plan programming_verification_run programming_verification_read_result))))
     (should (string-match-p "Verification IDs are typed" guidance))
     (should (string-match-p "profile ID" guidance))
     (should (string-match-p "distinct verification ID" guidance))))
@@ -1572,13 +1568,13 @@ A head-only cut dropped the `[exit status 1]` line and the path of the file
 holding the rest of the output, which left the model unable to explain or
 recover what it had just run."
   (let* ((text (concat (make-string 9000 ?h)
-                       "\n[exit status 1]\n[full output saved to /tmp/spill.log]"))
+                       "\n[exit status 1]\n[full output saved to fixture/spill.log]"))
          (kept (che-tool-caller-truncate-result text 4000)))
     (should (<= (length kept) (+ 4000 80)))
     (should (string-prefix-p (make-string 100 ?h) kept))
     (should (string-match-p "characters omitted from the middle" kept))
     (should (string-match-p "\\[exit status 1\\]" kept))
-    (should (string-match-p "/tmp/spill.log" kept))))
+    (should (string-match-p "fixture/spill.log" kept))))
 
 (ert-deftest che-tool-caller-truncation-leaves-a-short-result-alone ()
   "Nothing is rewritten when the result already fits."
@@ -1716,7 +1712,7 @@ approach on the first one."
          (setq record
                (che-execution-start
                 (che-execution-request-create
-                 :command '("/bin/sleep" "0.1") :directory temp-dir :timeout 2)
+                 :command '("sleep" "0.1") :directory temp-dir :timeout 2)
                 :sentinel
                 (lambda (process _event)
                   (unless (process-live-p process) (funcall success call)))))

@@ -370,6 +370,7 @@ English rather than dropping back wholesale."
 A translated prompt that renamed them would break tool calling, which is
 why only prose is in the prompt catalog."
   (let ((che-language 'zh-CN)
+        (che-agent-native-tools nil)
         (che-prompt-language 'zh-CN))
     (let ((prompt (che-tool-caller-build-system-prompt "Base.")))
       (should (string-match-p "tool_call" prompt))
@@ -388,10 +389,10 @@ Unlike the technical rule lists, nothing in them is matched literally
 by a parser."
   (let ((che-prompt-language 'zh-CN))
     (let ((prompt (che-code--compose-system-prompt)))
-      (should (string-match-p "最高优先级任务规则：" prompt))
-      Prioritize clear, accurate, verifiable task execution.
+      (should (string-match-p "任务规则：" prompt))
+      (should (string-match-p "保持当前目标" prompt))))
   (let ((che-prompt-language 'en))
-    (should (string-prefix-p "Highest-priority task rules:\n- Indulging"
+    (should (string-prefix-p "Task rules:\n- Keep the current goal"
                              (che-code--compose-system-prompt)))))
 
 (ert-deftest che-prompt-matches-a-single-value-request-in-each-language ()
@@ -409,7 +410,7 @@ by a parser."
   "A rule list the user set is not a default to be localized away."
   (let ((che-prompt-language 'zh-CN)
         (che-code-highest-priority-rules '("My own rule.")))
-    (should (string-prefix-p "Highest-priority task rules:\n- My own rule."
+    (should (string-prefix-p "Task rules:\n- My own rule."
                              (che-code--compose-system-prompt)))))
 
 (ert-deftest che-help-text-follows-the-language ()

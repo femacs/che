@@ -1496,7 +1496,9 @@ again even though the native create tool has already disappeared."
                   (che-agent-run-state-max-steps run)
                   (che-agent-run-execution-session run)
                   (concat che-agent--run-stage-system-note "\n\n"
-                          che-agent--progress-system-note)))
+                          che-agent--progress-system-note)
+                  (plist-get (che-message-metadata message)
+                             :tool-system-prompt-runtime-tail)))
            copy))))
    messages))
 

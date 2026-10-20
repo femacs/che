@@ -240,8 +240,8 @@
   "Foreign ownership, metadata/pathspec injection and hidden plan drift refuse."
   (skip-unless (eq system-type 'darwin))
   (che-publish-test--fixture
-    (dolist (path '("../escape" ".git/config" "dir/../fixture.txt" "*.txt" ":/fixture"
-                    "-file" "/absolute" "source/" "fixture.txt\nother"))
+    (dolist (path `("../escape" ".git/config" "dir/../fixture.txt" "*.txt" ":/fixture"
+                    "-file" ,(expand-file-name "absolute" temp-dir) "source/" "fixture.txt\nother"))
       (should-error
        (che-tool-vcs-publish--plan
         (che-publish-test--call "commit" seed (cons "paths" (list path)) (cons "message" "test")))))
@@ -257,7 +257,7 @@
       (let ((other (make-che-session :id "foreign")))
         (let ((che-tool-caller-current-state-session other))
           (should-error (che-tool-vcs-publish--plan call))))
-      (setcdr (assq 'sourceRoot plan) "/foreign/")
+      (setcdr (assq 'sourceRoot plan) (expand-file-name "foreign/" temp-dir))
       (should-error (che-tool-vcs-publish--plan
                      (list :name "vcs_publish" :arguments (list (cons "__normalized_plan" plan))))))))
 
@@ -281,7 +281,7 @@
   (skip-unless (eq system-type 'darwin))
   (che-publish-test--fixture
     (che-publish-test--git source "config" "gpg.format" "openpgp")
-    (che-publish-test--git source "config" "gpg.program" "/usr/bin/false")
+    (che-publish-test--git source "config" "gpg.program" (executable-find "false"))
     (with-temp-file (expand-file-name "fixture.txt" owned) (insert "sign failure change\n"))
     (let ((result (che-publish-test--execute
                    (che-publish-test--call "commit" seed (cons "paths" ["fixture.txt"])
@@ -448,7 +448,7 @@
            (hook (expand-file-name "pre-commit" hooks)))
       (make-directory hooks)
       (with-temp-file hook
-        (insert "#!/bin/sh\nprintf 'hook change\\n' > unexpected.txt\ngit add -- unexpected.txt\n"))
+        (insert (concat "#!" (executable-find "sh") "\nprintf 'hook change\\n' > unexpected.txt\ngit add -- unexpected.txt\n")))
       (set-file-modes hook #o700)
       (che-publish-test--git source "config" "core.hooksPath" hooks)
       (with-temp-file (expand-file-name "fixture.txt" owned) (insert "intended change\n"))
@@ -470,11 +470,11 @@
            (pid-file (expand-file-name "signer-child" temp-dir))
            (gpg (executable-find "gpg"))
            (sibling (make-process :name "publication-sibling"
-                                  :command '("/bin/sleep" "10") :noquery t))
+                                  :command '("sleep" "10") :noquery t))
            handle timer tick result failure child)
       (should gpg)
       (with-temp-file wrapper
-        (insert "#!/bin/sh\nsleep 5 &\nowned_child=$!\nprintf '%s' \"$owned_child\" > "
+        (insert (concat "#!" (executable-find "sh") "\nsleep 5 &\nowned_child=$!\nprintf '%s' \"$owned_child\" > ")
                 (shell-quote-argument pid-file)
                 "\nwait \"$owned_child\"\nexec " (shell-quote-argument gpg) " \"$@\"\n"))
       (set-file-modes wrapper #o700)
@@ -536,7 +536,7 @@
     (should (member che-approval-guard--owned-publication-rule che-approval-guard--builtin-rules))
     (dolist (language '(en zh-CN))
       (let ((che-language language) (che-prompt-language 'follow))
-        (should (string-match-p "vcs_publish" (che-code--compose-system-prompt)))))))
+        (should (string-match-p "vcs_publish" (che-tool-guidance-for-tools '(vcs_publish))))))))
 
 
 (ert-deftest che-tool-vcs-publish-linked-source-signed-delivery ()

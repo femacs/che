@@ -665,8 +665,8 @@ car collects the messages of every request."
       (should (stringp (che-agent-run-state-run-id run-a)))
       (should-not (equal (che-agent-run-state-run-id run-a)
                          (che-agent-run-state-run-id run-b)))
-      (puthash "/tmp/only-a" 'observed read-set-a)
-      (should-not (gethash "/tmp/only-a" read-set-b)))))
+      (puthash "fixture/only-a" 'observed read-set-a)
+      (should-not (gethash "fixture/only-a" read-set-b)))))
 
 (ert-deftest che-agent-tracked-run-is-a-durable-foreground-task ()
   "A UI-style run records one terminal task and clears its live marker."
@@ -1604,7 +1604,7 @@ steps spent on the question left the correction two."
             '(:tool-calls nil :parse-error t))))
   (let ((text (che-agent--default-followup-text
                (list :tool-calls '((:name "files_read"
-                                     :arguments (("path" . "/tmp/x"))))
+                                     :arguments (("path" . "fixture/x"))))
                      :tool-results (list (make-string 50 ?x))
                      :parse-error nil))))
     (should (string-match-p "files_read" text))
@@ -2136,7 +2136,9 @@ steps spent on the question left the correction two."
                    ((:id "p2" :name "progress_report"
                      :arguments (("objective" . "Wait") ("finding" . "Poll owned job")
                                  ("evidence" . []) ("next_action" . "Poll")
-                                 ("repeat_calls" . 2) ("stop_condition" . "Terminal")))))
+                                 ("repeat_calls" . 2) ("stop_condition" . "Terminal")
+                                 ("repeat_call" . (("name" . "files_read")
+                                                   ("arguments" . (("path" . "poll")))))))))
                   (:content "done")) calls))
               ((symbol-function 'che-tool-caller-execute-async)
                (lambda (&rest _) (cl-incf ordinary) (error "Unexpected effect"))))
@@ -2146,7 +2148,7 @@ steps spent on the question left the correction two."
     (should (eq 'completed (che-agent-run-state-status run)))
     (should (= ordinary 0))
     (should (= (length (car calls)) 3))
-    (should (= 1 (che-agent-progress-state-same-refusal-count
+    (should (= 0 (che-agent-progress-state-same-refusal-count
                   (che-agent-run-state-progress-state run))))
     (should (= 2 (che-agent-progress-state-repeat-remaining
                   (che-agent-run-state-progress-state run))))
@@ -2199,12 +2201,12 @@ steps spent on the question left the correction two."
 (ert-deftest che-agent-context-tool-call-restores-session-decoded-object-keys ()
   "Native Session decoding must not make a valid sealed call unrestorable."
   (let* ((call '(("id" . "call-restored") ("name" . "files_find")
-                ("arguments" . (("directory" . "/tmp/") ("terms" . ["needle"])))))
+                ("arguments" . (("directory" . "fixture/") ("terms" . ["needle"])))))
          (decoded (che-session--decoded-json-value
                    (json-parse-string (json-encode call) :object-type 'hash-table
                                       :array-type 'array))))
     (should (equal '(:id "call-restored" :name "files_find"
-                        :arguments (("directory" . "/tmp/") ("terms" . ["needle"])))
+                        :arguments (("directory" . "fixture/") ("terms" . ["needle"])))
                    (che-agent--restore-context-tool-call decoded)))
     (should-error (che-agent--restore-context-tool-call
                    (append decoded '(("name" . "duplicate")))))
@@ -5140,8 +5142,8 @@ per piece for that to stop being true."
        (when (eq surface 'prepared)
          (push (make-che-message
                 :id "system-tools" :role :system :content "old projection"
-                :metadata (list :tool-system-prompt-base
-                                (concat coding "\nCaller target note")))
+                :metadata (list :tool-system-prompt-base coding
+                                :tool-system-prompt-runtime-tail "Caller target note"))
                messages))
        (let ((original (and (eq surface 'prepared) (che-message-content (car messages)))))
          (cl-letf (((symbol-function 'che-llm-request-async)

@@ -37,7 +37,7 @@
                   (eq name 'pr_workflow_rerun)))))
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
-      (should (string-match-p "pr_workflow_rerun" (che-code--compose-system-prompt)))))
+      (should (string-match-p "pr_workflow_rerun" (che-tool-guidance-for-tools '(pr_workflow_inspect pr_workflow_rerun))))))
   (should (string-match-p "ALLOW: closed native pr_workflow_inspect" (che-approval-guard--system-prompt)))
   (dolist (path '("../review.yml" ".github/workflows/../review.yml" ".github/workflows/review.yml@main"))
     (should-error (che-tool-pr-workflow--path path))))

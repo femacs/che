@@ -44,7 +44,7 @@
     (should (memq 'outbound (che-forged-tool-effects tool)))
     (should (memq 'pr_thread_reply che-capability-programming-workspace-tools))
     (should-not (memq 'pr_thread_reply che-capability-review-tools))
-    (should (string-match-p "pr_thread_reply" (che-code--compose-system-prompt)))))
+    (should (string-match-p "pr_thread_reply" (che-tool-guidance-for-tools '(pr_thread_reply))))))
 
 (ert-deftest che-tool-pr-thread-reply-frozen-provider-definition-is-complete ()
   (che-publish-test--fixture
@@ -231,7 +231,7 @@
             (che-pr-threads-test--host source temp-dir (che-pr-reply-test--observed seed))
             (setq id (alist-get 'observationId
                                (che-publish-test--execute (che-pr-threads-test--call "pr_threads" seed) session))
-                  foreign (make-process :name "review-reply-foreign" :command '("/bin/sleep" "10") :noquery t))
+                  foreign (make-process :name "review-reply-foreign" :command '("sleep" "10") :noquery t))
             (che-pr-test--host source temp-dir
                               (concat "sleep 10 &\nowned_child=$!\nprintf '%s' \"$owned_child\" > "
                                       (shell-quote-argument pid-file) "\nwait \"$owned_child\"\n"))

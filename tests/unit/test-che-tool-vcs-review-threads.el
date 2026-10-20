@@ -47,7 +47,7 @@
                  (if (eq name 'pr_threads) 10 7)))))
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
-      (should (string-match-p "pr_thread_resolve" (che-code--compose-system-prompt)))))
+      (should (string-match-p "pr_thread_resolve" (che-tool-guidance-for-tools '(pr_thread_resolve))))))
   (che-publish-test--fixture
     (let ((call (che-pr-threads-test--call "pr_threads" seed)))
       (should-error

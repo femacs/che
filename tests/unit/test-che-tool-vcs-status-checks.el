@@ -32,7 +32,7 @@
   (should (string-match-p "ALLOW: closed native pr_checks" (che-approval-guard--system-prompt)))
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
-      (should (string-match-p "Use pr_checks" (che-code--compose-system-prompt))))))
+      (should (string-match-p "Use pr_checks" (che-tool-guidance-for-tools '(pr_checks)))))))
 
 (ert-deftest che-tool-pr-checks-native-read-preserves-statuses-and-cleans-receipt ()
   (che-publish-test--fixture

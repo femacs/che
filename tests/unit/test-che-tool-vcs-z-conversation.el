@@ -66,7 +66,7 @@
   (dolist (language '(en zh-CN))
     (let ((che-language language) (che-prompt-language 'follow))
       (dolist (name che-tool-conversation--names)
-        (should (string-match-p name (che-code--compose-system-prompt))))))
+        (should (string-match-p name (che-tool-guidance-for-tools (mapcar #'intern che-tool-conversation--names)))))))
   (che-conversation-test--fixture
     (let* ((snapshot (che-test-run-capability--capture session 'kimi-code "k3-256k" "conversation-schema" 1))
            (restored (che-run-capability-from-alist (che-run-capability-to-alist snapshot))))
@@ -278,7 +278,7 @@
   (che-conversation-test--fixture
     (let* ((process-environment (copy-sequence process-environment))
            (exec-path (cons temp-dir exec-path))
-           (sibling (make-process :name "conversation-sibling" :command '("/bin/sleep" "10") :noquery t))
+           (sibling (make-process :name "conversation-sibling" :command '("sleep" "10") :noquery t))
            (pid-file (expand-file-name "host-child" temp-dir))
            handle timer ticks result failure child)
       (unwind-protect

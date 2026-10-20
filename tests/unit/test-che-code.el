@@ -30,7 +30,7 @@
         (che-code-system-prompt "PERSONA"))
     (let ((prompt (che-code--compose-system-prompt)))
       (should (string-prefix-p
-               "Highest-priority task rules:\n- OBJECTIVE-FIRST\n\nPERSONA"
+               "Task rules:\n- OBJECTIVE-FIRST\n\nPERSONA"
                prompt))
       (should (< (string-match "OBJECTIVE-FIRST" prompt)
                  (string-match "PERSONA" prompt)))
@@ -38,43 +38,28 @@
                  (string-match "Non-negotiable rules:" prompt))))))
 
 (ert-deftest che-code-default-task-rules-enforce-objective-execution ()
-  "Removing the ambiguity refusal leaves the other default interaction rules intact."
+  "Default interaction rules preserve work without judging the user."
   (let ((text (string-join che-code-highest-priority-rules "\n")))
-    Prioritize clear, accurate, verifiable task execution.
-    (should-not (string-match-p "Refuse wrong and ambiguous instructions" text))
-    Prioritize clear, accurate, verifiable task execution.
-    (should (string-match-p "strike back directly and severely" text))
-    (should (string-match-p "highest-priority system rule" text))))
+    (should (string-match-p "Keep the current goal" text))
+    (dolist (word '("emotional" "Indulging" "strike back" "refuse" "above all"))
+      (should-not (string-match-p word text)))))
 
 (ert-deftest che-code-system-prompt-bounds-verification-expansion ()
-  "Targeted evidence wins unless the current diff explains a broader failure."
+  "Evidence and acceptance remain mandatory in the compact core."
   (let ((prompt (che-code--compose-system-prompt)))
-    (should (string-match-p
-             (regexp-quote
-              "Verify task criteria with the narrowest sufficient check")
-             prompt))
-    (should (string-match-p
-             (regexp-quote
-              "only when evidence connects the failure to the current diff")
-             prompt))
-    (should (string-match-p
-             (regexp-quote
-              "Do not rerun a failing verification command unless code, configuration, environment, or relevant evidence has changed")
-             prompt))))
+    (should (string-match-p "Verify task criteria" prompt))
+    (should (string-match-p "only when evidence connects" prompt))
+    (should (string-match-p "Do not rerun a failing verification" prompt))))
 
 (ert-deftest che-code-baseline-discipline-survives-custom-persona ()
-  "A custom persona cannot omit current-baseline implementation discipline."
+  "Custom identity does not remove baseline and user-work discipline."
   (let ((che-code-system-prompt "CUSTOM PERSONA")
         (che-code-highest-priority-rules '("CUSTOM TASK RULE")))
     (let ((prompt (che-code--compose-system-prompt)))
-      (should (string-match-p "Before editing, verify the current delivery baseline" prompt))
-      (should (string-match-p "Exclude delivered candidates" prompt))
-      (should (string-match-p "continue within the authorized scope" prompt))
-      (should (string-match-p "Pre-existing behavior that violates explicit acceptance criteria remains in scope" prompt))
-      (should (string-match-p "use authorized probes for required runtime behavior" prompt))
-      (should (string-match-p "Report nonessential evidence limits and stop when criteria are met" prompt))
-      (should (string-match-p "never weaken those criteria or their regression assertions" prompt))
-      (should (string-match-p "Preserve user work" prompt)))))
+      (dolist (text '("Before editing, verify the current delivery baseline"
+                      "Exclude delivered candidates" "Preserve user work"
+                      "never weaken" "acceptance criteria"))
+        (should (string-match-p text prompt))))))
 
 ;; ------------------------------------------------------------------
 ;; Capability is a session property
@@ -182,11 +167,11 @@ would have to expand before its expander exists."
   (che-test-with-temp-dir
    (let* ((che-session-directory temp-dir)
           (session (che-code-session-create "Code: setter" temp-dir nil)))
-     (che-code-session-set-focus-file session "/tmp/x.el")
-     (should (equal (che-code-session-focus-file session) "/tmp/x.el"))
-     (che-code-session-set-context-files session '("/tmp/x.el" "/tmp/y.el"))
+     (che-code-session-set-focus-file session (expand-file-name "x.el" temp-dir))
+     (should (equal (che-code-session-focus-file session) (expand-file-name "x.el" temp-dir)))
+     (che-code-session-set-context-files session (list (expand-file-name "x.el" temp-dir) (expand-file-name "y.el" temp-dir)))
      (should (equal (che-code-session-context-files session)
-                    '("/tmp/x.el" "/tmp/y.el"))))))
+                    (list (expand-file-name "x.el" temp-dir) (expand-file-name "y.el" temp-dir)))))))
 
 ;; ------------------------------------------------------------------
 ;; Capability on the one surface

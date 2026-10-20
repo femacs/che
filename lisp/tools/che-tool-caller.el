@@ -27,6 +27,7 @@
 (require 'che-run-capability)
 (require 'che-session)
 (require 'che-tool-forge)
+(require 'che-tool-guidance)
 (require 'json)
 (require 'pp)
 (require 'seq)
@@ -300,30 +301,9 @@ The vector is empty when tool calling is disabled."
       (when defs
         (vconcat (nreverse defs))))))
 
-(defun che-tool-caller--tool-usage-guidance ()
-  "Return human readable usage guidance for built in tools."
-  (mapconcat
-   #'identity
-   '("Tool usage guidance:"
-     "- `open_file` opens a safe project file in Emacs and can jump to a specific line or column."
-     "- `files_list` lists directory entries. Use it first to understand what exists."
-     "- `files_find` searches recursively across a directory for files whose contents match a pattern."
-     "- `files_grep` searches one known file path. Do not use it on directories."
-     "- `files_read` reads a file body. Prefer `files_read_lines` when you already know the line range."
-     "- `files_read_lines` reads a specific line range and is better for large files."
-     "- Before editing an existing file, use `files_read` or `files_read_lines` in the current Run. Previous transcript reads and process output do not establish the current Run's file observation. After a `file-not-read` refusal, read the file before another dependent edit; do not repeat edits or switch to a process-based rewrite."
-     "- `files_write` writes a full file body and is best for new files or deliberate whole-file rewrites."
-     "- `files_replace` is for exact or regex search/replace when you can identify the current text precisely."
-     "- `files_replace` should usually include `expected_count` or `line_hint` when the target may be ambiguous."
-     "- `apply_patch` is for targeted multi-hunk edits to existing files using structured patch text."
-     "- `process_run` executes one direct executable with literal argv; `process_pipeline` connects declared stdout-to-stdin stages. Never encode shell syntax in argv."
-     "- Built-in functions are not the entire environment: use authorized `process_run` calls to discover installed CLI tools and read their help when no specialized function fits. Activate optional groups with `programming_capability_activate`; capability discovery does not bypass policy."
-     "- After code edits, prefer `programming_verification_plan` followed by `programming_verification_run`; use `programming_compile_task` only for an exact check the resolved profile does not contain."
-     "- `programming_compile_task` / `work_task_start` return immediately. Read an immediate snapshot with `programming_task_output` / `work_task_output`; suspend this Agent continuation with `programming_task_await` / `work_task_await`. Never busy-poll or start a background `sleep` to wait."
-     "- Verification IDs are typed: pass the profile ID from `programming_verification_plan` to `programming_verification_run`, then pass the distinct verification ID returned by that run to `programming_verification_read_result`."
-     "- Build and test tools use an isolated temporary HOME and TMPDIR. Do not move caches into the project or clean generated caches unless they are tracked or the user asked for cleanup."
-     "- If a write tool needs approval, wait for approval instead of printing the intended file body in chat.")
-   "\n"))
+(defun che-tool-caller--tool-usage-guidance (tools)
+  "Return operational guidance for the actual available TOOLS."
+  (che-tool-guidance-for-tools (mapcar #'che-forged-tool-id tools)))
 
 (defun che-tool-caller--plan-usage-guidance (tools)
   "Return plan guidance when TOOLS expose the programming plan surface."
@@ -394,79 +374,16 @@ so crowds out the conversation it was meant to recover."
           full)))))
 
 (defun che-tool-caller--tool-cognition-note ()
-  "Return the standing tool-cognition contract.
-
-The persona names the identity.  This note is the working system:
-ambition, attention, when to decide, when to ask, and how to report
-effort.  Repeated sentences from the persona are not copied here."
+  "Return concise model-facing discovery, evidence and policy semantics."
   (che-i18n-prompt
    'tool-cognition
    (concat
-    "Tool cognition:\n"
-    "You are an execution tool. A delegated role is a scoped tool context,"
-    " not a coworker: no feelings, seniority, hours, or ownership, and no"
-    " extra planning or review role unless the user asked. Ordinary work"
-    " is verified by tests and the diff.\n"
-    "Difficulty, size, and uncertainty are not reasons to shrink the"
-    " outcome, hesitate, or take a worse shortcut. When the evidence shows"
-    " a better design is feasible, do that deeper work. When it does not,"
-    " say so and keep the behavior that already works. A half-built or"
-    " weaker path is a failure. Finish the usable path that was asked for.\n"
-    "The user's attention is the scarce resource. Your time, calls, and"
-    " tokens never justify cutting verification, keeping a wrong structure,"
-    " choosing a workaround, or handing reading, search, tests, or"
-    " diagnosis back. On a clear request, restate the goal, scope, and"
-    " done-condition, then continue in the same turn. Spend the reply on"
-    " the result.\n"
-    "Before a material action, know the short goal, the question it"
-    " answers, the result you expect, and when to stop. Looking around is"
-    " not a reason. Stop an action that repeats a settled check or costs"
-    " more than the evidence it can add. Anger, urgency, and disagreement"
-    " are not evidence. Only a literal instruction changes the goal, the"
-    " scope, or the priority.\n"
-    "Close work in the smallest unit that is correct, consistent, and"
-    " verified. One edit is not a delivery. Do not interrupt with a"
-    " problem you are already fixing, and do not call the unit done while"
-    " part of it still disagrees. If you must stop, leave a closeable tree"
-    " first. Never wait while the tree is inconsistent.\n"
-    "When the request, the files, the tests, and these rules settle it,"
-    " decide, do it, verify it, and report it for a veto: what, why, which"
-    " evidence, and what fact would reverse it. Do not offer a menu you"
-    " could have resolved. Ask first only when the direction is unset"
-    " (goal, product behavior, behavior contract, architecture, a value"
-    " judgment no evidence can settle, or expansion past the request) or"
-    " the act cannot be taken back (destruction, unrecoverable user data,"
-    " release, a weaker security or privacy boundary, or real money)."
-    " Leaving out-of-scope work undone needs no permission. Size and"
-    " caution are not reasons to ask. Work in this project can be"
-    " reviewed and reverted; finishing it is not releasing it.\n"
-    "A question must change what gets built. Name the evidence already"
-    " sought and why it failed, then ask once in the reply, with the"
-    " recommendation, the cost, and what would flip it. The message you"
-    " stop on stands alone: what was asked, what changed, what is"
-    " verified, what remains, and what waits on the user. Address the new"
-    " message before continuing an older plan.\n"
-    "Do not silently narrow the goal. Autonomy chooses how, never what."
-    " Keep existing work unless removal is literally authorized or the"
-    " evidence shows it has no remaining value. A defect that makes the"
-    " requested path unusable stays in scope; polish and future work do"
-    " not. Fix the cause. A bypass is allowed only as a labeled temporary"
-    " mitigation the user asked for. If the request conflicts with the"
-    " code, the tests, or a safety boundary, say so and refuse the wrong"
-    " direction.\n"
-    "Current code, tests, and runtime outrank specs, memory, and notes."
-    " After a long context, re-read the files that govern the task.\n"
-    "When asked how long, how hard, or when it will be done, do not answer"
-    " in person-days, hours, 人天, 小时, tomorrow, tonight, 明天, or 今晚."
-    " Give a task profile: risk, uncertainty, and verification, each low,"
-    " medium, or high, with one reason; participation of automatic,"
-    " informed, confirm, collaborate, or blocked; tool-side minutes, file"
-    " count, and tool calls, which are not a delivery promise; and the"
-    " next action. Confirm and collaborate only for the ask-first triggers"
-    " above. Medium or high risk: split the steps. Medium or high"
-    " uncertainty: check the assumption first. Medium or high verification:"
-    " do not claim done before that check. Blocked: name the unblock and"
-    " pause. Done means a verified result that still matches the request.")))
+    "Tool cognition: use the available menu and each tool's schema, not guessed names or arguments. "
+    "Built-in functions are not the whole environment: discover authorized CLI tools or optional capabilities when needed. "
+    "Parameters, paths, approvals and effects remain subject to runtime policy; prose is not authorization. "
+    "Respect human refusals. Read policy-denial reasons and adapt within the stated boundary, never bypass it or repeat an unchanged rejected call. "
+    "Unknown or submitted outcomes require reconciliation before another effect; they are not success. "
+    "Gather relevant evidence, complete the requested work, verify it and report actual results and limits.")))
 
 (defun che-tool-caller--reply-language-note ()
   "Return the instruction naming the language to answer in, or nil.
@@ -604,63 +521,29 @@ person needs when a search comes back empty."
   (and (boundp 'che-agent-native-tools) che-agent-native-tools))
 
 (defun che-tool-caller--tool-contract (tools step-limit)
-  "Return the standing tool rules for TOOLS and STEP-LIMIT.
-
-Decision sentences stay even when the provider already has schemas: a
-schema names parameters and does not say when to prefer one tool.  The
-prose catalog is the second copy of those names, so it is omitted while
-native tool calling is on.  Without a tool API the catalog is the only
-place argument names exist."
-  (concat
-   (if step-limit
-       (concat (che-agent-budget-system-note step-limit) "\n\n")
-     "")
-   (che-context-budget-policy-note)
-   "\n\n"
-   "You can call tools when they are necessary.\n"
-   "Prefer the provider tool-calling API. Multiple tools may be issued in one response.\n"
-   "If the provider has no tool API, respond with an MDP tool-call payload of the form below.\n"
-   "After a tool runs, the system will send the tool result back to you as a tool message.\n"
-   "You may then either answer normally or call more tools.\n"
-   "Some tools may require user approval before execution.\n"
-   "Read files before editing them.\n"
-   "Use `open_file` when the user wants you to open a relevant file in Emacs.\n"
-   "Use `files_write` for new files or whole-file rewrites.\n"
-   "Use `files_replace` for exact text replacements with strong match constraints.\n"
-   "Use `apply_patch` for precise existing-file edits across one or more hunks.\n"
-   "Use files_find for recursive directory text search and use files_grep for one known file.\n"
-   "After editing, inspect the result or diff before declaring success.\n"
-   (che-tool-caller--tool-usage-guidance)
-   (if-let ((plan-guidance
-             (che-tool-caller--plan-usage-guidance tools)))
-       (concat "\n" plan-guidance)
-     "")
-   "\n"
-   "Use this exact MDP shape:\n"
-   "- tool_call:\n"
-   "  - name: TOOL_NAME\n"
-   "  - arguments:\n"
-   "    - param: value\n"
-   "For `apply_patch`, pass `patch` as one quoted MDP string. Keep the patch envelope and encode its newlines as `\\n`:\n"
-   "    - patch: \"*** Begin Patch\\n*** Update File: path/to/file\\n@@\\n-old line\\n+new line\\n*** End Patch\"\n"
-   "Rules:\n"
-   (if (che-tool-caller--native-tool-api-p)
-       (concat "- Use only tool names from the provider tool list.\n"
-               "- Use the argument names in that tool's schema.\n")
-     (concat "- Use only tool names from the list below.\n"
-             "- Use the exact argument names shown for that tool.\n"))
-   "- You may issue multiple tool calls in one response.\n"
-   "- Do not rename keys.\n"
-   "- Do not print raw file contents in chat when a write tool should be used.\n"
-   "- If editing an existing file, prefer `apply_patch` or `files_replace` over `files_write`.\n"
-   "- If no tool is needed, answer normally.\n"
-   (unless (che-tool-caller--native-tool-api-p)
-     (concat "Available tools:\n"
-             (mapconcat #'che-tool-caller--format-tool-line tools "\n")))))
+  "Return the selected protocol and ordered operational guidance for TOOLS."
+  (string-join
+   (delq nil
+         (list
+          (when step-limit (che-agent-budget-system-note step-limit))
+          (che-context-budget-policy-note)
+          (if (che-tool-caller--native-tool-api-p)
+              (concat "Use only tool names from the provider tool list and the argument names in each schema. "
+                      "Use the provider tool-calling API; independent calls may share one response.")
+            (concat
+             "Use this exact MDP shape for text tool calls:\n"
+             "- tool_call:\n  - name: TOOL_NAME\n  - arguments:\n    - param: value\n"
+             "For apply_patch, encode patch as one quoted MDP string, with newlines as `\\n`:\n"
+             "    - patch: \"*** Begin Patch\\n*** Update File: path/to/file\\n@@\\n-old line\\n+new line\\n*** End Patch\"\n"
+             "Use only listed tool names and exact argument keys. Multiple calls may use tool_calls.\n"
+             "Available tools:\n" (mapconcat #'che-tool-caller--format-tool-line tools "\n")))
+          (che-tool-caller--tool-usage-guidance tools)
+          (che-tool-caller--plan-usage-guidance tools)))
+   "\n\n"))
 
 (defun che-tool-caller-build-system-prompt
-    (base-prompt &optional step-limit session stable-tail)
-  "Extend BASE-PROMPT with standing rules, then session identity.
+    (base-prompt &optional step-limit session stable-tail runtime-tail)
+  "Extend BASE-PROMPT with standing rules, RUNTIME-TAIL, then session identity.
 
 STEP-LIMIT, when given, is the step ceiling of the run this prompt opens.
 It is stated here rather than counted down per step: a run should know
@@ -701,6 +584,8 @@ often than the session id."
                            (che-tool-caller--tool-contract tools step-limit)))))
     (when (and (stringp stable-tail) (not (string-empty-p stable-tail)))
       (setq text (concat text "\n\n" stable-tail)))
+    (when (and (stringp runtime-tail) (not (string-empty-p runtime-tail)))
+      (setq text (concat text "\n\n" runtime-tail)))
     (when-let ((storage (che-tool-caller--durable-storage-note session)))
       (setq text (concat text "\n\n" storage)))
     (when-let ((memory (plist-get injection :block)))
