@@ -135,6 +135,7 @@ Returns the list of files that were loaded."
 (require 'che-align)
 (require 'che-markdown)
 (require 'che-mdp)
+(require 'che-eliscript)
   (require 'che-memory)
   (require 'che-work-context)
 (require 'che-settings)

@@ -1,6 +1,11 @@
 # Compiled Emacs Lisp
 *.elc
 
+# Compiled Eliscript artifacts
+/lisp/core/che-eliscript-kernel.mjs
+/lisp/core/che-eliscript-kernel.mjs.map
+/lisp/core/che-eliscript-kernel.mjs.sha256
+
 # Packaging
 *.tar
 *.zip
