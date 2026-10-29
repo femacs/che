@@ -9,32 +9,25 @@
 ;; Hosts che's pure Tier-1 Emacs Lisp modules inside a persistent
 ;; `emacs-compat' session on the JavaScript worker and exposes both
 ;; generic (`callElisp', `invokeElisp', `evalElisp') and batch
-;; publication/restoration entry points without touching Emacs UI state.
+;; publication/restoration/verification entry points without touching
+;; Emacs UI state.
 
 ;;; Code:
 
 (module che.core.eliscript-kernel
-  (import "../../../../eliscript/runtime/emacs-compat.mjs"
-          createCompatSession evalCompatProgram callCompatElisp invokeCompatFunction)
+  (import "eliscript/runtime/emacs-compat"
+          createCompatSession registerCompatModule
+          evalCompatProgram callCompatElisp evalCompatElisp invokeCompatFunction)
 
   (defconst che-kernel-prelude
     "(progn
        (defvar che-eliscript-host-p t
          \"Non-nil when executing inside the Eliscript worker runtime.\")
-       (unless (fboundp 'emacs-pid)
-         (defun emacs-pid () 1000))
-       (unless (fboundp 'system-name)
-         (defun system-name () \"che-eliscript-worker\"))
-       (unless (fboundp 'temporary-file-directory)
-         (defun temporary-file-directory () \"/tmp/\"))
-       (unless (fboundp 'file-truename)
-         (defun file-truename (path) (expand-file-name path)))
-       (dolist (feat '(che-session che-context che-event
-                       che-model-capabilities che-agent che-ui))
+       (dolist (feat '(che-session che-session-publication-check
+                       che-session-model-preparation che-context che-event
+                       che-config che-provider-auth che-llm
+                       che-agent-core che-agent che-ui))
          (provide feat))
-       (defun che-eliscript-kernel--eval-sexp (program)
-         \"Read and evaluate one Elisp S-expression string PROGRAM.\"
-         (eval (car (read-from-string program)) t))
        (defun che-eliscript-kernel--publication-encode (records)
          \"Capture and encode RECORDS into exact UTF-8 JSONL text in one pass.\"
          (let ((captured
@@ -133,12 +126,39 @@
     (invokeCompatFunction session name arguments))
 
   (defun evalElisp (program)
-    (callCompatElisp session "che-eliscript-kernel--eval-sexp"
-                     (str "(" (JSON/stringify program) ")")))
+    (evalCompatElisp session program))
 
-  (defun loadElispSource (source)
-    (evalCompatProgram source (js-object :session session))
+  (defun loadElispSource (source &optional filename)
+    (evalCompatProgram source (js-object :session session :filename filename))
     t)
+
+  (defun verifyRepositoryModules (entries)
+    (let ((verify-session (createCompatSession))
+          (loaded 0)
+          (failures (js-array)))
+      (js-call entries :forEach
+               (lambda (item)
+                 (registerCompatModule verify-session
+                                       (aref item 0)
+                                       (aref item 2)
+                                       (aref item 1))))
+      (js-call entries :forEach
+               (lambda (item)
+                 (try
+                   (progn
+                     (evalCompatProgram (aref item 2)
+                                        (js-object :session verify-session
+                                                   :filename (aref item 1)))
+                     (setq loaded (+ loaded 1)))
+                   (catch err
+                     (js-call failures :push
+                              (js-object :feature (aref item 0)
+                                         :file (aref item 1)
+                                         :error (get err :message)))))))
+      (js-object :total (js-length entries)
+                 :loaded loaded
+                 :failed (js-length failures)
+                 :failures failures)))
 
   (defun elispModules ()
     (js-call elisp-module-names :slice))
@@ -154,6 +174,6 @@
                :modules (js-call elisp-module-names :slice)))
 
   (export callElisp invokeElisp evalElisp loadElispSource
-          elispModules elispFunctions kernelStatus))
+          verifyRepositoryModules elispModules elispFunctions kernelStatus))
 
 ;;; che-eliscript-kernel.eli ends here

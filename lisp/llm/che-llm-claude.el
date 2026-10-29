@@ -143,8 +143,10 @@
               (list :model (or (plist-get options :model)
                                (plist-get config :model))
                     :messages (vconcat (nreverse normal-messages))
-                    :max_tokens max-tokens
-                    :stream (plist-get options :stream)))))
+                    :max_tokens max-tokens))))
+      (when (plist-get options :stream)
+        (setq request
+              (plist-put request :stream (plist-get options :stream))))
       (when (plist-member options :temperature)
         (setq request
               (plist-put request :temperature

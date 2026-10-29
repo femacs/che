@@ -21,7 +21,7 @@
           (should (= (plist-get status :accelerated-count) 0))
           (should (= (plist-get status :offload-count) 0))
           (should (= (plist-get status :fallback-count) 0))
-          (should (= (length (plist-get status :tier1-modules)) 11))))
+          (should (= (length (plist-get status :tier1-modules)) 18))))
     (che-eliscript-deaccelerate-core)
     (che-eliscript-worker-stop)))
 
@@ -46,11 +46,11 @@
         (setq load-path saved-load-path)))))
 
 (ert-deftest test-che-eliscript-source-files-and-digest-determinism ()
-  "Verify all 12 dual-host source files exist and produce a stable SHA-256 digest."
+  "Verify all 19 dual-host source files exist and produce a stable SHA-256 digest."
   (let ((files (che-eliscript-source-files))
         (digest-1 (che-eliscript-sources-digest))
         (digest-2 (che-eliscript-sources-digest)))
-    (should (= (length files) 12))
+    (should (= (length files) 19))
     (dolist (file files)
       (should (file-regular-p file)))
     (should (string-match-p "\\`[0-9a-f]\\{64\\}\\'" digest-1))

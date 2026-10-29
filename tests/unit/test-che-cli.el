@@ -26,11 +26,16 @@
 
 (ert-deftest che-cli-parses-resume-and-prompt ()
   (let ((parsed (che-cli-parse '("--resume" "abc" "--model" "deepseek/flash"
+                                  "--runtime" "eliscript"
                                   "hello" "there"))))
     (should (equal (plist-get parsed :resume) "abc"))
     (should-not (plist-get parsed :continue))
     (should (equal (plist-get parsed :model) "deepseek/flash"))
-    (should (equal (plist-get parsed :prompt) "hello there"))))
+    (should (equal (plist-get parsed :runtime) "eliscript"))
+    (should (equal (plist-get parsed :prompt) "hello there")))
+  (should (equal (plist-get (che-cli-parse '("--runtime=emacs" "hi")) :runtime)
+                 "emacs"))
+  (should-error (che-cli-parse '("--runtime" "invalid" "hi"))))
 
 (ert-deftest che-cli-bare-resume-means-latest ()
   (let ((parsed (che-cli-parse '("--resume" "--model" "kimi/x" "next" "word"))))
@@ -96,11 +101,18 @@
                                   (che-cli-parse '("--name" "cli-test"
                                                     "say something"))))))))
             (should (string-match-p "saved reply" printed))
+            (che-cli--close-stores)
+            (with-output-to-string
+              (should (eq 0 (che-cli-run
+                             (che-cli-parse '("--resume" "cli-test"
+                                               "say more"))))))
+            (che-cli--close-stores)
             (let* ((resumed (che-cli--resolve-session
                              (che-cli-parse '("--resume" "cli-test" "next"))))
                    (roles (mapcar #'che-message-role
                                   (che-session-messages resumed))))
-              (should (equal roles '(:user :assistant))))))
+              (should (equal roles '(:user :assistant :user :assistant))))))
+      (che-cli--close-stores)
       (delete-directory che-session-directory t))))
 
 (ert-deftest che-cli-waits-for-a-late-reply ()
@@ -122,6 +134,7 @@
                    (should (eq 0 (che-cli-run
                                   (che-cli-parse '("wait"))))))))
             (should (string-match-p "late reply" printed))))
+      (che-cli--close-stores)
       (delete-directory che-session-directory t))))
 
 (ert-deftest che-cli-record-user-persists-explicit-transcript-turn ()

@@ -519,8 +519,9 @@ request field."
                    :messages
                    (che-llm--format-messages
                     messages
-                    (che-llm--reasoning-replay-mode provider model))
-                   :stream stream)))
+                    (che-llm--reasoning-replay-mode provider model)))))
+        (when stream
+          (setq payload (plist-put payload :stream stream)))
         (when max-tokens
           (setq payload (plist-put payload :max_tokens max-tokens)))
         (when (plist-member options :temperature)
@@ -814,11 +815,24 @@ config, never in the process command line."
   (process-send-string process (encode-coding-string body 'utf-8))
   (process-send-eof process))
 
+(defun che-llm--unibyte-string (value)
+  "Return VALUE encoded as unibyte UTF-8 when it is a multibyte string."
+  (if (and (stringp value) (multibyte-string-p value))
+      (encode-coding-string value 'utf-8)
+    value))
+
+(defun che-llm--unibyte-headers (headers)
+  "Return HEADERS with every name and value encoded as unibyte UTF-8."
+  (mapcar (lambda (header)
+            (cons (che-llm--unibyte-string (car header))
+                  (che-llm--unibyte-string (cdr header))))
+          headers))
+
 (defun che-llm--post-sync (envelope)
   "Make synchronous POST request for ENVELOPE.
 
 Returns (BODY . STATUS-CODE) on success, or signals error on failure."
-  (let* ((url (che-llm-request-envelope-url envelope))
+  (let* ((url (che-llm--unibyte-string (che-llm-request-envelope-url envelope)))
          (headers (che-llm-request-envelope-headers envelope))
          (body (che-llm-request-envelope-body-bytes envelope))
          (timeout-secs (che-llm-request-envelope-timeout envelope))
@@ -826,23 +840,19 @@ Returns (BODY . STATUS-CODE) on success, or signals error on failure."
     (che-log "[LLM] POST to %s" url)
     (che-log "[LLM] Body length: %d bytes" (length body))
     (let ((url-request-method "POST")
-          (url-request-extra-headers
-         ;; A header value is text too: a non-ASCII one (a title, a project
-         ;; name) is enough to make `url-http' refuse the whole request, and the
-         ;; refusal names neither the header nor the reason.
-          (mapcar (lambda (header)
-                    (cons (car header)
-                          (let ((value (cdr header)))
-                            (if (and (stringp value) (multibyte-string-p value))
-                                (encode-coding-string value 'utf-8)
-                              value))))
-                  headers))
+          ;; A header name or value is text too: a multibyte string (even pure
+          ;; ASCII from `format-time-string' or a non-ASCII title) concatenated
+          ;; with unibyte UTF-8 `url-request-data' promotes the whole HTTP
+          ;; request to multibyte and makes `url-http' refuse it.
+          (url-request-extra-headers (che-llm--unibyte-headers headers))
           (url-proxy-services
            (if (eq (che-llm--proxy-mode config) 'direct)
                nil
              url-proxy-services))
           (url-request-data body)
-          (url-user-agent (che-llm-request-header-value envelope "User-Agent"))
+          (url-user-agent
+           (che-llm--unibyte-string
+            (che-llm-request-header-value envelope "User-Agent")))
           response-buffer status-code response-body)
       (che-log "[LLM] Header names: %s"
                 (mapconcat #'car headers ", "))
@@ -973,20 +983,22 @@ place that can stop a key from being copied into all three is here."
   "Make asynchronous POST request for ENVELOPE.
 SUCCESS receives RAW-BODY and STATUS-CODE.
 ERROR receives a string message."
-  (let* ((url (che-llm-request-envelope-url envelope))
+  (let* ((url (che-llm--unibyte-string (che-llm-request-envelope-url envelope)))
          (headers (che-llm-request-envelope-headers envelope))
          (body (che-llm-request-envelope-body-bytes envelope))
          (timeout-secs (che-llm-request-envelope-timeout envelope))
          (config (che-llm-request-envelope-transport-policy envelope)))
     (che-log "[LLM] Async POST to %s" url)
     (let ((url-request-method "POST")
-          (url-request-extra-headers headers)
+          (url-request-extra-headers (che-llm--unibyte-headers headers))
           (url-proxy-services
            (if (eq (che-llm--proxy-mode config) 'direct)
                nil
              url-proxy-services))
           (url-request-data body)
-          (url-user-agent (che-llm-request-header-value envelope "User-Agent")))
+          (url-user-agent
+           (che-llm--unibyte-string
+            (che-llm-request-header-value envelope "User-Agent"))))
       (let ((request-buffer
              (url-retrieve
               url
@@ -1601,9 +1613,10 @@ base64 data-URL images and base64 data-URL files."
                          :messages
                          (che-llm--format-messages
                           messages
-                          (che-llm--reasoning-replay-mode provider model))
-                         :stream stream))
+                          (che-llm--reasoning-replay-mode provider model))))
           (tools (plist-get options :tools)))
+      (when stream
+        (setq payload (plist-put payload :stream stream)))
       (when max-tokens
         (setq payload (plist-put payload :max_tokens max-tokens)))
       (dolist (mapping '((:temperature . :temperature)

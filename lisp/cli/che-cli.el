@@ -40,6 +40,7 @@ Options:
       --name <name>          Name for a new session
       --output-format <fmt>  text (default) or json
       --session-dir <dir>    Session directory for this run
+      --runtime <rt>         Runtime engine: eliscript or emacs
 
 --resume and --continue load the saved session and append this turn.
 A new run records the current directory.  A resumed run uses the
@@ -77,7 +78,7 @@ Keys are :help, :version, :continue, :resume, :provider, :model,
 :name, :format, :session-dir, and :prompt.  :resume is nil when the
 flag means the latest session; :continue is then set as well."
   (let (help version continue resume provider model name format session-dir
-             prompt-words (rest argv))
+             runtime prompt-words (rest argv))
     (while rest
       (let ((arg (car rest)))
         (setq rest (cdr rest))
@@ -90,15 +91,23 @@ flag means the latest session; :continue is then set as well."
               (setq continue t)
             (setq resume (car rest)
                   rest (cdr rest))))
+         ((string-prefix-p "--runtime=" arg)
+          (setq runtime (substring arg (length "--runtime=")))
+          (unless (member runtime '("eliscript" "eli" "emacs"))
+            (error "Unknown runtime: %s" runtime)))
          ((member arg '("--model" "--provider" "--name"
-                        "--output-format" "--session-dir"))
+                        "--output-format" "--session-dir" "--runtime"))
           (let ((taken (che-cli--take-value rest arg)))
             (pcase arg
               ("--model" (setq model (car taken)))
               ("--provider" (setq provider (car taken)))
               ("--name" (setq name (car taken)))
               ("--output-format" (setq format (car taken)))
-              ("--session-dir" (setq session-dir (car taken))))
+              ("--session-dir" (setq session-dir (car taken)))
+              ("--runtime"
+               (setq runtime (car taken))
+               (unless (member runtime '("eliscript" "eli" "emacs"))
+                 (error "Unknown runtime: %s" runtime))))
             (setq rest (cdr taken))))
          ((string-prefix-p "-" arg)
           (error "Unknown option: %s" arg))
@@ -114,6 +123,7 @@ flag means the latest session; :continue is then set as well."
           :name name
           :format (or format "text")
           :session-dir session-dir
+          :runtime runtime
           :prompt (and prompt-words
                        (string-join (nreverse prompt-words) " ")))))
 
@@ -355,28 +365,61 @@ Returns the agent-end event after the Agent commits its messages to SESSION."
       (let* ((user (che-cli--record-user session prompt))
              (che-cli--request-message-id (che-message-id user))
              (event (che-cli--run-agent session)))
+        (ignore-errors (che-cli--await-input session))
         (if (che-cli--emit session event format) 0 1)))))
+
+(defun che-cli--close-stores ()
+  "Close all Session stores owned by this CLI process and await worker exit."
+  (when (and noninteractive (boundp 'che-session-store--stores))
+    (let (stores writers)
+      (maphash
+       (lambda (_key store)
+         (push store stores)
+         (when (che-session-store-writer store)
+           (push (che-session-store-writer store) writers)))
+       che-session-store--stores)
+      (dolist (store stores)
+        (ignore-errors
+          (while (and (> (che-session-store-pending store) 0)
+                      (not (che-session-store-frozen-p store)))
+            (accept-process-output nil 0.001)))
+        (ignore-errors (che-session-store-close store)))
+      (let ((deadline (+ (float-time) 5.0)))
+        (while (and (< (float-time) deadline)
+                    (seq-some
+                     (lambda (writer)
+                       (let ((proc (che-session-writer-process writer))
+                             (key (che-session-writer-key writer)))
+                         (or (and (boundp 'che-session-writer--owners)
+                                  (gethash key che-session-writer--owners)
+                                  (not (memq (che-session-writer-status writer)
+                                             '(indeterminate failed closed))))
+                             (and proc (process-live-p proc)))))
+                     writers))
+          (accept-process-output nil 0.001))))))
 
 (defun che-cli-main ()
   "Parse this process's arguments, run one turn, and return an exit status."
-  (condition-case err
-      (let ((parsed (che-cli-parse
-                     (if (equal (car command-line-args-left) "--")
-                         (cdr command-line-args-left)
-                       command-line-args-left))))
-        (setq command-line-args-left nil)
-        (cond
-         ((plist-get parsed :help)
-          (princ che-cli--help)
-          0)
-         ((plist-get parsed :version)
-          (princ (format "che %s\n" che-version))
-          0)
-         (t (che-cli-run parsed))))
-    (error
-     (princ (format "che: %s\n" (error-message-string err))
-            #'external-debugging-output)
-     2)))
+  (unwind-protect
+      (condition-case err
+          (let ((parsed (che-cli-parse
+                         (if (equal (car command-line-args-left) "--")
+                             (cdr command-line-args-left)
+                           command-line-args-left))))
+            (setq command-line-args-left nil)
+            (cond
+             ((plist-get parsed :help)
+              (princ che-cli--help)
+              0)
+             ((plist-get parsed :version)
+              (princ (format "che %s\n" che-version))
+              0)
+             (t (che-cli-run parsed))))
+        (error
+         (princ (format "che: %s\n" (error-message-string err))
+                #'external-debugging-output)
+         2))
+    (che-cli--close-stores)))
 
 (provide 'che-cli)
 ;;; che-cli.el ends here

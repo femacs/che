@@ -52,7 +52,9 @@
   "Repository root directory of che inferred from `che-eliscript.el'.")
 
 (defconst che-eliscript-tier1-modules
-  '("lisp/core/che-align.el"
+  '("lisp/core/che-i18n.el"
+    "lisp/core/che-i18n-zh-cn.el"
+    "lisp/core/che-align.el"
     "lisp/core/che-search-query.el"
     "lisp/core/che-session-delta.el"
     "lisp/core/che-session-restore-codec.el"
@@ -60,8 +62,13 @@
     "lisp/core/che-session-publication-capture.el"
     "lisp/core/che-session-publication-json.el"
     "lisp/core/che-mdp.el"
-    "lisp/core/che-context-budget.el"
+    "lisp/core/che-markdown.el"
+    "lisp/llm/che-model-capabilities.el"
+    "lisp/core/che-model-selection.el"
     "lisp/llm/che-model-event.el"
+    "lisp/core/che-context-budget.el"
+    "lisp/agent/che-agent-budget.el"
+    "lisp/agent/che-agent-failure.el"
     "lisp/cli/che-cli.el")
   "Pure Tier-1 Emacs Lisp modules in che shared with the Eliscript runtime.")
 
@@ -77,8 +84,16 @@
     che-mdp-encode
     che-mdp-encode-tool-result
     che-mdp-limited-view
+    che-markdown-render
+    che-i18n-lookup
+    che-i18n-resolve-alias
+    che-model-capabilities--values-to-wire
+    che-model-capabilities--wire-to-values
     che-model-event-normalize-usage
     che-context-budget-usable
+    che-agent-budget-remaining
+    che-agent-budget-exhausted-p
+    che-agent-failure-call-key
     che-cli-parse)
   "Pure Tier-1 functions eligible for transparent Eliscript worker offload.")
 
@@ -97,6 +112,7 @@
 (declare-function eliscript-compile-file "eliscript" (input-file &optional output-file))
 (declare-function eliscript-compat--collect-defined-functions "eliscript-compat" (source))
 (declare-function eliscript-compat--eliscript-string "eliscript-compat" (text))
+(declare-function eliscript-compat--rewrite-external-runtime-imports "eliscript-compat" (out-mjs))
 (declare-function eliscript-worker-start "eliscript-worker" (&optional command))
 (declare-function eliscript-worker-stop "eliscript-worker" (worker))
 (declare-function eliscript-worker-live-p "eliscript-worker" (worker))
@@ -197,7 +213,7 @@
                 files
                 ""))))
 
-(defun che-eliscript--stage-kernel-source (che-root eliscript-root out-mjs)
+(defun che-eliscript--stage-kernel-source (che-root)
   "Construct the staged `.eli' source embedding Tier-1 `.el' modules for CHE-ROOT."
   (let* ((kernel-file (che-eliscript-kernel-source-file che-root))
          (template (with-temp-buffer
@@ -213,12 +229,6 @@
                      module-files
                      "\n"))
          (defined-fns (eliscript-compat--collect-defined-functions combined-elisp))
-         (compat-mjs (expand-file-name "runtime/emacs-compat.mjs" eliscript-root))
-         (rel-compat (file-relative-name compat-mjs (file-name-directory out-mjs)))
-         (import-spec (if (or (string-prefix-p "./" rel-compat)
-                              (string-prefix-p "../" rel-compat))
-                          rel-compat
-                        (concat "./" rel-compat)))
          (module-literals
           (mapconcat (lambda (rel)
                        (concat " " (eliscript-compat--eliscript-string rel)))
@@ -230,11 +240,6 @@
                      defined-fns
                      ""))
          (staged template))
-    (setq staged
-          (replace-regexp-in-string
-           "\"../../../../eliscript/runtime/emacs-compat\\.mjs\""
-           (eliscript-compat--eliscript-string import-spec)
-           staged t t))
     (setq staged
           (replace-regexp-in-string
            "(defconst elisp-source \"\")"
@@ -272,7 +277,7 @@
 When FORCE is nil and the bundle matches `che-eliscript-sources-digest', reuse it.
 Verifies SHA-256 stability of all source files across compilation."
   (let* ((root (or che-root che-eliscript--root-directory))
-         (eliscript-root (che-eliscript-load-libraries))
+         (_eliscript-root (che-eliscript-load-libraries))
          (bundle (che-eliscript-kernel-bundle-file root))
          (stamp-file (concat bundle ".sha256")))
     (if (and (not force) (che-eliscript-bundle-up-to-date-p root))
@@ -288,8 +293,7 @@ Verifies SHA-256 stability of all source files across compilation."
             (progn
               (let ((coding-system-for-write 'utf-8-unix))
                 (with-temp-file staged-eli
-                  (insert (che-eliscript--stage-kernel-source
-                           root eliscript-root bundle))))
+                  (insert (che-eliscript--stage-kernel-source root))))
               (eliscript-compile-file staged-eli staged-mjs)
               (unless (file-regular-p staged-mjs)
                 (signal 'che-eliscript-error
@@ -301,6 +305,7 @@ Verifies SHA-256 stability of all source files across compilation."
                 (signal 'che-eliscript-error
                         (list "Source files changed during Eliscript compilation; nothing installed")))
               (rename-file staged-mjs bundle t)
+              (eliscript-compat--rewrite-external-runtime-imports bundle)
               (when (file-regular-p staged-map)
                 (rename-file staged-map (concat bundle ".map") t))
               (let ((coding-system-for-write 'utf-8-unix))
@@ -410,7 +415,57 @@ Signals `che-eliscript-worker-error' if the worker is not running or fails."
   "Evaluate Elisp S-expression string PROGRAM inside the Eliscript worker session."
   (unless (stringp program)
     (signal 'wrong-type-argument (list 'stringp program)))
-  (che-eliscript-call-worker 'che-eliscript-kernel--eval-sexp program))
+  (unless (che-eliscript-worker-live-p)
+    (signal 'che-eliscript-worker-error
+            (list "Eliscript worker is not running for `che-eliscript-eval'")))
+  (condition-case err
+      (let* ((bundle (che-eliscript-kernel-bundle-file))
+             (reply (eliscript-worker-call-sync
+                     che-eliscript--worker
+                     bundle
+                     "evalElisp"
+                     (list program))))
+        (unless (stringp reply)
+          (signal 'che-eliscript-worker-error
+                  (list "Non-string reply from Eliscript worker `evalElisp'")))
+        (cl-incf che-eliscript--offload-count)
+        (car (read-from-string reply)))
+    (che-eliscript-worker-error
+     (signal (car err) (cdr err)))
+    (error
+     (signal 'che-eliscript-worker-error
+             (list (format "Worker eval failed: %s"
+                           (error-message-string err)))))))
+
+(defun che-eliscript-verify-repository-modules (&optional che-root)
+  "Load all non-worker `.el' modules of CHE-ROOT inside the Eliscript worker.
+Returns a plist `(:total INT :loaded INT :failed INT :failures LIST)'."
+  (unless (che-eliscript-worker-live-p)
+    (signal 'che-eliscript-worker-error
+            (list "Eliscript worker is not running for `che-eliscript-verify-repository-modules'")))
+  (let* ((root (or che-root che-eliscript--root-directory))
+         (lisp-dir (expand-file-name "lisp" root))
+         (files (seq-filter
+                 (lambda (file)
+                   (not (string-suffix-p "-worker.el" file)))
+                 (directory-files-recursively lisp-dir "\\.el\\'")))
+         (entries
+          (mapcar (lambda (file)
+                    (vector (file-name-base file)
+                            file
+                            (with-temp-buffer
+                              (insert-file-contents file)
+                              (buffer-string))))
+                  files))
+         (reply (eliscript-worker-call-sync
+                 che-eliscript--worker
+                 (che-eliscript-kernel-bundle-file root)
+                 "verifyRepositoryModules"
+                 (list (vconcat entries)))))
+    (list :total (alist-get 'total reply)
+          :loaded (alist-get 'loaded reply)
+          :failed (alist-get 'failed reply)
+          :failures (alist-get 'failures reply))))
 
 (defun che-eliscript-kernel--publication-encode (records)
   "Native implementation of one-pass publication JSONL encoding for RECORDS."
