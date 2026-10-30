@@ -462,16 +462,32 @@
                (when outer (funcall outer session handle))))))
       (che-workspace--publish-session session updates))))
 
+(defvar che-workspace--registered-paths-cache nil
+  "Optional hash table caching registered worktree paths per source root.")
+
 (defun che-workspace--registered-paths (source-root)
   "Return canonical worktree paths registered under SOURCE-ROOT."
-  (let ((output (che-workspace--git
-                 source-root "worktree" "list" "--porcelain"))
-        paths)
-    (dolist (line (split-string output "\n" t))
-      (when (string-prefix-p "worktree " line)
-        (let ((path (substring line (length "worktree "))))
-          (push (che-workspace--canonical-directory path) paths))))
-    (nreverse paths)))
+  (let* ((canonical-root (che-workspace--canonical-directory source-root))
+         (cached (if (and (hash-table-p che-workspace--registered-paths-cache)
+                          canonical-root)
+                     (gethash canonical-root
+                              che-workspace--registered-paths-cache
+                              :missing)
+                   :missing)))
+    (if (not (eq cached :missing))
+        cached
+      (let ((output (che-workspace--git
+                     source-root "worktree" "list" "--porcelain"))
+            paths)
+        (dolist (line (split-string output "\n" t))
+          (when (string-prefix-p "worktree " line)
+            (let ((path (substring line (length "worktree "))))
+              (push (che-workspace--canonical-directory path) paths))))
+        (setq paths (nreverse paths))
+        (when (and (hash-table-p che-workspace--registered-paths-cache)
+                   canonical-root)
+          (puthash canonical-root paths che-workspace--registered-paths-cache))
+        paths))))
 
 (defun che-workspace--path-under-owned-root-p (path)
   "Return non-nil when PATH is under `che-worktree-directory'."
@@ -749,9 +765,14 @@ overwrite a working directory the user selected after that."
 
 (defun che-workspace-reconcile-all ()
   "Reconcile every loaded workspace without creating live resources."
-  (dolist (workspace (che-workspace-list))
-    (che-workspace-reconcile workspace))
-  (che-workspace-list))
+  (let ((workspaces (che-workspace-list))
+        (che-workspace--registered-paths-cache (make-hash-table :test 'equal)))
+    (when workspaces
+      (let ((che-workspace-auto-save nil))
+        (dolist (workspace workspaces)
+          (che-workspace-reconcile workspace)))
+      (che-workspace--maybe-save))
+    workspaces))
 
 (cl-defun che-workspace-release
     (session &optional discard-changes workspace-id expected-revision)

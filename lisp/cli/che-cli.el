@@ -12,26 +12,51 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'subr-x)
+(require 'seq)
 (require 'json)
-(require 'che-session)
-(require 'che-agent)
-(require 'che-ui)
+
+(defvar che-version "0.1.1"
+  "Current version of che.")
+
+(defvar che-cli--defer-runtime-load nil
+  "When non-nil, defer loading full `che.el' until `che-cli-run' executes.")
+
+(unless che-cli--defer-runtime-load
+  (require 'che-session)
+  (require 'che-agent)
+  (require 'che-ui))
+
+(defun che-cli--ensure-runtime ()
+  "Ensure the full `che' runtime is loaded before running a session turn."
+  (unless (fboundp 'che-session-create)
+    (let ((inhibit-message t)
+          (root (or (and (boundp 'che-root-directory) che-root-directory)
+                    (file-name-directory
+                     (directory-file-name
+                      (file-name-directory
+                       (directory-file-name
+                        (file-name-directory
+                         (or load-file-name buffer-file-name)))))))))
+      (load (expand-file-name "che.el" root) nil t))))
 
 (defvar che-cli--turn-timeout nil
   "Optional positive seconds for one CLI turn; nil means no whole-turn limit.")
 
 (defconst che-cli--help
-  "che -- one turn of che, then exit
+  "che -- interactive TUI or one-shot CLI turn
 
 Usage:
   che [options] [prompt...]
 
 The prompt is the remaining arguments joined by spaces.  With no
-prompt, a pipe supplies it.  A terminal with no prompt is an error.
+prompt on a terminal, che enters the interactive TUI.  With no
+prompt on a pipe, standard input supplies it.
 
 Options:
   -h, --help                 Show this help
   -v, --version              Show the che version
+  -i, --tui                  Enter interactive terminal UI (TUI)
   -c, --continue             Resume the most recently updated session
   -r, --resume [session]     Resume a session by id or name
                              With no session, same as --continue
@@ -42,7 +67,9 @@ Options:
       --session-dir <dir>    Session directory for this run
       --runtime <rt>         Runtime engine: eliscript or emacs
 
---resume and --continue load the saved session and append this turn.
+--resume and --continue work in both TUI and one-shot CLI mode: they
+load the saved session and append new turns.  When a run finishes, the
+Session ID is printed at the end so it can be resumed later.
 A new run records the current directory.  A resumed run uses the
 directory stored on the session.  An empty stored directory uses
 the current directory.
@@ -54,7 +81,12 @@ either does not complete, and 2 for invalid arguments or session selection.
 
 (defun che-cli--tty-stdin-p ()
   "Return non-nil when standard input is a terminal."
-  (eq 0 (call-process "test" nil nil nil "-t" "0")))
+  (let ((env (getenv "CHE_TTY_STDIN")))
+    (cond
+     ((equal env "1") t)
+     ((equal env "0") nil)
+     (t (eq 0 (ignore-errors
+                (call-process "test" "/dev/stdin" nil nil "-t" "0")))))))
 
 (defun che-cli--read-stdin ()
   "Return standard input as a string, or nil on a terminal."
@@ -74,10 +106,10 @@ either does not complete, and 2 for invalid arguments or session selection.
 (defun che-cli-parse (argv)
   "Parse ARGV into a plist.
 
-Keys are :help, :version, :continue, :resume, :provider, :model,
-:name, :format, :session-dir, and :prompt.  :resume is nil when the
-flag means the latest session; :continue is then set as well."
-  (let (help version continue resume provider model name format session-dir
+Keys are :help, :version, :tui, :continue, :resume, :provider, :model,
+:name, :format, :session-dir, :runtime, and :prompt.  :resume is nil
+when the flag means the latest session; :continue is then set as well."
+  (let (help version tui continue resume provider model name format session-dir
              runtime prompt-words (rest argv))
     (while rest
       (let ((arg (car rest)))
@@ -85,6 +117,7 @@ flag means the latest session; :continue is then set as well."
         (cond
          ((member arg '("-h" "--help")) (setq help t))
          ((member arg '("-v" "--version")) (setq version t))
+         ((member arg '("-i" "--tui")) (setq tui t))
          ((member arg '("-c" "--continue")) (setq continue t))
          ((member arg '("-r" "--resume"))
           (if (or (null rest) (string-prefix-p "-" (car rest)))
@@ -116,6 +149,7 @@ flag means the latest session; :continue is then set as well."
       (error "--resume and --continue cannot be combined"))
     (list :help help
           :version version
+          :tui tui
           :continue continue
           :resume resume
           :provider provider
@@ -306,6 +340,13 @@ Returns the agent-end event after the Agent commits its messages to SESSION."
       (remove-hook 'kill-emacs-hook shutdown-hook)
       (funcall stop-owned "CLI waiter left before Agent settlement"))))
 
+(defun che-cli--emit-session-footer (session)
+  "Print SESSION's ID and resume command hint at the end of a run."
+  (when (and session (che-session-id session))
+    (princ (format "Session ID: %s (resume: che --resume %s)\n"
+                   (che-session-id session)
+                   (che-session-id session)))))
+
 (defun che-cli--emit (session event format)
   "Print EVENT for SESSION in FORMAT and return composed success."
   (let* ((run-status (plist-get event :status))
@@ -332,7 +373,7 @@ Returns the agent-end event after the Agent commits its messages to SESSION."
     (if (equal format "json")
         (princ (concat
                 (json-encode
-                 `((session . ,(che-session-id session))
+                `((session . ,(che-session-id session))
                    (status . ,(symbol-name status))
                    (runStatus . ,(symbol-name (or run-status 'error)))
                    (taskId . ,task-id)
@@ -344,29 +385,44 @@ Returns the agent-end event after the Agent commits its messages to SESSION."
       (when (and (stringp content) (not (string-empty-p content)))
         (princ content)
         (unless (string-suffix-p "\n" content)
-          (princ "\n"))))
+          (princ "\n")))
+      (che-cli--emit-session-footer session))
     (eq status 'completed)))
+
+(declare-function che-tui-run "che-tui" (parsed))
+
+(defun che-cli--should-enter-tui-p (parsed)
+  "Return non-nil when PARSED should enter interactive TUI mode."
+  (or (plist-get parsed :tui)
+      (and (null (plist-get parsed :prompt))
+           (equal (plist-get parsed :format) "text")
+           (che-cli--tty-stdin-p))))
 
 (defun che-cli-run (parsed)
   "Execute PARSED and return an exit status."
   (let ((format (plist-get parsed :format)))
     (unless (member format '("text" "json"))
       (error "Unknown output format: %s" format))
-    (when (plist-get parsed :session-dir)
-      (setq che-session-directory
-            (file-name-as-directory
-             (expand-file-name (plist-get parsed :session-dir)))))
-    (let* ((session (che-cli--apply-model
-                     (che-cli--resolve-session parsed)
-                     parsed))
-           (prompt (che-cli--prompt parsed)))
-      (unless (che-session-working-directory session)
-        (che-session-set-working-directory session default-directory))
-      (let* ((user (che-cli--record-user session prompt))
-             (che-cli--request-message-id (che-message-id user))
-             (event (che-cli--run-agent session)))
-        (ignore-errors (che-cli--await-input session))
-        (if (che-cli--emit session event format) 0 1)))))
+    (che-cli--ensure-runtime)
+    (if (che-cli--should-enter-tui-p parsed)
+        (progn
+          (require 'che-tui)
+          (che-tui-run parsed))
+      (when (plist-get parsed :session-dir)
+        (setq che-session-directory
+              (file-name-as-directory
+               (expand-file-name (plist-get parsed :session-dir)))))
+      (let* ((session (che-cli--apply-model
+                       (che-cli--resolve-session parsed)
+                       parsed))
+             (prompt (che-cli--prompt parsed)))
+        (unless (che-session-working-directory session)
+          (che-session-set-working-directory session default-directory))
+        (let* ((user (che-cli--record-user session prompt))
+               (che-cli--request-message-id (che-message-id user))
+               (event (che-cli--run-agent session)))
+          (ignore-errors (che-cli--await-input session))
+          (if (che-cli--emit session event format) 0 1))))))
 
 (defun che-cli--close-stores ()
   "Close all Session stores owned by this CLI process and await worker exit."

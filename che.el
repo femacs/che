@@ -4,7 +4,7 @@
 
 ;; Author: che contributors
 ;; Keywords: chat, ai, llm, tools
-;; Version: 0.1.0
+;; Version: 0.1.1
 ;; License: 1PL (One Public License)
 ;; License URL: https://license.pub/1pl/
 
@@ -57,7 +57,7 @@
 ;; Version
 ;; ------------------------------------------------------------------
 
-(defconst che-version "0.1.0"
+(defconst che-version "0.1.1"
   "Current version of che.")
 
 (defun che-version ()
@@ -247,6 +247,7 @@ Returns the list of files that were loaded."
 (require 'che-system-prompt-editor)
 (require 'che-ui)
 (require 'che-cli)
+(require 'che-tui)
 
 ;; Load code capability (optional)
 (when (locate-library "che-code")
@@ -268,7 +269,9 @@ Returns the list of files that were loaded."
 
 (require 'che-eval-scenarios)
 
-(che-workspace-initialize)
+(if noninteractive
+    (che-workspace-load)
+  (che-workspace-initialize))
 
 ;; ------------------------------------------------------------------
 ;; Customization

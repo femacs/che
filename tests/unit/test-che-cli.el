@@ -488,5 +488,94 @@
      (should (che-agent-active-p owned))
      (should (equal kill-emacs-hook (list #'ignore))))))
 
+(ert-deftest che-cli-tui-flags-and-auto-entry ()
+  (let ((parsed-short (che-cli-parse '("-i" "--resume" "s1")))
+        (parsed-long (che-cli-parse '("--tui" "initial" "prompt")))
+        (parsed-empty (che-cli-parse '()))
+        (parsed-json (che-cli-parse '("--output-format" "json"))))
+    (should (plist-get parsed-short :tui))
+    (should (equal (plist-get parsed-short :resume) "s1"))
+    (should (plist-get parsed-long :tui))
+    (should (equal (plist-get parsed-long :prompt) "initial prompt"))
+    (let ((process-environment (cons "CHE_TTY_STDIN=1" process-environment)))
+      (should (che-cli--tty-stdin-p))
+      (should (che-cli--should-enter-tui-p parsed-empty))
+      (should-not (che-cli--should-enter-tui-p parsed-json))
+      (should-not (che-cli--should-enter-tui-p (che-cli-parse '("one-shot")))))
+    (let ((process-environment (cons "CHE_TTY_STDIN=0" process-environment)))
+      (should-not (che-cli--tty-stdin-p))
+      (should-not (che-cli--should-enter-tui-p parsed-empty))
+      (should (che-cli--should-enter-tui-p parsed-short)))))
+
+(ert-deftest che-cli-and-tui-emit-session-id-and-resume ()
+  (let ((che-session-directory (make-temp-file "che-tui-" t))
+        (che-tui--color-override :never))
+    (unwind-protect
+        (let ((inputs '("/model deepseek/deepseek-chat"
+                        "/rename tui-demo"
+                        "first turn in tui"
+                        "/quit"))
+              session-id)
+          (cl-letf (((symbol-function 'read-from-minibuffer)
+                     (lambda (_prompt &rest _)
+                       (if inputs
+                           (pop inputs)
+                         (signal 'end-of-file nil))))
+                    ((symbol-function 'che-ui--prepare-messages-with-tools)
+                     #'identity)
+                    ((symbol-function 'che-agent-start)
+                     (lambda (config)
+                       (let* ((session (plist-get config :session))
+                              (on-event (plist-get config :on-event))
+                              (reply (format "reply-%d"
+                                             (length (che-session-messages session))))
+                              (message (make-che-message
+                                        :id (che-session-new-message-id)
+                                        :role :assistant
+                                        :content reply
+                                        :timestamp (current-time))))
+                         (let ((handle (che-session-append-messages-async session (list message))))
+                           (che-test-store-wait (lambda () (che-session-store-handle-done-p handle)))
+                           (should (che-session-store-handle-published-p handle)))
+                         (funcall on-event (list :type 'stream-reasoning :text "thinking..."))
+                         (funcall on-event (list :type 'tool-event
+                                                 :event (list :type 'tool-call :tool "read_file")))
+                         (funcall on-event (list :type 'tool-event
+                                                 :event (list :type 'tool-result
+                                                              :tool "read_file"
+                                                              :result-summary "ok")))
+                         (funcall on-event (list :type 'stream-chunk :text reply))
+                         (funcall on-event (list :type 'model-usage
+                                                 :usage '(:input-tokens 10 :output-tokens 5)))
+                         (funcall on-event (list :type 'agent-end
+                                                 :status 'completed
+                                                 :content reply))
+                         session))))
+            (let ((tui-out
+                   (with-output-to-string
+                     (should (eq 0 (che-cli-run (che-cli-parse '("--tui"))))))))
+              (should (string-match-p "Switched model to: deepseek/deepseek-chat" tui-out))
+              (should (string-match-p "Renamed session to: tui-demo" tui-out))
+              (should (string-match-p "reply-1" tui-out))
+              (should (string-match "Session ID: \\([0-9-]+\\) (resume: che --resume \\1)" tui-out))
+              (setq session-id (match-string 1 tui-out)))
+            (che-cli--close-stores)
+            (let ((cli-out
+                   (with-output-to-string
+                     (should (eq 0 (che-cli-run
+                                    (che-cli-parse (list "--resume" session-id
+                                                         "second turn in cli"))))))))
+              (should (string-match-p "reply-3" cli-out))
+              (should (string-match-p (format "Session ID: %s" session-id) cli-out)))
+            (che-cli--close-stores)
+            (let ((resumed (che-cli--resolve-session
+                            (che-cli-parse (list "--resume" "tui-demo" "check")))))
+              (should (equal (che-session-id resumed) session-id))
+              (should (equal (che-session-model-id resumed) 'deepseek))
+              (should (equal (che-session-model-name resumed) "deepseek-chat"))
+              (should (= 4 (length (che-session-messages resumed)))))))
+      (che-cli--close-stores)
+      (delete-directory che-session-directory t))))
+
 (provide 'test-che-cli)
 ;;; test-che-cli.el ends here
