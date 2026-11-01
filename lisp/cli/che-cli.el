@@ -16,7 +16,7 @@
 (require 'seq)
 (require 'json)
 
-(defvar che-version "0.1.1"
+(defvar che-version "0.1.2"
   "Current version of che.")
 
 (defvar che-cli--defer-runtime-load nil
@@ -57,6 +57,8 @@ Options:
   -h, --help                 Show this help
   -v, --version              Show the che version
   -i, --tui                  Enter interactive terminal UI (TUI)
+      --fullscreen           Enter full-screen viewport TUI (default on TTY)
+      --inline               Enter inline scrollback TUI
   -c, --continue             Resume the most recently updated session
   -r, --resume [session]     Resume a session by id or name
                              With no session, same as --continue
@@ -109,7 +111,7 @@ either does not complete, and 2 for invalid arguments or session selection.
 Keys are :help, :version, :tui, :continue, :resume, :provider, :model,
 :name, :format, :session-dir, :runtime, and :prompt.  :resume is nil
 when the flag means the latest session; :continue is then set as well."
-  (let (help version tui continue resume provider model name format session-dir
+  (let (help version tui screen-mode continue resume provider model name format session-dir
              runtime prompt-words (rest argv))
     (while rest
       (let ((arg (car rest)))
@@ -118,6 +120,8 @@ when the flag means the latest session; :continue is then set as well."
          ((member arg '("-h" "--help")) (setq help t))
          ((member arg '("-v" "--version")) (setq version t))
          ((member arg '("-i" "--tui")) (setq tui t))
+         ((equal arg "--fullscreen") (setq tui t screen-mode :fullscreen))
+         ((equal arg "--inline") (setq tui t screen-mode :inline))
          ((member arg '("-c" "--continue")) (setq continue t))
          ((member arg '("-r" "--resume"))
           (if (or (null rest) (string-prefix-p "-" (car rest)))
@@ -150,6 +154,7 @@ when the flag means the latest session; :continue is then set as well."
     (list :help help
           :version version
           :tui tui
+          :screen-mode screen-mode
           :continue continue
           :resume resume
           :provider provider
@@ -195,26 +200,73 @@ when the flag means the latest session; :continue is then set as well."
               (error "Session selector is ambiguous: %s" selector))
              (t (error "No session matches %s" selector)))))))))
 
+(defun che-cli--settle-pending-store (&optional _session)
+  "Wait for already-queued storage work on open stores without opening a new store."
+  (when (and noninteractive (boundp 'che-session-store--stores))
+    (maphash
+     (lambda (_key store)
+       (ignore-errors
+         (while (and (> (che-session-store-pending store) 0)
+                     (not (che-session-store-frozen-p store)))
+           (accept-process-output nil 0.001))))
+     che-session-store--stores)))
+
+(defun che-cli--ensure-session-directories (session &optional directory)
+  "Ensure SESSION has working-directory, root-directory, work-target, and code capability."
+  (when session
+    (let* ((cwd (file-name-as-directory
+                 (expand-file-name (or directory default-directory))))
+           (root (file-name-as-directory
+                  (expand-file-name
+                   (or (and (fboundp 'che-code--detect-project-root)
+                            (ignore-errors (che-code--detect-project-root cwd)))
+                       (locate-dominating-file cwd ".git")
+                       cwd))))
+           (che-session-auto-save nil))
+      (when (and (fboundp 'che-work-target-initialize-session)
+                 (null (che-work-target-list session))
+                 (null (che-session-metadata-get session 'activeWorkTargetId)))
+        (ignore-errors (che-work-target-initialize-session session root)))
+      (unless (che-session-root-directory session)
+        (che-session-set-root-directory session root))
+      (unless (che-session-working-directory session)
+        (che-session-set-working-directory session cwd))
+      (when (and (fboundp 'che-code-enable)
+                 (not (che-session-metadata-get session 'code-enabled)))
+        (ignore-errors (che-code-enable session (che-session-root-directory session))))))
+  session)
+
 (defun che-cli--resolve-session (parsed)
   "Return the session selected by PARSED, creating one when needed."
   (let* ((selector (plist-get parsed :resume))
          (exact (and (stringp selector)
                      (string-match-p "\\`[A-Za-z0-9_-]+\\'" selector)
-                     (file-exists-p (che-session--file-name selector)))))
-  (if exact
-      (let ((loaded (che-session--load-with-reason selector)))
-        (or (car loaded)
-            (error "Cannot restore Session %s: %s" selector (cdr loaded))))
-  (if (or (plist-get parsed :continue) selector)
-      (let ((sessions (che-session-list)))
-        (unless sessions
-          (error "No session to resume"))
-        (if (plist-get parsed :resume)
-            (che-cli--find-session sessions (plist-get parsed :resume))
-          (car sessions)))
-    (che-session-create (plist-get parsed :name)
-                         (and (plist-get parsed :provider)
-                              (intern (plist-get parsed :provider))))))))
+                     (file-exists-p (che-session--file-name selector))))
+         (session
+          (if exact
+              (let ((loaded (che-session--load-with-reason selector)))
+                (or (car loaded)
+                    (error "Cannot restore Session %s: %s" selector (cdr loaded))))
+            (if (or (plist-get parsed :continue) selector)
+                (let ((sessions (che-session-list)))
+                  (unless sessions
+                    (error "No session to resume"))
+                  (if (plist-get parsed :resume)
+                      (che-cli--find-session sessions (plist-get parsed :resume))
+                    (car sessions)))
+              (let ((auto-save che-session-auto-save)
+                    created)
+                (let ((che-session-auto-save nil))
+                  (setq created
+                        (che-session-create (plist-get parsed :name)
+                                            (and (plist-get parsed :provider)
+                                                 (intern (plist-get parsed :provider)))))
+                  (che-cli--ensure-session-directories created default-directory))
+                (when auto-save
+                  (che-session-save created))
+                created)))))
+    (che-cli--settle-pending-store session)
+    session))
 
 (defun che-cli--apply-model (session parsed)
   "Apply the model flags in PARSED onto SESSION."
@@ -311,10 +363,16 @@ Returns the agent-end event after the Agent commits its messages to SESSION."
                            :messages messages
                            :request-message-id che-cli--request-message-id
                            :session session
-                           :project-root (or (che-session-working-directory session)
+                           :project-root (or (che-session-root-directory session)
+                                             (che-session-working-directory session)
                                              default-directory)
                            :context-target-path (or (che-session-working-directory session)
                                                     default-directory)
+                           :context-fragments
+                           (and (fboundp 'che-ui--standing-context)
+                                (not (eq (symbol-function 'che-ui--prepare-messages-with-tools)
+                                         #'identity))
+                                (ignore-errors (che-ui--standing-context session)))
                            :transport 'sync
                            :request-options (list :timeout che-ui-request-timeout)
                            :followup-request-options

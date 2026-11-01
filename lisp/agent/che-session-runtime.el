@@ -282,8 +282,13 @@
           (capabilityRevision
            . ,(che-run-capability-snapshot-revision snapshot))))
       (directories
-       . ((root . ,(alist-get 'root facts))
-          (workingDirectory . ,(alist-get 'workingDirectory facts))))
+       . ((root . ,(or (alist-get 'root facts)
+                       (alist-get "root" facts nil nil #'equal)
+                       (che-session-root-directory session)
+                       (che-agent-run-state-project-root run)))
+          (workingDirectory . ,(or (alist-get 'workingDirectory facts)
+                                   (alist-get "workingDirectory" facts nil nil #'equal)
+                                   (che-session-working-directory session)))))
       (workTargets . ,(che-session-runtime--work-targets facts))
       (workspace . ,workspace)
       (executionBackends

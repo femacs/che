@@ -131,7 +131,8 @@
        (file-regular-p (expand-file-name "compiler/eliscript.el" directory))
        (file-regular-p (expand-file-name "editor/eliscript-compat.el" directory))
        (file-regular-p (expand-file-name "tools/worker/eliscript-worker.el" directory))
-       (file-regular-p (expand-file-name "runtime/emacs-compat.mjs" directory))))
+       (or (file-regular-p (expand-file-name "dist/emacs-compat/emacs-compat.mjs" directory))
+           (file-regular-p (expand-file-name "runtime/emacs-compat.eli" directory)))))
 
 (defun che-eliscript-find-root ()
   "Locate the Eliscript root directory without hardcoded absolute paths."

@@ -2557,85 +2557,92 @@ need approval carry exclusive accesses and therefore remain serialized."
                      'authorization 'plan-mode plan-mode-refusal)
                     t))
           (t
-           (condition-case err
-               (let ((dispatch
-                      (lambda ()
-                        (unless (or cancelled (che-agent-ending-p run)
-                                    (che-agent-run-state-cancelled run))
-                 (when (che-agent-run-state-session run)
-                   (che-checkpoint-before-tool
-                    (che-agent-run-state-session run)
-                    (che-agent-run-state-turn run)
-                    call))
-                 (let ((handle
-                        (che-tool-caller-execute-async
-                         call
-                         (che-agent-run-execution-session run)
-                         (lambda (event)
-                           (unless (or (che-agent-ending-p run)
+           (let ((fail-dispatch
+                  (lambda (err)
+                    (funcall complete-fn index call
+                             (format "Tool checkpoint failed: %s"
+                                     (error-message-string err))
+                             (che-agent--refusal
+                              'boundary 'checkpoint-capture
+                              (error-message-string err))
+                             t))))
+             (condition-case err
+                 (let ((dispatch
+                        (lambda ()
+                          (unless (or cancelled (che-agent-ending-p run)
+                                      (che-agent-run-state-cancelled run))
+                            (condition-case dispatch-err
+                                (progn
+                                  (when (che-agent-run-state-session run)
+                                    (che-checkpoint-before-tool
+                                     (che-agent-run-state-session run)
+                                     (che-agent-run-state-turn run)
+                                     call))
+                                  (let ((handle
+                                         (che-tool-caller-execute-async
+                                          call
+                                          (che-agent-run-execution-session run)
+                                          (lambda (event)
+                                            (unless (or (che-agent-ending-p run)
+                                                        (che-agent-run-state-cancelled run))
+                                              (let ((indexed (copy-tree event)))
+                                                (setq indexed
+                                                      (plist-put indexed :index display-index))
+                                                (setq indexed
+                                                      (plist-put indexed :call-id
+                                                                 (che-agent-tool-call-id call)))
+                                                ;; The refusing layer reports the class with the
+                                                ;; call it refused; the completion callback then
+                                                ;; reads it instead of classifying result text.
+                                                (when-let ((refusal
+                                                            (plist-get event :refusal)))
+                                                  (aset refusals index refusal))
+                                                (funcall observer indexed))))
+                                          (lambda (result)
+                                            (unless (or (che-agent-ending-p run)
+                                                        (che-agent-run-state-cancelled run))
+                                              (funcall complete-fn
+                                                       index call result
+                                                       (aref refusals index))))
+                                          (lambda (result)
+                                            (unless (or (che-agent-ending-p run)
+                                                        (che-agent-run-state-cancelled run))
+                                              (funcall complete-fn
+                                                       index call result
+                                                       (aref refusals index) t)))
+                                          (che-agent--tool-execution-context run)
+                                          (che-agent-run-state-session run))))
+                                    (when-let* ((job (gethash index running)))
+                                      (puthash index (plist-put job :handle handle) running))
+                                    (when-let* ((execution-id
+                                                 (and durable-batch
+                                                      (che-tool-caller-handle-execution-id
+                                                       handle))))
+                                      (che-agent--observe-storage
+                                       run (che-run-intervention-attach-tool-execution
+                                       (che-agent-run-state-session run)
+                                       (che-agent-run-state-run-id run)
+                                       batch-id
+                                       (che-agent-tool-call-id call)
+                                       execution-id)))))
+                              (error
+                               (funcall fail-dispatch dispatch-err)))))))
+                   (if durable-batch
+                       (che-agent--observe-storage
+                        run
+                        (che-run-intervention-start-tool-call
+                         (che-agent-run-state-session run)
+                         (che-agent-run-state-run-id run) batch-id
+                         (che-agent-tool-call-id call) idempotency nil
+                         :committed-continuation
+                         (lambda (_call)
+                           (unless (or cancelled (che-agent-ending-p run)
                                        (che-agent-run-state-cancelled run))
-                             (let ((indexed (copy-tree event)))
-                               (setq indexed
-                                     (plist-put indexed :index display-index))
-                               (setq indexed
-                                     (plist-put indexed :call-id
-                                                (che-agent-tool-call-id call)))
-                               ;; The refusing layer reports the class with the
-                               ;; call it refused; the completion callback then
-                               ;; reads it instead of classifying result text.
-                               (when-let ((refusal
-                                           (plist-get event :refusal)))
-                                 (aset refusals index refusal))
-                               (funcall observer indexed))))
-                         (lambda (result)
-                           (unless (or (che-agent-ending-p run)
-                                       (che-agent-run-state-cancelled run))
-                             (funcall complete-fn
-                                      index call result
-                                      (aref refusals index))))
-                         (lambda (result)
-                           (unless (or (che-agent-ending-p run)
-                                       (che-agent-run-state-cancelled run))
-                             (funcall complete-fn
-                                      index call result
-                                      (aref refusals index) t)))
-                         (che-agent--tool-execution-context run)
-                         (che-agent-run-state-session run))))
-                   (when-let* ((job (gethash index running)))
-                     (puthash index (plist-put job :handle handle) running))
-                   (when-let* ((execution-id
-                                (and durable-batch
-                                     (che-tool-caller-handle-execution-id
-                                      handle))))
-                     (che-agent--observe-storage
-                      run (che-run-intervention-attach-tool-execution
-                      (che-agent-run-state-session run)
-                      (che-agent-run-state-run-id run)
-                      batch-id
-                      (che-agent-tool-call-id call)
-                      execution-id))))))))
-                 (if durable-batch
-                     (che-agent--observe-storage
-                      run
-                      (che-run-intervention-start-tool-call
-                       (che-agent-run-state-session run)
-                       (che-agent-run-state-run-id run) batch-id
-                       (che-agent-tool-call-id call) idempotency nil
-                       :committed-continuation
-                       (lambda (_call)
-                         (unless (or cancelled (che-agent-ending-p run)
-                                     (che-agent-run-state-cancelled run))
-                           (push dispatch ready-dispatches)
-                           (unless pumping (funcall pump-fn))))))
-                   (funcall dispatch)))
-             (error
-              (funcall complete-fn index call
-                       (format "Tool checkpoint failed: %s"
-                               (error-message-string err))
-                       (che-agent--refusal
-                        'boundary 'checkpoint-capture
-                        (error-message-string err))
-                       t)))))))
+                             (push dispatch ready-dispatches)
+                             (unless pumping (funcall pump-fn))))))
+                     (funcall dispatch)))
+               (error
+                (funcall fail-dispatch err))))))))
      pump-fn
      (lambda ()
        (unless (or reported cancelled (che-agent-ending-p run)

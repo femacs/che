@@ -93,6 +93,10 @@ without which nothing else in the block can be acted on."
                   path)
       (concat
        (format "Session id %s.\n" (che-session-id session))
+       (when-let ((cwd (che-session-working-directory session)))
+         (format "Working directory: %s\n" cwd))
+       (when-let ((root (che-session-root-directory session)))
+         (format "Project root: %s\n" root))
        (format "Full transcript: %s\n" path)
        "\n"
        "That file is the complete record, including turns that were "

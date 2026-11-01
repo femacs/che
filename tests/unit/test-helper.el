@@ -102,6 +102,7 @@
                 (che-execution-directory (expand-file-name "executions/" che-state-dir))
                 (che-execution-store--owners (make-hash-table :test 'equal))
                 (che-session-directory (expand-file-name "sessions/" che-state-dir))
+                (che-checkpoint-directory (expand-file-name "checkpoints/" che-state-dir))
                 (che-task-directory (expand-file-name "tasks/" che-state-dir))
                 (che-notes-directory (expand-file-name "notes/" che-state-dir))
                 (che-task--registry (make-hash-table :test 'equal))
