@@ -29,9 +29,15 @@
       (progn
         (che-eliscript-deaccelerate-core)
         (che-eliscript-reset-counters)
-        (let ((bundle (che-eliscript-compile-runtime)))
+        (let ((bundle (che-eliscript-compile-runtime t)))
           (should (file-regular-p bundle))
-          (should (che-eliscript-bundle-up-to-date-p)))
+          (should (che-eliscript-bundle-up-to-date-p))
+          (should (with-temp-buffer
+                    (insert-file-contents bundle)
+                    (goto-char (point-min))
+                    (and (not (search-forward "elisp_source" nil t))
+                         (not (search-forward "elisp-source" nil t))
+                         (search-forward "rt_defun" nil t)))))
         (che-eliscript-worker-start)
         (should (che-eliscript-worker-live-p))
         (should (eq (che-eliscript-eval "che-eliscript-host-p") t))
@@ -213,12 +219,12 @@
     (che-eliscript-worker-stop)))
 
 (ert-deftest che-integration-eliscript-full-repository-170-modules-load ()
-  "Verify all 170 non-worker `.el' modules in che load cleanly in `eliscript/runtime/emacs-compat'."
+  "Verify all non-worker `.el' modules in che load cleanly in `eliscript/runtime/lisp'."
   (unwind-protect
       (progn
         (che-eliscript-worker-start)
         (let ((report (che-eliscript-verify-repository-modules)))
-          (should (>= (plist-get report :total) 170))
+          (should (>= (plist-get report :total) 169))
           (should (= (plist-get report :loaded) (plist-get report :total)))
           (should (= (plist-get report :failed) 0))))
     (che-eliscript-worker-stop)))

@@ -6,10 +6,9 @@
 ;; Run from the repository root:
 ;;   emacs -Q -batch -l tests/performance/run-quality-reliability.el
 ;;
-;; Set CHAT_QUALITY_RELIABILITY_OUTPUT to persist the JSON record.  The legacy
-;; CHAT_QUALITY_OUTPUT name remains accepted.  The runner measures the semantic
-;; corpus, Review corpus, prompt share, and every directed safety scenario
-;; before deriving the final quality gates.
+;; Set CHAT_QUALITY_RELIABILITY_OUTPUT to persist the JSON record.  Therunner
+;; measures the semantic corpus, Review corpus, prompt share, and every directed
+;; safety scenario before deriving the final quality gates.
 
 ;;; Code:
 

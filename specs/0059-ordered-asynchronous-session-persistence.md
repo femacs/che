@@ -167,7 +167,7 @@ Explicit root/work-directory switches commit their metadata before presentation
 or shell-state changes. Working-directory ACK precedes directory-stack departure,
 push/pop consumption and success output; refusal retains all of them. Pending
 directory changes do not authorize shell execution using an ambiguous directory.
-Session creation's detached topology and legacy cold producers remain separate
+Session creation's detached topology and historical cold producers remain separate
 closure obligations, not an excuse to mutate a live directory before ACK.
 
 Ordinary metadata and name candidates reserve detached logical records, then use
@@ -1041,7 +1041,7 @@ Session head and publish it through bounded state preparation. Existing enabled/
 disabled overlays, including explicit empty allowlists, remain intact. Durable
 callers receive the actual storage handle and cannot treat its return as immediate
 policy activation. Nonpersistent private preparation remains an in-memory operation.
-The legacy synchronous tool-config setter and other callers are not default-cutover
+The historical synchronous tool-config setter and other callers are not default-cutover
 proof; new asynchronous setters confirm live policy only after exact publication.
 
 ## Passive command usage

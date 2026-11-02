@@ -75,7 +75,14 @@ be bounded: past this the marker stops promising more."
 
 (defun che-tool-process--raw-operation (call)
   "Return CALL arguments as a process-plan object."
-  (che-tool-process--symbolize-object (plist-get call :arguments)))
+  (let ((obj (che-tool-process--symbolize-object (plist-get call :arguments)))
+        (tool-name (plist-get call :name)))
+    (if (and (listp obj)
+             (stringp tool-name)
+             (member tool-name '("process_run" "process_pipeline"))
+             (null (alist-get 'operation obj)))
+        (cons (cons 'operation tool-name) obj)
+      obj)))
 
 (defun che-tool-process--normalized-plan (call)
   "Return the normalized process plan represented by CALL."
@@ -180,11 +187,17 @@ be bounded: past this the marker stops promising more."
 
 (defun che-tool-process--path-root (path)
   "Return an existing directory root that contains PATH."
-  (let ((expanded (expand-file-name path)))
+  (let* ((expanded (expand-file-name path))
+         (parent (file-name-directory expanded))
+         (scratch-root (expand-file-name "scratch/" (expand-file-name "~/.che/"))))
+    (when (and parent
+               (not (file-directory-p parent))
+               (string-prefix-p scratch-root parent))
+      (ignore-errors (make-directory parent t)))
     (cond
      ((file-directory-p expanded) (file-truename expanded))
-     ((file-directory-p (file-name-directory expanded))
-      (file-truename (file-name-directory expanded)))
+     ((and parent (file-directory-p parent))
+      (file-truename parent))
      (t (error "Parent directory does not exist for process resource: %s" path)))))
 
 (defun che-tool-process--stage-roots (stage mode)

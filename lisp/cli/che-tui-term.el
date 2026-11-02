@@ -99,6 +99,28 @@ never bleed across line breaks in full-screen or terminal scrollback."
 (defun che-tui--blue (text) (che-tui--ansi "34" text))
 (defun che-tui--bold-blue (text) (che-tui--ansi "1;34" text))
 
+(defun che-tui-format-user-message (text &optional tag)
+  "Format user prompt TEXT with a highlighted badge TAG and soft background tint."
+  (let* ((badge-str (or tag "[You]"))
+         (lines (split-string (or text "") "\n"))
+         (first-line (or (car lines) ""))
+         (rest-lines (cdr lines)))
+    (if (not (che-tui--color-enabled-p))
+        (mapconcat #'identity
+                   (cons (format "%s %s" badge-str first-line)
+                         (mapcar (lambda (l) (concat "      " l)) rest-lines))
+                   "\n")
+      (let ((badge (che-tui--ansi "1;7;36" (format " %s " badge-str)))
+            (body-tint (lambda (s)
+                         (che-tui--ansi "1;38;5;234;48;5;195" (format " %s " s))))
+            (cont-badge (che-tui--ansi "1;36" "  ▎   ")))
+        (mapconcat #'identity
+                   (cons (concat badge (funcall body-tint first-line))
+                         (mapcar (lambda (l)
+                                   (concat cont-badge (funcall body-tint l)))
+                                 rest-lines))
+                   "\n")))))
+
 (defun che-tui--strip-ansi (text)
   "Remove ANSI CSI and OSC 8 escape sequences from TEXT."
   (if (not (stringp text))

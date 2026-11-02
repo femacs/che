@@ -201,7 +201,7 @@
         session (che-session-title-test--user-message "Recover title state"))
        (setq messages (che-session-messages session))
        ;; Establish the owned journal before testing append-only naming.
-       ;; Legacy cold adoption is a separate cutover requirement.
+       ;; Cold adoption is a separate cutover requirement.
        (che-session-save-async session)
        (che-session-title-test--settle session)
        ;; Retain an older state row too; a full rewrite would discard it.

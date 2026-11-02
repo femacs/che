@@ -492,16 +492,28 @@ Returns a plist with :lines (list of strings), :start, :end, :total-lines."
                       (t 'other))
           :path safe-path)))
 
+(defun che-files--normalize-list-pattern (pattern)
+  "Normalize PATTERN for `che-files-list', converting leading-wildcard globs."
+  (cond
+   ((or (null pattern) (not (stringp pattern)) (string-empty-p pattern)
+        (equal pattern "*"))
+    ".*")
+   ((string-prefix-p "*." pattern)
+    (concat "\\." (regexp-quote (substring pattern 2)) "\\'"))
+   ((string-prefix-p "*" pattern)
+    (concat ".*" (regexp-quote (substring pattern 1))))
+   (t pattern)))
+
 ;;;###autoload
 (defun che-files-list (directory &optional pattern recursive)
   "List files in DIRECTORY.
 
-PATTERN is an optional regex to filter filenames.
+PATTERN is an optional regex (or leading-wildcard glob) to filter filenames.
 If RECURSIVE is non-nil, list recursively.
 
 Returns a list of plists with :name, :path, :size, :mtime, :type."
   (let* ((safe-dir (che-files--safe-path-p directory))
-         (filter-pattern (or pattern ".*"))
+         (filter-pattern (che-files--normalize-list-pattern pattern))
          (files '()))
     (if recursive
         (progn

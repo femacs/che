@@ -51,7 +51,7 @@ The states are `starting`, `idle`, `busy`, `interrupted`, `failed`, and
   restart changes it to `interrupted`. Loading never starts a process and never
   repeats input.
 
-There is no compatibility reader, legacy migration, backend fallback, hidden
+There is no compatibility reader, historical migration, backend fallback, hidden
 retry, or automatic replay.
 
 ## Execution And Isolation

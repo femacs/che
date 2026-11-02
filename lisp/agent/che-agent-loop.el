@@ -1711,6 +1711,19 @@ single pending piece becomes the delta without being copied."
                           :text (car published)
                           :content (cdr published))))))
 
+(defun che-agent--flush-model-delta (run type text-state)
+  "Flush any unpublished tail in TEXT-STATE for RUN as TYPE."
+  (let* ((published (che-agent--stream-publish text-state))
+         (delta (car published)))
+    (unless (string-empty-p delta)
+      (if (eq type 'stream-reasoning)
+          (che-agent--emit run type
+                            :text delta
+                            :reasoning (cdr published))
+        (che-agent--emit run type
+                          :text delta
+                          :content (cdr published))))))
+
 (defun che-agent--transient-model-error-p (message &optional class)
   "Return non-nil when transport CLASS or unclassified MESSAGE is retryable.
 A request timeout has unknown computation cost and never triggers replay."
@@ -1810,8 +1823,8 @@ A request timeout has unknown computation cost and never triggers replay."
          :storage-observer (lambda (handle) (che-agent--observe-storage run handle 'provider-usage)))
         (che-agent--set-phase run 'result-ready)
         (when stream
-          (che-agent--stream-all stream-content)
-          (che-agent--stream-all stream-reasoning)
+          (che-agent--flush-model-delta run 'stream-chunk stream-content)
+          (che-agent--flush-model-delta run 'stream-reasoning stream-reasoning)
           (che-agent--emit
            run 'stream-result
            :content (plist-get result :content)

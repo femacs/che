@@ -92,12 +92,6 @@
   :type 'boolean
   :group 'chat)
 
-(defun che-tui--runtime-name ()
-  "Return the active runtime engine name (`eliscript' or `emacs')."
-  (if (equal (getenv "ELISCRIPT_COMMAND_NAME") "eliscript-batch")
-      "eliscript"
-    "emacs"))
-
 (defun che-tui--model-label (session)
   "Return a display string for SESSION's provider and model."
   (let ((provider (che-session-model-id session))
@@ -230,7 +224,9 @@
                       (:tool (che-tui--yellow "Tool"))
                       (_ (che-tui--dim (format "%s" role))))))
           (when (not (string-empty-p preview))
-            (princ (format "  [%s] %s\n" tag preview))))))))
+            (if (eq role :user)
+                (princ (format "  %s\n" (che-tui-format-user-message preview "[You]")))
+              (princ (format "  [%s] %s\n" tag preview)))))))))
 
 (defun che-tui--prompt-string (session)
   "Build the interactive prompt string (with status footer) for SESSION."
@@ -674,10 +670,9 @@ submit a prompt turn, or nil if LINE is not a command."
                    :handled)
                (if che-tui-screen--active
                    (che-tui-screen-pin-user-message
-                    (format "%s %s" (che-tui--bold-cyan "[You (from $EDITOR)]") edited))
-                 (princ (format "\n%s %s\n"
-                                (che-tui--bold-cyan "[You (from $EDITOR)]")
-                                edited)))
+                    (che-tui-format-user-message edited "[You (from $EDITOR)]"))
+                 (princ (format "\n%s\n"
+                                (che-tui-format-user-message edited "[You (from $EDITOR)]"))))
                (cons :send edited))))
           ("/screen"
            (let ((sub (downcase (string-trim (or arg "")))))
@@ -938,10 +933,9 @@ submit a prompt turn, or nil if LINE is not a command."
            (when (and (stringp initial-prompt) (not (string-empty-p initial-prompt)))
              (if che-tui-screen--active
                  (che-tui-screen-pin-user-message
-                  (format "%s %s" (che-tui--bold-cyan "[You]") initial-prompt))
-               (princ (format "\n%s %s\n"
-                              (che-tui--bold-cyan "[You]")
-                              initial-prompt)))
+                  (che-tui-format-user-message initial-prompt "[You]"))
+               (princ (format "\n%s\n"
+                              (che-tui-format-user-message initial-prompt "[You]"))))
              (setq last-ok (che-tui--run-turn session initial-prompt))))
           (when che-tui-screen--active
             (che-tui-screen-render t))
@@ -961,7 +955,7 @@ submit a prompt turn, or nil if LINE is not a command."
                       (che-tui-screen-with-output-capture
                        (when che-tui-screen--active
                          (che-tui-screen-pin-user-message
-                          (format "%s %s" (che-tui--bold-cyan "[You]") body)))
+                          (che-tui-format-user-message body "[You]")))
                        (setq last-ok (che-tui--run-turn active-session body)))))
                    (t
                     (let (cmd-result)
@@ -982,7 +976,7 @@ submit a prompt turn, or nil if LINE is not a command."
                         (che-tui-screen-with-output-capture
                          (when che-tui-screen--active
                            (che-tui-screen-pin-user-message
-                            (format "%s %s" (che-tui--bold-cyan "[You]") trimmed)))
+                            (che-tui-format-user-message trimmed "[You]")))
                          (setq last-ok
                                (che-tui--run-turn active-session trimmed)))))))))))))
       (when che-tui-screen--active

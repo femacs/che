@@ -109,7 +109,7 @@ model-visible text plus generated image/file parts. Durable tool batches persist
 those parts beside the result text, verify their exact session/run/tool-call owner,
 clear them on failure or cancellation, and reconstruct them after restart without
 re-running a completed tool. The reconstructed tool message keeps text and artifact
-parts together in `che-message.content-parts` while its legacy text accessor remains
+parts together in `che-message.content-parts` while its historical text accessor remains
 a projection.
 
 Provider-native output is normalized at the adapter boundary into one ordered

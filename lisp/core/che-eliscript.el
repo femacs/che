@@ -110,9 +110,10 @@
   "Number of accelerated calls that fell back to native Emacs Lisp.")
 
 (declare-function eliscript-compile-file "eliscript" (input-file &optional output-file))
-(declare-function eliscript-compat--collect-defined-functions "eliscript-compat" (source))
-(declare-function eliscript-compat--eliscript-string "eliscript-compat" (text))
-(declare-function eliscript-compat--rewrite-external-runtime-imports "eliscript-compat" (out-mjs))
+(declare-function eliscript-runtime--collect-defined-functions "eliscript-runtime" (source))
+(declare-function eliscript-runtime--elisp-module-source "eliscript-runtime"
+                  (source function-names module-name))
+(declare-function eliscript-runtime--rewrite-external-runtime-imports "eliscript-runtime" (out-mjs))
 (declare-function eliscript-worker-start "eliscript-worker" (&optional command))
 (declare-function eliscript-worker-stop "eliscript-worker" (worker))
 (declare-function eliscript-worker-live-p "eliscript-worker" (worker))
@@ -129,10 +130,10 @@
        (not (string-empty-p directory))
        (file-directory-p directory)
        (file-regular-p (expand-file-name "compiler/eliscript.el" directory))
-       (file-regular-p (expand-file-name "editor/eliscript-compat.el" directory))
+       (file-regular-p (expand-file-name "editor/eliscript-runtime.el" directory))
        (file-regular-p (expand-file-name "tools/worker/eliscript-worker.el" directory))
-       (or (file-regular-p (expand-file-name "dist/emacs-compat/emacs-compat.mjs" directory))
-           (file-regular-p (expand-file-name "runtime/emacs-compat.eli" directory)))))
+       (or (file-regular-p (expand-file-name "dist/runtime/lisp.mjs" directory))
+           (file-regular-p (expand-file-name "runtime/lisp.eli" directory)))))
 
 (defun che-eliscript-find-root ()
   "Locate the Eliscript root directory without hardcoded absolute paths."
@@ -169,7 +170,7 @@
     (dolist (subdir '("compiler" "editor" "tools/worker"))
       (add-to-list 'load-path (expand-file-name subdir root)))
     (require 'eliscript)
-    (require 'eliscript-compat)
+    (require 'eliscript-runtime)
     (require 'eliscript-worker)
     root))
 
@@ -215,50 +216,68 @@
                 ""))))
 
 (defun che-eliscript--stage-kernel-source (che-root)
-  "Construct the staged `.eli' source embedding Tier-1 `.el' modules for CHE-ROOT."
-  (let* ((kernel-file (che-eliscript-kernel-source-file che-root))
-         (template (with-temp-buffer
-                     (insert-file-contents kernel-file)
-                     (buffer-string)))
-         (module-files (mapcar (lambda (rel) (expand-file-name rel che-root))
-                               che-eliscript-tier1-modules))
+  "Compile `che-eliscript-kernel.eli' and Tier-1 `.el' modules into a staged `.eli' module for CHE-ROOT."
+  (let* ((sources (che-eliscript-source-files che-root))
          (combined-elisp
           (mapconcat (lambda (file)
                        (with-temp-buffer
                          (insert-file-contents file)
                          (buffer-string)))
-                     module-files
+                     sources
                      "\n"))
-         (defined-fns (eliscript-compat--collect-defined-functions combined-elisp))
+         (defined-fns (eliscript-runtime--collect-defined-functions combined-elisp))
          (module-literals
-          (mapconcat (lambda (rel)
-                       (concat " " (eliscript-compat--eliscript-string rel)))
+          (mapconcat (lambda (rel) (concat " " (json-encode-string rel)))
                      che-eliscript-tier1-modules
                      ""))
-         (fn-literals
-          (mapconcat (lambda (fn)
-                       (concat " " (eliscript-compat--eliscript-string fn)))
-                     defined-fns
-                     ""))
-         (staged template))
-    (setq staged
-          (replace-regexp-in-string
-           "(defconst elisp-source \"\")"
-           (concat "(defconst elisp-source "
-                   (eliscript-compat--eliscript-string combined-elisp)
-                   ")")
-           staged t t))
-    (setq staged
-          (replace-regexp-in-string
-           "(defconst elisp-module-names (js-array))"
-           (concat "(defconst elisp-module-names (js-array" module-literals "))")
-           staged t t))
-    (setq staged
-          (replace-regexp-in-string
-           "(defconst elisp-function-names (js-array))"
-           (concat "(defconst elisp-function-names (js-array" fn-literals "))")
-           staged t t))
-    staged))
+         (compiled (eliscript-runtime--elisp-module-source
+                    combined-elisp
+                    defined-fns
+                    "che.core.eliscript-kernel"))
+         (extra-defs
+          (concat
+           "  (defconst elisp-module-names (js-array" module-literals "))\n"
+           "  (defun loadElispSource (source &optional filename)\n"
+           "    (evalSession (ensureDefaultSession) source filename)\n"
+           "    t)\n"
+           "  (defun verifyRepositoryModules (entries)\n"
+           "    (let ((verify-session (createSession))\n"
+           "          (loaded 0)\n"
+           "          (failures (js-array)))\n"
+           "      (js-call entries :forEach\n"
+           "               (lambda (item)\n"
+           "                 (registerModule verify-session\n"
+           "                                 (aref item 0)\n"
+           "                                 (aref item 2)\n"
+           "                                 (aref item 1))))\n"
+           "      (js-call entries :forEach\n"
+           "               (lambda (item)\n"
+           "                 (try\n"
+           "                   (progn\n"
+           "                     (evalSession verify-session (aref item 2) (aref item 1))\n"
+           "                     (setq loaded (+ loaded 1)))\n"
+           "                   (catch err\n"
+           "                     (js-call failures :push\n"
+           "                              (js-object :feature (aref item 0)\n"
+           "                                         :file (aref item 1)\n"
+           "                                         :error (get err :message)))))))\n"
+           "      (js-object :total (js-length entries)\n"
+           "                 :loaded loaded\n"
+           "                 :failed (js-length failures)\n"
+           "                 :failures failures)))\n"
+           "  (defun elispModules ()\n"
+           "    (js-call elisp-module-names :slice))\n"
+           "  (defun kernelStatus ()\n"
+           "    (js-object :status \"ok\"\n"
+           "               :host \"eliscript\"\n"
+           "               :moduleCount (js-length elisp-module-names)\n"
+           "               :functionCount (js-length exported-function-names)\n"
+           "               :modules (js-call elisp-module-names :slice)))\n")))
+    (replace-regexp-in-string
+     "  (export loadWithSession ensureDefaultSession getDefaultSession getLoaded callSessionFn evalSessionFn invokeSessionFn exportedFunctions callElisp evalElisp invokeElisp elispFunctions))\n\\'"
+     (concat extra-defs
+             "  (export loadWithSession ensureDefaultSession getDefaultSession getLoaded callSessionFn evalSessionFn invokeSessionFn exportedFunctions callElisp evalElisp invokeElisp elispFunctions loadElispSource verifyRepositoryModules elispModules kernelStatus))\n")
+     compiled t t)))
 
 (defun che-eliscript-bundle-up-to-date-p (&optional che-root)
   "Return non-nil when `che-eliscript-kernel.mjs' exists and matches current sources."
@@ -306,7 +325,7 @@ Verifies SHA-256 stability of all source files across compilation."
                 (signal 'che-eliscript-error
                         (list "Source files changed during Eliscript compilation; nothing installed")))
               (rename-file staged-mjs bundle t)
-              (eliscript-compat--rewrite-external-runtime-imports bundle)
+              (eliscript-runtime--rewrite-external-runtime-imports bundle)
               (when (file-regular-p staged-map)
                 (rename-file staged-map (concat bundle ".map") t))
               (let ((coding-system-for-write 'utf-8-unix))

@@ -39,7 +39,7 @@
     (unless result (ert-fail "Timed out waiting for typed VCS result"))
     (cons result handle)))
 
-(ert-deftest che-tool-vcs-registers-closed-tools-without-legacy-status ()
+(ert-deftest che-tool-vcs-registers-closed-tools-only ()
   "The capability surface uses typed VCS tools only."
   (should (che-tool-forge-get 'vcs_query))
   (should (che-tool-forge-get 'vcs_remote))

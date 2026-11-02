@@ -103,7 +103,6 @@ Returns the list of files that were loaded."
 (require 'che-i18n-zh-cn)
 (require 'che-log)
 (require 'che-durable-state)
-(require 'che-legacy-session-export)
 (require 'che-request-diagnostics)
 (require 'che-runtime-status)
 (require 'che-command)

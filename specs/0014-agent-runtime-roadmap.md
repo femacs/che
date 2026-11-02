@@ -103,7 +103,7 @@ Acceptance:
 - observer failures cannot fail a run;
 - successful, failed and cancelled paths close their lifecycle once;
 - a session log contains enough correlation to order nested work;
-- legacy Guard review readers continue to see their established record kind.
+- historical Guard review readers continue to see their established record kind.
 
 Status: complete.
 

@@ -230,7 +230,7 @@ object from null, and restored tool definitions must match both the frozen menu
 and per-tool schema digests. Damaged snapshots are rejected, never reconstructed
 by guessing a schema or silently using the live menu for an attached Run.
 The capability snapshot records effective approval authority and
-the legacy approval enable gate separately, while credential facts remain
+the historical approval enable gate separately, while credential facts remain
 non-secret. Invalid shapes, changed digests, identity drift and unknown actions
 fail attachment before any request or tool effect.
 

@@ -12,7 +12,7 @@ without creating another prompt builder, weakening instruction provenance or
 making a running conversation change when a file happens to be edited.
 
 The canonical source is the single file `.che-system-prompt.md` in the
-conversation's stable session root. There is no `AGENTS.md` marker form, legacy
+conversation's stable session root. There is no `AGENTS.md` marker form, historical
 filename, fallback search or source-precedence ladder. This clean contract keeps
 the custom prompt visibly separate from project Agent rules and avoids rewriting
 part of an `AGENTS.md` file through the editor.

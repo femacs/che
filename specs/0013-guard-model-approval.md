@@ -80,7 +80,7 @@ Analyze the tool requests and determine which ones perform read-only operations.
 才写进 `AskBefore`。原因是缓存的 key 是**工具名**而判断依据是**参数**,把"允许"按
 工具名缓存,等于让一次无害的 `multipurpose` 调用给以后所有 `multipurpose` 调用发了
 白条。他们还专门回头把历史上缓存过的 allow 全部作废重判
-(`smart_approve_rejudges_legacy_cached_allow`)。
+(`smart_approve_rejudges_historical_cached_allow`)。
 
 ### 二、coding-agent:让模型匹配用户写的自然语言规则
 

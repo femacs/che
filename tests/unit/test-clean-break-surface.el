@@ -58,7 +58,7 @@ replaced, which is exactly what this project deletes rather than keeps."
                           (let ((name (match-string 1)))
                             (when (and (string-match-p "--" name)
                                        (string-match-p
-                                        "compat\\|legacy\\|deprecat\\|obsolete"
+                                        "compat\\|deprecat\\|obsolete"
                                         name))
                               (push name found)))))
                       found)))

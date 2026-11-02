@@ -1402,7 +1402,7 @@ Returns t if deleted, nil if file did not exist."
 
 (defun che-session-rename (session-id new-name)
   "Queue NEW-NAME for SESSION-ID and return its storage handle.
-The legacy cold lookup remains synchronous; naming itself publishes after ACK."
+The cold lookup remains synchronous; naming itself publishes after ACK."
   (let ((session (che-session-load session-id)))
     (when session
       (che-session-set-name session new-name 'manual))))

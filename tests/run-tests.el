@@ -130,7 +130,6 @@
                          (che-eval-directory . "evaluations/")
                          (che-attachment-directory . "attachments/")
                          (che-subagent-directory . "subagents/")
-                         (che-legacy-session-export-directory . "legacy-export/")
                          (che-input-history-file . "input-history.eld")
                          (che-settings-file . "settings.json")
                          (che-project-global-agents-file . "AGENTS.md")

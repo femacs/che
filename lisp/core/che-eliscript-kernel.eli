@@ -5,175 +5,104 @@
 
 ;;; Commentary:
 
-;; Canonical Eliscript kernel module for che's dual-language runtime.
-;; Hosts che's pure Tier-1 Emacs Lisp modules inside a persistent
-;; `emacs-compat' session on the JavaScript worker and exposes both
-;; generic (`callElisp', `invokeElisp', `evalElisp') and batch
-;; publication/restoration/verification entry points without touching
-;; Emacs UI state.
+;; Canonical Eliscript kernel source for che's dual-language runtime.
+;; Compiled ahead of time together with che's pure Tier-1 Emacs Lisp
+;; modules into `che-eliscript-kernel.mjs' on the JavaScript worker,
+;; exposing both generic (`callElisp', `invokeElisp', `evalElisp') and
+;; batch publication/restoration/verification entry points without
+;; touching Emacs UI state.
 
 ;;; Code:
 
-(module che.core.eliscript-kernel
-  (import "eliscript/runtime/emacs-compat"
-          createCompatSession registerCompatModule
-          evalCompatProgram callCompatElisp evalCompatElisp invokeCompatFunction)
+(defvar che-eliscript-host-p t
+  "Non-nil when executing inside the Eliscript worker runtime.")
 
-  (defconst che-kernel-prelude
-    "(progn
-       (defvar che-eliscript-host-p t
-         \"Non-nil when executing inside the Eliscript worker runtime.\")
-       (dolist (feat '(che-session che-session-publication-check
-                       che-session-model-preparation che-context che-event
-                       che-config che-provider-auth che-llm
-                       che-agent-core che-agent che-ui))
-         (provide feat))
-       (defun che-eliscript-kernel--publication-encode (records)
-         \"Capture and encode RECORDS into exact UTF-8 JSONL text in one pass.\"
-         (let ((captured
-                (mapcar (lambda (rec)
-                          (let ((cap (che-session-publication-capture-create-value rec)))
-                            (while (not (che-session-publication-capture-step cap 64 1.0)))
-                            (che-session-publication-capture-snapshot cap)))
-                        records)))
-           (let ((enc (che-session-publication-json-create-records-encoder captured))
-                 (chunks nil))
-             (while (eq (che-session-publication-json-outcome enc) 'pending)
-               (che-session-publication-json-step enc 64 1.0)
-               (when-let* ((chunk (che-session-publication-json-take-chunk enc)))
-                 (push chunk chunks)))
-             (unless (eq (che-session-publication-json-outcome enc) 'encoded)
-               (error \"Eliscript publication JSONL encoding failed: %S\"
-                      (che-session-publication-json-outcome enc)))
-             (decode-coding-string (apply #'concat (nreverse chunks)) 'utf-8-unix))))
-       (defun che-eliscript-kernel--publication-verify (records expected-utf8)
-         \"Capture RECORDS and compare against EXPECTED-UTF8 in one pass.\"
-         (let* ((raw-bytes (encode-coding-string expected-utf8 'utf-8-unix))
-                (caps (mapcar (lambda (rec)
-                                (let ((cap (che-session-publication-capture-create-value rec)))
-                                  (while (not (che-session-publication-capture-step cap 64 1.0)))
-                                  cap))
-                              records))
-                (snaps (mapcar #'che-session-publication-capture-snapshot caps))
-                (cmp (che-session-publication-json-create-records snaps raw-bytes)))
-           (while (eq (che-session-publication-json-outcome cmp) 'pending)
-             (che-session-publication-json-step cmp 64 1.0))
-           (let ((matches t)
-                 (idx 0))
-             (dolist (cap caps)
-               (unless (che-session-publication-capture-matches-value-p
-                        cap (nth idx records))
-                 (setq matches nil))
-               (setq idx (1+ idx)))
-             (list :outcome (che-session-publication-json-outcome cmp)
-                   :matches-source matches
-                   :offset (che-session-publication-json-offset cmp)))))
-       (defun che-eliscript-kernel--restore-roundtrip (records-alist-list)
-         \"Encode, packet-feed, SHA-256-verify, and materialize RECORDS-ALIST-LIST.\"
-         (let* ((tables
-                 (mapcar (lambda (alist)
-                           (let ((ht (make-hash-table :test 'equal)))
-                             (dolist (pair alist)
-                               (puthash (if (symbolp (car pair))
-                                            (symbol-name (car pair))
-                                          (car pair))
-                                        (cdr pair)
-                                        ht))
-                             ht))
-                         records-alist-list))
-                (encoded (che-session-restore-codec-encode tables))
-                (packets (plist-get encoded :packets))
-                (codec (che-session-restore-codec-create))
-                (raw-records nil))
-           (dolist (pkt packets)
-             (setq raw-records
-                   (append raw-records (che-session-restore-codec-feed codec pkt))))
-           (let ((materialized
-                  (mapcar (lambda (raw-root)
-                            (let ((vstate (che-session-restore-value-create codec raw-root)))
-                              (while (not (che-session-restore-value-step vstate 64 1.0)))
-                              (che-session-restore-value-take vstate)))
-                          raw-records))
-                 (finished (che-session-restore-codec-finish
-                            codec
-                            (plist-get encoded :bytes)
-                            (plist-get encoded :packet-count)
-                            (plist-get encoded :records)
-                            (plist-get encoded :chain))))
-             (list :verified (and finished t)
-                   :records (plist-get encoded :records)
-                   :bytes (plist-get encoded :bytes)
-                   :packet-count (plist-get encoded :packet-count)
-                   :chain (plist-get encoded :chain)
-                   :values materialized)))))")
+(dolist (feat '(che-session che-session-publication-check
+                che-session-model-preparation che-context che-event
+                che-config che-provider-auth che-llm
+                che-agent-core che-agent che-ui))
+  (provide feat))
 
-  (defconst elisp-source "")
-  (defconst elisp-module-names (js-array))
-  (defconst elisp-function-names (js-array))
+(defun che-eliscript-kernel--publication-encode (records)
+  "Capture and encode RECORDS into exact UTF-8 JSONL text in one pass."
+  (let ((captured
+         (mapcar (lambda (rec)
+                   (let ((cap (che-session-publication-capture-create-value rec)))
+                     (while (not (che-session-publication-capture-step cap 64 1.0)))
+                     (che-session-publication-capture-snapshot cap)))
+                 records)))
+    (let ((enc (che-session-publication-json-create-records-encoder captured))
+          (chunks nil))
+      (while (eq (che-session-publication-json-outcome enc) 'pending)
+        (che-session-publication-json-step enc 64 1.0)
+        (when-let* ((chunk (che-session-publication-json-take-chunk enc)))
+          (push chunk chunks)))
+      (unless (eq (che-session-publication-json-outcome enc) 'encoded)
+        (error "Eliscript publication JSONL encoding failed: %S"
+               (che-session-publication-json-outcome enc)))
+      (decode-coding-string (apply #'concat (nreverse chunks)) 'utf-8-unix))))
 
-  (defconst session (createCompatSession))
-  (defconst prelude-loaded
-    (evalCompatProgram che-kernel-prelude (js-object :session session)))
-  (defconst core-loaded
-    (if (> (js-length elisp-source) 0)
-        (evalCompatProgram elisp-source (js-object :session session))
-      nil))
+(defun che-eliscript-kernel--publication-verify (records expected-utf8)
+  "Capture RECORDS and compare against EXPECTED-UTF8 in one pass."
+  (let* ((raw-bytes (encode-coding-string expected-utf8 'utf-8-unix))
+         (caps (mapcar (lambda (rec)
+                         (let ((cap (che-session-publication-capture-create-value rec)))
+                           (while (not (che-session-publication-capture-step cap 64 1.0)))
+                           cap))
+                       records))
+         (snaps (mapcar #'che-session-publication-capture-snapshot caps))
+         (cmp (che-session-publication-json-create-records snaps raw-bytes)))
+    (while (eq (che-session-publication-json-outcome cmp) 'pending)
+      (che-session-publication-json-step cmp 64 1.0))
+    (let ((matches t)
+          (idx 0))
+      (dolist (cap caps)
+        (unless (che-session-publication-capture-matches-value-p
+                 cap (nth idx records))
+          (setq matches nil))
+        (setq idx (1+ idx)))
+      (list :outcome (che-session-publication-json-outcome cmp)
+            :matches-source matches
+            :offset (che-session-publication-json-offset cmp)))))
 
-  (defun callElisp (name arguments)
-    (callCompatElisp session name arguments))
+(defun che-eliscript-kernel--restore-roundtrip (records-alist-list)
+  "Encode, packet-feed, SHA-256-verify, and materialize RECORDS-ALIST-LIST."
+  (let* ((tables
+          (mapcar (lambda (alist)
+                    (let ((ht (make-hash-table :test 'equal)))
+                      (dolist (pair alist)
+                        (puthash (if (symbolp (car pair))
+                                     (symbol-name (car pair))
+                                   (car pair))
+                                 (cdr pair)
+                                 ht))
+                      ht))
+                  records-alist-list))
+         (encoded (che-session-restore-codec-encode tables))
+         (packets (plist-get encoded :packets))
+         (codec (che-session-restore-codec-create))
+         (raw-records nil))
+    (dolist (pkt packets)
+      (setq raw-records
+            (append raw-records (che-session-restore-codec-feed codec pkt))))
+    (let ((materialized
+           (mapcar (lambda (raw-root)
+                     (let ((vstate (che-session-restore-value-create codec raw-root)))
+                       (while (not (che-session-restore-value-step vstate 64 1.0)))
+                       (che-session-restore-value-take vstate)))
+                   raw-records))
+          (finished (che-session-restore-codec-finish
+                     codec
+                     (plist-get encoded :bytes)
+                     (plist-get encoded :packet-count)
+                     (plist-get encoded :records)
+                     (plist-get encoded :chain))))
+      (list :verified (and finished t)
+            :records (plist-get encoded :records)
+            :bytes (plist-get encoded :bytes)
+            :packet-count (plist-get encoded :packet-count)
+            :chain (plist-get encoded :chain)
+            :values materialized))))
 
-  (defun invokeElisp (name &rest arguments)
-    (invokeCompatFunction session name arguments))
-
-  (defun evalElisp (program)
-    (evalCompatElisp session program))
-
-  (defun loadElispSource (source &optional filename)
-    (evalCompatProgram source (js-object :session session :filename filename))
-    t)
-
-  (defun verifyRepositoryModules (entries)
-    (let ((verify-session (createCompatSession))
-          (loaded 0)
-          (failures (js-array)))
-      (js-call entries :forEach
-               (lambda (item)
-                 (registerCompatModule verify-session
-                                       (aref item 0)
-                                       (aref item 2)
-                                       (aref item 1))))
-      (js-call entries :forEach
-               (lambda (item)
-                 (try
-                   (progn
-                     (evalCompatProgram (aref item 2)
-                                        (js-object :session verify-session
-                                                   :filename (aref item 1)))
-                     (setq loaded (+ loaded 1)))
-                   (catch err
-                     (js-call failures :push
-                              (js-object :feature (aref item 0)
-                                         :file (aref item 1)
-                                         :error (get err :message)))))))
-      (js-object :total (js-length entries)
-                 :loaded loaded
-                 :failed (js-length failures)
-                 :failures failures)))
-
-  (defun elispModules ()
-    (js-call elisp-module-names :slice))
-
-  (defun elispFunctions ()
-    (js-call elisp-function-names :slice))
-
-  (defun kernelStatus ()
-    (js-object :status "ok"
-               :host "eliscript"
-               :moduleCount (js-length elisp-module-names)
-               :functionCount (js-length elisp-function-names)
-               :modules (js-call elisp-module-names :slice)))
-
-  (export callElisp invokeElisp evalElisp loadElispSource
-          verifyRepositoryModules elispModules elispFunctions kernelStatus))
-
+(provide 'che-eliscript-kernel)
 ;;; che-eliscript-kernel.eli ends here

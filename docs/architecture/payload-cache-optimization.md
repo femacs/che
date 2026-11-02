@@ -87,7 +87,7 @@ Each adapter declares facts such as:
 
 The adapter maps canonical segments only to fields supported by that contract.
 Absence of a cache capability produces the normal current payload, not a second
-legacy execution path.
+fallback execution path.
 
 ### Dynamic Trajectory
 

@@ -149,7 +149,7 @@
 (ert-deftest che-model-storage-native-worker-refuses-mutable-header-fields ()
   (che-test-with-temp-dir
    (let* ((che-session-directory temp-dir)
-          (session (che-session-create "legacy header" 'kimi))
+          (session (che-session-create "mutable header" 'kimi))
           (writer (che-session-writer-open (che-session-id session) temp-dir))
           (header (append (che-session--header-entry session) '((modelId . "kimi"))))
           (before (che-test-store-read (che-session--file-name (che-session-id session))))

@@ -806,10 +806,18 @@ Returns a list of 1 or more wrapped strings."
 ;; 4-Zone Framebuffer Compositor & Diff Renderer
 ;; ------------------------------------------------------------------
 
+(defun che-tui--runtime-name ()
+  "Return the active runtime engine name (`eliscript' or `emacs')."
+  (if (or (equal (bound-and-true-p invocation-name) "eliscript")
+          (equal (getenv "ELISCRIPT_COMMAND_NAME") "eliscript"))
+      "eliscript"
+    "emacs"))
+
 (defun che-tui-screen--render-header-rows (session model-label cols total-vlines)
   "Render the 2 pinned top header rows for SESSION and MODEL-LABEL at COLS width."
   (let* ((plan-p (and session (fboundp 'che-plan-mode-active-p)
                       (ignore-errors (che-plan-mode-active-p session))))
+         (border-fn (if plan-p #'che-tui--bold-magenta #'che-tui--bold-cyan))
          (mode-badge (if plan-p
                          (che-tui--bold-magenta "[PLAN]")
                        (che-tui--bold-green "[ACT]")))
@@ -839,14 +847,13 @@ Returns a list of 1 or more wrapped strings."
           (if (> che-tui-screen--scroll-offset 0)
               (che-tui--bold-yellow
                (format " ↑ -%d/%d lines " che-tui-screen--scroll-offset total-vlines))
-            (che-tui--dim (format " %d lines · Bottom " total-vlines))))
+            (che-tui--bold (format " %d lines · Bottom " total-vlines))))
          (right-vis (+ (che-tui--visible-width scroll-badge) 2))
          (max-left-vis (max 20 (- cols right-vis 1)))
-         (runtime (if (equal (getenv "ELISCRIPT_COMMAND_NAME") "eliscript-batch")
-                      "eliscript"
-                    "emacs"))
+         (runtime (che-tui--runtime-name))
          (left-title-raw
-          (concat (che-tui--bold-cyan "╭─ ✦ che ")
+          (concat (funcall border-fn "╭─")
+                  (che-tui--bold-cyan " ✦ che ")
                   (che-tui--dim (format "v%s (%s) " (if (fboundp 'che-version) (che-version) "0.1.2") runtime))
                   mode-badge
                   (che-tui--dim "·")
@@ -867,11 +874,11 @@ Returns a list of 1 or more wrapped strings."
          (row1
           (che-tui-screen--pad-or-truncate-ansi
            (concat left-title
-                   (che-tui--dim (make-string dashes ?─))
+                   (funcall border-fn (make-string dashes ?─))
                    scroll-badge
-                   (che-tui--bold-cyan "─╮"))
+                   (funcall border-fn "─╮"))
            cols))
-         ;; Row 2: Active Goal / Plan progress or shortcut hints (closed rounded box for clean viewport copy)
+         ;; Row 2: Active Goal / Plan progress or shortcut hints (fully closed bottom border with `─')
          (wplan (and session (fboundp 'che-work-plan-current)
                      (ignore-errors (che-work-plan-current session))))
          (goal (and session (fboundp 'che-goal-current)
@@ -883,18 +890,29 @@ Returns a list of 1 or more wrapped strings."
                    (done-n (length (seq-filter (lambda (it)
                                                  (eq (che-work-plan-item-status it) 'completed))
                                                items))))
-              (format " 📋 Work Plan: %d/%d steps completed (/plan show)  ·  Shift+Tab: Toggle ACT/PLAN  ·  PgUp/Wheel: Scroll"
+              (format " 📋 Work Plan: %d/%d steps completed (/plan show)  ·  Shift+Tab: Toggle ACT/PLAN  ·  PgUp/Wheel: Scroll "
                       done-n (length items))))
            ((and goal (not (memq (che-goal-status goal) '(completed cancelled))))
-            (format " 🎯 Active Goal [%s]: %s (/goal show)"
+            (format " 🎯 Active Goal [%s]: %s (/goal show) "
                     (che-goal-status goal)
                     (che-goal-objective goal)))
            (t
-            " / Commands · @ File · ! Shell · Shift+Tab Mode · PgUp/Wheel Scroll · /copy · Ctrl+D Quit")))
-         (sub-inner (che-tui-screen--pad-or-truncate-ansi
-                     (che-tui--dim sub-content)
-                     (max 10 (- cols 4))))
-         (row2 (concat (che-tui--bold-cyan "╰─") sub-inner (che-tui--bold-cyan "─╯"))))
+            " / Commands · @ File · ! Shell · Shift+Tab Mode · PgUp/Wheel Scroll · /copy · Ctrl+D Quit ")))
+         (max-sub-vis (max 10 (- cols 6)))
+         (sub-styled (che-tui--dim sub-content))
+         (sub-trimmed
+          (if (> (che-tui--visible-width sub-styled) max-sub-vis)
+              (concat (car (che-tui-screen-wrap-ansi-line sub-styled (1- max-sub-vis))) " ")
+            sub-styled))
+         (sub-vis (che-tui--visible-width sub-trimmed))
+         (sub-dashes (max 1 (- cols 4 sub-vis)))
+         (row2
+          (che-tui-screen--pad-or-truncate-ansi
+           (concat (funcall border-fn "╰─")
+                   sub-trimmed
+                   (funcall border-fn (make-string sub-dashes ?─))
+                   (funcall border-fn "─╯"))
+           cols)))
     (list row1 row2)))
 
 (defun che-tui-screen--composer-layout (cols)

@@ -930,17 +930,6 @@ matters -- the `che` command, `/sessions` and the session prompt all say how
 many files were refused, which directory holds them and what the first refusal
 said, so an empty picker can be told apart from an empty history.
 
-### Getting The Text Out Of A Refused Session
-
-Refusing to load does not have to mean losing.  `M-x che-export-legacy-sessions`
-reads the records this version will not load -- the only place a permissive
-reader exists -- and writes Markdown into `~/.che/legacy-export/` (both
-directories are asked for).  The output stands alone: session id, name,
-timestamps, and every message with its role and any tool call it recorded.  It
-is read-only in the other direction too: the session store is never written to,
-and nothing on the session load path uses this reader, so the refusal that tells
-you your files are kept stays a refusal.
-
 ## Long Conversations
 
 Two mechanisms keep a long conversation inside the model window, and they run
