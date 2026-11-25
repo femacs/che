@@ -180,7 +180,7 @@ Appends violations to ERRORS list symbol."
                  (directory-files-recursively che-check--root ".*"))))
     (dolist (file files)
       (when (and (file-regular-p file)
-                 (string-match-p "\\.\\(el\\|md\\|txt\\|sh\\|json\\|yml\\)\\'\\|\\`\\(Makefile\\|AGENTS\\.md\\|README\\.md\\|che\\)\\'"
+                 (string-match-p "\\.\\(el\\|eli\\|html\\|css\\|md\\|txt\\|sh\\|json\\|yml\\)\\'\\|\\`\\(Makefile\\|AGENTS\\.md\\|README\\.md\\|che\\)\\'"
                                  (file-name-nondirectory file)))
         (let ((rel (file-relative-name file che-check--root))
               (text (che-check--read-file file))

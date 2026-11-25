@@ -1,16 +1,42 @@
+> [← Spec 05](05-customization-skills-mcp-memory.md) · [README](../README.md) · **Spec 06** · [Spec 07 →](07-scheduler-bot-gateway-and-evolution.md)
+
 # 06 — Headless Daemon、双向 ACP 与多 Agent 协同
 
 ## 1. Headless Daemon 与位置透明代理（`bases/daemon`）
 
-- 监听 `127.0.0.1:0`，以 `0600` 写入 `~/.che/profiles/<p>/daemon.json`（含随机 256-bit Bearer Token）；提供 `GET /health`、`POST /rpc`（4MB 体限，413/401 精确状态码）与 `GET /events`（SSE + 15s keepalive Effect）。
-- 支持僵尸 `daemon.json` 核查回收与优雅排空退出，并为远程 Port 调用提供位置透明绑定（诚实区分提交成功、拒绝与断连 `unknown`）。
+- 绑定回环地址 `127.0.0.1:0`，以 `0600` 权限落盘 `~/.che/profiles/<p>/daemon.json`（含随机 256-bit Bearer Token 与 PID/端口元数据）。
+- 启动时自动核查并回收僵尸 `daemon.json`，退出时等待进行中请求优雅排空；远程 Port 调用通过位置透明绑定转发，**诚实区分“提交成功”、“明确拒绝”与“断连状态未知 (`unknown`)”**。
+
+| 端点 | 方法与安全约束 | 功能 |
+| --- | --- | --- |
+| `GET /health` | 无需或轻量探活 | 返回 Daemon 状态、运行时与存活探测 |
+| `POST /rpc` | `Authorization: Bearer`；4MB 请求体上限（401 / 413 精确状态码） | 执行会话、控制、自省/自操作与日志查询 JSON-RPC |
+| `GET /events` | Bearer 鉴权 + 15s keepalive `Effect` | 持续推送实时 SSE 事件流 |
+
+---
 
 ## 2. 双向 ACP 协同（`bases/acp-server` & `components/acp-client`）
 
-- 标准 JSON-RPC 2.0 ACP Server 完整覆盖 `initialize`/`authenticate`/`session/*`/`session/update`/`session/request_permission`；引擎原生运行在异步回环 TCP，`bin/che acp` 提供轻薄非阻塞 stdio 桥使流中 `session/cancel < 200ms` 送达。
-- `che-acp-client` 作为 Fiber 托管外部 ACP Agent 子进程，统一寻址 `acp://<peer>/<sid>`。
+```mermaid
+sequenceDiagram
+    participant IDE as External Editor / Peer
+    participant Bridge as bin/che acp (Non-blocking stdio)
+    participant Engine as che-base-acp-server (Loopback TCP)
+    IDE->>Bridge: JSON-RPC 2.0 session/prompt
+    Bridge->>Engine: Forward async frame
+    Engine-->>Bridge: session/update stream
+    IDE->>Bridge: session/cancel (mid-stream)
+    Bridge->>Engine: Immediate out-of-band forward (<200ms)
+```
+
+- **ACP Server (`che-base-acp-server`)**：完整覆盖 `initialize`、`authenticate`、`session/*`、`session/update` 与 `session/request_permission`；主引擎运行在异步回环 TCP，`bin/che acp` 充当极薄非阻塞 stdio 桥确保流中 `session/cancel < 200ms` 送达。
+- **ACP Client (`che-acp-client`)**：作为 `Fiber` 托管外部 ACP Agent 子进程，统一寻址为 `acp://<peer>/<sid>`。
+
+---
 
 ## 3. Prefix-Fork Subagent 与持久信箱（`components/tools` & `components/mailbox`）
 
-- `subagent` 支持 `fresh` 与精确克隆父冻结前缀 SHA-256 的 `prefix-fork`（最大嵌套深 3，父取消级联中止）。
-- `che-mailbox` 落盘 `mailbox.jsonl`，统一支持 `local://` 与 `acp://` 投递模式 `steer`/`queue`/`wake`。
+| 机制 | 能力边界 |
+| --- | --- |
+| **`subagent`** | 支持 `fresh`（全新上下文）与 `prefix-fork`（精确克隆父冻结前缀及 SHA-256 摘要，延续高缓存命中）；最大嵌套深度为 `3`，父任务取消时级联中止全部后代。 |
+| **`che-mailbox`** | 持久化至 `mailbox.jsonl`，统一路由 `local://` 与 `acp://` 地址，支持 `steer`、`queue` 与 `wake`（空闲自动唤醒）三种投递模式。 |

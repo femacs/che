@@ -1,16 +1,41 @@
+> [← Spec 02](02-plugin-kernel-and-self-model.md) · [README](../README.md) · **Spec 03** · [Spec 04 →](04-harness-tools-markdown-and-ui.md)
+
 # 03 — 执行循环、Append-Only 会话、遥测与可筛选日志
 
 ## 1. Append-Only 树状会话（`components/session`）
 
-- 废除状态树深拷贝、CAS Seal 与写锁阻塞；单会话仅追加 `events.jsonl`（节点类型：`meta`、`user`、`assistant`、`tool_result`、`compaction`、`action_trace`、`run_summary`、`label`）与轻量派生索引 `sessions.index.jsonl`。
-- `branch`/`fork`/`rewind` 零历史改写；残缺尾行自愈隔离；叶节点未完成 `tool_calls` 标记为 `pending-tool-calls`。
+- 废除全状态树深拷贝、CAS Seal 与写锁阻塞；单会话仅追加写入 `events.jsonl`，并维护轻量派生索引 `sessions.index.jsonl`。
+- `branch` / `fork` / `rewind` 零历史改写；残缺尾行自愈隔离；叶节点未完成 `tool_calls` 标记为 `pending-tool-calls`。
+
+| 节点类型 | 语义用途 | 是否进入 LLM Prompt |
+| --- | --- | --- |
+| `meta` | 会话元信息、分支父指针与 Profile 归属 | 否 |
+| `user` | 用户输入消息 | 是 |
+| `assistant` | 模型回复文本、思考片段与 `tool_calls` | 是 |
+| `tool_result` | 原子工具或 MCP 执行结果 | 是 |
+| `compaction` | 80%/30% 上下文压缩摘要与 Epoch 边界 | 是（新 Epoch） |
+| `action_trace` | `che-self-model` 7 阶段自操作审计轨迹 | **否（严格隔离）** |
+| `run_summary` | 回合步数、耗时、工具与 Token 缓存统计 | **否（严格隔离）** |
+| `label` | 人工书签、标签或分支标注 | **否（严格隔离）** |
+
+---
 
 ## 2. 极简执行循环与流式适配（`components/loop` & `components/llm`）
 
-- `che-loop` 控制在 850 行内：支持 `steer`、`follow-up`、`abort`、只读工具并发（按原始下标回填）+ 写工具串行、`first-byte-timeout`（45s）/ `idle-timeout`（30s）/ 半流分级重试并在成功步清零。
-- `che-llm*` 兼容 OpenAI Chat/Responses 与 Anthropic Messages；保留已知厂商路由策略；未设可选参数一律省略（零 `max_tokens: null`）。
+- **`che-loop` 紧致契约（`< 850` 行）**：支持 `steer`、`follow-up`、`abort`；只读工具并发执行（严格按原始下标回填结果）+ 写工具串行执行。
+- **分级超时与重试**：`first-byte-timeout` 45s、`idle-timeout` 30s、半流分级重试并在任一成功步后清零退避。
+- **多厂商 LLM 适配（`che-llm*`）**：兼容 OpenAI Chat/Responses 与 Anthropic Messages；保留厂商推理字段与路由策略；未设可选参数一律省略（禁止发送 `max_tokens: null`）。
+
+---
 
 ## 3. 精细遥测与三层存储分离（`components/telemetry`）
 
-- 采集步数、每步耗时、TTFT、思考时长/字符数/思考深度、工具调用总次数与种类数及分项统计、Token/缓存命中率、改动/生成文件（含 `+added/-removed`）。
-- 严格三层分流：`events.jsonl` 持久回放；`che-context-active-messages` 严格剔除所有遥测/UI 节点零污染 Prompt；`logs/events.log.jsonl` 按 20MB×5 秘钥脱敏轮转并支持 CLI/UI 多维筛选。
+```mermaid
+flowchart LR
+    T["Run / Step Telemetry<br/>步数·TTFT·思考时长/深度·工具统计·Cache·Diff"] --> S1["events.jsonl<br/>持久回放"]
+    T --> S2["logs/events.log.jsonl<br/>20MB×5 脱敏轮转与多维筛选"]
+    S1 -. "che-context-active-messages<br/>剔除遥测与 UI 节点" .-> P["LLM Context (零污染)"]
+```
+
+- **采集维度**：总步数、每步耗时、TTFT、思考时长 / 字符数 / 思考深度、工具调用总次数 / 种类数与分项计数、Token 与 KV Cache 命中率、改动/生成文件列表（含 `+added/-removed`）。
+- **日志治理**：`logs/events.log.jsonl` 按 `20MB × 5` 秘钥脱敏轮转，支持 CLI（`./bin/che logs --level ... --min-ms ... --since ...`）与 Emacs `che-log-view` 实时筛选。

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 64" width="260" height="64" role="img" aria-label="CH.E">
+  <defs>
+    <linearGradient id="emacsPurpleLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8B5CF6"/>
+      <stop offset="55%" stop-color="#7F5AB6"/>
+      <stop offset="100%" stop-color="#6B46A8"/>
+    </linearGradient>
+  </defs>
+  <text x="130" y="48" text-anchor="middle"
+        font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif"
+        font-size="48" font-weight="800" letter-spacing="4">
+    <tspan fill="#1E1B4B">CH</tspan><tspan fill="#6D6A8A" dx="-1">.</tspan><tspan fill="url(#emacsPurpleLight)" dx="1">E</tspan>
+  </text>
+</svg>

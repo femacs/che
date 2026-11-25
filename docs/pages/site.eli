@@ -1,0 +1,277 @@
+;; Interactive browser runtime script for the che documentation site.
+;;
+;; Maintained as Eliscript source in `docs/pages/site.eli` and compiled in
+;; the browser at runtime via `eliscript@0.1.3`.
+
+(module che.docs.site
+  (import "eliscript/platform/browser"
+          browserCapabilities
+          browserDocument
+          browserSetTimeout)
+
+  (defconst capabilities
+    (browserCapabilities globalThis.globalThis (js-array "document" "timers")))
+  (defconst page (browserDocument capabilities))
+
+  ;; ------------------------------------------------------------- host helpers
+
+  (defun field (object name)
+    (get object name))
+
+  (defun set-field (object name value)
+    (Reflect/set object name value))
+
+  (defun present? (value)
+    (not (nil? value)))
+
+  (defun same? (left right)
+    (Object/is left right))
+
+  (defun text-of (element)
+    (if (present? element)
+        (str (field element "textContent"))
+      ""))
+
+  (defun set-text (element value)
+    (set-field element "textContent" (str value)))
+
+  (defun attr (element name)
+    (let ((value (js-call element :getAttribute name)))
+      (if (present? value) (str value) "")))
+
+  (defun set-attr (element name value)
+    (js-call element :setAttribute name (str value)))
+
+  (defun array-from (values)
+    (Array/from values))
+
+  (defun node (selector)
+    (js-call page :querySelector selector))
+
+  (defun nodes (selector)
+    (array-from (js-call page :querySelectorAll selector)))
+
+  (defun nodes-in (root selector)
+    (array-from (js-call root :querySelectorAll selector)))
+
+  (defun each (values handler)
+    (let ((index 0)
+          (total (js-length values)))
+      (while (< index total)
+        (funcall handler (js-nth index values))
+        (setq index (1+ index)))))
+
+  (defun watch (element event handler)
+    (js-call element :addEventListener event handler))
+
+  (defun set-selected (element selected)
+    (set-attr element "aria-selected" (if selected "true" "false")))
+
+  (defun set-pressed (element pressed)
+    (set-attr element "aria-pressed" (if pressed "true" "false")))
+
+  (defun set-hidden (element hidden)
+    (set-field element "hidden" (if hidden t false)))
+
+  (defun lowered (value)
+    (js-call (js-call (str value) :trim) :toLowerCase))
+
+  ;; --------------------------------------------------- workflow command tabs
+
+  (defun choose-workflow (button tabs panels)
+    (let ((target (attr button "data-workflow-tab")))
+      (each tabs
+            (lambda (candidate)
+              (let ((selected (same? candidate button)))
+                (set-selected candidate selected)
+                (set-attr candidate "tabindex" (if selected "0" "-1")))))
+      (each panels
+            (lambda (panel)
+              (set-hidden panel
+                          (not (same? (attr panel "data-workflow-panel") target)))))))
+
+  (defun bind-workflow-tabs ()
+    (each (nodes "[data-workflow-group]")
+          (lambda (group)
+            (let ((tabs (nodes-in group "[data-workflow-tab]"))
+                  (panels (nodes-in group "[data-workflow-panel]")))
+              (when (> (js-length tabs) 0)
+                (choose-workflow (js-nth 0 tabs) tabs panels))
+              (each tabs
+                    (lambda (button)
+                      (watch button "click"
+                             (lambda (event) (choose-workflow button tabs panels)))
+                      (watch button "keydown"
+                             (lambda (event)
+                               (let ((key (field event "key"))
+                                     (index (js-call tabs :indexOf button))
+                                     (total (js-length tabs)))
+                                 (when (or (same? key "ArrowRight") (same? key "ArrowLeft")
+                                           (same? key "Home") (same? key "End"))
+                                   (js-call event :preventDefault)
+                                   (let ((next (cond
+                                                ((same? key "Home") 0)
+                                                ((same? key "End") (1- total))
+                                                ((same? key "ArrowRight") (if (= (1+ index) total) 0 (1+ index)))
+                                                (t (if (= index 0) (1- total) (1- index))))))
+                                     (let ((target (js-nth next tabs)))
+                                       (choose-workflow target tabs panels)
+                                       (js-call target :focus)))))))))))))
+
+  ;; --------------------------------------------------- command copy buttons
+
+  (defun copy-to-clipboard (text)
+    (js-call (Promise/resolve nil) :then
+             (lambda (unused)
+               (let ((nav (field globalThis.globalThis "navigator")))
+                 (if (and (present? nav) (present? (field nav "clipboard")))
+                     (js-call (field nav "clipboard") :writeText (str text))
+                   (Promise/reject "Clipboard unavailable"))))))
+
+  (defun restore-copy-label (button label)
+    (browserSetTimeout capabilities
+                       (lambda ()
+                         (set-attr button "data-copied" "false")
+                         (set-text button label))
+                       1600))
+
+  (defun bind-copy-buttons ()
+    (each (nodes "[data-copy-target]")
+          (lambda (button)
+            (let ((initial-label (text-of button)))
+              (watch button "click"
+                     (lambda (event)
+                       (let ((source (node (attr button "data-copy-target"))))
+                         (when (present? source)
+                           (js-call (copy-to-clipboard (text-of source)) :then
+                                    (lambda (unused)
+                                      (set-attr button "data-copied" "true")
+                                      (set-text button "Copied")
+                                      (restore-copy-label button initial-label))
+                                    (lambda (error)
+                                      (set-attr button "data-copied" "false")
+                                      (set-text button "Select text")
+                                      (restore-copy-label button initial-label)))))))))))
+
+  ;; --------------------------------------------- component & spec filter hub
+
+  (defun card-matches-doc-filter (card category query)
+    (let ((cat-tag (attr card "data-doc-category-tag"))
+          (haystack (lowered (str (attr card "data-doc-keywords") " "
+                                  (text-of card)))))
+      (and (or (same? category "all")
+               (same? cat-tag category))
+           (or (same? query "")
+               (js-call haystack :includes query)))))
+
+  (defun apply-doc-filter (cards category query counter empty)
+    (let ((visible 0)
+          (total (js-length cards)))
+      (each cards
+            (lambda (card)
+              (let ((matches (card-matches-doc-filter card category query)))
+                (set-hidden card (not matches))
+                (when matches
+                  (setq visible (1+ visible))))))
+      (when (present? counter)
+        (set-text counter (str visible " / " total " items")))
+      (when (present? empty)
+        (set-hidden empty (not (= visible 0))))))
+
+  (defun active-doc-category ()
+    (let ((selected (node "[data-doc-category][aria-pressed='true']")))
+      (if (present? selected)
+          (attr selected "data-doc-category")
+        "all")))
+
+  (defun current-doc-query (search-input)
+    (if (present? search-input)
+        (lowered (field search-input "value"))
+      ""))
+
+  (defun bind-doc-hub ()
+    (let ((cards (nodes "[data-doc-item]"))
+          (cat-buttons (nodes "[data-doc-category]"))
+          (search-input (node "[data-doc-search]"))
+          (counter (node "[data-doc-count]"))
+          (empty (node "[data-doc-empty]")))
+      (when (> (js-length cards) 0)
+        (apply-doc-filter cards (active-doc-category) (current-doc-query search-input) counter empty)
+        (each cat-buttons
+              (lambda (button)
+                (watch button "click"
+                       (lambda (event)
+                         (each cat-buttons
+                               (lambda (candidate)
+                                 (set-pressed candidate (same? candidate button))))
+                         (apply-doc-filter
+                           cards
+                           (attr button "data-doc-category")
+                           (current-doc-query search-input)
+                           counter
+                           empty)))))
+        (when (present? search-input)
+          (watch search-input "input"
+                 (lambda (event)
+                   (apply-doc-filter
+                     cards
+                     (active-doc-category)
+                     (current-doc-query search-input)
+                     counter
+                     empty)))
+          (watch page "keydown"
+                 (lambda (event)
+                   (when (and (same? (field event "key") "/")
+                              (not (same? (field page "activeElement") search-input))
+                              (not (same? (field (field event "target") "tagName") "INPUT"))
+                              (not (same? (field (field event "target") "tagName") "TEXTAREA"))
+                              (not (same? (field (field event "target") "tagName") "SELECT"))
+                              (not (same? (field (field event "target") "isContentEditable") t)))
+                     (js-call event :preventDefault)
+                     (js-call search-input :focus))))))))
+
+  ;; ------------------------------------------------ bilingual summary switch
+
+  (defun apply-language (lang)
+    (let ((root (field page "documentElement"))
+          (buttons (nodes "[data-lang-switch]")))
+      (set-attr root "data-site-lang" lang)
+      (set-attr root "lang" (if (same? lang "zh") "zh-CN" "en"))
+      (each buttons
+            (lambda (candidate)
+              (set-attr candidate "lang" (if (same? lang "zh") "en" "zh-CN"))
+              (set-text candidate (if (same? lang "zh") "English" "中文摘要"))))))
+
+  (defun bind-language-switch ()
+    (let ((root (field page "documentElement"))
+          (buttons (nodes "[data-lang-switch]")))
+      (each buttons
+            (lambda (button)
+              (watch button "click"
+                     (lambda (event)
+                       (let ((current (attr root "data-site-lang")))
+                         (apply-language (if (same? current "zh") "en" "zh")))))))))
+
+  ;; ----------------------------------------------------- runtime readiness
+
+  (defun bind-eli-status ()
+    (each (nodes "[data-eli-status]")
+          (lambda (pill)
+            (set-attr pill "data-eli-ready" "true")))
+    (each (nodes "[data-eli-status-text]")
+          (lambda (label)
+            (set-text label "Eliscript 0.1.3 · live"))))
+
+  (defun start ()
+    (bind-workflow-tabs)
+    (bind-copy-buttons)
+    (bind-doc-hub)
+    (bind-language-switch)
+    (each (nodes "[data-eli-control]") (lambda (control) (set-field control "disabled" false)))
+    (each (nodes "[data-eli-tools]") (lambda (section) (set-hidden section false)))
+    (bind-eli-status))
+
+  (if (same? (field page "readyState") "loading")
+      (js-call page :addEventListener
+               "DOMContentLoaded" (lambda (event) (start)))
+    (start)))

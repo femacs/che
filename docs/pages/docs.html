@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en" data-site-lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>User Docs — CH.E</title>
+  <meta name="description" content="Complete user reference for CH.E: CLI commands, Emacs workbench, terminal TUI, sessions, approval modes, telemetry, profiles, MCP, ACP, and scheduling.">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="assets/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.3/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.3/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="site-header">
+    <div class="shell site-header-inner">
+      <a class="brand" href="../index.html" aria-label="CH.E home">
+        <img width="32" height="32" src="assets/logo.svg" alt="">
+        <span class="brand-wordmark">CH<span class="brand-dot">.</span><span class="brand-e">E</span></span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="../index.html">Overview</a>
+        <a href="guide.html">Getting Started</a>
+        <a href="docs.html" aria-current="page">User Docs</a>
+        <a href="architecture.html">Design</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
+        <a class="source-link" href="https://github.com/liuchong/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main-content">
+    <section class="page-hero">
+      <p class="eyebrow">User Documentation · CLI Reference &amp; Feature Guide</p>
+      <h1>
+        <span data-lang-en lang="en">User Guide &amp; <em>Feature Reference</em>.</span>
+        <span data-lang-zh lang="zh-CN">用户文档与<em>核心功能参考</em>。</span>
+      </h1>
+      <p class="lede" data-lang-en lang="en">Practical documentation for every capability CH.E ships—CLI commands at a glance, workbench workflows, safety policies, observability, isolated profiles, and automation.</p>
+      <p class="lede" data-lang-zh lang="zh-CN">面向日常使用的完整参考：CLI 速查表、工作台操作、安全审批模式、可观测日志、多档案记忆与日历调度。</p>
+    </section>
+
+    <section class="section" aria-labelledby="cli-ref-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="cli-ref-title">CLI Command Quick Reference</h2>
+          <p class="section-sub">All commands honor <code>--runtime emacs|eliscript</code>, <code>--profile &lt;name&gt;</code>, and <code>--cwd &lt;dir&gt;</code>.</p>
+        </div>
+      </div>
+      <div class="ref-table-wrap">
+        <table class="ref-table">
+          <thead>
+            <tr>
+              <th>Command</th>
+              <th>Purpose</th>
+              <th>Useful Flags</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>./bin/che tui</code></td>
+              <td>Launch double-buffered UTF-8 interactive terminal UI</td>
+              <td><code>--provider</code>, <code>--model</code>, <code>--profile</code>, <code>--cwd</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che run "&lt;prompt&gt;"</code></td>
+              <td>Execute a headless one-shot agent task</td>
+              <td><code>--mode</code>, <code>--output-format json</code>, <code>--max-steps</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che sessions</code> / <code>resume</code></td>
+              <td>List saved append-only sessions or continue one</td>
+              <td><code>[session-id]</code>, <code>--profile</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che logs</code></td>
+              <td>Query redacted rotating telemetry logs offline</td>
+              <td><code>--level</code>, <code>--category</code>, <code>--limit</code>, <code>--json</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che self inspect|operate</code></td>
+              <td>Read-only health inspection or audited manual action</td>
+              <td><code>--scope</code>, <code>--target</code>, <code>--params</code>, <code>--reason</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che schedule</code></td>
+              <td>Manage or preview calendar &amp; formula schedules</td>
+              <td><code>list|add|preview|remove</code>, <code>--expr</code>, <code>--count</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che config show</code></td>
+              <td>Print resolved layered config &amp; active profile directory</td>
+              <td><code>--profile</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che acp</code></td>
+              <td>Run bidirectional non-blocking ACP stdio server</td>
+              <td><code>--runtime emacs|eliscript</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="topics-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="topics-title">Browse by Topic</h2>
+          <p class="section-sub">Filter topics by category or press <code>/</code> to search commands, flags, or concepts.</p>
+        </div>
+      </div>
+
+      <div class="filter-bar" data-eli-tools>
+        <div class="filter-chips" role="group" aria-label="Filter user documentation by topic">
+          <button type="button" class="filter-chip" data-doc-category="all" aria-pressed="true" data-eli-control disabled>All (12)</button>
+          <button type="button" class="filter-chip" data-doc-category="workbenches" aria-pressed="false" data-eli-control disabled>Workbenches (3)</button>
+          <button type="button" class="filter-chip" data-doc-category="sessions" aria-pressed="false" data-eli-control disabled>Sessions &amp; Safety (3)</button>
+          <button type="button" class="filter-chip" data-doc-category="observability" aria-pressed="false" data-eli-control disabled>Observability (2)</button>
+          <button type="button" class="filter-chip" data-doc-category="profiles" aria-pressed="false" data-eli-control disabled>Profiles &amp; MCP (2)</button>
+          <button type="button" class="filter-chip" data-doc-category="automation" aria-pressed="false" data-eli-control disabled>Automation &amp; ACP (2)</button>
+        </div>
+        <div class="filter-controls">
+          <input type="search" class="search-input" placeholder="Search docs (e.g. emacs, cron, profile)..." aria-label="Search user docs" data-doc-search data-eli-control disabled>
+          <span class="count-label" data-doc-count>12 / 12 items</span>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="emacs workbench m-x che markdown copy shelf buttons buffer tools">
+          <span class="card-tag">workbenches</span>
+          <h3>GNU Emacs Workbench (<code>M-x che</code>)</h3>
+          <p>Run directly inside GNU Emacs 31/32 without blocking the editor event loop. Streamed Markdown supports syntax-highlighted code blocks with <code>[Copy]</code> and <code>[Fold]</code> buttons, lossless raw copy via <code>'invisible</code> text properties, a Work Shelf file panel, per-turn footer actions (Copy, Elapsed, Tools, Files, Raw), live <code>che-log-view</code>, and editor buffer tools.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="tui terminal utf8 copy files steps logs expand osc52">
+          <span class="card-tag">workbenches</span>
+          <h3>Terminal TUI (<code>./bin/che tui</code>)</h3>
+          <p>Full-screen double-buffered UTF-8 terminal interface displaying live streaming Markdown, CJK-aligned tables, compact single-line telemetry cards, asynchronous native clipboard + OSC-52 fallback, and quick slash commands: <code>/copy</code>, <code>/files</code>, <code>/steps</code>, <code>/logs</code>, and <code>/expand</code>.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="cli run one-shot json runtime eliscript emacs flags">
+          <span class="card-tag">workbenches</span>
+          <h3>One-Shot CLI (<code>./bin/che run</code>)</h3>
+          <p>Invoke headless tasks in scripts or CI pipelines with <code>./bin/che run "&lt;prompt&gt;"</code>. Supports <code>--provider</code>, <code>--model</code>, <code>--mode</code>, <code>--profile</code>, <code>--cwd</code>, <code>--max-steps</code>, <code>--output-format json</code>, and switching between GNU Emacs (default) and Eliscript via <code>--runtime eliscript</code>.</p>
+        </article>
+
+        <article class="card" id="sessions" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="session jsonl resume branch fork rewind append-only compaction">
+          <span class="card-tag">sessions &amp; safety</span>
+          <h3>Branching Sessions &amp; Auto-Compaction</h3>
+          <p>Every conversation persists as an append-only tree JSONL stream with crash recovery. List past sessions with <code>./bin/che sessions</code> or pick up any session using <code>./bin/che resume</code>. Long sessions freeze stable prompt prefixes for high KV-cache hits and automatically summarize older turns before exhausting context.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="safety approve policy readonly default auto-workspace full-auto takeover">
+          <span class="card-tag">sessions &amp; safety</span>
+          <h3>Approval Modes &amp; Human Takeover</h3>
+          <p>Control how tools execute with four deterministic modes: <code>readonly</code> (inspection only), <code>default</code> (prompt before writes/commands), <code>auto-workspace</code> (allow edits inside current workspace), and <code>full-auto</code>. Any manual intervention increments a takeover barrier that immediately invalidates stale automatic plans.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="spill truncation config authinfo env profile">
+          <span class="card-tag">sessions &amp; safety</span>
+          <h3>Configuration, Credentials &amp; Spill Handling</h3>
+          <p>Layer settings from <code>~/.che/config.el</code> → <code>~/.che/profiles/&lt;p&gt;/config.el</code> → <code>.che/config.local.el</code> and inspect resolved values via <code>./bin/che config show</code>. Keys resolve from env vars, <code>auth-source</code>, or <code>~/.authinfo</code>. Oversized command outputs automatically spill to disk with bounded head/tail summaries.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="observability" data-doc-keywords="telemetry logs steps ttft thinking tokens cache diff filter">
+          <span class="card-tag">observability</span>
+          <h3>Rich Telemetry &amp; Filterable Logs</h3>
+          <p>Every turn records step count, elapsed time, TTFT, reasoning duration/depth, tool calls &amp; kinds, token/KV-cache reuse, and file diff statistics. Telemetry stays strictly excluded from LLM prompts while writing into rotated redacted logs queryable offline via <code>./bin/che logs --level ... --category ...</code>.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="observability" data-doc-keywords="self inspect operate manual override offline health">
+          <span class="card-tag">observability</span>
+          <h3>Self-Inspection &amp; Offline Manual Override</h3>
+          <p>Even without network access or an active LLM, you can inspect subsystem readiness via <code>./bin/che self inspect</code> and trigger audited maintenance actions via <code>./bin/che self operate</code>—operating on the exact same capability registry exposed to the agent.</p>
+        </article>
+
+        <article class="card" id="profiles" data-doc-item data-doc-category-tag="profiles" data-doc-keywords="profile isolation personal work team memory sqlite fts5 secret">
+          <span class="card-tag">profiles &amp; mcp</span>
+          <h3>Multi-Profile Isolation &amp; Local Memory</h3>
+          <p>Use <code>--profile personal</code>, <code>--profile work</code>, or <code>--profile team-&lt;name&gt;</code> to keep sessions, skills, schedules, and memory physically separated on disk and scoped at runtime. Memory combines decaying episodic items, editable Markdown notes, read-only knowledge mounts, secret blocking, and rebuildable SQLite FTS5 search.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="profiles" data-doc-keywords="rules agents skills mcp stdio http search deferred">
+          <span class="card-tag">profiles &amp; mcp</span>
+          <h3>Rules, Skills &amp; Async MCP Tools</h3>
+          <p>Automatically loads project <code>AGENTS.md</code> instruction chains, indexes reusable <code>SKILL.md</code> skill packages on demand, and connects to external stdio or HTTP/SSE MCP servers asynchronously—switching large MCP toolsets to deferred search automatically to protect context budgets.</p>
+        </article>
+
+        <article class="card" id="automation" data-doc-item data-doc-category-tag="automation" data-doc-keywords="schedule cron holiday workday formula dsl calendar preview heartbeat webhook">
+          <span class="card-tag">automation &amp; acp</span>
+          <h3>Calendar &amp; Formula Scheduler + Bot Gateway</h3>
+          <p>Define flexible recurring jobs via <code>./bin/che schedule</code>: one-shot, intervals, extended Cron (<code>L/W/#</code>), pluggable holiday/workday rules with roll conventions, and safe zero-eval condition formulas like <code>(and (workday?) (not (holiday?)))</code>. Pair with silent Heartbeats and HMAC-authenticated webhooks for quiet automation.</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="automation" data-doc-keywords="acp daemon rpc sse subagent fork mailbox cancel">
+          <span class="card-tag">automation &amp; acp</span>
+          <h3>Headless Daemon, Bidirectional ACP &amp; Subagents</h3>
+          <p>Connect external editors through <code>./bin/che acp</code> with non-blocking mid-stream cancellation, run the headless <code>127.0.0.1</code> JSON-RPC/SSE daemon assembly with <code>0600</code> bearer authentication, and delegate parallel work via persistent mailboxes and prompt-cache-sharing <code>prefix-fork</code> subagents.</p>
+        </article>
+      </div>
+
+      <p class="section-sub" data-doc-empty hidden>No documentation topics match your current filter.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-links">
+        <a class="footer-brand brand-wordmark" href="../index.html">CH<span class="brand-dot">.</span><span class="brand-e">E</span></a>
+        <a href="https://github.com/liuchong/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 License</a>
+        <a href="https://github.com/liuchong/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/liuchong/che" target="_blank" rel="noopener">Repository</a>
+      </div>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.3 · loading</span>
+    </div>
+  </footer>
+
+  <script type="text/eliscript" src="site.eli"></script>
+  <script type="module">
+    try {
+      const base = "https://unpkg.com/eliscript@0.1.3";
+      const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
+      await mountEliscriptScripts(document);
+    } catch (error) {
+      document.querySelector("[data-eli-status-text]").textContent = "Static view · Eliscript unavailable";
+      console.error("Eliscript site initialization failed", error);
+    }
+  </script>
+</body>
+</html>

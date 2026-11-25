@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en" data-site-lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>CH.E — AI-Native Dual-Host Agent Engine</title>
+  <meta name="description" content="CH.E (che) is an AI-native general Agent engine and GNU Emacs workbench running cleanly on GNU Emacs 31/32 and Eliscript.">
+  <link rel="icon" type="image/svg+xml" href="pages/assets/favicon.svg">
+  <link rel="stylesheet" href="pages/assets/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.3/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.3/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="site-header">
+    <div class="shell site-header-inner">
+      <a class="brand" href="index.html" aria-label="CH.E home">
+        <img width="32" height="32" src="pages/assets/logo.svg" alt="">
+        <span class="brand-wordmark">CH<span class="brand-dot">.</span><span class="brand-e">E</span></span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="index.html" aria-current="page">Overview</a>
+        <a href="pages/guide.html">Getting Started</a>
+        <a href="pages/docs.html">User Docs</a>
+        <a href="pages/architecture.html">Design</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
+        <a class="source-link" href="https://github.com/liuchong/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main-content">
+    <section class="hero" aria-labelledby="hero-heading">
+      <div>
+        <p class="eyebrow"><span class="dot-live" aria-hidden="true"></span> GNU Emacs 31/32 &amp; Eliscript · 100% Non-Blocking</p>
+        <h1 id="hero-heading">
+          <span data-lang-en lang="en">An AI-Native <em>Agent engine</em> &amp; Emacs workbench.</span>
+          <span data-lang-zh lang="zh-CN">双宿主纯 Lisp 驱动的<br><em>超级 AI-Native</em> Agent 引擎。</span>
+        </h1>
+        <p class="lede" data-lang-en lang="en">
+          One pure-Lisp asynchronous engine powers your interactive GNU Emacs workbench, full-screen terminal TUI, scriptable CLI, headless RPC daemon, ACP editor integration, isolated multi-profile memory, and formula-driven scheduler.
+        </p>
+        <p class="lede" data-lang-zh lang="zh-CN">
+          同一套纯 Lisp 全异步引擎同时驱动 GNU Emacs 原生工作台、双缓冲终端 TUI、可编程 CLI、无头 Daemon、双向 ACP 协议、物理隔离多档案记忆与安全日历公式调度器。
+        </p>
+        <div class="hero-actions">
+          <a class="primary-button" href="#quick-start-strip">
+            <span data-lang-en lang="en">Quick start</span>
+            <span data-lang-zh lang="zh-CN">快速开始</span>
+            <span aria-hidden="true">↓</span>
+          </a>
+          <a class="secondary-button" href="pages/docs.html">
+            <span data-lang-en lang="en">User docs</span>
+            <span data-lang-zh lang="zh-CN">用户文档</span>
+          </a>
+          <a class="secondary-button" href="pages/architecture.html">
+            <span data-lang-en lang="en">Macro design</span>
+            <span data-lang-zh lang="zh-CN">宏观设计</span>
+          </a>
+        </div>
+        <p class="system-note">1PL-1.0 Copyleft · Pure Lisp · Native Emacs Workbench &amp; Standalone CLI/TUI</p>
+      </div>
+
+      <div class="workbench-card" data-workflow-group>
+        <div class="workbench-bar">
+          <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>CH.E · live surfaces</span>
+        </div>
+        <div class="workbench-tabs" role="tablist" aria-label="CH.E runtime modes">
+          <button type="button" class="workbench-tab" role="tab" aria-selected="true" data-workflow-tab="cli">CLI / TUI</button>
+          <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-workflow-tab="emacs">Emacs UI</button>
+          <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-workflow-tab="schedule">Scheduler</button>
+        </div>
+        <div class="workbench-panel" data-workflow-panel="cli">
+          <pre><code><span class="tk-muted">$</span> ./bin/che run --mode readonly "Summarize the repository layout."
+<span class="tk-accent">◆ glob</span> lisp/**/*.el
+<span class="tk-accent">◆ read</span> README.md
+<span class="tk-ok">✓ Summarized project layout cleanly without editing files.</span></code></pre>
+          <div class="telemetry-strip">
+            <span>steps 3</span>
+            <span>TTFT 310ms</span>
+            <span>think 420ms</span>
+            <span>tools 2 (2 kinds)</span>
+            <span>cache 88%</span>
+            <span>diff +0 -0</span>
+          </div>
+        </div>
+        <div class="workbench-panel" data-workflow-panel="emacs" hidden>
+          <pre><code><span class="tk-accent">M-x che</span>  <span class="tk-muted">;; Native GNU Emacs Workbench</span>
+<span class="tk-ok">[Work Shelf]</span> session/active  mode: auto-workspace  profile: work
+<span class="tk-muted">Rich Markdown with lossless raw copy &amp; collapsible code blocks</span>
+<span class="tk-pink">[Copy]</span>  <span class="tk-pink">[⏱ 1.8s]</span>  <span class="tk-pink">[⚙ 4 tools]</span>  <span class="tk-pink">[📁 2 files]</span>  <span class="tk-pink">[Raw]</span></code></pre>
+          <div class="telemetry-strip">
+            <span>non-blocking stream</span>
+            <span>editor buffer tools</span>
+            <span>che-log-view filter</span>
+          </div>
+        </div>
+        <div class="workbench-panel" data-workflow-panel="schedule" hidden>
+          <pre><code><span class="tk-muted">$</span> ./bin/che schedule preview \
+    --expr '(and (workday?) (not (holiday?)))' --count 3
+<span class="tk-ok">["2026-11-26T09:00:00Z",</span>
+<span class="tk-ok"> "2026-11-27T09:00:00Z",</span>
+<span class="tk-ok"> "2026-11-30T09:00:00Z"]</span></code></pre>
+          <div class="telemetry-strip">
+            <span>6 trigger modes</span>
+            <span>Cron L/W/#</span>
+            <span>Holiday calendars</span>
+            <span>No-eval DSL</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quick-start-strip" aria-labelledby="qs-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="qs-title">
+            <span data-lang-en lang="en">Quick Start</span>
+            <span data-lang-zh lang="zh-CN">快速启动</span>
+          </h2>
+          <p class="section-sub" data-lang-en lang="en">Pick your preferred surface right away—terminal TUI/CLI or inside GNU Emacs. Need configuration details? Open the <a href="pages/guide.html">Getting Started guide</a>.</p>
+          <p class="section-sub" data-lang-zh lang="zh-CN">无需额外守护进程即可在终端或 GNU Emacs 中直接启动；需要配置说明可查看 <a href="pages/guide.html">完整上手指南</a>。</p>
+        </div>
+      </div>
+      <div class="quick-strip">
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>Terminal TUI &amp; One-Shot CLI</span>
+            <button type="button" class="copy-button" data-copy-target="#home-cmd-cli" data-eli-control disabled>Copy</button>
+          </div>
+          <pre><code id="home-cmd-cli">git clone https://github.com/liuchong/che.git &amp;&amp; cd che
+./bin/che tui
+# Or run one-shot: ./bin/che run --mode readonly "Inspect README.md"</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>GNU Emacs 31/32 Workbench</span>
+            <button type="button" class="copy-button" data-copy-target="#home-cmd-emacs" data-eli-control disabled>Copy</button>
+          </div>
+          <pre><code id="home-cmd-emacs">(add-to-list 'load-path "/path/to/che")
+(require 'che)
+;; M-x che   (interactive workbench + Work Shelf + live logs)</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="pillars-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="pillars-title">
+            <span data-lang-en lang="en">Capabilities at a Glance</span>
+            <span data-lang-zh lang="zh-CN">核心能力一览</span>
+          </h2>
+          <p class="section-sub" data-lang-en lang="en">Every surface shares one non-blocking core, predictable safety controls, and clean observability.</p>
+          <p class="section-sub" data-lang-zh lang="zh-CN">从 Emacs 编辑器到终端与自动化服务，共享一套非阻塞内核、确定性安全策略与精细可观测能力。</p>
+        </div>
+      </div>
+      <div class="grid-3">
+        <article class="card">
+          <span class="card-tag">workbenches</span>
+          <h3>Emacs &amp; Terminal First</h3>
+          <p data-lang-en lang="en">Work inside GNU Emacs with <code>M-x che</code>, Work Shelf, lossless Markdown copy, and live buffer tools—or launch the double-buffered UTF-8 TUI and one-shot CLI.</p>
+          <p data-lang-zh lang="zh-CN">既可在 Emacs 中用 <code>M-x che</code>、Work Shelf、无损 Markdown 复制与缓冲区工具协同，也可直接在终端运行全屏 TUI 与 CLI。</p>
+          <a class="card-link" href="pages/guide.html">Workflows →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">sessions &amp; cache</span>
+          <h3>Branching Sessions &amp; KV Efficiency</h3>
+          <p data-lang-en lang="en">Append-only JSONL conversation trees support safe branching, resume, automatic compaction, large-output spill handling, and stable prompt-cache prefixes.</p>
+          <p data-lang-zh lang="zh-CN">Append-Only 树状会话支持随时分支与续接、自动上下文压缩、大输出溢写保护，以及高命中率的冻结前缀缓存。</p>
+          <a class="card-link" href="pages/docs.html#sessions">Read user docs →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">telemetry &amp; override</span>
+          <h3>Observable &amp; Offline Controllable</h3>
+          <p data-lang-en lang="en">Inspect per-turn timing, thinking effort, tool distribution, token cache hits, and file diffs—with prompt-clean rotating logs and deterministic offline <code>che self</code> commands.</p>
+          <p data-lang-zh lang="zh-CN">精细采集耗时、思考深度、工具与缓存指标却绝不污染模型 Prompt；支持脱敏日志筛选与断网确定性手动控制。</p>
+          <a class="card-link" href="pages/guide.html#logs">Logs &amp; self-control →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">microkernel</span>
+          <h3>Scoped Plugin Microkernel</h3>
+          <p data-lang-en lang="en">Capabilities bind explicitly through scoped contexts, lifecycle cleanup, hot-swap safety, and transparent local or loopback RPC routing.</p>
+          <p data-lang-zh lang="zh-CN">以层次化作用域、显式端口绑定、副作用自动回收与热插拔回滚作为底座，支撑整套系统的可组合与高可靠。</p>
+          <a class="card-link" href="pages/architecture.html">Explore macro design →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">profiles &amp; mcp</span>
+          <h3>Isolated Profiles, Skills &amp; MCP</h3>
+          <p data-lang-en lang="en">Separate <code>personal</code>, <code>work</code>, and <code>team-*</code> profiles isolate memory, FTS5 search indexes, rules, skills, and async MCP integrations cleanly.</p>
+          <p data-lang-zh lang="zh-CN">个人、工作与团队 Profile 在磁盘与作用域双重隔离，原生接入项目规则、Skill、异步 MCP 与本地 FTS5 记忆。</p>
+          <a class="card-link" href="pages/docs.html#profiles">Configure profiles →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">automation</span>
+          <h3>ACP, Daemon &amp; Formula Scheduler</h3>
+          <p data-lang-en lang="en">Integrate with editors over bidirectional ACP, deploy a headless RPC/SSE daemon, or automate workflows using holidays, extended Cron, and safe condition formulas.</p>
+          <p data-lang-zh lang="zh-CN">支持双向 ACP 协议接入、无头 HTTP/JSON-RPC/SSE 服务，以及结合节假日、扩展 Cron 与安全条件公式的灵活调度。</p>
+          <a class="card-link" href="pages/docs.html#automation">See automation →</a>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="macro-strip-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="macro-strip-title">
+            <span data-lang-en lang="en">Four-Layer Architecture</span>
+            <span data-lang-zh lang="zh-CN">四层宏观拓扑</span>
+          </h2>
+          <p class="section-sub" data-lang-en lang="en">Thin surfaces sit above shared domain components and a non-blocking dual-host core—zero duplicated state machines.</p>
+          <p class="section-sub" data-lang-zh lang="zh-CN">所有交互表面共用底层领域组件与全异步双宿主端口，零重复状态机。</p>
+        </div>
+        <a class="secondary-button" href="pages/architecture.html">Deep dive: Macro Design →</a>
+      </div>
+      <div class="flow-grid">
+        <div class="flow-step">
+          <span class="flow-label">01 · Assemblies</span>
+          <h3>Deploy Topologies</h3>
+          <p>Wire embedded CLI/TUI, Emacs client, headless daemon, or ACP stdio cleanly.</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">02 · Bases</span>
+          <h3>Surface Adapters</h3>
+          <p>Thin UI and transport adapters for Emacs, terminal, RPC/SSE, ACP, and webhooks.</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">03 · Components</span>
+          <h3>Acyclic Domain</h3>
+          <p>Kernel, self-model, loop, sessions, telemetry, Markdown, memory, and scheduler.</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">04 · L0 Host</span>
+          <h3>Full-Async Port</h3>
+          <p>Unified async processes, TLS/HTTP, timers, SQLite, and clipboard for Emacs &amp; Eliscript.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-links">
+        <a class="footer-brand brand-wordmark" href="index.html">CH<span class="brand-dot">.</span><span class="brand-e">E</span></a>
+        <a href="https://github.com/liuchong/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 License</a>
+        <a href="https://github.com/liuchong/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/liuchong/che" target="_blank" rel="noopener">Repository</a>
+      </div>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.3 · loading</span>
+    </div>
+  </footer>
+
+  <script type="text/eliscript" src="pages/site.eli"></script>
+  <script type="module">
+    try {
+      const base = "https://unpkg.com/eliscript@0.1.3";
+      const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
+      await mountEliscriptScripts(document);
+    } catch (error) {
+      document.querySelector("[data-eli-status-text]").textContent = "Static view · Eliscript unavailable";
+      console.error("Eliscript site initialization failed", error);
+    }
+  </script>
+</body>
+</html>

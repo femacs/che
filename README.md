@@ -1,33 +1,142 @@
-# `che` — AI-Native General Agent Engine
+<div align="center">
+  <img src="assets/logo.png" alt="CH.E emblem" width="88">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img src="assets/wordmark-light.svg" alt="CH.E" width="210">
+  </picture>
 
-`che` is a general-purpose, dual-host (GNU Emacs 31/32 + Eliscript) AI Agent engine and native Emacs workbench built on a layered **Component / Base / Assembly** architecture, a **Scoped Plugin Microkernel** (`che-kernel`), **Full-System Self-Awareness & Controlled Self-Operation** (`che-self-model`), append-only tree JSONL sessions, high KV-cache efficiency, unified dual-backend Markdown rendering, structured telemetry & filterable logs, bidirectional ACP, isolated multi-profile memory, and a calendar/formula Bot scheduler.
+  <p><strong>AI-Native Dual-Host General Agent Engine &amp; Native Emacs Workbench</strong></p>
 
-## Quick Start
+  <p>
+    <a href="https://liuchong.org/che/"><img src="https://img.shields.io/badge/Docs-liuchong.org%2Fche-7F5AB6?style=flat-square" alt="Documentation"></a>
+    <img src="https://img.shields.io/badge/Hosts-GNU%20Emacs%2031%2F32%20%7C%20Eliscript-5B4DF5?style=flat-square" alt="Dual Hosts">
+    <img src="https://img.shields.io/badge/I%2FO-100%25%20Full--Async-0D9488?style=flat-square" alt="Full Async">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-1PL--1.0-4B5563?style=flat-square" alt="License 1PL-1.0"></a>
+  </p>
+
+  <p>
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#configuration">Configuration</a> ·
+    <a href="#macro-design">Macro Design</a> ·
+    <a href="#license">License</a>
+  </p>
+</div>
+
+---
+
+**CH.E** (`che`) is a general-purpose AI Agent engine and native GNU Emacs workbench built in pure Lisp. One non-blocking codebase runs inside **GNU Emacs 31/32** and standalone in **Eliscript**, sharing the same append-only sessions, tools, telemetry, isolated profiles, and automation across your editor, terminal, headless daemon, and ACP integrations.
+
+> [!NOTE]
+> Online User Guide &amp; Interactive Docs: **[https://liuchong.org/che/](https://liuchong.org/che/)**
+
+---
+
+<h2 id="quick-start">Quick Start</h2>
+
+Requires **GNU Emacs 31/32** (default CLI runtime) and an API key via environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.), `auth-source`, or `~/.authinfo`. Pass `--runtime eliscript` (or `CHE_HOST=eliscript`) anytime to run on Eliscript instead.
+
+### Terminal (TUI &amp; One-Shot CLI)
 
 ```bash
-# Static architecture, full-async, and hygiene checks
-make check-boundaries
+git clone https://github.com/liuchong/che.git
+cd che
 
-# Byte-compile under Emacs + dual-host test suites
-make check-compile test
+# Launch the full-screen double-buffered UTF-8 TUI (/copy, /files, /steps, /logs, /expand)
+./bin/che tui
 
-# Run one-shot CLI (default Eliscript runtime; pass --runtime emacs to run on Emacs)
-./bin/che "Inspect README.md and summarize the architecture."
-
-# Launch interactive TUI
-./bin/che
-
-# Filter structured telemetry logs offline (Manual Override)
-./bin/che logs --level warn --min-ms 200 --since 1h
-
-# Manage calendar/formula schedules offline
-./bin/che schedule list
-./bin/che schedule preview --expr '(and (workday?) (not (holiday?)))' --count 5
+# Run a one-shot task (or add --runtime eliscript / --output-format json)
+./bin/che run --mode readonly "Inspect the repository structure and summarize it."
 ```
 
-## Architecture Overview
+### GNU Emacs 31/32 Workbench
 
-- **Components (`lisp/components/`)**: Self-contained domain bricks exposing a single public file `che-<name>.el` (`host`, `kernel`, `self-model`, `types`, `config`, `session`, `telemetry`, `markdown`, `llm`, `policy`, `spill`, `rules`, `skills`, `context`, `tools`, `loop`, `mcp`, `mailbox`, `acp-client`, `memory`, `scheduler`, `bot`).
-- **Bases (`lisp/bases/`)**: Thin entry adapters (`cli`, `tui`, `emacs`, `daemon`, `acp-server`, `webhook`).
-- **Assemblies (`lisp/assemblies/`)**: Declarative topologies (`embedded`, `emacs-client`, `daemon`, `acp-stdio`).
-- **Specifications (`specs/01..07-*.md`)**: Concise authoritative system contracts.
+```elisp
+(add-to-list 'load-path "/path/to/che")
+(require 'che)
+
+;; M-x che  -> open the interactive workbench (Work Shelf, clickable footer actions, M-x che-log-view)
+```
+
+<details>
+<summary>More CLI workflows: sessions, filtered logs, offline self-control, ACP &amp; schedules</summary>
+
+```bash
+# List and resume append-only branching sessions
+./bin/che sessions
+./bin/che resume
+
+# Query redacted rotating telemetry logs offline
+./bin/che logs --level warn --limit 30
+
+# Inspect resolved config & run offline self-model checks (Manual Override)
+./bin/che config show
+./bin/che self inspect
+
+# Preview calendar & safe workday/holiday formula schedules
+./bin/che schedule preview --expr '(and (workday?) (not (holiday?)))' --count 5
+
+# Start bidirectional ACP stdio bridge for external editors
+./bin/che acp
+
+# Run dual-host verification suites
+make test
+```
+
+</details>
+
+---
+
+<h2 id="features">What You Can Do</h2>
+
+| Area | Highlights |
+| --- | --- |
+| **Native GNU Emacs Workbench** | Run `M-x che` without freezing the editor loop: live streaming Markdown, lossless raw-source copy (`'invisible` source preservation), collapsible `[Copy]`/`[Fold]` code blocks, Work Shelf file panel, per-turn action bar (`[Copy]`, elapsed/steps/thinking, tools, files, tokens/cache, `[Raw]`), live `che-log-view`, and bidirectional buffer tools. |
+| **Terminal TUI &amp; Scriptable CLI** | Double-buffered UTF-8 TUI (`./bin/che tui`) with CJK-aligned tables, native clipboard + OSC-52 fallback, compact single-line telemetry cards, and `/copy`, `/files`, `/steps`, `/logs` slash commands—plus scriptable `./bin/che run --output-format json`. |
+| **Branching Sessions &amp; KV-Cache Stability** | Crash-safe append-only tree JSONL sessions (`sessions`, `resume`, branch/fork/rewind without history rewrites), frozen system prefixes for high prompt-cache hits, automatic compaction under pressure, and disk spill summaries for oversized outputs. |
+| **Predictable Safety Modes** | Four deterministic approval policies (`readonly`, `default`, `auto-workspace`, `full-auto`) plus generation-stamped human takeover barriers—without extra guard-model latency. |
+| **Prompt-Clean Telemetry &amp; Offline Override** | Records steps, duration, TTFT, reasoning duration &amp; depth, tool call counts &amp; kinds, token cache reuse, and diff stats—strictly isolated from LLM prompts, rotated with key redaction (`che logs`), and paired with offline `che self inspect\|operate` controls. |
+| **Profiles, Skills &amp; Async MCP** | Project `AGENTS.md` rule discovery, standard `SKILL.md` skills, async stdio/HTTP MCP servers with deferred search, and physically + scoped isolated profiles (`personal`, `work`, `team-*`) backed by local SQLite FTS5 memory and secret filtering. |
+| **ACP, Daemon &amp; Formula Automation** | Bidirectional ACP stdio bridge (`./bin/che acp`), headless HTTP/JSON-RPC/SSE daemon assembly, persistent mailbox &amp; `prefix-fork` subagents, HMAC webhooks, silent Heartbeats, and a 6-mode calendar/holiday/formula scheduler (`./bin/che schedule`). |
+
+---
+
+<h2 id="configuration">Configuration</h2>
+
+Settings layer in three scopes (project overrides profile, profile overrides global):
+
+1. Global: `~/.che/config.el`
+2. Profile: `~/.che/profiles/<profile>/config.el` (`default`, `personal`, `work`, `team-*`)
+3. Workspace: `<project>/.che/config.local.el`
+
+```elisp
+;; ~/.che/config.el
+(setq che-default-provider 'openai
+      che-default-model "gpt-5"
+      che-default-approve-mode 'auto-workspace)
+```
+
+Credentials resolve automatically from explicit provider config, environment variables, GNU Emacs `auth-source`, or `~/.authinfo`—never stored in project files. Inspect resolved values anytime via `./bin/che config show`.
+
+---
+
+<h2 id="macro-design">Macro Design</h2>
+
+```mermaid
+flowchart LR
+    A["Assemblies (4)<br/>embedded · emacs-client<br/>daemon · acp-stdio"] --> B["Bases (6)<br/>cli · tui · emacs<br/>daemon · acp · webhook"]
+    B --> C["Components (22)<br/>Acyclic Domain DAG<br/>che-&lt;name&gt;.el"]
+    C --> D["L0 Host (che-host)<br/>Async Proc · TLS/HTTP<br/>Timers · SQLite · Clip"]
+```
+
+- **Dual-Host Pure Lisp &amp; 100% Async I/O**: One shared lexical-binding subset runs natively on **GNU Emacs 31/32** and **Eliscript** with strictly asynchronous processes, timers, and native TLS/HTTP streams.
+- **Layered Acyclic Composition**: Domain **Components** feed thin interface **Bases**, wired declaratively by **Assemblies**—every interface shares one loop, session store, and tool runtime without duplicated state machines.
+- **Scoped Plugin Microkernel**: Hierarchical `Context` scopes, typed `Port` bindings, ordered resource/effect cleanup, hot-swap rollback, and local/RPC location transparency keep modules clean and isolated.
+- **Self-Awareness with Human Manual Override**: Every capability exposes read-only health introspection and audited control actions so AI workflows and offline human operators act on the same registry.
+
+---
+
+<h2 id="license">License</h2>
+
+Licensed under the **[One Public License v1.0 (1PL)](LICENSE)**.
