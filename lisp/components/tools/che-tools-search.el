@@ -1,0 +1,250 @@
+;;; che-tools-search.el --- Bounded async glob & grep search tools -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Provides `glob' and `grep' tools preferring external `fd'/`rg' via async
+;; `che-host-spawn' with bounded pure-Elisp timer-chunked fallback, 200-match and
+;; 128KB caps, and cooperative cancellation.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'che-host)
+(require 'che-types)
+
+(defconst che-tools-search-max-matches 200
+  "Maximum number of matching lines or files returned.")
+
+(defconst che-tools-search-max-bytes (* 128 1024)
+  "Maximum bytes read from search subprocesses.")
+
+(defun che-tools-search--glob-to-regexp (glob)
+  "Translate simple GLOB pattern into an Emacs regexp."
+  (let ((i 0)
+        (len (length glob))
+        (rx ""))
+    (while (< i len)
+      (let ((ch (aref glob i)))
+        (cond
+         ((and (= ch ?*) (< (1+ i) len) (= (aref glob (1+ i)) ?*))
+          (setq rx (concat rx ".*")
+                i (+ i 2)))
+         ((= ch ?*)
+          (setq rx (concat rx "[^/]*")
+                i (1+ i)))
+         ((= ch ??)
+          (setq rx (concat rx "[^/]")
+                i (1+ i)))
+         (t
+          (setq rx (concat rx (regexp-quote (char-to-string ch)))
+                i (1+ i))))))
+    (concat "\\`" rx "\\'")))
+
+(defun che-tools-search--collect-files (root &optional filter-fn cap)
+  "Collect bounded list of non-.git files under ROOT matching FILTER-FN."
+  (let ((queue (list (directory-file-name (expand-file-name root))))
+        (out nil)
+        (limit (or cap 2000)))
+    (while (and queue (< (length out) limit))
+      (let ((dir (pop queue)))
+        (when (file-directory-p dir)
+          (dolist (entry (sort (directory-files dir t "^[^.]\\|^\\.che\\'") #'string<))
+            (let ((base (file-name-nondirectory entry)))
+              (unless (member base '("." ".." ".git" "node_modules"))
+                (cond
+                 ((file-directory-p entry)
+                  (push entry queue))
+                 ((and (file-regular-p entry)
+                       (or (null filter-fn) (funcall filter-fn entry)))
+                  (push entry out)))))))))
+    (nreverse out)))
+
+(defun che-tools-search-glob (call-id args ctx-plist done-fn)
+  "Execute `glob' tool for CALL-ID with ARGS and CTX-PLIST."
+  (let* ((pattern (or (che-types-alist-get args 'pattern) "*"))
+         (base (expand-file-name
+                (or (che-types-alist-get args 'path)
+                    (plist-get ctx-plist :cwd)
+                    default-directory)))
+         (fd (che-host-executable-find "fd"))
+         (cancelled nil))
+    (if (not (file-directory-p base))
+        (progn
+          (funcall done-fn
+                   (che-tool-result-create
+                    :call-id call-id :name "glob" :ok nil
+                    :content (format "Directory not found: %s" base)))
+          (list :cancel #'ignore))
+      (if fd
+          (let ((out-acc nil)
+                (finished nil)
+                (proc nil))
+            (cl-labels
+                ((finish (_code)
+                   (unless finished
+                     (setq finished t)
+                     (let* ((raw (apply #'concat (nreverse out-acc)))
+                            (lines (delq nil (split-string raw "\n" t)))
+                            (capped (if (> (length lines) che-tools-search-max-matches)
+                                        (cl-subseq lines 0 che-tools-search-max-matches)
+                                      lines)))
+                       (funcall done-fn
+                                (che-tool-result-create
+                                 :call-id call-id :name "glob" :ok t
+                                 :content (if capped
+                                              (mapconcat #'identity capped "\n")
+                                            "No matching files")))))))
+              (setq proc
+                    (che-host-spawn
+                     (list :argv (list fd "--type" "f" "--max-results"
+                                       (number-to-string che-tools-search-max-matches)
+                                       "--glob" pattern ".")
+                           :cwd base
+                           :max-output-bytes che-tools-search-max-bytes)
+                     (lambda (c) (push c out-acc))
+                     #'ignore
+                     (lambda (code _st) (finish code))))
+              (list :cancel
+                    (lambda ()
+                      (unless finished
+                        (setq cancelled t)
+                        (when proc (funcall (plist-get proc :kill)))
+                        (finish 130))))))
+        (let ((timer nil))
+          (setq timer
+                (che-host-timer-after
+                 0.001
+                 (lambda ()
+                   (unless cancelled
+                     (let* ((rx (che-tools-search--glob-to-regexp pattern))
+                            (root-len (length (file-name-as-directory base)))
+                            (files (che-tools-search--collect-files
+                                    base
+                                    (lambda (f)
+                                      (let ((rel (substring f root-len)))
+                                        (or (string-match-p rx rel)
+                                            (string-match-p rx (file-name-nondirectory f)))))
+                                    che-tools-search-max-matches)))
+                       (funcall done-fn
+                                (che-tool-result-create
+                                 :call-id call-id :name "glob" :ok t
+                                 :content (if files
+                                              (mapconcat (lambda (f) (substring f root-len))
+                                                         files "\n")
+                                            "No matching files"))))))))
+          (list :cancel (lambda ()
+                          (setq cancelled t)
+                          (when timer (che-host-timer-cancel timer)))))))))
+
+(defun che-tools-search-grep (call-id args ctx-plist done-fn)
+  "Execute `grep' tool for CALL-ID with ARGS and CTX-PLIST."
+  (let* ((pattern (or (che-types-alist-get args 'pattern) ""))
+         (base (expand-file-name
+                (or (che-types-alist-get args 'path)
+                    (plist-get ctx-plist :cwd)
+                    default-directory)))
+         (glob (che-types-alist-get args 'glob))
+         (rg (che-host-executable-find "rg"))
+         (cancelled nil))
+    (cond
+     ((string-empty-p pattern)
+      (funcall done-fn
+               (che-tool-result-create
+                :call-id call-id :name "grep" :ok nil
+                :content "grep requires non-empty `pattern'"))
+      (list :cancel #'ignore))
+     ((not (file-exists-p base))
+      (funcall done-fn
+               (che-tool-result-create
+                :call-id call-id :name "grep" :ok nil
+                :content (format "Path not found: %s" base)))
+      (list :cancel #'ignore))
+     (rg
+      (let* ((argv (append (list rg "--line-number" "--no-heading" "--color" "never"
+                                 "--max-count" "50")
+                           (when (and (stringp glob) (not (string-empty-p glob)))
+                             (list "--glob" glob))
+                           (list "--" pattern ".")))
+             (cwd (if (file-directory-p base) base (file-name-directory base)))
+             (target-argv (if (file-directory-p base)
+                              argv
+                            (append (butlast argv)
+                                    (list (file-name-nondirectory base)))))
+             (out-acc nil)
+             (finished nil)
+             (proc nil))
+        (cl-labels
+            ((finish (_code)
+               (unless finished
+                 (setq finished t)
+                 (let* ((raw (apply #'concat (nreverse out-acc)))
+                        (lines (delq nil (split-string raw "\n" t)))
+                        (capped (if (> (length lines) che-tools-search-max-matches)
+                                    (cl-subseq lines 0 che-tools-search-max-matches)
+                                  lines)))
+                   (funcall done-fn
+                            (che-tool-result-create
+                             :call-id call-id :name "grep" :ok t
+                             :content (if capped
+                                          (mapconcat #'identity capped "\n")
+                                        "No matches found")))))))
+          (setq proc
+                (che-host-spawn
+                 (list :argv target-argv
+                       :cwd cwd
+                       :max-output-bytes che-tools-search-max-bytes)
+                 (lambda (c) (push c out-acc))
+                 #'ignore
+                 (lambda (code _st) (finish code))))
+          (list :cancel
+                (lambda ()
+                  (unless finished
+                    (setq cancelled t)
+                    (when proc (funcall (plist-get proc :kill)))
+                    (finish 130)))))))
+     (t
+      (let ((timer nil))
+        (setq timer
+              (che-host-timer-after
+               0.001
+               (lambda ()
+                 (unless cancelled
+                   (let* ((glob-rx (when (and (stringp glob) (not (string-empty-p glob)))
+                                     (che-tools-search--glob-to-regexp glob)))
+                          (files (if (file-regular-p base)
+                                     (list base)
+                                   (che-tools-search--collect-files
+                                    base
+                                    (lambda (f)
+                                      (or (null glob-rx)
+                                          (string-match-p glob-rx (file-name-nondirectory f))))
+                                    500)))
+                          (matches nil))
+                     (cl-block scan
+                       (dolist (f files)
+                         (condition-case nil
+                             (let ((txt (che-host-read-file f (* 256 1024)))
+                                   (lnum 1))
+                               (dolist (ln (split-string txt "\n"))
+                                 (when (string-match-p pattern ln)
+                                   (push (format "%s:%d:%s"
+                                                 (if (file-directory-p base)
+                                                     (file-relative-name f base)
+                                                   f)
+                                                 lnum ln)
+                                         matches)
+                                   (when (>= (length matches) che-tools-search-max-matches)
+                                     (cl-return-from scan nil)))
+                                 (setq lnum (1+ lnum))))
+                           (error nil))))
+                     (funcall done-fn
+                              (che-tool-result-create
+                               :call-id call-id :name "grep" :ok t
+                               :content (if matches
+                                            (mapconcat #'identity (nreverse matches) "\n")
+                                          "No matches found"))))))))
+        (list :cancel (lambda ()
+                        (setq cancelled t)
+                        (when timer (che-host-timer-cancel timer)))))))))
+
+(provide 'che-tools-search)
+;;; che-tools-search.el ends here

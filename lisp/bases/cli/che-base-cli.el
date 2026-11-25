@@ -1,0 +1,357 @@
+;;; che-base-cli.el --- Non-blocking CLI base and offline manual control -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Implements `che run', `che tui', `che resume', `che sessions', `che logs',
+;; `che self inspect|operate', `che config show', `che version', and `che help'
+;; across both Emacs batch and Eliscript hosts.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'che-host)
+(require 'che-types)
+(require 'che-kernel)
+(require 'che-self-model)
+(require 'che-config)
+(require 'che-session)
+(require 'che-telemetry)
+(require 'che-markdown)
+(require 'che-policy)
+(require 'che-rules)
+(require 'che-skills)
+(require 'che-tools)
+(require 'che-loop)
+(require 'che-assembly-core)
+(require 'che-base-tui)
+
+(defun che-base-cli--raw-args ()
+  "Extract normalized CLI arguments across Emacs and Eliscript hosts."
+  (let ((args (if (boundp 'command-line-args-left)
+                  command-line-args-left
+                nil)))
+    (when (and args (string= (car args) "--"))
+      (setq args (cdr args)))
+    args))
+
+(defun che-base-cli-parse-args (args)
+  "Parse CLI ARGS list into plist (:cmd CMD :positionals LIST :flags ALIST)."
+  (let ((flags nil)
+        (pos nil)
+        (rest args))
+    (while rest
+      (let ((cur (pop rest)))
+        (cond
+         ((string= cur "--")
+          (setq pos (append pos rest)
+                rest nil))
+         ((or (string= cur "-p") (string= cur "--prompt"))
+          (when rest
+            (push (cons "prompt" (pop rest)) flags)))
+         ((string= cur "--json")
+          (push (cons "json" t) flags))
+         ((string= cur "--tui")
+          (push (cons "tui" t) flags))
+         ((string-prefix-p "--" cur)
+          (let ((body (substring cur 2)))
+            (if (string-match "\\`\\([^=]+\\)=\\(.*\\)\\'" body)
+                (push (cons (match-string 1 body) (match-string 2 body)) flags)
+              (if (and rest (not (string-prefix-p "-" (car rest))))
+                  (push (cons body (pop rest)) flags)
+                (push (cons body t) flags)))))
+         (t
+          (push cur pos)))))
+    (setq pos (nreverse pos)
+          flags (nreverse flags))
+    (let* ((first (car pos))
+           (cmd (cond
+                 ((alist-get "prompt" flags nil nil #'string=) "run")
+                 ((alist-get "tui" flags nil nil #'string=) "tui")
+                 ((null first) "help")
+                 ((member first '("run" "tui" "resume" "sessions" "logs"
+                                  "self" "config" "version" "help"))
+                  (setq pos (cdr pos))
+                  first)
+                 (t "run"))))
+      (list :cmd cmd :positionals pos :flags flags))))
+
+(defun che-base-cli-format-summary-card (summary)
+  "Render compact terminal telemetry footer card from alist SUMMARY."
+  (let* ((steps (or (che-types-alist-get summary 'steps) 0))
+         (elapsed (or (che-types-alist-get summary 'total_duration_ms) 0))
+         (think-ms (or (che-types-alist-get summary 'thinking_ms) 0))
+         (think-chars (or (che-types-alist-get summary 'thinking_chars) 0))
+         (tools (or (che-types-alist-get summary 'tool_call_count) 0))
+         (per-tool (let ((v (che-types-alist-get summary 'per_tool_stats)))
+                     (if (vectorp v) (append v nil) v)))
+         (kinds (mapcar (lambda (it) (che-types-alist-get it 'tool)) per-tool))
+         (u (che-types-alist-get summary 'usage))
+         (in-tok (or (che-types-alist-get u 'input) 0))
+         (out-tok (or (che-types-alist-get u 'output) 0))
+         (cr-tok (or (che-types-alist-get u 'cache_read) 0))
+         (cpct (che-types-alist-get summary 'cache_hit_pct))
+         (cache-str (if (integerp cpct) (format "%d%%" cpct) "n/a"))
+         (files (let ((v (che-types-alist-get summary 'files_changed)))
+                  (if (vectorp v) (append v nil) v)))
+         (added (cl-loop for f in files sum (or (che-types-alist-get f 'added) 0)))
+         (removed (cl-loop for f in files sum (or (che-types-alist-get f 'removed) 0)))
+         (fpaths (mapcar (lambda (f) (che-types-alist-get f 'path)) files))
+         (th-part (if (> think-ms 0)
+                      (format " | think %.2fs (%dch)" (/ think-ms 1000.0) think-chars)
+                    "")))
+    (concat
+     "\n----------------------------------------\n"
+     (format "status=%s | steps=%d | elapsed=%.2fs%s | tools=%d (%d kinds%s)\n"
+             (or (che-types-alist-get summary 'status) "unknown")
+             steps
+             (/ elapsed 1000.0)
+             th-part
+             tools
+             (length kinds)
+             (if kinds (concat ": " (string-join kinds ",")) ""))
+     (format "tokens in=%d out=%d cache=%s (%d read) | diff +%d -%d (%d files)"
+             in-tok out-tok cache-str cr-tok added removed (length fpaths))
+     (if fpaths
+         (concat "\nfiles: " (string-join fpaths ", "))
+       "")
+     "\n----------------------------------------\n")))
+
+(defun che-base-cli--print-help ()
+  "Print CLI usage help."
+  (princ
+   (concat
+    "che - Dual-host AI Agent Engine\n\n"
+    "Usage:\n"
+    "  che run <prompt> [--provider P] [--model M] [--mode MODE] [--cwd DIR]\n"
+    "  che tui [--provider P] [--model M] [--profile P] [--cwd DIR]\n"
+    "  che resume [session-id] [--profile P]\n"
+    "  che sessions [--profile P]\n"
+    "  che logs [--level L] [--category C] [--limit N] [--json]\n"
+    "  che self inspect [--scope S] [--target T] [--limit N]\n"
+    "  che self operate <action> [--target T] [--params JSON] [--reason R]\n"
+    "  che config show [--profile P]\n"
+    "  che version\n")))
+
+(defun che-base-cli--cmd-logs (profile flags root-dir)
+  "Handle `che logs' subcommand for PROFILE with FLAGS and ROOT-DIR."
+  (let* ((filters (list :level (when-let* ((l (alist-get "level" flags nil nil #'string=)))
+                                 (intern l))
+                        :category (when-let* ((c (alist-get "category" flags nil nil #'string=)))
+                                    (intern c))
+                        :limit (if-let* ((lim (alist-get "limit" flags nil nil #'string=)))
+                                   (string-to-number lim)
+                                 50)))
+         (entries (che-telemetry-query profile filters root-dir)))
+    (if (alist-get "json" flags nil nil #'string=)
+        (princ (concat (che-host-json-encode (vconcat entries)) "\n"))
+      (if (null entries)
+          (princ "No matching log entries.\n")
+        (dolist (e entries)
+          (princ (format "%s [%s/%s] %s\n"
+                         (or (alist-get 'ts e) "")
+                         (or (alist-get 'level e) "info")
+                         (or (alist-get 'category e) "system")
+                         (or (alist-get 'msg e) ""))))))))
+
+(defun che-base-cli--cmd-self (rt positionals flags)
+  "Handle `che self inspect|operate' offline manual override commands."
+  (let* ((sub (car positionals))
+         (rest (cdr positionals))
+         (kernel (plist-get rt :kernel))
+         (reg (plist-get rt :self-registry)))
+    (cond
+     ((string= sub "inspect")
+      (let* ((scope (if-let* ((s (or (alist-get "scope" flags nil nil #'string=) (car rest))))
+                        (intern s)
+                      'assembly))
+             (target (alist-get "target" flags nil nil #'string=))
+             (limit (if-let* ((l (alist-get "limit" flags nil nil #'string=)))
+                        (string-to-number l)
+                      50))
+             (res (che-self-inspect kernel reg scope
+                                    (list :target target :limit limit))))
+        (princ (concat (che-host-json-encode res) "\n"))
+        0))
+     ((string= sub "operate")
+      (let* ((action (or (car rest)
+                         (alist-get "action" flags nil nil #'string=)
+                         ""))
+             (target (alist-get "target" flags nil nil #'string=))
+             (raw-params (alist-get "params" flags nil nil #'string=))
+             (params (when (and (stringp raw-params) (not (string-empty-p raw-params)))
+                       (che-host-json-decode raw-params)))
+             (reason (or (alist-get "reason" flags nil nil #'string=)
+                         "CLI manual self_operate"))
+             (sess-id (alist-get "session" flags nil nil #'string=))
+             (sess (when sess-id
+                     (che-session-open
+                      (expand-file-name
+                       sess-id
+                       (che-config-profile-subdir (plist-get rt :profile)
+                                                  "sessions"
+                                                  (plist-get rt :root-dir)))
+                      (plist-get rt :root-dir))))
+             (res (che-self-operate
+                   kernel reg
+                   (list :name action
+                         :target target
+                         :params params
+                         :reason reason
+                         :actor (list :kind 'human :id "cli" :generation 0)
+                         :session sess)))
+             (out `((ok . ,(if (plist-get res :ok) t :false))
+                    (result_state . ,(symbol-name (or (plist-get res :result-state) 'unknown)))
+                    (output . ,(or (plist-get res :output) :null))
+                    (error . ,(or (plist-get res :error) :null)))))
+        (princ (concat (che-host-json-encode out) "\n"))
+        (if (plist-get res :ok) 0 1)))
+     (t
+      (princ "Usage: che self inspect [--scope S] | che self operate <action>\n")
+      1))))
+
+(defun che-base-cli--cmd-run (rt positionals flags)
+  "Execute one headless asynchronous `che run' turn."
+  (let* ((prompt (or (alist-get "prompt" flags nil nil #'string=)
+                     (string-join positionals " ")))
+         (cfg (plist-get rt :config))
+         (profile (plist-get rt :profile))
+         (cwd (plist-get rt :cwd))
+         (root-dir (plist-get rt :root-dir))
+         (provider (or (alist-get "provider" flags nil nil #'string=)
+                       (alist-get 'default_provider cfg)
+                       "openai"))
+         (model (or (alist-get "model" flags nil nil #'string=)
+                    (alist-get 'default_model cfg)))
+         (mode (che-policy-normalize-mode
+                (or (alist-get "mode" flags nil nil #'string=)
+                    (alist-get 'approve_mode cfg)
+                    'auto-workspace)))
+         (json-out (alist-get "json" flags nil nil #'string=))
+         (max-steps (if-let* ((ms (alist-get "max-steps" flags nil nil #'string=)))
+                        (string-to-number ms)
+                      32))
+         (sess-id (alist-get "session" flags nil nil #'string=))
+         (sdir (when sess-id
+                 (expand-file-name
+                  sess-id (che-config-profile-subdir profile "sessions" root-dir))))
+         (session (if (and sdir (file-directory-p sdir))
+                      (che-session-open sdir root-dir)
+                    (che-session-create :id sess-id :profile profile :cwd cwd
+                                        :provider (if (symbolp provider) provider (intern provider))
+                                        :model model
+                                        :approve-mode mode :root root-dir)))
+         (rules (che-rules-load cwd profile nil root-dir))
+         (skills (che-skills-discover cwd profile nil root-dir))
+         (done nil)
+         (final-res nil))
+    (if (string-empty-p (string-trim prompt))
+        (progn (princ "Error: missing prompt.\n") 2)
+      (che-loop-run
+       (list :kernel (plist-get rt :kernel)
+             :self-registry (plist-get rt :self-registry)
+             :session session
+             :prompt prompt
+             :provider provider
+             :model model
+             :profile profile
+             :cwd cwd
+             :rules rules
+             :skills skills
+             :max-steps max-steps
+             :approve-fn (lambda (_req reply)
+                           (funcall reply nil "Non-interactive CLI requires --mode full-auto or auto-workspace"))
+             :on-event (lambda (ev)
+                         (unless json-out
+                           (pcase (plist-get ev :type)
+                             ('text_delta (princ (plist-get ev :text)))
+                             ('tool_start (princ (format "\n[tool:%s]\n" (plist-get ev :name)))))))
+             :on-done (lambda (res)
+                        (setq final-res res
+                              done t))))
+      (while (not done)
+        (che-host-drain-events 0.05))
+      (let* ((status (plist-get final-res :status))
+             (summary (plist-get final-res :summary))
+             (answer (or (plist-get final-res :answer) ""))
+             (err (plist-get final-res :error)))
+        (if json-out
+            (princ (concat
+                    (che-host-json-encode
+                     (list (cons 'status (symbol-name status))
+                           (cons 'session_id (che-session-id session))
+                           (cons 'answer answer)
+                           (cons 'steps (and summary (che-types-alist-get summary 'steps)))
+                           (cons 'elapsed_ms (and summary (che-types-alist-get summary 'total_duration_ms)))
+                           (cons 'error (or err :null))))
+                    "\n"))
+          (when (and err (not (string-empty-p err)))
+            (princ (format "\n[error] %s\n" err)))
+          (when summary
+            (princ (che-base-cli-format-summary-card summary))))
+        (if (memq status '(done max-steps)) 0 1)))))
+
+(defun che-base-cli-main (&optional args runtime)
+  "Execute CLI dispatch for ARGS using optional pre-built RUNTIME."
+  (let* ((parsed (che-base-cli-parse-args (or args (che-base-cli--raw-args))))
+         (cmd (plist-get parsed :cmd))
+         (pos (plist-get parsed :positionals))
+         (flags (plist-get parsed :flags))
+         (profile (or (alist-get "profile" flags nil nil #'string=) "default"))
+         (cwd (or (alist-get "cwd" flags nil nil #'string=) default-directory))
+         (root-dir (alist-get "root" flags nil nil #'string=))
+         (rt (or runtime
+                 (che-assembly-core-create
+                  (list :profile profile :cwd cwd :root-dir root-dir)))))
+    (unwind-protect
+        (pcase cmd
+          ("version"
+           (princ (format "che 0.1.0 (%s)\n" (che-host-kind)))
+           0)
+          ("help"
+           (che-base-cli--print-help)
+           0)
+          ("config"
+           (princ (concat (che-host-json-encode (plist-get rt :config)) "\n"))
+           0)
+          ("sessions"
+           (let ((sessions (che-session-list profile root-dir)))
+             (dolist (s sessions)
+               (princ (format "%s  %s  %s\n"
+                              (alist-get 'session_id s)
+                              (or (alist-get 'updated_at s) "")
+                              (let ((tl (alist-get 'title s)))
+                                (if (eq tl :null) "" (or tl ""))))))
+             0))
+          ("logs"
+           (che-base-cli--cmd-logs profile flags root-dir)
+           0)
+          ("self"
+           (or (che-base-cli--cmd-self rt pos flags) 0))
+          ("tui"
+           (che-base-tui-start rt)
+           0)
+          ("run"
+           (che-base-cli--cmd-run rt pos flags))
+          ("resume"
+           (let* ((sid (car pos))
+                  (target (if sid
+                              (let ((d (expand-file-name
+                                        sid (che-config-profile-subdir profile "sessions" root-dir))))
+                                (when (file-directory-p d) (che-session-open d root-dir)))
+                            (che-session-latest profile root-dir))))
+             (if target
+                 (progn
+                   (princ (format "Resumed session %s (%d entries)\n"
+                                  (che-session-id target)
+                                  (length (che-session-entries target))))
+                   0)
+               (princ "No session found to resume.\n")
+               1)))
+          (_
+           (che-base-cli--print-help)
+           2))
+      (unless runtime
+        (when-let* ((disp (plist-get rt :dispose)))
+          (funcall disp))))))
+
+(provide 'che-base-cli)
+;;; che-base-cli.el ends here

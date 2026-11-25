@@ -1,58 +1,35 @@
 # Compiled Emacs Lisp
 *.elc
+*.elc~
 
-# Compiled Eliscript artifacts
-/lisp/core/che-eliscript-kernel.mjs
-/lisp/core/che-eliscript-kernel.mjs.map
-/lisp/core/che-eliscript-kernel.mjs.sha256
+# Generated runtime bundles / JS artifacts
+dist/
+node_modules/
+*.mjs
+*.mjs.map
 
-# Packaging
-*.tar
-*.zip
+# Local tracking, temporary drafts, and scratch artifacts (NEVER committed)
+/.local/
+.che-test-*
+/tests/tmp/
+/tests/fixtures/output/
+*.tmp
+*.bak
 
-# Backup files
-*~
-\#*\#
-.#*
-
-# Auto-save files
-\#*\#
-
-# Session files
-.session
-
-# User data directory (contains personal configs, memories, sessions)
-/.chat/
-
-# API keys and local configuration
+# User data and secrets
+/.che/
 /che-config.local.el
 /*.local.el
 .env
 .env.*
 
-# Tool forge generated files (user created tools)
-/tools/
-
-# Documentation build artifacts
-/docs/_build/
-
-# Test artifacts
-/tests/tmp/
-/tests/fixtures/output/
-
-# Dependencies (if vendored)
-/elpa/
-/.cask/
-
-# OS files
+# Backups and OS metadata
+*~
+\#*\#
+.#*
 .DS_Store
 Thumbs.db
-
-# Editor files
 .vscode/
 .idea/
 *.swp
 *.swo
-
-# External reference code
-/references/

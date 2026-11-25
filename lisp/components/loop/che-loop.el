@@ -1,0 +1,453 @@
+;;; che-loop.el --- Asynchronous multi-step agent execution loop -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Drives asynchronous streaming LLM calls, deterministic policy checks,
+;; parallel read / serial write tool execution, ordered session recording,
+;; SSE retry with reset on step success, steering/follow-up/abort control,
+;; and per-step / per-run telemetry collection.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'che-host)
+(require 'che-types)
+(require 'che-session)
+(require 'che-context)
+(require 'che-telemetry)
+(require 'che-llm)
+(require 'che-policy)
+(require 'che-tools)
+(require 'che-kernel)
+
+(defconst che-loop-max-sse-retries 3
+  "Maximum consecutive transient SSE stream retries before failing.")
+
+(defconst che-loop-retry-base-sec 1.0
+  "Initial backoff delay in seconds for transient SSE stream errors.")
+
+(defun che-loop--emit (opts event)
+  "Emit runtime EVENT plist via `:on-event' and optional kernel bus."
+  (when-let* ((cb (plist-get opts :on-event)))
+    (funcall cb event))
+  (when-let* ((kernel (plist-get opts :kernel)))
+    (che-kernel-emit kernel (plist-get event :type) event)))
+
+(defun che-loop--encode-tool-calls (tool-calls)
+  "Convert list of `che-tool-call' structs to JSON-ready alist vector."
+  (vconcat
+   (mapcar
+    (lambda (tc)
+      (list (cons 'id (che-tool-call-id tc))
+            (cons 'name (che-tool-call-name tc))
+            (cons 'arguments (or (che-tool-call-arguments tc)
+                                 (che-host-empty-object)))))
+    tool-calls)))
+
+(defun che-loop--ensure-history-tool (registry session)
+  "Ensure `history_search' tool is available in REGISTRY for SESSION."
+  (unless (che-tools-get registry "history_search")
+    (che-tools-register-tool
+     registry
+     (che-tool-create
+      :name "history_search" :concurrency 'parallel :read-only-p t :risk 'safe
+      :description "Search archived session entries by keyword."
+      :parameters-schema (che-tools--schema
+                          '(("query" . ((type . "string")))
+                            ("limit" . ((type . "integer"))))
+                          '("query"))
+      :fn
+      (lambda (call-id args ctx-p done-fn)
+        (let* ((sess (or (plist-get ctx-p :session) session))
+               (q (or (che-types-alist-get args 'query) ""))
+               (lim (or (che-types-alist-get args 'limit) 15))
+               (hits (che-context-history-search sess q lim)))
+          (funcall done-fn
+                   (che-tool-result-create
+                    :call-id call-id :name "history_search" :ok t
+                    :content (if hits
+                                 (che-host-json-encode (vconcat hits))
+                               "No matching history entries.")))))))))
+
+(defun che-loop--partition-calls (calls registry)
+  "Partition CALLS into parallel-safe groups vs single serial batches."
+  (let ((batches nil)
+        (par-buf nil))
+    (dolist (tc calls)
+      (let* ((tl (che-tools-get registry (che-tool-call-name tc)))
+             (par-p (and tl (eq (che-tool-concurrency tl) 'parallel))))
+        (if par-p
+            (push tc par-buf)
+          (when par-buf
+            (push (cons 'parallel (nreverse par-buf)) batches)
+            (setq par-buf nil))
+          (push (cons 'serial (list tc)) batches))))
+    (when par-buf
+      (push (cons 'parallel (nreverse par-buf)) batches))
+    (nreverse batches)))
+
+(defun che-loop--transient-error-p (err)
+  "Return non-nil if stream error plist ERR warrants backoff retry."
+  (let ((tp (plist-get err :type))
+        (st (plist-get err :status)))
+    (or (memq tp '(timeout first-byte-timeout idle-timeout network-error))
+        (and (eq tp 'http-error) (integerp st)
+             (or (= st 429) (>= st 500))))))
+
+(defun che-loop-run (opts)
+  "Start an asynchronous agent run configured by OPTS.
+OPTS keys: :session :prompt :kernel :self-registry :provider :model :api-key
+:base-url :protocol :profile :cwd :rules :skills :tools-registry :max-steps
+:approve-fn :on-event :on-done :context-window.
+Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
+  (let* ((session (plist-get opts :session))
+         (prompt (or (plist-get opts :prompt) ""))
+         (profile (or (plist-get opts :profile)
+                      (and session (che-session-profile session))
+                      "default"))
+         (cwd (or (plist-get opts :cwd)
+                  (and session (che-session-cwd session))
+                  default-directory))
+         (provider (or (plist-get opts :provider)
+                       (and session (che-session-provider session))
+                       "openai"))
+         (model (or (plist-get opts :model)
+                    (and session (che-session-model session))))
+         (registry (or (plist-get opts :tools-registry)
+                       (when-let* ((k (plist-get opts :kernel))
+                                   (b (che-kernel-get-binding k 'tools)))
+                         (ignore b)
+                         (che-kernel-call k 'tools 'registry))
+                       (che-tools-default-registry)))
+         (max-steps (or (plist-get opts :max-steps) 32))
+         (run-id (che-host-uuid "run"))
+         (turn (1+ (or (and session (plist-get (che-session-runtime-meta session) :turn)) 0)))
+         (run (che-run-create
+               :id run-id
+               :session session
+               :status 'running
+               :max-steps max-steps
+               :takeover-generation (if session (che-session-takeover-generation session) 0)))
+         (collector (che-telemetry-new-collector
+                     run-id (and session (che-session-id session))
+                     turn (or (plist-get opts :context-window) 128000)))
+         (step-idx 0)
+         (consecutive-retries 0)
+         (active-stream nil)
+         (active-tool-cancels nil)
+         (retry-timer nil)
+         (finished nil)
+         (aborted nil)
+         (last-answer "")
+         (total-thinking-ms 0)
+         (total-thinking-chars 0)
+         (finish-run-fn nil)
+         (step-runner nil))
+    (when session
+      (setf (che-session-runtime-meta session)
+            (plist-put (che-session-runtime-meta session) :turn turn))
+      (when (not (string-empty-p prompt))
+        (che-session-append session 'user (list (cons 'text prompt)))))
+    (che-loop--ensure-history-tool registry session)
+    (che-telemetry-log profile 'info 'loop
+                       (format "Run started step-limit=%d" max-steps)
+                       (list :run-id run-id
+                             :session-id (and session (che-session-id session))))
+    (cl-labels
+        ((flush-steering ()
+           (when-let* ((sq (che-run-steer-queue run)))
+             (setf (che-run-steer-queue run) nil)
+             (dolist (st sq)
+               (when session
+                 (che-session-append session 'user (list (cons 'text st))))
+               (che-loop--emit opts (list :type 'steering_applied :text st)))))
+         (finish-run (status &optional err-msg)
+           (unless finished
+             (setq finished t)
+             (when retry-timer
+               (che-host-timer-cancel retry-timer)
+               (setq retry-timer nil))
+             (setf (che-run-status run) status
+                   (che-run-error-message run) err-msg)
+             (let ((summary (che-telemetry-finalize collector status last-answer)))
+               (if (and session (eq status 'done) (che-run-followup-queue run))
+                   (let ((fq (che-run-followup-queue run)))
+                     (setf (che-run-followup-queue run) (cdr fq))
+                     (che-session-append session 'user (list (cons 'text (car fq))))
+                     (setq finished nil
+                           step-idx 0)
+                     (funcall step-runner))
+                 (when session
+                   (setf (che-session-last-summary session) summary)
+                   (che-session-append
+                    session 'run_summary
+                    (if err-msg
+                        (cons (cons 'error err-msg) summary)
+                      summary)))
+                 (che-telemetry-log
+                  profile (if (eq status 'error) 'error 'info) 'loop
+                  (format "Run finished (%s) steps=%d tools=%d elapsed=%dms"
+                          status
+                          (or (che-types-alist-get summary 'steps) 0)
+                          (or (che-types-alist-get summary 'tool_call_count) 0)
+                          (or (che-types-alist-get summary 'total_duration_ms) 0))
+                  (list :run-id run-id :session-id (and session (che-session-id session))))
+                 (che-loop--emit opts
+                                 (list :type 'run_done
+                                       :run-id run-id
+                                       :status status
+                                       :answer last-answer
+                                       :summary summary
+                                       :thinking-ms total-thinking-ms
+                                       :thinking-chars total-thinking-chars
+                                       :error err-msg))
+                 (when-let* ((done-cb (plist-get opts :on-done)))
+                   (funcall done-cb
+                            (list :status status
+                                  :answer last-answer
+                                  :summary summary
+                                  :run run
+                                  :error err-msg)))))))
+         (run-single-tool (tc done-cb)
+           (if (or finished aborted)
+               (funcall done-cb
+                        (che-tool-result-create
+                         :call-id (che-tool-call-id tc)
+                         :name (che-tool-call-name tc)
+                         :ok nil
+                         :content "Tool execution cancelled"))
+             (let ((t0 (che-host-now-ms))
+                   (ctx-p (list :cwd cwd
+                                :profile profile
+                                :session session
+                                :session-dir (and session (che-session-dir session))
+                                :skills (plist-get opts :skills)
+                                :kernel (plist-get opts :kernel)
+                                :self-registry (plist-get opts :self-registry))))
+               (che-loop--emit opts (list :type 'tool_start
+                                          :call-id (che-tool-call-id tc)
+                                          :name (che-tool-call-name tc)
+                                          :arguments (che-tool-call-arguments tc)))
+               (che-policy-authorize
+                (list :tool (che-tool-call-name tc)
+                      :args (che-tool-call-arguments tc)
+                      :mode (if session (che-session-approve-mode session) 'default)
+                      :workspace cwd
+                      :rules (plist-get opts :policy-rules)
+                      :session session
+                      :generation (and session (che-session-takeover-generation session)))
+                (plist-get opts :approve-fn)
+                (lambda (dec)
+                  (if (not (eq (plist-get dec :decision) 'allow))
+                      (let ((res (che-tool-result-create
+                                  :call-id (che-tool-call-id tc)
+                                  :name (che-tool-call-name tc)
+                                  :ok nil
+                                  :duration-ms (- (che-host-now-ms) t0)
+                                  :content (format "Policy denied: %s"
+                                                   (or (plist-get dec :reason) "denied")))))
+                        (che-telemetry-record-tool collector (che-tool-call-name tc) res)
+                        (che-loop--emit opts (list :type 'tool_done :result res))
+                        (funcall done-cb res))
+                    (let ((handle
+                           (che-tools-dispatch
+                            registry tc ctx-p
+                            (lambda (res)
+                              (setf (che-tool-result-duration-ms res)
+                                    (- (che-host-now-ms) t0))
+                              (che-telemetry-record-tool
+                               collector (che-tool-call-name tc) res)
+                              (che-loop--emit opts (list :type 'tool_done :result res))
+                              (funcall done-cb res)))))
+                      (when handle (push handle active-tool-cancels)))))))))
+         (run-batches (batches all-results on-batches-done)
+           (if (or finished aborted (null batches))
+               (funcall on-batches-done (nreverse all-results))
+             (let* ((batch (car batches))
+                    (kind (car batch))
+                    (calls (cdr batch)))
+               (if (eq kind 'serial)
+                   (run-single-tool
+                    (car calls)
+                    (lambda (res)
+                      (when session
+                        (che-session-append
+                         session 'tool_result
+                         (list (cons 'call_id (che-tool-result-call-id res))
+                               (cons 'name (che-tool-result-name res))
+                               (cons 'ok (if (che-tool-result-ok res) t :false))
+                               (cons 'content (che-tool-result-content res)))))
+                      (run-batches (cdr batches) (cons res all-results) on-batches-done)))
+                 (let* ((n (length calls))
+                        (vec (make-vector n nil))
+                        (done-count 0)
+                        (idx 0))
+                   (dolist (tc calls)
+                     (let ((my-idx idx))
+                       (setq idx (1+ idx))
+                       (run-single-tool
+                        tc
+                        (lambda (res)
+                          (aset vec my-idx res)
+                          (setq done-count (1+ done-count))
+                          (when (= done-count n)
+                            (let ((ordered (append vec nil)))
+                              (dolist (r ordered)
+                                (when session
+                                  (che-session-append
+                                   session 'tool_result
+                                   (list (cons 'call_id (che-tool-result-call-id r))
+                                         (cons 'name (che-tool-result-name r))
+                                         (cons 'ok (if (che-tool-result-ok r) t :false))
+                                         (cons 'content (che-tool-result-content r)))))
+                                (push r all-results))
+                              (run-batches (cdr batches) all-results on-batches-done))))))))))))
+         (run-step ()
+           (cond
+            ((or finished aborted) (funcall finish-run-fn 'cancelled "Aborted"))
+            ((>= step-idx max-steps)
+             (funcall finish-run-fn 'max-steps (format "Reached max-steps (%d)" max-steps)))
+            (t
+             (flush-steering)
+             (setq step-idx (1+ step-idx))
+             (setf (che-run-step run) step-idx)
+             (let* ((tools (che-tools-list registry))
+                    (ctx-opts (list :cwd cwd
+                                    :profile profile
+                                    :mode (if session (che-session-approve-mode session) 'default)
+                                    :rules (plist-get opts :rules)
+                                    :skills (plist-get opts :skills)
+                                    :tools tools
+                                    :custom-system (plist-get opts :custom-system)
+                                    :git-branch (plist-get opts :git-branch)))
+                    (messages (if session
+                                  (che-context-assemble-messages session ctx-opts)
+                                (let ((pref (che-context-build-prefix ctx-opts)))
+                                  (list (list (cons 'role "system")
+                                              (cons 'content (plist-get pref :system)))
+                                        (list (cons 'role "user")
+                                              (cons 'content prompt))))))
+                    (req (list :provider provider
+                               :model model
+                               :api-key (plist-get opts :api-key)
+                               :base-url (plist-get opts :base-url)
+                               :protocol (plist-get opts :protocol)
+                               :messages messages
+                               :tools tools
+                               :cwd cwd
+                               :session-id (and session (che-session-id session))
+                               :temperature (plist-get opts :temperature)
+                               :max-tokens (plist-get opts :max-tokens)
+                               :first-byte-timeout (plist-get opts :first-byte-timeout)
+                               :idle-timeout (plist-get opts :idle-timeout))))
+               (che-loop--emit opts (list :type 'step_start :step step-idx))
+               (setq active-stream
+                     (che-llm-stream
+                      req
+                      (list
+                       :on-thinking (lambda (chunk)
+                                      (che-loop--emit opts (list :type 'thinking_delta
+                                                                 :step step-idx :text chunk)))
+                       :on-text (lambda (chunk)
+                                  (che-loop--emit opts (list :type 'text_delta
+                                                             :step step-idx :text chunk)))
+                       :on-done
+                       (lambda (resp)
+                         (setq active-stream nil
+                               consecutive-retries 0)
+                         (let* ((txt (or (plist-get resp :text) ""))
+                                (th (or (plist-get resp :thinking) ""))
+                                (th-ms (or (plist-get resp :thinking-ms) 0))
+                                (th-chars (or (plist-get resp :thinking-chars) 0))
+                                (tcs (plist-get resp :tool-calls))
+                                (u (or (plist-get resp :usage) (che-usage-create)))
+                                (distinct-tools (delete-dups (mapcar #'che-tool-call-name tcs)))
+                                (sm (che-step-metrics-create
+                                     :step step-idx
+                                     :ttft-ms (or (plist-get resp :ttft-ms) 0)
+                                     :duration-ms (or (plist-get resp :elapsed-ms) 0)
+                                     :llm-stream-ms (or (plist-get resp :elapsed-ms) 0)
+                                     :thinking-ms th-ms
+                                     :thinking-chars th-chars
+                                     :thinking-blocks (if (string-empty-p th) 0 1)
+                                     :tool-call-count (length tcs)
+                                     :tool-kind-count (length distinct-tools)
+                                     :usage u)))
+                           (setq total-thinking-ms (+ total-thinking-ms th-ms)
+                                 total-thinking-chars (+ total-thinking-chars th-chars))
+                           (unless (string-empty-p txt)
+                             (setq last-answer txt))
+                           (che-telemetry-record-step collector sm)
+                           (when session
+                             (let ((pl (list (cons 'text txt)
+                                             (cons 'usage (che-types-usage-to-alist u)))))
+                               (unless (string-empty-p th)
+                                 (push (cons 'thinking th) pl))
+                               (when tcs
+                                 (push (cons 'tool_calls (che-loop--encode-tool-calls tcs)) pl))
+                               (che-session-append session 'assistant pl)))
+                           (che-loop--emit opts (list :type 'step_done :step step-idx :metrics sm))
+                           (if (and tcs (not finished) (not aborted))
+                               (progn
+                                 (setq active-tool-cancels nil)
+                                 (run-batches
+                                  (che-loop--partition-calls tcs registry)
+                                  nil
+                                  (lambda (_results)
+                                    (funcall step-runner))))
+                             (funcall finish-run-fn 'done))))
+                       :on-error
+                       (lambda (err)
+                         (setq active-stream nil)
+                         (if (and (not finished) (not aborted)
+                                  (che-loop--transient-error-p err)
+                                  (< consecutive-retries che-loop-max-sse-retries))
+                             (let ((delay (* che-loop-retry-base-sec
+                                             (expt 2 consecutive-retries))))
+                               (setq consecutive-retries (1+ consecutive-retries)
+                                     step-idx (1- step-idx))
+                               (che-loop--emit opts (list :type 'stream_retry
+                                                          :attempt consecutive-retries
+                                                          :delay delay :error err))
+                               (setq retry-timer
+                                     (che-host-timer-after delay (lambda () (funcall step-runner)))))
+                           (funcall finish-run-fn 'error (or (plist-get err :message)
+                                                             (format "%S" err)))))))))))))
+      (setq finish-run-fn #'finish-run
+            step-runner #'run-step)
+      (run-step)
+      (list :run run
+            :abort (lambda ()
+                     (unless finished
+                       (setq aborted t)
+                       (when active-stream
+                         (funcall (plist-get active-stream :cancel)))
+                       (dolist (h active-tool-cancels)
+                         (when (plist-get h :cancel)
+                           (funcall (plist-get h :cancel))))
+                       (finish-run 'cancelled "Aborted by user")))
+            :steer (lambda (text)
+                     (setf (che-run-steer-queue run)
+                           (append (che-run-steer-queue run) (list text))))
+            :follow-up (lambda (text)
+                         (setf (che-run-followup-queue run)
+                               (append (che-run-followup-queue run) (list text))))
+            :status (lambda () (che-run-status run))))))
+
+(defun che-loop-register (ctx)
+  "Register agent loop engine on kernel context CTX."
+  (che-kernel-register
+   ctx
+   (list :name 'loop
+         :provides '(loop)
+         :requires '(session context telemetry llm policy tools)
+         :activate
+         (lambda (_fiber)
+           (list
+            (cons 'loop
+                  (lambda (op &rest args)
+                    (pcase op
+                      ('run (apply #'che-loop-run args))
+                      (_ (error "Unknown loop op: %S" op))))))))))
+
+(provide 'che-loop)
+;;; che-loop.el ends here

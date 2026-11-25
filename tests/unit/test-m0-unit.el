@@ -1,0 +1,85 @@
+;;; test-m0-unit.el --- Protective unit tests for M0 codecs, policy, patch & TUI -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(require 'ert)
+(require 'che)
+(require 'che-host)
+(require 'che-types)
+(require 'che-llm)
+(require 'che-llm-openai)
+(require 'che-llm-anthropic)
+(require 'che-policy)
+(require 'che-tools)
+(require 'che-tools-fs)
+(require 'che-base-tui)
+
+(ert-deftest che-m0-unit-llm-payload-hygiene-and-routing ()
+  "OpenAI/Anthropic payloads omit unset fields and apply provider replay/route rules."
+  (let* ((msgs (list (list (cons 'role "user") (cons 'content "hi"))
+                     (list (cons 'role "assistant") (cons 'content "ok")
+                           (cons 'thinking "internal thought"))))
+         (openai-spec (che-llm-get-provider "openai"))
+         (deepseek-spec (che-llm-get-provider "deepseek"))
+         (req-open (che-llm-openai-build-chat-request
+                    (list :model "gpt-4.1" :messages msgs) openai-spec))
+         (req-ds (che-llm-openai-build-chat-request
+                  (list :model "deepseek-chat" :messages msgs) deepseek-spec))
+         (routed-go (che-llm--resolve-spec-and-req
+                     (list :provider "custom-gateway" :model "go/claude-sonnet-4"
+                           :api-key "k" :cwd "."))))
+    ;; Must not emit `"max_tokens":null' or `"temperature":null'
+    (should-not (string-match-p "max_tokens" (plist-get req-open :body)))
+    (should-not (string-match-p "temperature" (plist-get req-open :body)))
+    ;; OpenAI skips reasoning_content replay; DeepSeek preserves it
+    (should-not (string-match-p "reasoning_content" (plist-get req-open :body)))
+    (should (string-match-p "reasoning_content" (plist-get req-ds :body)))
+    ;; custom-gateway /zen/go/v1 route + anthropic discrimination
+    (should (eq (plist-get (plist-get routed-go :spec) :protocol) 'anthropic))
+    (should (string-match-p "/zen/go/v1" (plist-get (plist-get routed-go :spec) :base-url)))
+    (should (equal (plist-get (plist-get routed-go :req) :model) "claude-sonnet-4"))))
+
+(ert-deftest che-m0-unit-patch-atomicity-and-policy-rules ()
+  "Patch failure leaves target files untouched; policy enforces secret, bash, and takeover guards."
+  (let* ((tmp (make-temp-file "che-unit-" t))
+         (f (expand-file-name "keep.txt" tmp))
+         (sess (che-session-create-record :id "s-u" :takeover-generation 5))
+         (done nil)
+         (res nil))
+    (unwind-protect
+        (progn
+          (che-host-write-file f "original\nline2\n")
+          (che-tools-fs-apply-patch
+           "p-err"
+           `((patch . "*** Begin Patch\n*** Update File: keep.txt\n@@\n-MISSING\n+NEW\n*** End Patch\n"))
+           (list :cwd tmp)
+           (lambda (r) (setq res r done t)))
+          (should done)
+          (should-not (che-tool-result-ok res))
+          (should (string= (che-host-read-file f) "original\nline2\n"))
+          ;; Policy checks
+          (should (eq (plist-get (che-policy-evaluate
+                                  (list :tool "read" :args '((path . "~/.ssh/id_rsa"))
+                                        :mode 'auto-workspace :workspace tmp))
+                                 :decision)
+                      'deny))
+          (should (eq (plist-get (che-policy-evaluate
+                                  (list :tool "bash" :args '((command . "git push --force"))
+                                        :mode 'full-auto :workspace tmp))
+                                 :decision)
+                      'ask))
+          (should (eq (plist-get (che-policy-evaluate
+                                  (list :tool "edit" :args '((path . "x"))
+                                        :mode 'full-auto :workspace tmp
+                                        :session sess :generation 4))
+                                 :decision)
+                      'deny)))
+      (delete-directory tmp t))))
+
+(ert-deftest che-m0-unit-tui-ansi-escape-stripping ()
+  "TUI width calculation ignores OSC 8 and CSI color escapes."
+  (should (= (che-base-tui-display-width "\033]8;;https://example.com\007Link\033]8;;\007") 4))
+  (should (string= (che-base-tui-truncate-width "你好AB" 4) "你好")))
+
+(provide 'test-m0-unit)
+;;; test-m0-unit.el ends here

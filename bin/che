@@ -1,13 +1,23 @@
 #!/bin/sh
-":"; if [ -z "${CHE_TTY_STDIN:-}" ]; then if [ -t 0 ]; then CHE_TTY_STDIN=1; else CHE_TTY_STDIN=0; fi; export CHE_TTY_STDIN; fi; che_rt="${CHE_RUNTIME:-}"; che_prev=""; for che_a in "$@"; do if [ "$che_prev" = "--runtime" ]; then che_rt="$che_a"; che_prev=""; continue; fi; case "$che_a" in --runtime=*) che_rt="${che_a#--runtime=}" ;; --runtime) che_prev="--runtime" ;; esac; done; che_find_eli() { if [ -n "${ELISCRIPT:-}" ] && [ -x "${ELISCRIPT}" ]; then printf '%s\n' "${ELISCRIPT}"; elif command -v eliscript >/dev/null 2>&1; then command -v eliscript; else che_src="$0"; while [ -L "$che_src" ]; do che_dir=$(CDPATH= cd -- "$(dirname -- "$che_src")" && pwd); che_src=$(readlink "$che_src"); case "$che_src" in /*) ;; *) che_src="$che_dir/$che_src" ;; esac; done; che_d=$(CDPATH= cd -- "$(dirname -- "$che_src")/.." && pwd); for che_c in "$che_d/../eliscript/bin/eliscript" "$che_d/../../eliscript/bin/eliscript"; do [ -x "$che_c" ] && { printf '%s\n' "$che_c"; return 0; }; done; return 1; fi; }; if [ "$che_rt" = "emacs" ]; then LANG=en_US.UTF-8 exec emacs -Q --batch --script "$0" -- "$@"; elif [ "$che_rt" = "eliscript" ] || [ "$che_rt" = "eli" ]; then che_eli=$(che_find_eli) || { echo "che: eliscript not found" >&2; exit 2; }; LANG=en_US.UTF-8 exec "$che_eli" "$0" -- "$@"; elif che_eli=$(che_find_eli); then LANG=en_US.UTF-8 exec "$che_eli" "$0" -- "$@"; else LANG=en_US.UTF-8 exec emacs -Q --batch --script "$0" -- "$@"; fi # -*- mode: emacs-lisp; lexical-binding: t -*-
-(setq load-prefer-newer t)
-(setq warning-minimum-log-level :error)
-(let* ((inhibit-message t)
-       (script (file-truename (or load-file-name buffer-file-name)))
-       (root (file-name-directory script)))
-  (when (string-equal (file-name-nondirectory (directory-file-name root)) "bin")
-    (setq root (file-name-directory (directory-file-name root))))
-  (defvar che-root-directory root)
-  (defvar che-cli--defer-runtime-load t)
-  (load (expand-file-name "lisp/cli/che-cli.el" root) nil t))
-(kill-emacs (che-cli-main))
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+export LANG=en_US.UTF-8
+
+if [ "${CHE_HOST:-}" = "eliscript" ]; then
+  ELISCRIPT_BIN="${ELISCRIPT:-$(command -v eliscript || true)}"
+  if [ -z "$ELISCRIPT_BIN" ] || [ ! -x "$ELISCRIPT_BIN" ]; then
+    echo "che: eliscript binary not found (set ELISCRIPT=/path/to/eliscript)" >&2
+    exit 127
+  fi
+  exec "$ELISCRIPT_BIN" --load "$ROOT_DIR/che.el" \
+    --load "$ROOT_DIR/lisp/assemblies/che-assembly-embedded.el" \
+    --eval "(che-assembly-embedded-main (cdr (member \"--\" command-line-args)))" \
+    -- "$@"
+fi
+
+EMACS_BIN="${EMACS:-emacs}"
+exec "$EMACS_BIN" -Q --batch -L "$ROOT_DIR" -l che -l che-assembly-embedded \
+  --eval "(kill-emacs (che-assembly-embedded-main (cdr (member \"--\" command-line-args))))" \
+  -- "$@"

@@ -1,0 +1,203 @@
+;;; che-context.el --- Frozen-prefix prompt assembly and history search -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Builds provider-ready message lists with a deterministic, SHA-256 cached
+;; frozen system prefix (`rules' + metadata-only `skills' + tool schemas) and
+;; an ephemeral `<runtime_context>' tail.  Strictly excludes telemetry and
+;; `run_summary' entries from LLM prompts.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'che-host)
+(require 'che-types)
+(require 'che-session)
+(require 'che-rules)
+(require 'che-skills)
+(require 'che-kernel)
+
+(defconst che-context-excluded-entry-types
+  '(run_summary telemetry mode_change todos header meta label action_trace)
+  "Session entry types excluded from model context reconstruction.")
+
+(defun che-context--base-instructions ()
+  "Return static core operating instructions for the agent."
+  (concat
+   "You are `che', an autonomous engineering and personal assistant agent.\n"
+   "Principles:\n"
+   "- Inspect files before editing; prefer exact minimal changes via `edit' or `apply_patch'.\n"
+   "- Verify code edits with real commands before claiming completion.\n"
+   "- Report only directly observed files, symbols, and command outputs.\n"
+   "- Call `skill_load' before following specialized skill procedures.\n"
+   "- Never invent credentials or fabricate test results."))
+
+(defun che-context-build-prefix (&optional opts)
+  "Build frozen system prompt and SHA-256 hash from OPTS plist.
+OPTS keys: :rules :skills :tools :custom-system :profile-instructions.
+Returns plist (:system STRING :sha256 STRING)."
+  (let* ((parts nil)
+         (custom (plist-get opts :custom-system))
+         (prof-inst (plist-get opts :profile-instructions))
+         (rules (plist-get opts :rules))
+         (skills (plist-get opts :skills))
+         (tools (plist-get opts :tools)))
+    (push (che-context--base-instructions) parts)
+    (when (and (stringp custom) (not (string-empty-p custom)))
+      (push custom parts))
+    (when (and (stringp prof-inst) (not (string-empty-p prof-inst)))
+      (push (format "## Profile Instructions\n%s" prof-inst) parts))
+    (let ((rules-txt (che-rules-format rules)))
+      (unless (string-empty-p rules-txt)
+        (push (format "## Project & Profile Rules\n%s" rules-txt) parts)))
+    (let ((skills-idx (che-skills-format-index skills)))
+      (unless (string-empty-p skills-idx)
+        (push (format "## Available Skills (load on demand with `skill_load')\n%s"
+                      skills-idx)
+              parts)))
+    (when tools
+      (let ((tool-lines
+             (mapconcat
+              (lambda (tl)
+                (format "- `%s`: %s" (che-tool-name tl) (che-tool-description tl)))
+              (sort (copy-sequence tools)
+                    (lambda (a b) (string< (che-tool-name a) (che-tool-name b))))
+              "\n")))
+        (push (format "## Registered Tools\n%s" tool-lines) parts)))
+    (let ((sys (mapconcat #'identity (nreverse parts) "\n\n")))
+      (list :system sys :sha256 (che-host-sha256 sys)))))
+
+(defun che-context-format-runtime-tail (opts)
+  "Build dynamic `<runtime_context>' block for trailing user turn."
+  (let ((cwd (or (plist-get opts :cwd) default-directory))
+        (profile (or (plist-get opts :profile) "default"))
+        (mode (or (plist-get opts :mode) 'default))
+        (branch (plist-get opts :git-branch))
+        (now (or (plist-get opts :now) (che-host-iso8601))))
+    (format "<runtime_context>\nprofile: %s\ncwd: %s\nmode: %s\ntimestamp: %s%s\n</runtime_context>"
+            profile cwd mode now
+            (if (and (stringp branch) (not (string-empty-p branch)))
+                (format "\ngit_branch: %s" branch)
+              ""))))
+
+(defun che-context--decode-tool-calls (raw)
+  "Decode persisted tool-calls vector/list RAW into `che-tool-call' structs."
+  (when raw
+    (let ((seq (if (vectorp raw) (append raw nil) raw)))
+      (mapcar
+       (lambda (item)
+         (cond
+          ((che-tool-call-p item) item)
+          ((listp item)
+           (let ((args (che-types-alist-get item 'arguments)))
+             (che-tool-call-create
+              :id (or (che-types-alist-get item 'id) "")
+              :name (or (che-types-alist-get item 'name) "")
+              :arguments args
+              :raw-arguments (if (stringp args)
+                                 args
+                               (che-host-json-encode
+                                (or args (che-host-empty-object)))))))
+          (t nil)))
+       seq))))
+
+(defun che-context-assemble-messages (session opts)
+  "Assemble ordered LLM message list for SESSION active branch with OPTS."
+  (let* ((prefix (che-context-build-prefix opts))
+         (branch (if session (che-session-entries session) nil))
+         (msgs (list (list (cons 'role "system")
+                           (cons 'content (plist-get prefix :system)))))
+         (compaction-idx nil))
+    (let ((idx 0))
+      (dolist (e branch)
+        (when (eq (che-session-entry-type e) 'compaction)
+          (setq compaction-idx idx))
+        (setq idx (1+ idx))))
+    (let ((entries (if compaction-idx (nthcdr compaction-idx branch) branch)))
+      (dolist (e entries)
+        (let ((tp (che-session-entry-type e))
+              (pl (che-session-entry-payload e)))
+          (unless (memq tp che-context-excluded-entry-types)
+            (pcase tp
+              ('compaction
+               (push (list (cons 'role "user")
+                           (cons 'content
+                                 (format "[Conversation Summary]\n%s"
+                                         (or (che-types-alist-get pl 'summary) ""))))
+                     msgs))
+              ('user
+               (push (list (cons 'role "user")
+                           (cons 'content (or (che-types-alist-get pl 'text)
+                                              (che-types-alist-get pl 'content)
+                                              "")))
+                     msgs))
+              ('assistant
+               (let ((m (list (cons 'role "assistant")
+                              (cons 'content (or (che-types-alist-get pl 'text)
+                                                 (che-types-alist-get pl 'content)
+                                                 "")))))
+                 (when-let* ((th (che-types-alist-get pl 'thinking)))
+                   (unless (string-empty-p th)
+                     (push (cons 'thinking th) m)))
+                 (when-let* ((tcs (che-context--decode-tool-calls
+                                   (che-types-alist-get pl 'tool_calls))))
+                   (push (cons 'tool-calls tcs) m))
+                 (push m msgs)))
+              ('tool_result
+               (push (list (cons 'role "tool")
+                           (cons 'tool-call-id (or (che-types-alist-get pl 'call_id) ""))
+                           (cons 'content (or (che-types-alist-get pl 'content) "")))
+                     msgs)))))))
+    (let* ((ordered (nreverse msgs))
+           (tail-ctx (che-context-format-runtime-tail opts))
+           (rev (nreverse ordered))
+           (last-msg (car rev)))
+      (if (and last-msg (string= (che-types-alist-get last-msg 'role) "user"))
+          (let* ((orig (che-types-alist-get last-msg 'content))
+                 (updated (cons (cons 'content (concat tail-ctx "\n\n" orig))
+                                (assq-delete-all 'content (copy-alist last-msg)))))
+            (nreverse (cons updated (cdr rev))))
+        (append (nreverse rev)
+                (list (list (cons 'role "user") (cons 'content tail-ctx))))))))
+
+(defun che-context-history-search (session query &optional limit)
+  "Search SESSION entries matching substring QUERY up to LIMIT."
+  (let* ((q (downcase (or query "")))
+         (cap (max 1 (or limit 20)))
+         (entries (if session (che-session-entries session) nil))
+         (hits nil))
+    (dolist (e (reverse entries))
+      (when (< (length hits) cap)
+        (let* ((tp (che-session-entry-type e))
+               (pl (che-session-entry-payload e))
+               (txt (format "%s %s" tp (che-host-json-encode (or pl (che-host-empty-object))))))
+          (unless (memq tp che-context-excluded-entry-types)
+            (when (or (string-empty-p q) (string-search q (downcase txt)))
+              (push (list (cons 'id (che-session-entry-id e))
+                          (cons 'type (symbol-name tp))
+                          (cons 'timestamp (che-session-entry-ts e))
+                          (cons 'snippet (if (> (length txt) 320)
+                                             (concat (substring txt 0 320) "...")
+                                           txt)))
+                    hits))))))
+    (nreverse hits)))
+
+(defun che-context-register (ctx)
+  "Register context assembler service on kernel context CTX."
+  (che-kernel-register
+   ctx
+   (list :name 'context
+         :provides '(context)
+         :requires '(session rules skills)
+         :activate
+         (lambda (_fiber)
+           (list
+            (cons 'context
+                  (lambda (op &rest args)
+                    (pcase op
+                      ('build-prefix (apply #'che-context-build-prefix args))
+                      ('assemble (apply #'che-context-assemble-messages args))
+                      ('history-search (apply #'che-context-history-search args))
+                      (_ (error "Unknown context op: %S" op))))))))))
+
+(provide 'che-context)
+;;; che-context.el ends here

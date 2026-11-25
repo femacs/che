@@ -1,0 +1,240 @@
+;;; che-tools.el --- Atomic core tool registry and async dispatcher -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Registers core tools (`read', `write', `edit', `apply_patch', `bash',
+;; `glob', `grep', `todo', `plan_enter', `plan_exit', `self_inspect',
+;; `self_operate', `skill_load'), handles spill-on-overflow, and dispatches
+;; asynchronously through a single uniform contract.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'che-host)
+(require 'che-types)
+(require 'che-kernel)
+(require 'che-spill)
+(require 'che-skills)
+(require 'che-session)
+(require 'che-tools-fs)
+(require 'che-tools-bash)
+(require 'che-tools-search)
+(require 'che-tools-todo)
+(require 'che-tools-self)
+
+(defun che-tools--schema (props required)
+  "Build compact JSON Schema object for PROPS alist and REQUIRED name list."
+  (let ((prop-obj (make-hash-table :test 'equal)))
+    (dolist (p props)
+      (puthash (car p) (cdr p) prop-obj))
+    (list (cons 'type "object")
+          (cons 'properties prop-obj)
+          (cons 'required (vconcat required)))))
+
+(defun che-tools--skill-load-run (call-id args ctx-plist done-fn)
+  "Load a discovered SKILL.md on demand via `skill_load'."
+  (let* ((name (or (che-types-alist-get args 'name) ""))
+         (entries (plist-get ctx-plist :skills))
+         (loaded (and entries (che-skills-load entries name))))
+    (if loaded
+        (funcall done-fn
+                 (che-tool-result-create
+                  :call-id call-id :name "skill_load" :ok t
+                  :content (format "# Skill: %s\nPath: %s\n\n%s"
+                                   (alist-get 'name loaded)
+                                   (alist-get 'path loaded)
+                                   (alist-get 'content loaded))))
+      (funcall done-fn
+               (che-tool-result-create
+                :call-id call-id :name "skill_load" :ok nil
+                :content (format "Skill not found: %s" name))))))
+
+(defun che-tools-default-registry ()
+  "Construct hash-table registry of all built-in M0 core `che-tool' structs."
+  (let ((reg (make-hash-table :test 'equal)))
+    (dolist
+        (tl
+         (list
+          (che-tool-create
+           :name "read" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Read lines from a file or list a directory."
+           :parameters-schema (che-tools--schema
+                               '(("path" . ((type . "string")))
+                                 ("offset" . ((type . "integer")))
+                                 ("limit" . ((type . "integer"))))
+                               '("path"))
+           :fn #'che-tools-fs-read)
+          (che-tool-create
+           :name "write" :concurrency 'serial :read-only-p nil :risk 'normal
+           :description "Create or overwrite a file."
+           :parameters-schema (che-tools--schema
+                               '(("path" . ((type . "string")))
+                                 ("content" . ((type . "string"))))
+                               '("path" "content"))
+           :fn #'che-tools-fs-write)
+          (che-tool-create
+           :name "edit" :concurrency 'serial :read-only-p nil :risk 'normal
+           :description "Replace an exact string in an existing file."
+           :parameters-schema (che-tools--schema
+                               '(("path" . ((type . "string")))
+                                 ("old_string" . ((type . "string")))
+                                 ("new_string" . ((type . "string")))
+                                 ("replace_all" . ((type . "boolean"))))
+                               '("path" "old_string" "new_string"))
+           :fn #'che-tools-fs-edit)
+          (che-tool-create
+           :name "apply_patch" :concurrency 'serial :read-only-p nil :risk 'normal
+           :description "Apply a multi-file structured or unified diff patch."
+           :parameters-schema (che-tools--schema
+                               '(("patch" . ((type . "string")))
+                                 ("cwd" . ((type . "string"))))
+                               '("patch"))
+           :fn #'che-tools-fs-apply-patch)
+          (che-tool-create
+           :name "bash" :concurrency 'serial :read-only-p nil :risk 'dangerous
+           :description "Run a shell command asynchronously via /bin/sh -c."
+           :parameters-schema (che-tools--schema
+                               '(("command" . ((type . "string")))
+                                 ("cwd" . ((type . "string")))
+                                 ("timeout" . ((type . "integer"))))
+                               '("command"))
+           :fn #'che-tools-bash-run)
+          (che-tool-create
+           :name "glob" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Find files matching a glob pattern."
+           :parameters-schema (che-tools--schema
+                               '(("pattern" . ((type . "string")))
+                                 ("path" . ((type . "string"))))
+                               '("pattern"))
+           :fn #'che-tools-search-glob)
+          (che-tool-create
+           :name "grep" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Search file contents with a regular expression."
+           :parameters-schema (che-tools--schema
+                               '(("pattern" . ((type . "string")))
+                                 ("path" . ((type . "string")))
+                                 ("glob" . ((type . "string"))))
+                               '("pattern"))
+           :fn #'che-tools-search-grep)
+          (che-tool-create
+           :name "todo" :concurrency 'serial :read-only-p nil :risk 'safe
+           :description "List or update current session checklist items."
+           :parameters-schema (che-tools--schema
+                               '(("action" . ((type . "string")))
+                                 ("items" . ((type . "array"))))
+                               '())
+           :fn #'che-tools-todo-run)
+          (che-tool-create
+           :name "plan_enter" :concurrency 'serial :read-only-p nil :risk 'safe
+           :description "Switch current session into read-only planning mode."
+           :parameters-schema (che-tools--schema
+                               '(("reason" . ((type . "string"))))
+                               '())
+           :fn #'che-tools-plan-enter)
+          (che-tool-create
+           :name "plan_exit" :concurrency 'serial :read-only-p nil :risk 'normal
+           :description "Exit read-only planning mode to an execution mode."
+           :parameters-schema (che-tools--schema
+                               '(("mode" . ((type . "string"))))
+                               '())
+           :fn #'che-tools-plan-exit)
+          (che-tool-create
+           :name "self_inspect" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Inspect runtime kernel topology, capabilities, actions, or config."
+           :parameters-schema (che-tools--schema
+                               '(("scope" . ((type . "string")))
+                                 ("target" . ((type . "string")))
+                                 ("limit" . ((type . "integer"))))
+                               '("scope"))
+           :fn #'che-tools-self-inspect)
+          (che-tool-create
+           :name "self_operate" :concurrency 'serial :read-only-p nil :risk 'dangerous
+           :description "Invoke a registered runtime self-operation action."
+           :parameters-schema (che-tools--schema
+                               '(("action" . ((type . "string")))
+                                 ("target" . ((type . "string")))
+                                 ("params" . ((type . "object")))
+                                 ("reason" . ((type . "string"))))
+                               '("action" "reason"))
+           :fn #'che-tools-self-operate)
+          (che-tool-create
+           :name "skill_load" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Load full SKILL.md instructions for an indexed skill."
+           :parameters-schema (che-tools--schema
+                               '(("name" . ((type . "string"))))
+                               '("name"))
+           :fn #'che-tools--skill-load-run)))
+      (puthash (che-tool-name tl) tl reg))
+    reg))
+
+(defun che-tools-list (registry)
+  "Return deterministically sorted list of `che-tool' structs from REGISTRY."
+  (let ((acc nil))
+    (maphash (lambda (_k v) (push v acc)) registry)
+    (sort acc (lambda (a b) (string< (che-tool-name a) (che-tool-name b))))))
+
+(defun che-tools-names (registry)
+  "Return sorted list of tool name strings in REGISTRY."
+  (mapcar #'che-tool-name (che-tools-list registry)))
+
+(defun che-tools-register-tool (registry tool)
+  "Register or replace `che-tool' TOOL in REGISTRY."
+  (puthash (che-tool-name tool) tool registry)
+  tool)
+
+(defun che-tools-get (registry name)
+  "Fetch `che-tool' named NAME from REGISTRY."
+  (gethash name registry))
+
+(defun che-tools-dispatch (registry tool-call ctx-plist done-fn)
+  "Execute TOOL-CALL against REGISTRY with CTX-PLIST and invoke DONE-FN.
+Spills oversized results (`> 16384' chars) when :session-dir is set."
+  (let* ((call-id (che-tool-call-id tool-call))
+         (name (che-tool-call-name tool-call))
+         (args (che-tool-call-arguments tool-call))
+         (tl (che-tools-get registry name))
+         (session (plist-get ctx-plist :session))
+         (session-dir (or (plist-get ctx-plist :session-dir)
+                          (and session (che-session-dir session)))))
+    (if (null tl)
+        (progn
+          (funcall done-fn
+                   (che-tool-result-create
+                    :call-id call-id :name name :ok nil
+                    :content (format "Unknown tool: %s" name)))
+          (list :cancel #'ignore))
+      (funcall (che-tool-fn tl)
+               call-id args ctx-plist
+               (lambda (res)
+                 (let ((spilled (che-spill-process
+                                 (che-tool-result-content res)
+                                 session-dir call-id)))
+                   (setf (che-tool-result-content res) (plist-get spilled :text))
+                   (setf (che-tool-result-spill-path res) (plist-get spilled :path))
+                   (when (plist-get spilled :spilled)
+                     (setf (che-tool-result-truncated-p res) t))
+                   (funcall done-fn res)))))))
+
+(defun che-tools-register (ctx)
+  "Register the core tools component on kernel context CTX."
+  (let ((registry (che-tools-default-registry)))
+    (che-kernel-register
+     ctx
+     (list :name 'tools
+           :provides '(tools)
+           :requires '(spill skills session self-model)
+           :activate
+           (lambda (_fiber)
+             (list
+              (cons 'tools
+                    (lambda (op &rest args)
+                      (pcase op
+                        ('list (che-tools-list registry))
+                        ('names (che-tools-names registry))
+                        ('get (apply #'che-tools-get registry args))
+                        ('register (apply #'che-tools-register-tool registry args))
+                        ('dispatch (apply #'che-tools-dispatch registry args))
+                        ('registry registry)
+                        (_ (error "Unknown tools op: %S" op)))))))))))
+
+(provide 'che-tools)
+;;; che-tools.el ends here

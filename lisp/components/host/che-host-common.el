@@ -1,0 +1,547 @@
+;;; che-host-common.el --- Dual-host async/IO primitives for Emacs & Eliscript -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Isolates all host I/O, JSON fidelity, UTF-8 file operations, async HTTP/SSE,
+;; async process execution, timers, TCP loopback sockets, clipboard, and TTY
+;; helpers behind a single contract shared by GNU Emacs 31/32 and Eliscript.
+;;
+;; Only `che-host-drain-events' inside this file is permitted to call
+;; `accept-process-output' with a bounded timeout for top-level CLI/test loops.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'seq)
+(require 'url)
+
+(defvar url-request-method)
+(defvar url-request-extra-headers)
+(defvar url-request-data)
+(defvar url-http-end-of-headers)
+(defvar url-http-response-status)
+
+(defconst che-host--eliscript-p
+  (and (or (boundp 'eliscript-version)
+           (fboundp 'el-url-retrieve)
+           (equal (getenv "ELISCRIPT_COMMAND_NAME") "eliscript"))
+       t)
+  "Non-nil when running under the Eliscript runtime.")
+
+(defvar che-host--uuid-counter 0
+  "Monotonic sequence counter for `che-host-uuid'.")
+
+(defun che-host-kind ()
+  "Return host runtime identifier: `eliscript' or `emacs'."
+  (if che-host--eliscript-p 'eliscript 'emacs))
+
+(defun che-host-now-ms ()
+  "Return monotonic/wall clock time in integer milliseconds."
+  (truncate (* (float-time) 1000.0)))
+
+(defun che-host-iso8601 (&optional time)
+  "Return UTC ISO-8601 timestamp string for TIME (defaults to now)."
+  (format-time-string "%Y-%m-%dT%H:%M:%SZ" time t))
+
+(defun che-host-random-hex (&optional nbytes)
+  "Return NBYTES (default 16) bytes encoded as lowercase hexadecimal."
+  (let* ((count (max 1 (or nbytes 16)))
+         (out nil))
+    (dotimes (_ count)
+      (push (format "%02x" (random 256)) out))
+    (apply #'concat (nreverse out))))
+
+(defun che-host-uuid (&optional prefix)
+  "Return a unique identifier string, optionally prefixed with PREFIX."
+  (setq che-host--uuid-counter (1+ che-host--uuid-counter))
+  (format "%s-%x-%x-%s"
+          (or prefix "id")
+          (che-host-now-ms)
+          che-host--uuid-counter
+          (che-host-random-hex 4)))
+
+(defun che-host-sha256 (text)
+  "Return lowercase 64-char SHA-256 hex digest of UTF-8 encoded TEXT."
+  (let ((bytes (encode-coding-string (or text "") 'utf-8)))
+    (secure-hash 'sha256 bytes)))
+
+(defun che-host-empty-object ()
+  "Return an empty JSON object representation that serializes as `{}`."
+  (make-hash-table :test 'equal))
+
+(defun che-host-json-encode (value)
+  "Encode VALUE to UTF-8 JSON preserving objects, false, null, and vectors."
+  (let ((raw (json-serialize value)))
+    (if che-host--eliscript-p
+        (decode-coding-string raw 'utf-8)
+      raw)))
+
+(defun che-host--normalize-json-decoded (val)
+  "Recursively normalize vectors into lists when host returns vectors."
+  (cond
+   ((vectorp val)
+    (mapcar #'che-host--normalize-json-decoded (append val nil)))
+   ((consp val)
+    (cons (che-host--normalize-json-decoded (car val))
+          (che-host--normalize-json-decoded (cdr val))))
+   (t val)))
+
+(defun che-host-json-decode (json-str)
+  "Decode JSON-STR cleanly into alist/list/`:null'/`:false'."
+  (let ((res (json-parse-string (or json-str "")
+                                :object-type 'alist
+                                :array-type 'list
+                                :null-object :null
+                                :false-object :false)))
+    (if che-host--eliscript-p
+        (che-host--normalize-json-decoded res)
+      res)))
+
+(defun che-host-ensure-parent-dir (path)
+  "Create parent directory of PATH if missing."
+  (let ((dir (file-name-directory (expand-file-name path))))
+    (when (and dir (not (file-directory-p dir)))
+      (make-directory dir t))))
+
+(defun che-host-read-file (path &optional max-bytes)
+  "Read UTF-8 file at PATH. Signals an error if size exceeds MAX-BYTES."
+  (let* ((abs (expand-file-name path))
+         (attrs (and (file-exists-p abs) (file-attributes abs)))
+         (size (and attrs (nth 7 attrs))))
+    (when (and max-bytes size (> size max-bytes))
+      (error "File exceeds max-bytes (%d > %d): %s" size max-bytes abs))
+    (let ((coding-system-for-read 'utf-8-unix))
+      (with-temp-buffer
+        (insert-file-contents abs)
+        (buffer-string)))))
+
+(defun che-host-write-file (path content)
+  "Atomically write UTF-8 CONTENT to PATH via temp file and rename."
+  (let* ((abs (expand-file-name path))
+         (dir (file-name-directory abs))
+         (tmp (expand-file-name
+               (format ".%s.tmp.%s"
+                       (file-name-nondirectory abs)
+                       (che-host-random-hex 4))
+               dir)))
+    (che-host-ensure-parent-dir abs)
+    (let ((coding-system-for-write 'utf-8-unix))
+      (with-temp-buffer
+        (insert (or content ""))
+        (write-region (point-min) (point-max) tmp nil 'silent)))
+    (rename-file tmp abs t)
+    t))
+
+(defun che-host-append-line (path line)
+  "Append one UTF-8 LINE (adding trailing newline) to PATH safely."
+  (let* ((abs (expand-file-name path))
+         (clean (replace-regexp-in-string "[\r\n]+\\'" "" (or line "")))
+         (payload (concat clean "\n"))
+         (coding-system-for-write 'utf-8-unix))
+    (che-host-ensure-parent-dir abs)
+    (with-temp-buffer
+      (insert payload)
+      (write-region (point-min) (point-max) abs t 'silent))
+    t))
+
+(defun che-host-set-file-modes (path mode)
+  "Set octal file permissions MODE (e.g. #o600) on PATH."
+  (set-file-modes (expand-file-name path) mode))
+
+(defun che-host-timer-after (seconds fn &rest args)
+  "Invoke FN with ARGS once after SECONDS asynchronously. Return handle."
+  (run-at-time (max 0.001 (float seconds)) nil
+               (lambda (f a) (apply f a))
+               fn args))
+
+(defun che-host-timer-repeat (seconds fn &rest args)
+  "Invoke FN with ARGS every SECONDS asynchronously. Return handle."
+  (let ((sec (max 0.01 (float seconds))))
+    (run-at-time sec sec (lambda (f a) (apply f a)) fn args)))
+
+(defun che-host-timer-cancel (timer)
+  "Cancel TIMER handle safely."
+  (when timer
+    (ignore-errors (cancel-timer timer)))
+  nil)
+
+(defun che-host-drain-events (&optional max-sec)
+  "Pump asynchronous I/O and due timers for up to MAX-SEC (default 0.02)."
+  (accept-process-output nil (or max-sec 0.02)))
+
+(defun che-host-executable-find (program)
+  "Return full path to executable PROGRAM, or nil if absent."
+  (executable-find program))
+
+;; ------------------------------------------------------------------
+;; Async Child Process
+;; ------------------------------------------------------------------
+
+(defun che-host--spawn-kill-tree (proc)
+  "Best-effort terminate PROC and any descendants."
+  (when (and proc (process-live-p proc))
+    (ignore-errors (delete-process proc))))
+
+(defun che-host-spawn (spec on-stdout on-stderr on-exit)
+  "Spawn async child process defined by plist SPEC.
+SPEC keys: :argv :cwd :env :max-output-bytes.
+Callbacks: ON-STDOUT (chunk), ON-STDERR (chunk), ON-EXIT (code signal).
+Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
+  (let* ((argv (plist-get spec :argv))
+         (cwd (or (plist-get spec :cwd) default-directory))
+         (env (plist-get spec :env))
+         (max-bytes (or (plist-get spec :max-output-bytes) (* 4 1024 1024)))
+         (default-directory (file-name-as-directory (expand-file-name cwd)))
+         (process-environment (if env (append env process-environment) process-environment))
+         (cancelled nil)
+         (exited nil)
+         (out-bytes 0)
+         (truncated nil)
+         (stderr-proc nil)
+         (err-buf nil)
+         (main-proc nil))
+    (unless (and (listp argv) (consp argv))
+      (error "che-host-spawn requires non-empty :argv list"))
+    (setq err-buf (generate-new-buffer " *che-proc-err*"))
+    (when (fboundp 'make-pipe-process)
+      (setq stderr-proc
+            (ignore-errors
+              (make-pipe-process
+               :name "che-spawn-stderr"
+               :buffer err-buf
+               :noquery t
+               :coding 'utf-8-unix
+               :filter (lambda (_p chunk)
+                         (when (and (not cancelled) (not truncated) on-stderr
+                                    (stringp chunk) (> (length chunk) 0))
+                           (setq out-bytes (+ out-bytes (string-bytes chunk)))
+                           (if (> out-bytes max-bytes)
+                               (progn
+                                 (setq truncated t)
+                                 (che-host--spawn-kill-tree main-proc))
+                             (funcall on-stderr chunk))))))))
+    (setq main-proc
+          (make-process
+           :name (file-name-nondirectory (car argv))
+           :command argv
+           :buffer nil
+           :stderr (or stderr-proc err-buf)
+           :noquery t
+           :coding 'utf-8-unix
+           :filter (lambda (_p chunk)
+                     (when (and (not cancelled) (not truncated) on-stdout
+                                (stringp chunk) (> (length chunk) 0))
+                       (setq out-bytes (+ out-bytes (string-bytes chunk)))
+                       (if (> out-bytes max-bytes)
+                           (progn
+                             (setq truncated t)
+                             (che-host--spawn-kill-tree main-proc))
+                         (funcall on-stdout chunk))))
+           :sentinel (lambda (p event)
+                       (when (and (not exited) (not (process-live-p p)))
+                         (setq exited t)
+                         (when (and (null stderr-proc) (buffer-live-p err-buf) on-stderr (not cancelled))
+                           (let ((err-txt (with-current-buffer err-buf (buffer-string))))
+                             (when (> (length err-txt) 0)
+                               (funcall on-stderr err-txt))))
+                         (when (and stderr-proc (process-live-p stderr-proc))
+                           (ignore-errors (delete-process stderr-proc)))
+                         (when (buffer-live-p err-buf)
+                           (ignore-errors (kill-buffer err-buf)))
+                         (let* ((status (process-status p))
+                                (code (if (fboundp 'process-exit-status) (process-exit-status p) 0))
+                                (sig (cond (cancelled 'cancelled)
+                                           (truncated 'output-limit)
+                                           ((eq status 'signal) event)
+                                           (t nil))))
+                           (when (and on-exit (not cancelled))
+                             (funcall on-exit code sig))
+                           (when (and on-exit cancelled)
+                             (funcall on-exit (or code 130) 'cancelled)))))))
+    (list :pid (and main-proc (ignore-errors (process-id main-proc)))
+          :process main-proc
+          :live-p (lambda () (and main-proc (process-live-p main-proc)))
+          :truncated-p (lambda () truncated)
+          :send (lambda (text)
+                  (when (and main-proc (process-live-p main-proc) (stringp text))
+                    (process-send-string main-proc (encode-coding-string text 'utf-8))))
+          :eof (lambda ()
+                 (when (and main-proc (process-live-p main-proc))
+                   (ignore-errors (process-send-eof main-proc))))
+          :kill (lambda ()
+                  (setq cancelled t)
+                  (che-host--spawn-kill-tree main-proc)
+                  (when (and stderr-proc (process-live-p stderr-proc))
+                    (ignore-errors (delete-process stderr-proc)))))))
+
+;; ------------------------------------------------------------------
+;; Async HTTP / SSE Streaming
+;; ------------------------------------------------------------------
+
+(defun che-host--parse-raw-headers (header-text)
+  "Parse raw HTTP HEADER-TEXT into (status . alist)."
+  (let ((lines (split-string (or header-text "") "\r?\n" t))
+        (status 200)
+        (alist nil))
+    (when lines
+      (when (string-match "HTTP/[0-9.]+[ \t]+\\([0-9]+\\)" (car lines))
+        (setq status (string-to-number (match-string 1 (car lines)))))
+      (dolist (line (cdr lines))
+        (when (string-match "\\`\\([^:]+\\):[ \t]*\\(.*\\)\\'" line)
+          (push (cons (downcase (string-trim (match-string 1 line)))
+                      (string-trim (match-string 2 line)))
+                alist))))
+    (cons status (nreverse alist))))
+
+(defun che-host-http-stream (spec on-headers on-chunk on-end on-error)
+  "Execute async streaming HTTP request specified by SPEC.
+SPEC keys: :url :method :headers :body :first-byte-timeout :idle-timeout.
+Returns (:cancel fn)."
+  (let* ((url (plist-get spec :url))
+         (method (or (plist-get spec :method) "GET"))
+         (headers (plist-get spec :headers))
+         (body (plist-get spec :body))
+         (first-timeout (or (plist-get spec :first-byte-timeout) 45.0))
+         (idle-timeout (or (plist-get spec :idle-timeout) 30.0))
+         (url-request-method method)
+         (url-request-extra-headers headers)
+         (url-request-data (when body (encode-coding-string body 'utf-8)))
+         (done nil)
+         (cancelled nil)
+         (headers-sent nil)
+         (timer nil)
+         (req-buf nil)
+         (last-pos 1))
+    (cl-labels
+        ((cleanup ()
+           (when timer
+             (che-host-timer-cancel timer)
+             (setq timer nil))
+           (when-let* ((proc (and req-buf (buffer-live-p req-buf) (get-buffer-process req-buf))))
+             (ignore-errors (delete-process proc)))
+           (when (and req-buf (buffer-live-p req-buf))
+             (ignore-errors (kill-buffer req-buf))))
+         (arm-timeout (secs kind)
+           (when timer (che-host-timer-cancel timer))
+           (setq timer
+                 (che-host-timer-after
+                  secs
+                  (lambda ()
+                    (unless (or done cancelled)
+                      (setq done t)
+                      (cleanup)
+                      (when on-error
+                        (funcall on-error (list :type kind :message (format "HTTP %s timeout (%ss)" kind secs)))))))))
+         (emit-headers-if-ready (buf)
+           (when (and (not headers-sent) (buffer-live-p buf))
+             (with-current-buffer buf
+               (when (and (boundp 'url-http-end-of-headers) url-http-end-of-headers)
+                 (let* ((hdr-end (min (point-max) url-http-end-of-headers))
+                        (raw-hdr (buffer-substring-no-properties (point-min) hdr-end))
+                        (parsed (che-host--parse-raw-headers raw-hdr))
+                        (st (or (and (boundp 'url-http-response-status) url-http-response-status)
+                                (car parsed))))
+                   (setq headers-sent t
+                         last-pos (min (point-max) (1+ hdr-end)))
+                   (when on-headers
+                     (funcall on-headers st (cdr parsed))))))))
+         (emit-new-body (buf raw-chunk)
+           (when (and (not done) (not cancelled))
+             (arm-timeout idle-timeout 'idle)
+             (emit-headers-if-ready buf)
+             (cond
+              ((and raw-chunk (> (length raw-chunk) 0))
+               (when on-chunk
+                 (funcall on-chunk (decode-coding-string raw-chunk 'utf-8))))
+              ((buffer-live-p buf)
+               (with-current-buffer buf
+                 (when (and headers-sent (> (point-max) last-pos))
+                   (let ((txt (buffer-substring-no-properties last-pos (point-max))))
+                     (setq last-pos (point-max))
+                     (when (and on-chunk (> (length txt) 0))
+                       (funcall on-chunk (decode-coding-string txt 'utf-8)))))))))))
+      (arm-timeout first-timeout 'first-byte)
+      (setq req-buf
+            (url-retrieve
+             url
+             (lambda (status &rest _args)
+               (unless (or done cancelled)
+                 (setq done t)
+                 (emit-headers-if-ready (current-buffer))
+                 (emit-new-body (current-buffer) nil)
+                 (let* ((err (plist-get status :error))
+                        (http-code
+                         (or (and (boundp 'url-http-response-status)
+                                  (integerp url-http-response-status)
+                                  url-http-response-status)
+                             (and (listp err)
+                                  (integerp (car (last err)))
+                                  (car (last err))))))
+                   (cleanup)
+                   (if err
+                       (when on-error
+                         (funcall on-error (list :type 'http-error
+                                                 :status http-code
+                                                 :detail err
+                                                 :message (format "%S" err))))
+                     (when on-end (funcall on-end))))))
+             nil t t))
+      (when (and req-buf (buffer-live-p req-buf))
+        (if che-host--eliscript-p
+            (when-let* ((proc (get-buffer-process req-buf)))
+              (set-process-filter proc (lambda (_p chunk) (emit-new-body req-buf chunk))))
+          (with-current-buffer req-buf
+            (add-hook 'after-change-functions
+                      (lambda (_beg _end _len) (emit-new-body req-buf nil))
+                      nil t))))
+      (list :cancel
+            (lambda ()
+              (unless (or done cancelled)
+                (setq cancelled t done t)
+                (cleanup)))))))
+
+;; ------------------------------------------------------------------
+;; Async TCP Loopback Sockets
+;; ------------------------------------------------------------------
+
+(defun che-host-tcp-listen (host port callbacks)
+  "Listen asynchronously on HOST:PORT (PORT 0 picks ephemeral port).
+CALLBACKS plist: :on-accept (client-handle) :on-data (client-handle data)
+:on-close (client-handle reason).
+Returns plist (:host h :port p :close fn)."
+  (let ((conns (make-hash-table :test 'eq))
+        (srv nil))
+    (cl-labels
+        ((wrap-conn (proc)
+           (or (gethash proc conns)
+               (let ((h (list :proc proc
+                              :send (lambda (str)
+                                      (when (and proc (process-live-p proc))
+                                        (process-send-string proc (encode-coding-string str 'utf-8))))
+                              :close (lambda ()
+                                       (when proc
+                                         (ignore-errors (delete-process proc)))))))
+                 (puthash proc h conns)
+                 h))))
+      (setq srv
+            (make-network-process
+             :name "che-tcp-server"
+             :server t
+             :host (or host "127.0.0.1")
+             :service (or port 0)
+             :noquery t
+             :coding 'utf-8-unix
+             :filter (lambda (proc chunk)
+                       (when-let* ((on-data (plist-get callbacks :on-data)))
+                         (funcall on-data (wrap-conn proc) (decode-coding-string chunk 'utf-8))))
+             :sentinel (lambda (proc event)
+                         (cond
+                          ((string-prefix-p "open from" event)
+                           (when-let* ((on-accept (plist-get callbacks :on-accept)))
+                             (funcall on-accept (wrap-conn proc))))
+                          ((not (process-live-p proc))
+                           (let ((h (gethash proc conns)))
+                             (remhash proc conns)
+                             (when (and h (plist-get callbacks :on-close))
+                               (funcall (plist-get callbacks :on-close) h event))))))))
+      (let ((contact (ignore-errors (process-contact srv t))))
+        (list :host (or (plist-get contact :host) host "127.0.0.1")
+              :port (or (plist-get contact :service) (cadr (ignore-errors (process-contact srv))) port)
+              :process srv
+              :close (lambda ()
+                       (maphash (lambda (_k conn)
+                                  (ignore-errors (funcall (plist-get conn :close))))
+                                conns)
+                       (clrhash conns)
+                       (when srv (ignore-errors (delete-process srv)))))))))
+
+(defun che-host-tcp-connect (host port callbacks)
+  "Connect asynchronously to HOST:PORT.
+CALLBACKS plist has :on-open, :on-data, and :on-close handlers.
+Returns client handle (:send fn :close fn)."
+  (let* ((handle nil)
+         (opened nil)
+         (proc
+          (make-network-process
+           :name "che-tcp-client"
+           :host (or host "127.0.0.1")
+           :service port
+           :nowait t
+           :noquery t
+           :coding 'utf-8-unix
+           :filter (lambda (_p chunk)
+                     (when-let* ((on-data (plist-get callbacks :on-data)))
+                       (funcall on-data handle (decode-coding-string chunk 'utf-8))))
+           :sentinel (lambda (p event)
+                       (cond
+                        ((and (not opened) (eq (process-status p) 'open))
+                         (setq opened t)
+                         (when-let* ((on-open (plist-get callbacks :on-open)))
+                           (funcall on-open handle)))
+                        ((not (process-live-p p))
+                         (when-let* ((on-close (plist-get callbacks :on-close)))
+                           (funcall on-close handle event))))))))
+    (setq handle
+          (list :proc proc
+                :send (lambda (str)
+                        (when (and proc (process-live-p proc))
+                          (process-send-string proc (encode-coding-string str 'utf-8))))
+                :close (lambda ()
+                         (when proc (ignore-errors (delete-process proc))))))
+    (when (and (not opened) (eq (process-status proc) 'open))
+      (setq opened t)
+      (when-let* ((on-open (plist-get callbacks :on-open)))
+        (funcall on-open handle)))
+    handle))
+
+;; ------------------------------------------------------------------
+;; TTY & Async Clipboard (+ OSC 52)
+;; ------------------------------------------------------------------
+
+(defun che-host-stdin-tty-p ()
+  "Return non-nil when standard input is connected to an interactive TTY."
+  (or (equal (getenv "CHE_TTY_STDIN") "1")
+      (and (not noninteractive) t)))
+
+(defun che-host-tty-size ()
+  "Return (COLS . ROWS) for current terminal."
+  (let ((cols (string-to-number (or (getenv "COLUMNS") "")))
+        (rows (string-to-number (or (getenv "LINES") ""))))
+    (cons (if (> cols 0) cols (if (fboundp 'frame-width) (frame-width) 80))
+          (if (> rows 0) rows (if (fboundp 'frame-height) (frame-height) 24)))))
+
+(defun che-host-tty-write (text)
+  "Write raw ANSI/UTF-8 TEXT to standard output stream."
+  (princ (or text ""))
+  t)
+
+(defun che-host-clipboard-write (text &optional on-done osc52-p)
+  "Copy TEXT to system clipboard asynchronously and optionally emit OSC 52.
+Calls ON-DONE with (:ok bool :method sym) when finished."
+  (let* ((payload (or text ""))
+         (cmd (cond
+               ((che-host-executable-find "pbcopy") '("pbcopy"))
+               ((che-host-executable-find "wl-copy") '("wl-copy"))
+               ((che-host-executable-find "xclip") '("xclip" "-selection" "clipboard"))
+               ((che-host-executable-find "xsel") '("xsel" "--clipboard" "--input"))
+               (t nil))))
+    (when (and (not che-host--eliscript-p) (fboundp 'kill-new))
+      (ignore-errors (kill-new payload)))
+    (when osc52-p
+      (let ((b64 (base64-encode-string (encode-coding-string payload 'utf-8) t)))
+        (che-host-tty-write (format "\033]52;c;%s\007" b64))))
+    (if (null cmd)
+        (when on-done
+          (funcall on-done (list :ok (or osc52-p (not che-host--eliscript-p))
+                                 :method (if osc52-p 'osc52 'kill-ring))))
+      (let ((h (che-host-spawn
+                (list :argv cmd)
+                nil nil
+                (lambda (code _sig)
+                  (when on-done
+                    (funcall on-done (list :ok (eql code 0) :method 'native)))))))
+        (funcall (plist-get h :send) payload)
+        (funcall (plist-get h :eof))))))
+
+(provide 'che-host-common)
+;;; che-host-common.el ends here

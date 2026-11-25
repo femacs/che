@@ -1,0 +1,181 @@
+;;; che-assembly-core.el --- Core L0-L4 component assembly -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Assembles the core agent kernel with config, session, telemetry, markdown,
+;; llm, policy, spill, rules, skills, context, tools, loop, and core
+;; self-model descriptors.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'che-host)
+(require 'che-types)
+(require 'che-kernel)
+(require 'che-self-model)
+(require 'che-config)
+(require 'che-session)
+(require 'che-telemetry)
+(require 'che-markdown)
+(require 'che-llm)
+(require 'che-policy)
+(require 'che-spill)
+(require 'che-rules)
+(require 'che-skills)
+(require 'che-context)
+(require 'che-tools)
+(require 'che-loop)
+
+(defun che-assembly-core-register-self-descriptors (reg profile root-dir)
+  "Register built-in self-inspection and self-operation descriptors in REG."
+  (che-self-register
+   reg
+   (che-module-descriptor-create
+    :component-id 'core-ops
+    :purpose "Built-in core control and telemetry operations."
+    :provides '(self-model)
+    :actions
+    (list
+     (che-action-descriptor-create
+      :name "config.show"
+      :component-id 'config
+      :description "Inspect effective redacted configuration for active profile."
+      :policy-scope 'readonly
+      :effect-class 'reversible
+      :manual-cli "che config show"
+      :execute-fn (lambda (_ctx _req)
+                    (list :ok t
+                          :output (che-config-load profile default-directory root-dir))))
+     (che-action-descriptor-create
+      :name "logs.query"
+      :component-id 'telemetry
+      :description "Query structured redacted operational telemetry logs."
+      :policy-scope 'readonly
+      :effect-class 'reversible
+      :manual-cli "che logs"
+      :execute-fn (lambda (_ctx req)
+                    (list :ok t
+                          :output (che-telemetry-query
+                                   profile (plist-get req :params) root-dir))))
+     (che-action-descriptor-create
+      :name "session.set_mode"
+      :component-id 'policy
+      :description "Switch execution approval policy mode on active session."
+      :policy-scope 'default
+      :effect-class 'reversible
+      :manual-cli "che self operate session.set_mode --params '{\"mode\":\"readonly\"}'"
+      :execute-fn (lambda (_ctx req)
+                    (let* ((sess (plist-get req :session))
+                           (params (plist-get req :params))
+                           (mode-raw (or (che-types-alist-get params 'mode) "default"))
+                           (norm (che-policy-normalize-mode mode-raw)))
+                      (unless sess
+                        (error "session.set_mode requires an active session"))
+                      (let ((prev (che-session-approve-mode sess)))
+                        (setf (che-session-approve-mode sess) norm)
+                        (che-session-append
+                         sess 'mode_change
+                         (list (cons 'mode (symbol-name norm))
+                               (cons 'previous (symbol-name prev))))
+                        (list :ok t
+                              :output (list (cons 'previous (symbol-name prev))
+                                            (cons 'mode (symbol-name norm)))))))))))
+  reg)
+
+(defun che-assembly-core--register-base-services (ctx self-reg profile root-dir)
+  "Register foundation fibers without side-effecting their sub-modules."
+  (che-kernel-register
+   ctx
+   (list :name 'config
+         :provides '(config)
+         :activate (lambda (_f)
+                     (list (cons 'config
+                                 (lambda (op &rest args)
+                                   (pcase op
+                                     ('load (apply #'che-config-load args))
+                                     ('profile-dir (che-config-profile-dir profile root-dir))
+                                     (_ (error "Unknown config op: %S" op)))))))))
+  (che-kernel-register
+   ctx
+   (list :name 'session
+         :provides '(session)
+         :requires '(config)
+         :activate (lambda (_f)
+                     (list (cons 'session
+                                 (lambda (op &rest args)
+                                   (pcase op
+                                     ('create (apply #'che-session-create args))
+                                     ('open (apply #'che-session-open args))
+                                     ('append (apply #'che-session-append args))
+                                     ('list (apply #'che-session-list args))
+                                     (_ (error "Unknown session op: %S" op)))))))))
+  (che-kernel-register
+   ctx
+   (list :name 'telemetry
+         :provides '(telemetry)
+         :requires '(config)
+         :activate (lambda (_f)
+                     (list (cons 'telemetry
+                                 (lambda (op &rest args)
+                                   (pcase op
+                                     ('log (apply #'che-telemetry-log args))
+                                     ('query (apply #'che-telemetry-query args))
+                                     (_ (error "Unknown telemetry op: %S" op)))))))))
+  (che-kernel-register
+   ctx
+   (list :name 'markdown
+         :provides '(markdown)
+         :activate (lambda (_f)
+                     (list (cons 'markdown
+                                 (lambda (op &rest args)
+                                   (pcase op
+                                     ('parse (apply #'che-markdown-parse args))
+                                     ('render-ansi (apply #'che-markdown-render-ansi args))
+                                     (_ (error "Unknown markdown op: %S" op)))))))))
+  (che-kernel-register
+   ctx
+   (list :name 'self-model
+         :provides '(self-model)
+         :activate (lambda (_f)
+                     (list (cons 'self-model
+                                 (lambda (op &rest args)
+                                   (pcase op
+                                     ('inspect (apply #'che-self-inspect ctx self-reg args))
+                                     ('operate (apply #'che-self-operate ctx self-reg args))
+                                     (_ (error "Unknown self-model op: %S" op))))))))))
+
+(defun che-assembly-core-create (&optional opts)
+  "Instantiate and reconcile a core runtime from OPTS plist.
+OPTS keys: :profile :cwd :root-dir :approve-mode.
+Returns runtime plist."
+  (let* ((profile (or (plist-get opts :profile) "default"))
+         (cwd (expand-file-name (or (plist-get opts :cwd) default-directory)))
+         (root-dir (plist-get opts :root-dir))
+         (cfg (che-config-load profile cwd root-dir))
+         (ctx (che-kernel-create-context (format "che-core-%s" profile)))
+         (self-reg (che-self-make-registry)))
+    (che-assembly-core--register-base-services ctx self-reg profile root-dir)
+    (che-markdown-register-stub)
+    (che-llm-register ctx)
+    (che-policy-register ctx)
+    (che-spill-register ctx)
+    (che-rules-register ctx)
+    (che-skills-register ctx)
+    (che-context-register ctx)
+    (che-tools-register ctx)
+    (che-loop-register ctx)
+    (che-assembly-core-register-self-descriptors self-reg profile root-dir)
+    (che-kernel-reconcile ctx)
+    (list :kernel ctx
+          :self-registry self-reg
+          :profile profile
+          :cwd cwd
+          :root-dir root-dir
+          :config cfg
+          :dispose (lambda () (che-kernel-dispose-context ctx)))))
+
+(defun che-markdown-register-stub ()
+  "No-op hook ensuring markdown subsystem readiness."
+  t)
+
+(provide 'che-assembly-core)
+;;; che-assembly-core.el ends here
