@@ -164,16 +164,23 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
     (when-let* ((ds (che-tool-result-diff-stats result))
                 (ftbl (plist-get collector :files)))
       (dolist (f (or (plist-get ds :files) (list ds)))
-        (when-let* ((p (plist-get f :path)))
-          (let ((old (gethash p ftbl)))
-            (puthash p
-                     (list :path p
-                           :op (or (plist-get old :op) (plist-get f :op) 'modified)
-                           :added (+ (or (and old (plist-get old :added)) 0)
-                                     (or (plist-get f :added) 0))
-                           :removed (+ (or (and old (plist-get old :removed)) 0)
-                                       (or (plist-get f :removed) 0)))
-                     ftbl)))))))
+        (let* ((item (if (stringp f)
+                         (list :path f
+                               :op (or (plist-get ds :op) 'modified)
+                               :added (or (plist-get ds :added) 0)
+                               :removed (or (plist-get ds :removed) 0))
+                       f))
+               (p (and (listp item) (plist-get item :path))))
+          (when p
+            (let ((old (gethash p ftbl)))
+              (puthash p
+                       (list :path p
+                             :op (or (and old (plist-get old :op)) (plist-get item :op) 'modified)
+                             :added (+ (or (and old (plist-get old :added)) 0)
+                                       (or (plist-get item :added) 0))
+                             :removed (+ (or (and old (plist-get old :removed)) 0)
+                                         (or (plist-get item :removed) 0)))
+                       ftbl))))))))
 
 (defun che-telemetry-record-step (collector step-metrics)
   "Record one `che-step-metrics' into COLLECTOR."
@@ -197,6 +204,7 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
          (effort (cl-some #'che-step-metrics-thinking-effort steps))
          (per-tool nil)
          (tool-calls 0)
+         (tool-dur-sum 0)
          (files nil)
          (usage (plist-get collector :usage))
          (in-tok (che-usage-input usage))
@@ -208,7 +216,8 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
                     (round (/ (* 100.0 in-tok) ctx-win))))
          (code-blocks 0))
     (maphash (lambda (_k v)
-               (setq tool-calls (+ tool-calls (plist-get v :count)))
+               (setq tool-calls (+ tool-calls (plist-get v :count))
+                     tool-dur-sum (+ tool-dur-sum (or (plist-get v :duration-ms) 0)))
                (push `((tool . ,(plist-get v :tool))
                        (count . ,(plist-get v :count))
                        (duration_ms . ,(plist-get v :duration-ms))
@@ -244,7 +253,7 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
       (total_duration_ms . ,total-ms)
       (ttft_ms . ,ttft-ms)
       (llm_stream_ms . ,llm-ms)
-      (tool_exec_ms . ,tool-ms)
+      (tool_exec_ms . ,(if (> tool-ms 0) tool-ms tool-dur-sum))
       (thinking_ms . ,think-ms)
       (thinking_chars . ,think-chars)
       (thinking_tokens . ,think-tokens)

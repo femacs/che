@@ -276,9 +276,12 @@
                     (alist-get 'default_model cfg)))
          (mode (che-policy-normalize-mode
                 (or (alist-get "mode" flags nil nil #'string=)
+                    (alist-get "approve" flags nil nil #'string=)
                     (alist-get 'approve_mode cfg)
                     'auto-workspace)))
-         (json-out (alist-get "json" flags nil nil #'string=))
+         (fmt (alist-get "output-format" flags nil nil #'string=))
+         (json-out (or (alist-get "json" flags nil nil #'string=)
+                       (equal fmt "json")))
          (max-steps (if-let* ((ms (alist-get "max-steps" flags nil nil #'string=)))
                         (string-to-number ms)
                       32))
@@ -316,7 +319,21 @@
                          (unless json-out
                            (pcase (plist-get ev :type)
                              ('text_delta (princ (plist-get ev :text)))
-                             ('tool_start (princ (format "\n[tool:%s]\n" (plist-get ev :name)))))))
+                             ('tool_start
+                              (let* ((nm (plist-get ev :name))
+                                     (a (plist-get ev :arguments))
+                                     (detail (or (che-types-alist-get a 'path)
+                                                 (che-types-alist-get a 'command)
+                                                 (che-types-alist-get a 'pattern)
+                                                 (che-types-alist-get a 'query)
+                                                 (che-types-alist-get a 'url))))
+                                (princ (if (and (stringp detail) (not (string-empty-p detail)))
+                                           (format "\n[tool:%s] %s\n"
+                                                   nm
+                                                   (if (> (length detail) 72)
+                                                       (concat (substring detail 0 69) "...")
+                                                     detail))
+                                         (format "\n[tool:%s]\n" nm))))))))
              :on-done (lambda (res)
                         (setq final-res res
                               done t))))

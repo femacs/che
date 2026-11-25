@@ -68,8 +68,9 @@
           (che-host-http-stream
            (list :url (format "http://127.0.0.1:%d/events" srv-port)
                  :method "POST"
-                 :headers '(("Content-Type" . "application/json"))
-                 :body "{\"ping\":1}")
+                 :headers (list (cons "Content-Type" "application/json")
+                                (cons "Authorization" (decode-coding-string "Bearer tok" 'utf-8)))
+                 :body (che-host-json-encode '((ping . 1) (text . "工程约束 — 中文"))))
            (lambda (st _hdrs) (setq resp-status st))
            (lambda (chunk) (setq chunks (concat chunks chunk)))
            (lambda () (setq done t))
@@ -81,6 +82,51 @@
           (should-not req-err)
           (should (eql resp-status 200))
           (should (string-match-p "ok.:true" chunks)))
+      (when srv (funcall (plist-get srv :close))))))
+
+(ert-deftest che-m0-host-http-chunked-split-utf8-fidelity ()
+  "Chunked Transfer-Encoding decodes framing and split UTF-8 bytes cleanly."
+  (let* ((payload-bytes (encode-coding-string "data: {\"text\":\"工程约束\"}\n\n" 'utf-8))
+         (hex-hdr (format "%x\r\n" (length payload-bytes)))
+         (srv nil)
+         (chunks "")
+         (done nil)
+         (req-err nil))
+    (unwind-protect
+        (progn
+          (setq srv
+                (che-host-tcp-listen
+                 "127.0.0.1" 0
+                 (list
+                  :on-data
+                  (lambda (conn _data)
+                    (let* ((send-raw (lambda (s)
+                                       (process-send-string (plist-get conn :proc) s)))
+                           (mid (/ (length payload-bytes) 2)))
+                      (funcall send-raw
+                               (concat "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                                       "Transfer-Encoding: chunked\r\n\r\n"
+                                       hex-hdr
+                                       (substring payload-bytes 0 mid)))
+                      (funcall send-raw
+                               (concat (substring payload-bytes mid) "\r\n"
+                                       hex-hdr payload-bytes "\r\n"
+                                       "0\r\n\r\n"))
+                      (funcall (plist-get conn :close)))))))
+          (che-host-http-stream
+           (list :url (format "http://127.0.0.1:%d/chunked" (plist-get srv :port))
+                 :method "POST"
+                 :body "{}")
+           nil
+           (lambda (c) (setq chunks (concat chunks c)))
+           (lambda () (setq done t))
+           (lambda (e) (setq req-err e done t)))
+          (let ((deadline (+ (float-time) 4.0)))
+            (while (and (not done) (< (float-time) deadline))
+              (che-host-drain-events 0.01)))
+          (should done)
+          (should-not req-err)
+          (should (equal chunks "data: {\"text\":\"工程约束\"}\n\ndata: {\"text\":\"工程约束\"}\n\n")))
       (when srv (funcall (plist-get srv :close))))))
 
 (provide 'test-m0-dual-host)

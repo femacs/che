@@ -5,10 +5,54 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 export LANG=en_US.UTF-8
 
+RUNTIME="${CHE_HOST:-emacs}"
+n=$#
+i=0
+skip=0
+while [ "$i" -lt "$n" ]; do
+  a="$1"
+  shift
+  i=$((i + 1))
+  if [ "$skip" = "1" ]; then
+    RUNTIME="$a"
+    skip=0
+    continue
+  fi
+  case "$a" in
+    --runtime)
+      skip=1
+      ;;
+    --runtime=*)
+      RUNTIME="${a#--runtime=}"
+      ;;
+    *)
+      set -- "$@" "$a"
+      ;;
+  esac
+done
+
+find_eliscript() {
+  if [ -n "${ELISCRIPT:-}" ] && [ -x "${ELISCRIPT:-}" ]; then
+    printf '%s\n' "$ELISCRIPT"
+    return 0
+  fi
+  for cand in "$ROOT_DIR/../eliscript/bin/eliscript" "$ROOT_DIR/../../eliscript/bin/eliscript"; do
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  command -v eliscript 2>/dev/null || true
+}
+
 if [ "${1:-}" = "acp" ]; then
   shift
-  if [ "${CHE_HOST:-}" = "eliscript" ]; then
-    ELISCRIPT_BIN="${ELISCRIPT:-$(command -v eliscript || true)}"
+  if [ "$RUNTIME" = "eliscript" ]; then
+    ELISCRIPT_BIN=$(find_eliscript)
+    if [ -z "$ELISCRIPT_BIN" ] || [ ! -x "$ELISCRIPT_BIN" ]; then
+      echo "che: eliscript binary not found (set ELISCRIPT=/path/to/eliscript)" >&2
+      exit 127
+    fi
     exec "$ELISCRIPT_BIN" --load "$ROOT_DIR/che.el" \
       --load "$ROOT_DIR/lisp/assemblies/che-assembly-acp-stdio.el" \
       --eval "(che-base-acp-serve-stdio (che-assembly-acp-stdio-create))"
@@ -18,8 +62,8 @@ if [ "${1:-}" = "acp" ]; then
     --eval "(kill-emacs (che-base-acp-serve-stdio (che-assembly-acp-stdio-create)))"
 fi
 
-if [ "${CHE_HOST:-}" = "eliscript" ]; then
-  ELISCRIPT_BIN="${ELISCRIPT:-$(command -v eliscript || true)}"
+if [ "$RUNTIME" = "eliscript" ]; then
+  ELISCRIPT_BIN=$(find_eliscript)
   if [ -z "$ELISCRIPT_BIN" ] || [ ! -x "$ELISCRIPT_BIN" ]; then
     echo "che: eliscript binary not found (set ELISCRIPT=/path/to/eliscript)" >&2
     exit 127

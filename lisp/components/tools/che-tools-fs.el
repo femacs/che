@@ -17,20 +17,23 @@
         (expand-file-name path base)
       (error "Missing path argument"))))
 
+(defun che-tools-fs--split-lines (text)
+  "Split TEXT into logical lines without a phantom element after final newline."
+  (if (or (null text) (string-empty-p text))
+      nil
+    (let ((lines (split-string text "\n")))
+      (if (and lines (string-suffix-p "\n" text))
+          (butlast lines 1)
+        lines))))
+
 (defun che-tools-fs--count-lines (text)
   "Count logical lines in TEXT."
-  (if (or (null text) (string-empty-p text))
-      0
-    (length (split-string text "\n"))))
+  (length (che-tools-fs--split-lines text)))
 
 (defun che-tools-fs--diff-stats (path op old-text new-text)
-  "Compute minimal line delta alist for PATH under OP from OLD-TEXT to NEW-TEXT."
-  (let* ((old-lines (if (and old-text (not (string-empty-p old-text)))
-                        (split-string old-text "\n")
-                      nil))
-         (new-lines (if (and new-text (not (string-empty-p new-text)))
-                        (split-string new-text "\n")
-                      nil))
+  "Compute minimal line delta plist for PATH under OP from OLD-TEXT to NEW-TEXT."
+  (let* ((old-lines (che-tools-fs--split-lines old-text))
+         (new-lines (che-tools-fs--split-lines new-text))
          ;; LCS-lite: trim common prefix and suffix for clean line counts
          (prefix 0))
     (while (and (< prefix (length old-lines))
@@ -47,7 +50,7 @@
       (let ((removed (max 0 (- o-end prefix)))
             (added (max 0 (- n-end prefix))))
         (list :path path :op op :added added :removed removed
-              :files (list path))))))
+              :files (list (list :path path :op op :added added :removed removed)))))))
 
 (defun che-tools-fs-read (call-id args ctx-plist done-fn)
   "Execute `read' tool for CALL-ID with ARGS and CTX-PLIST."
@@ -73,7 +76,7 @@
                                        (mapconcat #'identity entries "\n"))))))
          (t
           (let* ((raw (che-host-read-file path))
-                 (lines (split-string raw "\n"))
+                 (lines (che-tools-fs--split-lines raw))
                  (total (length lines))
                  (start-idx (1- offset))
                  (end-idx (min total (+ start-idx limit)))
@@ -303,6 +306,7 @@ Each op plist has :op (add|update|delete), :path, and :content or :hunks."
                         ""))
              (ops (che-tools-fs--parse-structured-patch patch))
              (staged nil)
+             (file-stats nil)
              (total-added 0)
              (total-removed 0)
              (paths nil))
@@ -318,6 +322,7 @@ Each op plist has :op (add|update|delete), :path, and :content or :hunks."
                (let* ((new-txt (or (plist-get op :content) ""))
                       (st (che-tools-fs--diff-stats abs 'create "" new-txt)))
                  (setq total-added (+ total-added (plist-get st :added)))
+                 (push (car (plist-get st :files)) file-stats)
                  (push (list :op 'write :path abs :content new-txt) staged)))
               ('delete
                (unless (file-regular-p abs)
@@ -325,6 +330,7 @@ Each op plist has :op (add|update|delete), :path, and :content or :hunks."
                (let* ((old-txt (che-host-read-file abs))
                       (st (che-tools-fs--diff-stats abs 'delete old-txt "")))
                  (setq total-removed (+ total-removed (plist-get st :removed)))
+                 (push (car (plist-get st :files)) file-stats)
                  (push (list :op 'delete :path abs) staged)))
               ('update
                (unless (file-regular-p abs)
@@ -334,6 +340,7 @@ Each op plist has :op (add|update|delete), :path, and :content or :hunks."
                       (st (che-tools-fs--diff-stats abs 'update old-txt new-txt)))
                  (setq total-added (+ total-added (plist-get st :added))
                        total-removed (+ total-removed (plist-get st :removed)))
+                 (push (car (plist-get st :files)) file-stats)
                  (push (list :op 'write :path abs :content new-txt) staged))))))
         ;; Commit validated writes/deletes.
         (dolist (act (nreverse staged))
@@ -342,12 +349,7 @@ Each op plist has :op (add|update|delete), :path, and :content or :hunks."
             (che-host-write-file (plist-get act :path) (plist-get act :content))))
         (let* ((uniq-paths (delete-dups (nreverse paths)))
                (stats (list :added total-added :removed total-removed
-                            :files (mapcar (lambda (p)
-                                             (list :path p :op 'modified
-                                                   :added 0 :removed 0))
-                                           uniq-paths))))
-          (plist-put (car (plist-get stats :files)) :added total-added)
-          (plist-put (car (plist-get stats :files)) :removed total-removed)
+                            :files (nreverse file-stats))))
           (funcall done-fn
                    (che-tool-result-create
                     :call-id call-id :name "apply_patch" :ok t

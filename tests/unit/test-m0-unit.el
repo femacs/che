@@ -12,6 +12,7 @@
 (require 'che-policy)
 (require 'che-tools)
 (require 'che-tools-fs)
+(require 'che-telemetry)
 (require 'che-base-tui)
 
 (ert-deftest che-m0-unit-llm-payload-hygiene-and-routing ()
@@ -80,6 +81,37 @@
   "TUI width calculation ignores OSC 8 and CSI color escapes."
   (should (= (che-base-tui-display-width "\033]8;;https://example.com\007Link\033]8;;\007") 4))
   (should (string= (che-base-tui-truncate-width "你好AB" 4) "你好")))
+
+(ert-deftest che-m0-unit-read-line-count-diff-stats-and-custom-gateway ()
+  "Read omits trailing EOF phantom line; edit feeds telemetry diff_stats; custom-gateway routes cleanly."
+  (let* ((tmp (make-temp-file "che-unit-fs-" t))
+         (f (expand-file-name "lines.txt" tmp))
+         (col (che-telemetry-new-collector "r-u" "s-u" 1))
+         (r-read nil)
+         (r-edit nil))
+    (unwind-protect
+        (progn
+          (che-host-write-file f "a\nb\nc\n")
+          (che-tools-fs-read "c1" '((path . "lines.txt")) (list :cwd tmp) (lambda (r) (setq r-read r)))
+          (should (che-tool-result-ok r-read))
+          (should (string-match-p "(lines 1-3 of 3)" (che-tool-result-content r-read)))
+          (che-tools-fs-edit "c2" '((path . "lines.txt") (old_string . "b") (new_string . "b1\nb2"))
+                             (list :cwd tmp) (lambda (r) (setq r-edit r)))
+          (should (che-tool-result-ok r-edit))
+          (setf (che-tool-result-duration-ms r-edit) 12)
+          (che-telemetry-record-tool col "edit" r-edit)
+          (let* ((sum (che-telemetry-finalize col 'done "ok"))
+                 (files (append (che-types-alist-get sum 'files_changed) nil)))
+            (should (= (che-types-alist-get sum 'tool_exec_ms) 12))
+            (should (= (length files) 1))
+            (should (= (che-types-alist-get (car files) 'added) 2))
+            (should (= (che-types-alist-get (car files) 'removed) 1)))
+          (let* ((resolved (che-llm--resolve-spec-and-req
+                            (list :provider "custom-gateway" :model "deepseek-v4.1-flash"
+                                  :api-key "k" :cwd tmp))))
+            (should (string-match-p "/zen/go/v1" (plist-get (plist-get resolved :spec) :base-url)))
+            (should (eq (plist-get (plist-get resolved :spec) :reasoning-replay) 'all-assistant))))
+      (delete-directory tmp t))))
 
 (provide 'test-m0-unit)
 ;;; test-m0-unit.el ends here

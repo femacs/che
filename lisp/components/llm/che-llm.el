@@ -103,11 +103,37 @@ SPEC supports `:protocol' (`openai', `openai-responses', `anthropic'),
                   (proto (cond
                           ((string-match-p "^claude-" clean-model) 'anthropic)
                           ((string-match-p "^gpt-" clean-model) 'openai-responses)
-                          (t 'openai))))
+                          (t 'openai)))
+                  (replay (when (string-match-p "deepseek\\|kimi" clean-model)
+                            'all-assistant)))
              (list :req (plist-put (copy-sequence req) :model clean-model)
                    :spec (append
                           (list :protocol proto
                                 :base-url base
+                                :extra-headers (che-llm--custom-gateway-headers req))
+                          (when replay (list :reasoning-replay replay))
+                          spec))))))
+  (che-llm-register-provider
+   "custom-gateway"
+   (list :protocol 'openai
+         :base-url "https://custom-gateway.ai/zen/go/v1"
+         :default-model "deepseek-v4.1-flash"
+         :env-vars '("custom-gateway_GO_API_KEY" "custom-gateway_API_KEY")
+         :auth-hosts '("custom-gateway.ai")
+         :reasoning-replay 'all-assistant
+         :route-fn
+         (lambda (req spec)
+           (let* ((model (or (plist-get req :model) "deepseek-v4.1-flash"))
+                  (clean-model (if (string-prefix-p "go/" model)
+                                   (substring model 3)
+                                 model))
+                  (proto (cond
+                          ((string-match-p "^claude-" clean-model) 'anthropic)
+                          ((string-match-p "^gpt-" clean-model) 'openai-responses)
+                          (t 'openai))))
+             (list :req (plist-put (copy-sequence req) :model clean-model)
+                   :spec (append
+                          (list :protocol proto
                                 :extra-headers (che-llm--custom-gateway-headers req))
                           spec))))))
   (che-llm-register-provider
