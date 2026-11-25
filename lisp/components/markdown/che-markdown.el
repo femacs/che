@@ -17,6 +17,8 @@
 (require 'subr-x)
 (require 'che-host)
 (require 'che-markdown-ansi)
+(when (eq (che-host-kind) 'emacs)
+  (require 'che-markdown-emacs nil t))
 
 (defun che-markdown--fence-open-p (line)
   "If LINE opens a code fence, return (CHAR LEN LANG), else nil."
@@ -427,6 +429,13 @@
 (defun che-markdown-render-ansi (source)
   "Render Markdown SOURCE using the terminal ANSI backend."
   (che-markdown-ansi-render-blocks (che-markdown-parse source)))
+
+(defun che-markdown-insert-emacs (source)
+  "Insert Markdown SOURCE using rich Emacs frontend, or plain text fallback."
+  (let ((blocks (che-markdown-parse source)))
+    (if (fboundp 'che-markdown-emacs-insert-blocks)
+        (che-markdown-emacs-insert-blocks blocks)
+      (insert (or source "")))))
 
 (provide 'che-markdown)
 ;;; che-markdown.el ends here

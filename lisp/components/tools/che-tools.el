@@ -20,6 +20,7 @@
 (require 'che-tools-search)
 (require 'che-tools-todo)
 (require 'che-tools-self)
+(require 'che-tools-web)
 
 (defun che-tools--schema (props required)
   "Build compact JSON Schema object for PROPS alist and REQUIRED name list."
@@ -162,7 +163,23 @@
            :parameters-schema (che-tools--schema
                                '(("name" . ((type . "string"))))
                                '("name"))
-           :fn #'che-tools--skill-load-run)))
+           :fn #'che-tools--skill-load-run)
+          (che-tool-create
+           :name "web_fetch" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Fetch a URL asynchronously and return cleaned text/Markdown."
+           :parameters-schema (che-tools--schema
+                               '(("url" . ((type . "string")))
+                                 ("raw" . ((type . "boolean"))))
+                               '("url"))
+           :fn #'che-tools-web-fetch)
+          (che-tool-create
+           :name "web_search" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Search the web asynchronously for a query."
+           :parameters-schema (che-tools--schema
+                               '(("query" . ((type . "string")))
+                                 ("limit" . ((type . "integer"))))
+                               '("query"))
+           :fn #'che-tools-web-search)))
       (puthash (che-tool-name tl) tl reg))
     reg))
 

@@ -140,6 +140,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
          (last-answer "")
          (total-thinking-ms 0)
          (total-thinking-chars 0)
+         (latest-input-tokens 0)
          (finish-run-fn nil)
          (step-runner nil))
     (when session
@@ -301,15 +302,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                          (cons 'content (che-tool-result-content r)))))
                                 (push r all-results))
                               (run-batches (cdr batches) all-results on-batches-done))))))))))))
-         (run-step ()
-           (cond
-            ((or finished aborted) (funcall finish-run-fn 'cancelled "Aborted"))
-            ((>= step-idx max-steps)
-             (funcall finish-run-fn 'max-steps (format "Reached max-steps (%d)" max-steps)))
-            (t
-             (flush-steering)
-             (setq step-idx (1+ step-idx))
-             (setf (che-run-step run) step-idx)
+         (dispatch-step ()
              (let* ((tools (che-tools-list registry))
                     (ctx-opts (list :cwd cwd
                                     :profile profile
@@ -373,7 +366,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                      :tool-kind-count (length distinct-tools)
                                      :usage u)))
                            (setq total-thinking-ms (+ total-thinking-ms th-ms)
-                                 total-thinking-chars (+ total-thinking-chars th-chars))
+                                 total-thinking-chars (+ total-thinking-chars th-chars)
+                                 latest-input-tokens (che-usage-input u))
                            (unless (string-empty-p txt)
                              (setq last-answer txt))
                            (che-telemetry-record-step collector sm)
@@ -411,7 +405,31 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                (setq retry-timer
                                      (che-host-timer-after delay (lambda () (funcall step-runner)))))
                            (funcall finish-run-fn 'error (or (plist-get err :message)
-                                                             (format "%S" err)))))))))))))
+                                                             (format "%S" err))))))))))
+         (run-step ()
+           (cond
+            ((or finished aborted) (funcall finish-run-fn 'cancelled "Aborted"))
+            ((>= step-idx max-steps)
+             (funcall finish-run-fn 'max-steps (format "Reached max-steps (%d)" max-steps)))
+            (t
+             (flush-steering)
+             (setq step-idx (1+ step-idx))
+             (setf (che-run-step run) step-idx)
+             (che-context-maybe-compact
+              session
+              (list :context-window (plist-get opts :context-window)
+                    :latest-input-tokens latest-input-tokens
+                    :provider provider :model model
+                    :api-key (plist-get opts :api-key)
+                    :base-url (plist-get opts :base-url)
+                    :protocol (plist-get opts :protocol)
+                    :summarize-fn (plist-get opts :compact-summarize-fn))
+              (lambda (cres)
+                (when (plist-get cres :compacted)
+                  (che-loop--emit opts (list :type 'context_compacted
+                                             :dropped (plist-get cres :dropped)
+                                             :kept (plist-get cres :kept))))
+                (dispatch-step)))))))
       (setq finish-run-fn #'finish-run
             step-runner #'run-step)
       (run-step)

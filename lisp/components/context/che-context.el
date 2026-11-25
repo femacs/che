@@ -15,6 +15,7 @@
 (require 'che-rules)
 (require 'che-skills)
 (require 'che-kernel)
+(require 'che-context-compact)
 
 (defconst che-context-excluded-entry-types
   '(run_summary telemetry mode_change todos header meta label action_trace)
@@ -180,6 +181,14 @@ Returns plist (:system STRING :sha256 STRING)."
                                            txt)))
                     hits))))))
     (nreverse hits)))
+
+(defun che-context-maybe-compact (session opts done-fn)
+  "Compact SESSION when estimated usage hits 80%, then invoke DONE-FN."
+  (let ((win (plist-get opts :context-window))
+        (latest-in (plist-get opts :latest-input-tokens)))
+    (if (and session (che-context-compact-needed-p session win latest-in))
+        (che-context-compact-run session opts done-fn)
+      (funcall done-fn (list :compacted nil)))))
 
 (defun che-context-register (ctx)
   "Register context assembler service on kernel context CTX."
