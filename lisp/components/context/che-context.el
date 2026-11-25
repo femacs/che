@@ -14,6 +14,7 @@
 (require 'che-session)
 (require 'che-rules)
 (require 'che-skills)
+(require 'che-memory)
 (require 'che-kernel)
 (require 'che-context-compact)
 
@@ -34,19 +35,22 @@
 
 (defun che-context-build-prefix (&optional opts)
   "Build frozen system prompt and SHA-256 hash from OPTS plist.
-OPTS keys: :rules :skills :tools :custom-system :profile-instructions.
-Returns plist (:system STRING :sha256 STRING)."
+OPTS: :rules :skills :tools :custom-system :profile-instructions
+:memory-snapshot.  Returns plist (:system STRING :sha256 STRING)."
   (let* ((parts nil)
          (custom (plist-get opts :custom-system))
          (prof-inst (plist-get opts :profile-instructions))
          (rules (plist-get opts :rules))
          (skills (plist-get opts :skills))
-         (tools (plist-get opts :tools)))
+         (tools (plist-get opts :tools))
+         (mem-snap (plist-get opts :memory-snapshot)))
     (push (che-context--base-instructions) parts)
     (when (and (stringp custom) (not (string-empty-p custom)))
       (push custom parts))
     (when (and (stringp prof-inst) (not (string-empty-p prof-inst)))
       (push (format "## Profile Instructions\n%s" prof-inst) parts))
+    (when (and (stringp mem-snap) (not (string-empty-p mem-snap)))
+      (push (format "## Epoch Memory Snapshot\n%s" mem-snap) parts))
     (let ((rules-txt (che-rules-format rules)))
       (unless (string-empty-p rules-txt)
         (push (format "## Project & Profile Rules\n%s" rules-txt) parts)))

@@ -17,11 +17,29 @@
   (expand-file-name "~/.che")
   "Root directory for che state and profiles.")
 
+(defun che-config-validate-profile (profile)
+  "Validate and normalize PROFILE name, rejecting path-traversal segments."
+  (let ((p (if (and (stringp profile) (not (string-empty-p (string-trim profile))))
+               (string-trim profile)
+             "default")))
+    (when (or (string-search ".." p)
+              (string-search "/" p)
+              (string-search "\\" p))
+      (error "Invalid profile name: %s" p))
+    p))
+
+(defun che-config-profile-kind (profile)
+  "Classify validated PROFILE into `personal', `work', `team', or `default'."
+  (let ((p (che-config-validate-profile profile)))
+    (cond
+     ((string= p "personal") 'personal)
+     ((string= p "work") 'work)
+     ((string-prefix-p "team-" p) 'team)
+     (t 'default))))
+
 (defun che-config-profile-dir (profile &optional root)
   "Return physical directory for PROFILE under ROOT."
-  (let* ((p (if (and (stringp profile) (not (string-empty-p profile)))
-                profile
-              "default"))
+  (let* ((p (che-config-validate-profile profile))
          (base (expand-file-name (or root che-config-root-directory))))
     (expand-file-name (concat "profiles/" p "/") base)))
 
@@ -32,11 +50,20 @@
 
 (defun che-config-ensure-profile (profile &optional root)
   "Ensure physical directories for PROFILE exist and return profile dir."
-  (let ((pdir (che-config-profile-dir profile root)))
+  (let ((p (che-config-validate-profile profile))
+        (pdir (che-config-profile-dir profile root)))
     (dolist (sub '("sessions" "skills" "logs" "memory" "memory/notes" "knowledge" "calendars" "bot"))
       (let ((d (expand-file-name sub pdir)))
         (unless (file-directory-p d)
           (make-directory d t))))
+    (let ((meta-path (expand-file-name "profile.json" pdir)))
+      (unless (file-regular-p meta-path)
+        (che-host-write-file
+         meta-path
+         (che-host-json-encode
+          `((profile . ,p)
+            (kind . ,(symbol-name (che-config-profile-kind p)))
+            (created_at . ,(che-host-iso8601)))))))
     pdir))
 
 (defun che-config-find-project-root (&optional cwd)

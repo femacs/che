@@ -141,6 +141,12 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
          (total-thinking-ms 0)
          (total-thinking-chars 0)
          (latest-input-tokens 0)
+         (epoch-memory-snapshot
+          (or (plist-get opts :memory-snapshot)
+              (ignore-errors
+                (when-let* ((k (plist-get opts :kernel)))
+                  (when (che-kernel-get-binding k 'memory)
+                    (che-kernel-call k 'memory 'snapshot))))))
          (finish-run-fn nil)
          (step-runner nil))
     (when session
@@ -219,6 +225,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
              (let ((t0 (che-host-now-ms))
                    (ctx-p (list :cwd cwd
                                 :profile profile
+                                :root-dir (plist-get opts :root-dir)
+                                :allow-self-evolve (plist-get opts :allow-self-evolve)
                                 :session session
                                 :session-dir (and session (che-session-dir session))
                                 :skills (plist-get opts :skills)
@@ -310,6 +318,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                     :rules (plist-get opts :rules)
                                     :skills (plist-get opts :skills)
                                     :tools tools
+                                    :memory-snapshot epoch-memory-snapshot
                                     :custom-system (plist-get opts :custom-system)
                                     :git-branch (plist-get opts :git-branch)))
                     (messages (if session

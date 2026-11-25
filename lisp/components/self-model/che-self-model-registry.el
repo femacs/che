@@ -194,7 +194,20 @@
                       (setq healthy nil)))
                 (error (setq healthy 'unknown) (push (error-message-string err) reasons))))))))
      (tool-obj
-      (setq bound-p t healthy t transport (che-port-binding-transport tools-b)))
+      (let* ((comp-fib (seq-find
+                        (lambda (f)
+                          (let ((nm (symbol-name (che-fiber-name f))))
+                            (or (string= target nm)
+                                (string-prefix-p (concat nm "_") target)
+                                (string-prefix-p (concat nm ".") target))))
+                        (che-self-collect-fibers ctx)))
+             (obs (and comp-fib (che-self-observe-fiber comp-fib))))
+        (if obs
+            (setq bound-p (eq (che-module-observation-lifecycle obs) 'active)
+                  healthy (che-module-observation-healthy obs)
+                  transport (if bound-p (che-port-binding-transport tools-b) 'none)
+                  reasons (append reasons (che-module-observation-reasons obs)))
+          (setq bound-p t healthy t transport (che-port-binding-transport tools-b)))))
      (t
       (setq healthy nil)
       (push "capability not declared" reasons)))

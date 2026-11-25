@@ -21,10 +21,12 @@
              (scope (if (symbolp scope-raw) scope-raw (intern scope-raw)))
              (target (che-types-alist-get args 'target))
              (limit (che-types-alist-get args 'limit))
+             (offset (che-types-alist-get args 'offset))
              (res (che-self-inspect
                    kernel registry scope
                    (list :target target
                          :limit limit
+                         :offset offset
                          :session (plist-get ctx-plist :session)
                          :policy-eval-fn (plist-get ctx-plist :policy-eval-fn)))))
         (funcall done-fn
@@ -61,6 +63,7 @@
                          :reason reason
                          :actor actor
                          :session sess
+                         :allow-self-evolve (plist-get ctx-plist :allow-self-evolve)
                          :authorize-fn (plist-get ctx-plist :self-authorize-fn))))
              (ok (eq (plist-get res :ok) t))
              (payload `((ok . ,(if ok t :false))

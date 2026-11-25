@@ -34,8 +34,22 @@
 (defconst che-self--max-traces 200
   "Bounded in-memory ActionTrace retention per registry.")
 
+(defun che-self--redact-string (str)
+  "Mask secret tokens inside string STR before storing Audit Traces."
+  (let ((s (or str "")))
+    (setq s (replace-regexp-in-string (concat "\\b" "sk" "-[A-Za-z0-9_-]\\{6,\\}") "[REDACTED]" s t t))
+    (setq s (replace-regexp-in-string (concat "\\b" "ghp" "_[A-Za-z0-9]\\{8,\\}") "[REDACTED]" s t t))
+    (setq s (replace-regexp-in-string "\\bBearer [A-Za-z0-9._-]\\{8,\\}" "Bearer [REDACTED]" s t t))
+    s))
+
 (defun che-self-record-trace (registry trace)
   "Append TRACE to bounded ring on REGISTRY (secrets excluded)."
+  (setf (che-action-trace-target trace) (che-self--redact-string (che-action-trace-target trace))
+        (che-action-trace-intent trace) (che-self--redact-string (che-action-trace-intent trace))
+        (che-action-trace-output trace) (che-self-sanitize-config (che-action-trace-output trace)))
+  (when (stringp (che-action-trace-error-summary trace))
+    (setf (che-action-trace-error-summary trace)
+          (che-self--redact-string (che-action-trace-error-summary trace))))
   (push trace (che-self-registry-traces registry))
   (when (> (length (che-self-registry-traces registry)) che-self--max-traces)
     (setcdr (nthcdr (1- che-self--max-traces) (che-self-registry-traces registry)) nil))
@@ -82,8 +96,20 @@ Returns plist with :ok, :result-state, :trace, :output, and :error."
           (setf (che-action-trace-effect-class trace)
                 (che-action-descriptor-effect-class desc))
 
-          ;; 2. AUTHORIZE (takeover-generation fence + policy)
+          ;; 2. AUTHORIZE (M5 evolve gate + takeover-generation fence + policy)
           (setf (che-action-trace-stage trace) 'authorize)
+          (when (and (or (string-prefix-p "self.evolve." (or action-name ""))
+                         (string-prefix-p "code.self_modify" (or action-name ""))
+                         (eq (che-action-descriptor-effect-class desc) 'self-evolve))
+                     (not (plist-get spec :allow-self-evolve)))
+            (setf (che-action-trace-policy-decision trace) 'deny
+                  (che-action-trace-result-state trace) 'cancelled_before
+                  (che-action-trace-error-summary trace)
+                  "Self-evolution disabled by default (requires --allow-self-evolve)")
+            (che-self-record-trace registry trace)
+            (cl-return-from che-self-action-run
+              (list :ok nil :result-state 'cancelled_before
+                    :trace trace :error (che-action-trace-error-summary trace))))
           (when (and session
                      (eq (plist-get actor :kind) 'agent)
                      (< (or (plist-get actor :generation) 0)

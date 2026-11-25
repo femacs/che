@@ -22,6 +22,7 @@
 (require 'che-tools-self)
 (require 'che-tools-web)
 (require 'che-tools-agent)
+(require 'che-tools-memory)
 
 (defun che-tools--schema (props required)
   "Build compact JSON Schema object for PROPS alist and REQUIRED name list."
@@ -145,7 +146,8 @@
            :parameters-schema (che-tools--schema
                                '(("scope" . ((type . "string")))
                                  ("target" . ((type . "string")))
-                                 ("limit" . ((type . "integer"))))
+                                 ("limit" . ((type . "integer")))
+                                 ("offset" . ((type . "integer"))))
                                '("scope"))
            :fn #'che-tools-self-inspect)
           (che-tool-create
@@ -197,7 +199,22 @@
                                  ("text" . ((type . "string")))
                                  ("mode" . ((type . "string"))))
                                '("to" "text"))
-           :fn #'che-tools-agent-send-message)))
+           :fn #'che-tools-agent-send-message)
+          (che-tool-create
+           :name "memory" :concurrency 'serial :read-only-p nil :risk 'safe
+           :description "Save, search, list, delete, decay, or rebuild profile-isolated 3-layer memory."
+           :parameters-schema (che-tools--schema
+                               '(("op" . ((type . "string")))
+                                 ("layer" . ((type . "string")))
+                                 ("text" . ((type . "string")))
+                                 ("query" . ((type . "string")))
+                                 ("id" . ((type . "string")))
+                                 ("limit" . ((type . "integer")))
+                                 ("tags" . ((type . "array")))
+                                 ("importance" . ((type . "number")))
+                                 ("threshold" . ((type . "number"))))
+                               '("op"))
+           :fn #'che-tools-memory-run)))
       (puthash (che-tool-name tl) tl reg))
     reg))
 

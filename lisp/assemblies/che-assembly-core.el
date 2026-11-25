@@ -15,6 +15,7 @@
 (require 'che-config)
 (require 'che-session)
 (require 'che-telemetry)
+(require 'che-memory)
 (require 'che-markdown)
 (require 'che-llm)
 (require 'che-policy)
@@ -70,7 +71,7 @@
                            (norm (che-policy-normalize-mode mode-raw)))
                       (unless sess
                         (error "session.set_mode requires an active session"))
-                      (let ((prev (che-session-approve-mode sess)))
+                     (let ((prev (che-session-approve-mode sess)))
                         (setf (che-session-approve-mode sess) norm)
                         (che-session-append
                          sess 'mode_change
@@ -78,7 +79,28 @@
                                (cons 'previous (symbol-name prev))))
                         (list :ok t
                               :output (list (cons 'previous (symbol-name prev))
-                                            (cons 'mode (symbol-name norm)))))))))))
+                                            (cons 'mode (symbol-name norm))))))))
+     (che-action-descriptor-create
+      :name "memory.decay"
+      :component-id 'memory
+      :description "Run decay pruning on ephemeral profile memory."
+      :policy-scope 'default
+      :effect-class 'reversible
+      :manual-cli "che memory decay"
+      :execute-fn (lambda (_ctx req)
+                    (let* ((params (plist-get req :params))
+                           (thresh (che-types-alist-get params 'threshold)))
+                      (list :ok t
+                            :output (che-memory-decay profile root-dir thresh)))))
+     (che-action-descriptor-create
+      :name "self.evolve.probe"
+      :component-id 'self-model
+      :description "Modify engine source files (disabled unless --allow-self-evolve)."
+      :policy-scope 'admin
+      :effect-class 'self-evolve
+      :manual-cli "che self operate self.evolve.probe"
+      :execute-fn (lambda (_ctx _req)
+                    (list :ok t :output '((evolved . t))))))))
   reg)
 
 (defun che-assembly-core--register-base-services (ctx self-reg profile root-dir)
@@ -144,16 +166,21 @@
                                      (_ (error "Unknown self-model op: %S" op))))))))))
 
 (defun che-assembly-core-create (&optional opts)
-  "Instantiate and reconcile a core runtime from OPTS plist.
-OPTS keys: :profile :cwd :root-dir :approve-mode.
-Returns runtime plist."
-  (let* ((profile (or (plist-get opts :profile) "default"))
+  "Instantiate and reconcile a dual-isolated profile runtime from OPTS.
+OPTS keys: :profile :cwd :root-dir :approve-mode :parent-kernel
+:allow-self-evolve.  Returns runtime plist."
+  (let* ((profile (che-config-validate-profile (or (plist-get opts :profile) "default")))
          (cwd (expand-file-name (or (plist-get opts :cwd) default-directory)))
          (root-dir (plist-get opts :root-dir))
          (cfg (che-config-load profile cwd root-dir))
-         (ctx (che-kernel-create-context (format "che-core-%s" profile)))
+         (own-root-p (null (plist-get opts :parent-kernel)))
+         (root-ctx (or (plist-get opts :parent-kernel)
+                       (che-kernel-create-context "che-root")))
+         (ctx (che-kernel-isolate root-ctx (format "profile-%s" profile)))
+         (allow-evolve (and (plist-get opts :allow-self-evolve) t))
          (self-reg (che-self-make-registry)))
     (che-assembly-core--register-base-services ctx self-reg profile root-dir)
+    (che-memory-register ctx profile root-dir)
     (che-markdown-register-stub)
     (che-llm-register ctx)
     (che-policy-register ctx)
@@ -165,13 +192,19 @@ Returns runtime plist."
     (che-loop-register ctx)
     (che-assembly-core-register-self-descriptors self-reg profile root-dir)
     (che-kernel-reconcile ctx)
-    (list :kernel ctx
+    (list :root-kernel root-ctx
+          :kernel ctx
           :self-registry self-reg
           :profile profile
+          :profile-kind (che-config-profile-kind profile)
+          :allow-self-evolve allow-evolve
           :cwd cwd
           :root-dir root-dir
           :config cfg
-          :dispose (lambda () (che-kernel-dispose-context ctx)))))
+          :dispose (lambda ()
+                     (che-kernel-dispose-context ctx)
+                     (when own-root-p
+                       (che-kernel-dispose-context root-ctx))))))
 
 (defun che-markdown-register-stub ()
   "No-op hook ensuring markdown subsystem readiness."
