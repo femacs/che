@@ -165,5 +165,30 @@
    '(:limit 50)
    (plist-get che-base-emacs--state :root-dir)))
 
+(defun che-emacs-schedule ()
+  "Open `*che-schedule*' showing persistent scheduled jobs and next slots."
+  (interactive)
+  (let* ((prof (or (plist-get che-base-emacs--state :profile) "default"))
+         (root (plist-get che-base-emacs--state :root-dir))
+         (jobs (if (fboundp 'che-scheduler-list)
+                   (che-scheduler-list prof root)
+                 nil))
+         (buf (get-buffer-create "*che-schedule*")))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "che Schedule Dashboard (profile: %s)\n\n" prof))
+        (if (null jobs)
+            (insert "(no scheduled jobs)\n")
+          (dolist (j jobs)
+            (let* ((id (che-types-alist-get j 'id))
+                   (mode (che-types-alist-get j 'mode))
+                   (next (when (fboundp 'che-scheduler-preview)
+                           (car (che-scheduler-preview prof j nil 1 root)))))
+              (insert (format "- %s [%s] next=%s\n"
+                              id mode (or (che-types-alist-get next 'iso) "none")))))))
+      (goto-char (point-min)))
+    (pop-to-buffer buf)))
+
 (provide 'che-base-emacs)
 ;;; che-base-emacs.el ends here

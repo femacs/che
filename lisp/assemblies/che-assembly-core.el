@@ -25,6 +25,7 @@
 (require 'che-context)
 (require 'che-tools)
 (require 'che-loop)
+(require 'che-scheduler)
 
 (defun che-assembly-core-register-self-descriptors (reg profile root-dir)
   "Register built-in self-inspection and self-operation descriptors in REG."
@@ -190,6 +191,7 @@ OPTS keys: :profile :cwd :root-dir :approve-mode :parent-kernel
     (che-context-register ctx)
     (che-tools-register ctx)
     (che-loop-register ctx)
+    (che-scheduler-register ctx self-reg profile root-dir)
     (che-assembly-core-register-self-descriptors self-reg profile root-dir)
     (che-kernel-reconcile ctx)
     (list :root-kernel root-ctx

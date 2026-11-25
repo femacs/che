@@ -65,6 +65,34 @@
   (let ((bytes (encode-coding-string (or text "") 'utf-8)))
     (secure-hash 'sha256 bytes)))
 
+(defun che-host--hex-to-bytes (hex)
+  "Convert lowercase HEX string into a list of byte integers 0..255."
+  (let ((len (/ (length hex) 2))
+        (out nil)
+        (i 0))
+    (while (< i len)
+      (push (string-to-number (substring hex (* 2 i) (+ (* 2 i) 2)) 16) out)
+      (setq i (1+ i)))
+    (nreverse out)))
+
+(defun che-host-hmac-sha256 (key message)
+  "Return lowercase 64-char RFC 2104 HMAC-SHA256 hex for UTF-8 KEY and MESSAGE."
+  (let* ((k-str (encode-coding-string (or key "") 'utf-8))
+         (m-str (encode-coding-string (or message "") 'utf-8))
+         (k-bytes (string-to-list k-str))
+         (m-bytes (string-to-list m-str)))
+    (when (> (length k-bytes) 64)
+      (setq k-bytes (che-host--hex-to-bytes
+                     (secure-hash 'sha256 (apply #'unibyte-string k-bytes)))))
+    (while (< (length k-bytes) 64)
+      (setq k-bytes (append k-bytes '(0))))
+    (let* ((ipad (apply #'unibyte-string (mapcar (lambda (b) (logxor b #x36)) k-bytes)))
+           (opad (apply #'unibyte-string (mapcar (lambda (b) (logxor b #x5c)) k-bytes)))
+           (inner-in (concat ipad (apply #'unibyte-string m-bytes)))
+           (inner-bytes (che-host--hex-to-bytes (secure-hash 'sha256 inner-in)))
+           (outer-in (concat opad (apply #'unibyte-string inner-bytes))))
+      (secure-hash 'sha256 outer-in))))
+
 (defun che-host-empty-object ()
   "Return an empty JSON object representation that serializes as `{}`."
   (make-hash-table :test 'equal))

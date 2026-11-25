@@ -107,6 +107,29 @@
            (result_state . ,(symbol-name (or (plist-get res :result-state) 'unknown)))
            (output . ,(or (plist-get res :output) :null))
            (error . ,(or (plist-get res :error) :null)))))
+      ("schedule.add"
+       (che-kernel-call kernel 'scheduler 'add params))
+      ("schedule.list"
+       `((jobs . ,(vconcat (che-kernel-call kernel 'scheduler 'list)))))
+      ("schedule.remove"
+       (che-kernel-call kernel 'scheduler 'remove (che-types-alist-get params 'id)))
+      ("schedule.pause"
+       (che-kernel-call kernel 'scheduler 'pause (che-types-alist-get params 'id)))
+      ("schedule.resume"
+       (che-kernel-call kernel 'scheduler 'resume (che-types-alist-get params 'id)))
+      ("schedule.preview"
+       `((slots . ,(vconcat
+                    (che-kernel-call
+                     kernel 'scheduler 'preview
+                     params
+                     (che-types-alist-get params 'from)
+                     (or (che-types-alist-get params 'count) 5))))))
+      ("bot.status"
+       (che-kernel-call kernel 'bot 'status))
+      ("bot.channel.send"
+       (che-kernel-call kernel 'channel 'send
+                        (or (che-types-alist-get params 'group_id) "default")
+                        (or (che-types-alist-get params 'text) "")))
       ("run.start"
        (let* ((sid (che-types-alist-get params 'session_id))
               (sdir (and sid (expand-file-name
@@ -186,6 +209,11 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                        ((>= (string-bytes body) clen)
                         (remhash proc conns)
                         (cond
+                         ((and (string-prefix-p "/hooks/" path)
+                               (plist-get opts :extra-http-handler)
+                               (funcall (plist-get opts :extra-http-handler)
+                                        conn method path hdr body))
+                          nil)
                          ((not (equal auth token))
                           (che-base-daemon--send-http conn 401 "application/json"
                                                       "{\"error\":\"unauthorized\"}"))

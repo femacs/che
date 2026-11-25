@@ -21,6 +21,7 @@
 (require 'che-skills)
 (require 'che-tools)
 (require 'che-loop)
+(require 'che-scheduler)
 (require 'che-assembly-core)
 (require 'che-base-tui)
 
@@ -68,7 +69,7 @@
                  ((alist-get "tui" flags nil nil #'string=) "tui")
                  ((null first) "help")
                  ((member first '("run" "tui" "resume" "sessions" "logs"
-                                  "self" "config" "version" "help"))
+                                  "schedule" "bot" "self" "config" "version" "help"))
                   (setq pos (cdr pos))
                   first)
                  (t "run"))))
@@ -126,6 +127,7 @@
     "  che resume [session-id] [--profile P]\n"
     "  che sessions [--profile P]\n"
     "  che logs [--level L] [--category C] [--limit N] [--json]\n"
+    "  che schedule list|add|preview|remove [--profile P] [--json]\n"
     "  che self inspect [--scope S] [--target T] [--limit N]\n"
     "  che self operate <action> [--target T] [--params JSON] [--reason R]\n"
     "  che config show [--profile P]\n"
@@ -151,6 +153,57 @@
                          (or (alist-get 'level e) "info")
                          (or (alist-get 'category e) "system")
                          (or (alist-get 'msg e) ""))))))))
+
+(defun che-base-cli--cmd-schedule (rt positionals flags)
+  "Handle `che schedule list|add|preview|remove' offline manual command."
+  (let* ((sub (or (car positionals) "list"))
+         (prof (plist-get rt :profile))
+         (root (plist-get rt :root-dir))
+         (kernel (plist-get rt :kernel))
+         (formula-arg (or (alist-get "formula" flags nil nil #'string=)
+                          (alist-get "expr" flags nil nil #'string=))))
+    (pcase sub
+      ("list"
+       (let ((jobs (che-kernel-call kernel 'scheduler 'list)))
+         (princ (concat (che-host-json-encode (vconcat jobs)) "\n"))
+         0))
+      ("add"
+       (let* ((raw (alist-get "spec" flags nil nil #'string=))
+              (spec (if raw (che-host-json-decode raw)
+                      `((mode . ,(or (alist-get "mode" flags nil nil #'string=) "cron"))
+                        (cron . ,(or (alist-get "cron" flags nil nil #'string=) "* * * * *"))
+                        (formula . ,formula-arg)
+                        (calendar . ,(or (alist-get "calendar" flags nil nil #'string=) "default"))
+                        (prompt . ,(or (alist-get "prompt" flags nil nil #'string=) "")))))
+              (job (che-kernel-call kernel 'scheduler 'add spec)))
+         (princ (concat (che-host-json-encode job) "\n"))
+         0))
+      ("preview"
+       (let* ((raw (alist-get "spec" flags nil nil #'string=))
+              (spec (if raw (che-host-json-decode raw)
+                      `((mode . ,(or (alist-get "mode" flags nil nil #'string=)
+                                     (if formula-arg "formula" "cron")))
+                        (cron . ,(or (alist-get "cron" flags nil nil #'string=) "* * * * *"))
+                        (formula . ,formula-arg)
+                        (calendar . ,(or (alist-get "calendar" flags nil nil #'string=) "default"))
+                        (bysetpos . ,(when-let* ((bp (alist-get "bysetpos" flags nil nil #'string=)))
+                                       (string-to-number bp)))
+                        (roll . ,(alist-get "roll" flags nil nil #'string=)))))
+              (from-ts (alist-get "from" flags nil nil #'string=))
+              (cnt (if-let* ((c (alist-get "count" flags nil nil #'string=)))
+                       (string-to-number c)
+                     5))
+              (slots (che-scheduler-preview prof spec from-ts cnt root)))
+         (princ (concat (che-host-json-encode (vconcat slots)) "\n"))
+         0))
+      ("remove"
+       (let* ((id (or (cadr positionals) (alist-get "id" flags nil nil #'string=) ""))
+              (res (che-kernel-call kernel 'scheduler 'remove id)))
+         (princ (concat (che-host-json-encode res) "\n"))
+         0))
+      (_
+       (princ "Usage: che schedule list|add|preview|remove\n")
+       1))))
 
 (defun che-base-cli--cmd-self (rt positionals flags)
   "Handle `che self inspect|operate' offline manual override commands."
@@ -323,6 +376,14 @@
              0))
           ("logs"
            (che-base-cli--cmd-logs profile flags root-dir)
+           0)
+          ("schedule"
+           (che-base-cli--cmd-schedule rt pos flags))
+          ("bot"
+           (princ (concat (che-host-json-encode
+                           `((profile . ,profile)
+                             (jobs . ,(length (che-scheduler-list profile root-dir)))))
+                          "\n"))
            0)
           ("self"
            (or (che-base-cli--cmd-self rt pos flags) 0))
