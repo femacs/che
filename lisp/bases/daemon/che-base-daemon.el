@@ -1,0 +1,282 @@
+;;; che-base-daemon.el --- Headless loopback HTTP/JSON-RPC/SSE daemon -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Binds `127.0.0.1:0', removes stale `daemon.json' entries, generates a random
+;; Bearer token persisted with `0600' permissions, validates 401/413, serves
+;; `POST /rpc' and `GET /events' SSE stream with periodic keepalive, and exposes
+;; location-transparent `'loopback-rpc' proxy bindings that report `'unknown'
+;; honestly on disconnect or write timeout without blind replay.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'che-host)
+(require 'che-types)
+(require 'che-kernel)
+(require 'che-self-model)
+(require 'che-config)
+(require 'che-session)
+(require 'che-telemetry)
+(require 'che-loop)
+
+(defconst che-daemon-max-body-bytes (* 2 1024 1024)
+  "Maximum HTTP request body size before rejecting with HTTP 413.")
+
+(defun che-base-daemon--state-file (profile &optional root)
+  "Return path to `daemon.json' for PROFILE under ROOT."
+  (expand-file-name "daemon.json" (che-config-profile-dir profile root)))
+
+(defun che-base-daemon--pid ()
+  "Return host process ID integer safely across Emacs and Eliscript."
+  (if (fboundp 'emacs-pid) (emacs-pid) 1))
+
+(defun che-base-daemon--process-alive-p (pid)
+  "Return non-nil if integer PID refers to an active OS process (best effort)."
+  (and (integerp pid) (> pid 0)
+       (fboundp 'signal-process)
+       (condition-case nil
+           (eq (signal-process pid 0) 0)
+         (error nil))))
+
+(defun che-base-daemon--cleanup-stale-state (state-file)
+  "Delete STATE-FILE if it exists from a crashed or bogus previous daemon."
+  (when (file-regular-p state-file)
+    (let* ((raw (ignore-errors (che-host-read-file state-file 65536)))
+           (obj (and raw (ignore-errors (che-host-json-decode raw))))
+           (pid (and (listp obj) (che-types-alist-get obj 'pid))))
+      (unless (and (integerp pid) (che-base-daemon--process-alive-p pid)
+                   (= pid (che-base-daemon--pid)))
+        (ignore-errors (delete-file state-file))))))
+
+(defun che-base-daemon--send-http (conn status ctype body &optional extra-hdrs)
+  "Send HTTP response with STATUS, CTYPE, BODY, and EXTRA-HDRS over CONN."
+  (let* ((reason (pcase status
+                   (200 "OK") (400 "Bad Request") (401 "Unauthorized")
+                   (404 "Not Found") (413 "Payload Too Large")
+                   (_ "Internal Server Error")))
+         (raw-body (or body ""))
+         (hdr (concat (format "HTTP/1.1 %d %s\r\n" status reason)
+                      (format "Content-Type: %s\r\n" ctype)
+                      (format "Content-Length: %d\r\n" (string-bytes raw-body))
+                      "Connection: close\r\n"
+                      (or extra-hdrs "")
+                      "\r\n")))
+    (funcall (plist-get conn :send) (concat hdr raw-body))
+    (funcall (plist-get conn :close))))
+
+(defun che-base-daemon--dispatch-rpc (runtime method params)
+  "Dispatch daemon JSON-RPC METHOD with PARAMS against RUNTIME."
+  (let ((prof (plist-get runtime :profile))
+        (root (plist-get runtime :root-dir))
+        (cwd (plist-get runtime :cwd))
+        (kernel (plist-get runtime :kernel))
+        (self-reg (plist-get runtime :self-registry)))
+    (pcase method
+      ("health"
+       `((ok . t) (host . ,(symbol-name (che-host-kind))) (profile . ,prof)))
+      ("session.create"
+       (let ((s (che-session-create
+                 :profile prof :root root
+                 :cwd (or (che-types-alist-get params 'cwd) cwd)
+                 :title (che-types-alist-get params 'title))))
+         `((session_id . ,(che-session-id s)) (dir . ,(che-session-dir s)))))
+      ("session.list"
+       `((sessions . ,(vconcat (che-session-list prof root)))))
+      ("logs.query"
+       (let ((filters (list
+                       :level (when-let* ((l (che-types-alist-get params 'level)))
+                                (intern l))
+                       :category (when-let* ((c (che-types-alist-get params 'category)))
+                                   (intern c))
+                       :limit (or (che-types-alist-get params 'limit) 50))))
+         `((entries . ,(vconcat (che-telemetry-query prof filters root))))))
+      ("self.inspect"
+       (let ((sc (intern (or (che-types-alist-get params 'scope) "assembly"))))
+         (che-self-inspect kernel self-reg sc
+                           (list :target (che-types-alist-get params 'target)
+                                 :limit (or (che-types-alist-get params 'limit) 50)))))
+      ("self.operate"
+       (let ((res (che-self-operate
+                   kernel self-reg
+                   (list :name (che-types-alist-get params 'action)
+                         :target (che-types-alist-get params 'target)
+                         :params (che-types-alist-get params 'params)
+                         :reason (or (che-types-alist-get params 'reason) "daemon RPC")
+                         :actor '(:kind human :id "daemon-rpc" :generation 0)))))
+         `((ok . ,(if (plist-get res :ok) t :false))
+           (result_state . ,(symbol-name (or (plist-get res :result-state) 'unknown)))
+           (output . ,(or (plist-get res :output) :null))
+           (error . ,(or (plist-get res :error) :null)))))
+      ("run.start"
+       (let* ((sid (che-types-alist-get params 'session_id))
+              (sdir (and sid (expand-file-name
+                              sid (che-config-profile-subdir prof "sessions" root))))
+              (sess (if (and sdir (file-directory-p sdir))
+                        (che-session-open sdir root)
+                      (che-session-create :profile prof :cwd cwd :root root)))
+              (h (che-loop-run
+                  (list :kernel kernel :self-registry self-reg
+                        :session sess
+                        :prompt (or (che-types-alist-get params 'prompt) "")
+                        :profile prof :cwd cwd
+                        :on-event (plist-get runtime :sse-broadcast)))))
+         `((run_id . ,(che-run-id (plist-get h :run)))
+           (session_id . ,(che-session-id sess)))))
+      (_
+       (error "Unknown RPC method: %s" method)))))
+
+(defun che-base-daemon-start (runtime &optional opts)
+  "Start headless loopback daemon over RUNTIME.
+OPTS keys: :host (default `127.0.0.1') :port (default 0) :token
+:max-body-bytes :keepalive-sec :extra-http-handler.
+Returns handle plist (:host :port :token :state-file :url :stop)."
+  (let* ((prof (plist-get runtime :profile))
+         (root (plist-get runtime :root-dir))
+         (host (or (plist-get opts :host) "127.0.0.1"))
+         (port (or (plist-get opts :port) 0))
+         (token (or (plist-get opts :token) (che-host-random-hex 24)))
+         (max-bytes (or (plist-get opts :max-body-bytes) che-daemon-max-body-bytes))
+         (state-file (che-base-daemon--state-file prof root))
+         (conns (make-hash-table :test 'eq))
+         (sse-clients nil)
+         (keepalive-tmr nil)
+         (srv nil))
+    (che-base-daemon--cleanup-stale-state state-file)
+    (let* ((broadcast-fn
+            (lambda (ev)
+              (let ((frame (format "data: %s\n\n"
+                                   (che-host-json-encode
+                                    `((type . ,(format "%s" (plist-get ev :type))))))))
+                (dolist (c sse-clients)
+                  (ignore-errors (funcall (plist-get c :send) frame))))))
+           (rt (plist-put (copy-sequence runtime) :sse-broadcast broadcast-fn)))
+      (setq srv
+            (che-host-tcp-listen
+             host port
+             (list
+              :on-data
+              (lambda (conn data)
+                (let* ((proc (plist-get conn :proc))
+                       (acc (concat (or (gethash proc conns) "") data))
+                       (sep-crlf (string-search "\r\n\r\n" acc))
+                       (sep-lf (string-search "\n\n" acc))
+                       (sep (cond (sep-crlf (cons sep-crlf 4))
+                                  (sep-lf (cons sep-lf 2)))))
+                  (puthash proc acc conns)
+                  (when sep
+                    (let* ((hdr (substring acc 0 (car sep)))
+                           (body (substring acc (+ (car sep) (cdr sep))))
+                           (lines (split-string hdr "\r?\n"))
+                           (req-line (or (car lines) ""))
+                           (parts (split-string req-line " " t))
+                           (method (or (nth 0 parts) ""))
+                           (path (or (nth 1 parts) "/"))
+                           (clen (let ((case-fold-search t))
+                                   (if (string-match "Content-Length:[ \t]*\\([0-9]+\\)" hdr)
+                                       (string-to-number (match-string 1 hdr))
+                                     0)))
+                           (auth (let ((case-fold-search t))
+                                   (when (string-match "Authorization:[ \t]*Bearer[ \t]+\\([^ \r\n]+\\)" hdr)
+                                     (match-string 1 hdr)))))
+                      (cond
+                       ((> clen max-bytes)
+                        (remhash proc conns)
+                        (che-base-daemon--send-http conn 413 "application/json"
+                                                    "{\"error\":\"payload_too_large\"}"))
+                       ((>= (string-bytes body) clen)
+                        (remhash proc conns)
+                        (cond
+                         ((not (equal auth token))
+                          (che-base-daemon--send-http conn 401 "application/json"
+                                                      "{\"error\":\"unauthorized\"}"))
+                         ((and (string= method "GET") (string= path "/events"))
+                          (funcall (plist-get conn :send)
+                                   "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: ok\n\n")
+                          (push conn sse-clients))
+                         ((and (string= method "POST") (string= path "/rpc"))
+                          (condition-case err
+                              (let* ((req (che-host-json-decode body))
+                                     (id (che-types-alist-get req 'id))
+                                     (rpc-m (che-types-alist-get req 'method))
+                                     (rpc-p (che-types-alist-get req 'params))
+                                     (res (che-base-daemon--dispatch-rpc rt rpc-m rpc-p)))
+                                (che-base-daemon--send-http
+                                 conn 200 "application/json"
+                                 (che-host-json-encode `((jsonrpc . "2.0") (id . ,id) (result . ,res)))))
+                            (error
+                             (che-base-daemon--send-http
+                              conn 400 "application/json"
+                              (che-host-json-encode `((error . ((message . ,(error-message-string err))))))))))
+                         ((when-let* ((eh (plist-get opts :extra-http-handler)))
+                            (funcall eh conn method path hdr body)))
+                         (t
+                          (che-base-daemon--send-http conn 404 "application/json"
+                                                      "{\"error\":\"not_found\"}")))))))))
+              :on-close
+              (lambda (conn _reason)
+                (remhash (plist-get conn :proc) conns)
+                (setq sse-clients (delq conn sse-clients)))))))
+    (let* ((actual-port (plist-get srv :port))
+           (base-url (format "http://%s:%d" host actual-port))
+           (ka-sec (or (plist-get opts :keepalive-sec) 15)))
+      (che-host-write-file
+       state-file
+       (che-host-json-encode `((host . ,host) (port . ,actual-port)
+                               (pid . ,(che-base-daemon--pid)) (token . ,token)
+                               (profile . ,prof))))
+      (che-host-set-file-modes state-file #o600)
+      (setq keepalive-tmr
+            (che-host-timer-repeat
+             ka-sec (lambda ()
+                      (dolist (c sse-clients)
+                        (ignore-errors (funcall (plist-get c :send) ": keepalive\n\n"))))))
+      (list :host host :port actual-port :token token :url base-url
+            :state-file state-file
+            :stop (lambda ()
+                    (when keepalive-tmr
+                      (che-host-timer-cancel keepalive-tmr)
+                      (setq keepalive-tmr nil))
+                    (dolist (c sse-clients)
+                      (ignore-errors (funcall (plist-get c :close))))
+                    (setq sse-clients nil)
+                    (funcall (plist-get srv :close))
+                    (ignore-errors (delete-file state-file)))))))
+
+(defun che-base-daemon-make-proxy-binding (port base-url token &optional rpc-map-fn healthy-fn)
+  "Create `'loopback-rpc' proxy binding to BASE-URL for PORT.
+Reports `unknown' outcome honestly on disconnect/timeout without blind replay."
+  (che-kernel-make-proxy-binding
+   port 'daemon-rpc
+   (lambda (op &rest args)
+     (let* ((method (if rpc-map-fn (funcall rpc-map-fn op) (format "%s.%s" port op)))
+            (params (if (and (= (length args) 1) (listp (car args))) (car args) (che-host-empty-object)))
+            (payload (che-host-json-encode `((jsonrpc . "2.0") (id . ,(che-host-uuid "rpc"))
+                                             (method . ,method) (params . ,params))))
+            (done nil)
+            (out nil)
+            (chunks nil)
+            (err-obj nil))
+       (che-host-http-stream
+        (list :url (concat (string-trim-right base-url "/") "/rpc")
+              :method "POST"
+              :headers (list '("Content-Type" . "application/json")
+                             (cons "Authorization" (concat "Bearer " token)))
+              :body payload
+              :first-byte-timeout 5 :idle-timeout 5)
+        nil
+        (lambda (c) (push c chunks))
+        (lambda ()
+          (setq out (ignore-errors (che-host-json-decode (apply #'concat (nreverse chunks))))
+                done t))
+        (lambda (err) (setq err-obj err done t)))
+       (let ((dl (+ (float-time) 6.0)))
+         (while (and (not done) (< (float-time) dl))
+           (che-host-drain-events 0.01)))
+       (cond
+        (err-obj (list :outcome 'unknown :reason (or (plist-get err-obj :message) "disconnect")))
+        ((null out) (list :outcome 'unknown :reason "empty_or_timeout"))
+        (t (or (che-types-alist-get out 'result) out)))))
+   nil healthy-fn))
+
+(provide 'che-base-daemon)
+;;; che-base-daemon.el ends here

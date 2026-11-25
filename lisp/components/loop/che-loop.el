@@ -437,12 +437,15 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
             :abort (lambda ()
                      (unless finished
                        (setq aborted t)
+                       (when-let* ((k (plist-get opts :kernel)))
+                         (che-kernel-emit k 'run_aborted
+                                          (list :session-id (and session (che-session-id session)))))
                        (when active-stream
                          (funcall (plist-get active-stream :cancel)))
                        (dolist (h active-tool-cancels)
                          (when (plist-get h :cancel)
                            (funcall (plist-get h :cancel))))
-                       (finish-run 'cancelled "Aborted by user")))
+                       (funcall finish-run-fn 'cancelled "Aborted by user")))
             :steer (lambda (text)
                      (setf (che-run-steer-queue run)
                            (append (che-run-steer-queue run) (list text))))

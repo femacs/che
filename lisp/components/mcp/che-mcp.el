@@ -98,8 +98,10 @@
   (let ((buf (che-mcp-server-buf srv))
         (pos 0))
     (while (string-match "\n" buf pos)
-      (let ((line (string-trim (substring buf pos (match-beginning 0)))))
-        (setq pos (match-end 0))
+      (let* ((mbeg (match-beginning 0))
+             (mend (match-end 0))
+             (line (string-trim (substring buf pos mbeg))))
+        (setq pos mend)
         (unless (string-empty-p line)
           (condition-case nil
               (let ((msg (che-host-json-decode line)))

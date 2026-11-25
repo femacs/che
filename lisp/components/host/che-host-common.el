@@ -293,6 +293,19 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
                 alist))))
     (cons status (nreverse alist))))
 
+(defvar-local che-host--suppress-auth nil
+  "When non-nil in a request buffer, never prompt interactively on HTTP 401.")
+
+(when (and (not che-host--eliscript-p) (fboundp 'advice-add))
+  (require 'url-http nil t)
+  (when (fboundp 'url-http-handle-authentication)
+    (advice-add
+     'url-http-handle-authentication :around
+     (lambda (orig &rest args)
+       (if che-host--suppress-auth
+           nil
+         (apply orig args))))))
+
 (defun che-host-http-stream (spec on-headers on-chunk on-end on-error)
   "Execute async streaming HTTP request specified by SPEC.
 SPEC keys: :url :method :headers :body :first-byte-timeout :idle-timeout.
@@ -391,6 +404,7 @@ Returns (:cancel fn)."
             (when-let* ((proc (get-buffer-process req-buf)))
               (set-process-filter proc (lambda (_p chunk) (emit-new-body req-buf chunk))))
           (with-current-buffer req-buf
+            (setq-local che-host--suppress-auth t)
             (add-hook 'after-change-functions
                       (lambda (_beg _end _len) (emit-new-body req-buf nil))
                       nil t))))

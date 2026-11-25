@@ -5,6 +5,19 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 export LANG=en_US.UTF-8
 
+if [ "${1:-}" = "acp" ]; then
+  shift
+  if [ "${CHE_HOST:-}" = "eliscript" ]; then
+    ELISCRIPT_BIN="${ELISCRIPT:-$(command -v eliscript || true)}"
+    exec "$ELISCRIPT_BIN" --load "$ROOT_DIR/che.el" \
+      --load "$ROOT_DIR/lisp/assemblies/che-assembly-acp-stdio.el" \
+      --eval "(che-base-acp-serve-stdio (che-assembly-acp-stdio-create))"
+  fi
+  EMACS_BIN="${EMACS:-emacs}"
+  exec "$EMACS_BIN" -Q --batch -L "$ROOT_DIR" -l che -l che-assembly-acp-stdio \
+    --eval "(kill-emacs (che-base-acp-serve-stdio (che-assembly-acp-stdio-create)))"
+fi
+
 if [ "${CHE_HOST:-}" = "eliscript" ]; then
   ELISCRIPT_BIN="${ELISCRIPT:-$(command -v eliscript || true)}"
   if [ -z "$ELISCRIPT_BIN" ] || [ ! -x "$ELISCRIPT_BIN" ]; then

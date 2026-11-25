@@ -21,6 +21,7 @@
 (require 'che-tools-todo)
 (require 'che-tools-self)
 (require 'che-tools-web)
+(require 'che-tools-agent)
 
 (defun che-tools--schema (props required)
   "Build compact JSON Schema object for PROPS alist and REQUIRED name list."
@@ -179,7 +180,24 @@
                                '(("query" . ((type . "string")))
                                  ("limit" . ((type . "integer"))))
                                '("query"))
-           :fn #'che-tools-web-search)))
+           :fn #'che-tools-web-search)
+          (che-tool-create
+           :name "subagent" :concurrency 'serial :read-only-p nil :risk 'normal
+           :description "Spawn a fresh or prefix-fork child subagent."
+           :parameters-schema (che-tools--schema
+                               '(("prompt" . ((type . "string")))
+                                 ("mode" . ((type . "string"))))
+                               '("prompt"))
+           :fn #'che-tools-agent-subagent)
+          (che-tool-create
+           :name "send_message" :concurrency 'serial :read-only-p nil :risk 'normal
+           :description "Send a persistent steer/queue/wake message to another session or ACP peer."
+           :parameters-schema (che-tools--schema
+                               '(("to" . ((type . "string")))
+                                 ("text" . ((type . "string")))
+                                 ("mode" . ((type . "string"))))
+                               '("to" "text"))
+           :fn #'che-tools-agent-send-message)))
       (puthash (che-tool-name tl) tl reg))
     reg))
 
