@@ -20,6 +20,16 @@
     (che-mcp-register ctx)
     (che-kernel-reconcile ctx)
     (che-base-emacs-register-tools tool-reg)
+    (when-let* ((mcp-list (che-types-alist-get (plist-get rt :config) 'mcp_servers)))
+      (when (listp mcp-list)
+        (dolist (entry mcp-list)
+          (when (and (consp entry) (stringp (car entry)) (listp (cdr entry)))
+            (ignore-errors
+              (che-kernel-call
+               ctx 'mcp 'connect (car entry) (cdr entry)
+               (lambda (srv)
+                 (when (eq (che-mcp-server-status srv) 'ready)
+                   (ignore-errors (che-kernel-call ctx 'mcp 'sync tool-reg))))))))))
     (plist-put rt :open-workbench
                (lambda (&optional buf-name)
                  (che-emacs-open rt buf-name)))

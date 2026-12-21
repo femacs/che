@@ -299,6 +299,10 @@
                         (and sess (che-session-model sess))
                         (let ((m (che-types-alist-get cfg 'default_model)))
                           (unless (eq m :null) m))))
+             (base-url (or (plist-get override-opts :base-url)
+                           (che-types-alist-get cfg 'default_base_url)))
+             (api-key (or (plist-get override-opts :api-key)
+                          (che-types-alist-get cfg 'default_api_key)))
              (effort (or (plist-get override-opts :reasoning-effort)
                          (plist-get st :reasoning-effort))))
         (setq st (plist-put st :status 'running))
@@ -318,6 +322,8 @@
                        :prompt prompt
                        :provider provider
                        :model model
+                       :base-url base-url
+                       :api-key api-key
                        :reasoning-effort effort
                        :profile prof
                        :cwd cwd

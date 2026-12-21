@@ -373,8 +373,10 @@
          (reasoning-effort (alist-get "reasoning-effort" flags nil nil #'string=))
          (context-window (when-let* ((cw (alist-get "context-window" flags nil nil #'string=)))
                            (string-to-number cw)))
-         (base-url (alist-get "base-url" flags nil nil #'string=))
-         (api-key (alist-get "api-key" flags nil nil #'string=))
+         (base-url (or (alist-get "base-url" flags nil nil #'string=)
+                       (che-types-alist-get cfg 'default_base_url)))
+         (api-key (or (alist-get "api-key" flags nil nil #'string=)
+                      (che-types-alist-get cfg 'default_api_key)))
          (session (or existing-sess
                       (che-session-create :id sess-id :profile profile :cwd cwd
                                           :provider (if (symbolp provider) provider (intern provider))

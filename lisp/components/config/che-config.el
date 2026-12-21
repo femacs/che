@@ -100,6 +100,9 @@
                                              "openai")))
                                     (if (symbolp p) (symbol-name p) p)))
           (cons 'default_model (or (when (boundp 'che-default-model) che-default-model) :null))
+          (cons 'default_base_url (when (boundp 'che-default-base-url) che-default-base-url))
+          (cons 'default_api_key (when (boundp 'che-default-api-key) che-default-api-key))
+          (cons 'mcp_servers (when (boundp 'che-mcp-servers) che-mcp-servers))
           (cons 'approve_mode (let ((m (if (boundp 'che-default-approve-mode)
                                            che-default-approve-mode
                                          'auto-workspace)))

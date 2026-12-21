@@ -95,9 +95,47 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
        (ignore-errors (funcall (plist-get conn :close)))))))
 
 (defconst che-daemon-mutating-rpcs
-  '("run.start" "run.steer" "run.queue" "run.cancel" "session.create"
+  '("run.start" "run.steer" "run.queue" "run.cancel" "session.create" "session.rename"
     "self.operate" "schedule.add" "schedule.remove" "schedule.pause" "schedule.resume")
   "RPC methods subject to `expected_generation' fencing checks.")
+
+(defun che-base-daemon--run-busy-p (h)
+  "Return non-nil when run handle H is currently running."
+  (and h
+       (let ((st (ignore-errors (funcall (plist-get h :status)))))
+         (not (memq st '(done failed cancelled error aborted))))))
+
+(defun che-base-daemon--session-info (runtime sid &optional row)
+  "Build normalized session metadata alist for SID using optional index ROW."
+  (let* ((prof (plist-get runtime :profile))
+         (root (plist-get runtime :root-dir))
+         (meta (or row
+                   (cl-find-if (lambda (r) (equal (che-types-alist-get r 'session_id) sid))
+                               (che-session-list prof root))))
+         (sruns (plist-get runtime :session-runs))
+         (h (and sruns (gethash sid sruns)))
+         (busy (che-base-daemon--run-busy-p h))
+         (rid (and busy (che-run-id (plist-get h :run))))
+         (sdir (expand-file-name sid (che-config-profile-subdir prof "sessions" root))))
+    `((session_id . ,sid)
+      (dir . ,sdir)
+      (cwd . ,(or (and meta (che-types-alist-get meta 'cwd)) (plist-get runtime :cwd) ""))
+      (title . ,(or (and meta (che-types-alist-get meta 'title)) :null))
+      (provider . ,(or (and meta (che-types-alist-get meta 'provider)) ""))
+      (model . ,(or (and meta (che-types-alist-get meta 'model)) ""))
+      (updated_at . ,(or (and meta (che-types-alist-get meta 'updated_at)) :null))
+      (runtime_state . ,(if busy "busy" "idle"))
+      (active_run_id . ,(or rid :null))
+      (live_receiver . t))))
+
+(defun che-base-daemon--resolve-run (runtime params)
+  "Resolve active run handle from PARAMS using `run_id' or `session_id'."
+  (let* ((rid (che-types-alist-get params 'run_id))
+         (sid (che-types-alist-get params 'session_id))
+         (runs-tbl (plist-get runtime :runs-table))
+         (sruns (plist-get runtime :session-runs)))
+    (or (and rid runs-tbl (gethash rid runs-tbl))
+        (and sid sruns (gethash sid sruns)))))
 
 (defun che-base-daemon--parse-after-seq (path hdr)
   "Extract integer `after' sequence cursor from request PATH query or header."
@@ -155,16 +193,85 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
     (pcase method
       ("health"
        `((ok . t) (host . ,(symbol-name (che-host-kind)))
+         (pid . ,(che-base-daemon--pid))
+         (cwd . ,(or cwd ""))
+         (version . "0.1.0")
          (profile . ,prof)
          (generation . ,(or (plist-get runtime :generation) ""))))
       ("session.create"
-       (let ((s (che-session-create
-                 :profile prof :root root
-                 :cwd (or (che-types-alist-get params 'cwd) cwd)
-                 :title (che-types-alist-get params 'title))))
-         `((session_id . ,(che-session-id s)) (dir . ,(che-session-dir s)))))
+       (let* ((ikey (che-types-alist-get params 'idempotency_key))
+              (icache (plist-get runtime :idempotency-cache))
+              (ckey (and (stringp ikey) (not (string-empty-p ikey)) (cons "session.create" ikey)))
+              (cached (and ckey icache (gethash ckey icache))))
+         (if cached
+             cached
+           (let* ((prov-raw (che-types-alist-get params 'provider))
+                  (prov-sym (cond ((symbolp prov-raw) prov-raw)
+                                  ((and (stringp prov-raw) (not (string-empty-p prov-raw))) (intern prov-raw))
+                                  (t nil)))
+                  (s (che-session-create
+                      :profile prof :root root
+                      :cwd (or (che-types-alist-get params 'cwd) cwd)
+                      :provider prov-sym
+                      :model (che-types-alist-get params 'model)
+                      :title (che-types-alist-get params 'title)))
+                  (info (che-base-daemon--session-info
+                         runtime (che-session-id s)
+                         `((session_id . ,(che-session-id s))
+                           (cwd . ,(che-session-cwd s))
+                           (title . ,(or (che-session-title s) :null))
+                           (provider . ,(if (che-session-provider s) (symbol-name (che-session-provider s)) ""))
+                           (model . ,(or (che-session-model s) ""))
+                           (updated_at . ,(che-host-iso8601))))))
+             (when (and ckey icache) (puthash ckey info icache))
+             info))))
+      ("session.get"
+       (let* ((sid (che-types-alist-get params 'session_id))
+              (sdir (and sid (expand-file-name
+                              sid (che-config-profile-subdir prof "sessions" root)))))
+         (if (not (and sid (file-directory-p sdir)))
+             (error "Session not found: %s" sid)
+           (che-base-daemon--session-info runtime sid))))
+      ("session.rename"
+       (let* ((sid (che-types-alist-get params 'session_id))
+              (title (che-types-alist-get params 'title))
+              (sdir (and sid (expand-file-name
+                              sid (che-config-profile-subdir prof "sessions" root)))))
+         (unless (and sid (file-directory-p sdir))
+           (error "Session not found: %s" sid))
+         (unless (stringp title)
+           (error "session.rename requires string title"))
+         (let ((s (che-session-open sdir root)))
+           (che-session-rename s title)
+           (che-base-daemon--session-info
+            runtime sid
+            `((session_id . ,(che-session-id s))
+              (cwd . ,(che-session-cwd s))
+              (title . ,(che-session-title s))
+              (provider . ,(if (che-session-provider s) (symbol-name (che-session-provider s)) ""))
+              (model . ,(or (che-session-model s) ""))
+              (updated_at . ,(che-host-iso8601)))))))
       ("session.list"
-       `((sessions . ,(vconcat (che-session-list prof root)))))
+       (let* ((raw-rows (che-session-list prof root))
+              (enriched (mapcar (lambda (r)
+                                  (che-base-daemon--session-info
+                                   runtime (che-types-alist-get r 'session_id) r))
+                                raw-rows))
+              (total (length enriched))
+              (cursor (if (integerp (che-types-alist-get params 'cursor))
+                          (max 0 (che-types-alist-get params 'cursor))
+                        0))
+              (limit (if (integerp (che-types-alist-get params 'limit))
+                         (max 1 (min 200 (che-types-alist-get params 'limit)))
+                       total))
+              (end (min total (+ cursor limit)))
+              (slice (if (>= cursor total) nil (cl-subseq enriched cursor end)))
+              (has-more (< end total)))
+         `((sessions . ,(vconcat slice))
+           (total . ,total)
+           (cursor . ,cursor)
+           (next_cursor . ,(if has-more end :null))
+           (has_more . ,(if has-more t :false)))))
       ("session.page"
        (let* ((sid (che-types-alist-get params 'session_id))
               (sdir (and sid (expand-file-name
@@ -254,51 +361,83 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                         (or (che-types-alist-get params 'group_id) "default")
                         (or (che-types-alist-get params 'text) "")))
       ("run.start"
-       (let* ((sid (che-types-alist-get params 'session_id))
-              (sdir (and sid (expand-file-name
-                              sid (che-config-profile-subdir prof "sessions" root))))
-              (sess (if (and sdir (file-directory-p sdir))
-                        (che-session-open sdir root)
-                      (che-session-create :profile prof :cwd cwd :root root)))
-              (runs-tbl (plist-get runtime :runs-table))
-              (bcast (plist-get runtime :sse-broadcast))
-              (h (che-loop-run
-                  (list :kernel kernel :self-registry self-reg
-                        :session sess
-                        :prompt (or (che-types-alist-get params 'prompt) "")
-                        :provider (che-types-alist-get params 'provider)
-                        :model (che-types-alist-get params 'model)
-                        :base-url (che-types-alist-get params 'base_url)
-                        :api-key (che-types-alist-get params 'api_key)
-                        :profile prof :cwd cwd
-                        :on-event (lambda (ev)
-                                    (when bcast
-                                      (funcall bcast
-                                               (append (list :session-id (che-session-id sess))
-                                                       ev)))))))
-              (rid (che-run-id (plist-get h :run))))
-         (when runs-tbl (puthash rid h runs-tbl))
-         `((run_id . ,rid)
-           (session_id . ,(che-session-id sess))
-           (generation . ,(or (plist-get runtime :generation) "")))))
+       (let* ((ikey (che-types-alist-get params 'idempotency_key))
+              (icache (plist-get runtime :idempotency-cache))
+              (ckey (and (stringp ikey) (not (string-empty-p ikey)) (cons "run.start" ikey)))
+              (cached (and ckey icache (gethash ckey icache))))
+         (if cached
+             cached
+            (let* ((cfg (plist-get runtime :config))
+                   (sid (che-types-alist-get params 'session_id))
+                   (sdir (and sid (expand-file-name
+                                   sid (che-config-profile-subdir prof "sessions" root))))
+                   (sess (if (and sdir (file-directory-p sdir))
+                             (che-session-open sdir root)
+                           (che-session-create :profile prof :cwd cwd :root root)))
+                   (runs-tbl (plist-get runtime :runs-table))
+                   (sruns (plist-get runtime :session-runs))
+                   (bcast (plist-get runtime :sse-broadcast))
+                   (h (che-loop-run
+                       (list :kernel kernel :self-registry self-reg
+                             :session sess
+                             :prompt (or (che-types-alist-get params 'prompt) "")
+                             :provider (or (che-types-alist-get params 'provider)
+                                           (and sess (che-session-provider sess))
+                                           (che-types-alist-get cfg 'default_provider))
+                             :model (or (che-types-alist-get params 'model)
+                                        (and sess (che-session-model sess))
+                                        (che-types-alist-get cfg 'default_model))
+                             :base-url (or (che-types-alist-get params 'base_url)
+                                           (che-types-alist-get cfg 'default_base_url))
+                             :api-key (or (che-types-alist-get params 'api_key)
+                                          (che-types-alist-get cfg 'default_api_key))
+                             :profile prof :cwd cwd
+                             :on-event (lambda (ev)
+                                         (when bcast
+                                           (funcall bcast
+                                                    (append (list :session-id (che-session-id sess))
+                                                            ev)))))))
+                  (rid (che-run-id (plist-get h :run)))
+                  (res `((run_id . ,rid)
+                         (session_id . ,(che-session-id sess))
+                         (status . ,(symbol-name (funcall (plist-get h :status))))
+                         (generation . ,(or (plist-get runtime :generation) "")))))
+             (when runs-tbl (puthash rid h runs-tbl))
+             (when sruns (puthash (che-session-id sess) h sruns))
+             (when (and ckey icache) (puthash ckey res icache))
+             res))))
       ("run.steer"
-       (let* ((rid (che-types-alist-get params 'run_id))
-              (txt (or (che-types-alist-get params 'text) ""))
-              (h (and (plist-get runtime :runs-table)
-                      (gethash rid (plist-get runtime :runs-table)))))
-         (if (null h)
-             (error "Unknown run_id: %s" rid)
-           (funcall (plist-get h :steer) txt)
-           `((ok . t) (run_id . ,rid) (action . "steered")))))
+       (let* ((ikey (che-types-alist-get params 'idempotency_key))
+              (icache (plist-get runtime :idempotency-cache))
+              (ckey (and (stringp ikey) (not (string-empty-p ikey)) (cons "run.steer" ikey)))
+              (cached (and ckey icache (gethash ckey icache))))
+         (if cached
+             cached
+           (let* ((h (che-base-daemon--resolve-run runtime params))
+                  (txt (or (che-types-alist-get params 'text) ""))
+                  (rid (and h (che-run-id (plist-get h :run)))))
+             (if (null h)
+                 (error "Unknown run_id or session_id")
+               (funcall (plist-get h :steer) txt)
+               (let ((res `((ok . t) (run_id . ,rid) (action . "steered"))))
+                 (when (and ckey icache) (puthash ckey res icache))
+                 res))))))
       ("run.queue"
-       (let* ((rid (che-types-alist-get params 'run_id))
-              (txt (or (che-types-alist-get params 'text) ""))
-              (h (and (plist-get runtime :runs-table)
-                      (gethash rid (plist-get runtime :runs-table)))))
-         (if (null h)
-             (error "Unknown run_id: %s" rid)
-           (funcall (plist-get h :follow-up) txt)
-           `((ok . t) (run_id . ,rid) (action . "queued")))))
+       (let* ((ikey (che-types-alist-get params 'idempotency_key))
+              (icache (plist-get runtime :idempotency-cache))
+              (ckey (and (stringp ikey) (not (string-empty-p ikey)) (cons "run.queue" ikey)))
+              (cached (and ckey icache (gethash ckey icache))))
+         (if cached
+             cached
+           (let* ((h (che-base-daemon--resolve-run runtime params))
+                  (txt (or (che-types-alist-get params 'text) ""))
+                  (rid (and h (che-run-id (plist-get h :run)))))
+             (if (null h)
+                 (error "Unknown run_id or session_id")
+               (funcall (plist-get h :follow-up) txt)
+               (let ((res `((ok . t) (run_id . ,rid) (action . "queued"))))
+                 (when (and ckey icache) (puthash ckey res icache))
+                 res))))))
       ("run.cancel"
        (let* ((rid (che-types-alist-get params 'run_id))
               (h (and (plist-get runtime :runs-table)
@@ -334,6 +473,8 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
          (events-file (che-base-daemon--events-file prof root))
          (conns (make-hash-table :test 'eq))
          (runs-tbl (make-hash-table :test 'equal))
+         (session-runs (make-hash-table :test 'equal))
+         (idempotency-cache (make-hash-table :test 'equal))
          (generation (che-host-uuid "gen"))
          (ring-cap 1024)
          (loaded (che-base-daemon--load-events events-file ring-cap))
@@ -360,7 +501,9 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
     (let ((rt (append (list :sse-broadcast broadcast-fn
                             :generation generation
                             :current-seq-fn (lambda () seq)
-                            :runs-table runs-tbl)
+                            :runs-table runs-tbl
+                            :session-runs session-runs
+                            :idempotency-cache idempotency-cache)
                       runtime)))
       (setq srv
             (che-host-tcp-listen
@@ -468,6 +611,8 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
       (che-host-write-file
        state-file
        (che-host-json-encode `((host . ,host) (port . ,actual-port)
+                               (url . ,base-url)
+                               (cwd . ,(or (plist-get runtime :cwd) ""))
                                (pid . ,(che-base-daemon--pid)) (token . ,token)
                                (generation . ,generation)
                                (profile . ,prof)))

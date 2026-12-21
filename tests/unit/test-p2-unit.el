@@ -14,6 +14,7 @@
 (require 'che-types)
 (require 'che-base-daemon)
 (require 'che-base-acp-server)
+(require 'che-session)
 
 (ert-deftest che-p2-unit-daemon-after-seq-and-sse-frame ()
   "Daemon parses ?after=<seq> and Last-Event-ID and encodes structured SSE frames."
@@ -42,6 +43,18 @@
     (should (string-match-p "\"stream\":\"stdout\"" frame))
     (should (string-match-p "\"duration_ms\":42" frame))
     (should (string-match-p "\"content\":\"out9\"" frame))))
+
+(ert-deftest che-p2-unit-session-rename-persists-label ()
+  "Renaming a session appends a title label that survives reopen."
+  (let* ((tmp (make-temp-file "che-p2-rn-" t))
+         (sess (che-session-create :profile "p2u" :cwd tmp :title "initial" :provider 'deepseek :root tmp)))
+    (unwind-protect
+        (progn
+          (che-session-rename sess "updated-title")
+          (let ((reopened (che-session-open (che-session-dir sess) tmp)))
+            (should (string= (che-session-title reopened) "updated-title"))
+            (should (eq (che-session-provider reopened) 'deepseek))))
+      (delete-directory tmp t))))
 
 (provide 'test-p2-unit)
 ;;; test-p2-unit.el ends here

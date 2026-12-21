@@ -50,6 +50,9 @@
          (row `((session_id . ,(che-session-id session))
                 (profile . ,(che-session-profile session))
                 (cwd . ,(or (che-session-cwd session) ""))
+                (provider . ,(if (che-session-provider session)
+                                 (symbol-name (che-session-provider session))
+                               ""))
                 (model . ,(or (che-session-model session) ""))
                 (title . ,(or (che-session-title session) :null))
                 (head_id . ,(or (che-session-head-id session) :null))
@@ -172,6 +175,7 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
          (valid-lines nil)
          (all-table (make-hash-table :test 'equal))
          (head-id nil)
+         (title-override nil)
          (healed-warning nil)
          (meta-payload nil)
          (idx 0)
@@ -188,6 +192,10 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
                 (when (and (eq (che-session-entry-type entry) 'label)
                            (equal (che-types-alist-get (che-session-entry-payload entry) 'kind) "head"))
                   (setq head-id (che-types-alist-get (che-session-entry-payload entry) 'target_id)))
+                (when (and (eq (che-session-entry-type entry) 'label)
+                           (equal (che-types-alist-get (che-session-entry-payload entry) 'kind) "title"))
+                  (let ((nt (che-types-alist-get (che-session-entry-payload entry) 'title)))
+                    (when (stringp nt) (setq title-override nt))))
                 (puthash (che-session-entry-id entry) entry all-table)
                 (setq head-id (che-session-entry-id entry))
                 (push trimmed valid-lines))
@@ -227,8 +235,9 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
        :provider (when (and (stringp prov-str) (not (string-empty-p prov-str)))
                    (intern prov-str))
        :model (unless (eq mod-str :null) mod-str)
-       :title (let ((tl (che-types-alist-get meta-payload 'title)))
-                (unless (eq tl :null) tl))
+       :title (or title-override
+                  (let ((tl (che-types-alist-get meta-payload 'title)))
+                    (unless (eq tl :null) tl)))
        :approve-mode (if (stringp app-str) (intern app-str) 'default)
        :head-id head-id
        :entries active
@@ -237,6 +246,16 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
        :last-summary last-sum
        :pending-tool-calls (che-session--detect-pending-tools active)
        :runtime-meta (list :root root :healed-warning healed-warning)))))
+
+(defun che-session-rename (session new-title)
+  "Persistently rename SESSION to NEW-TITLE using an append-only label entry."
+  (unless (stringp new-title)
+    (error "Session title must be a string"))
+  (setf (che-session-title session) new-title)
+  (che-session-append
+   session 'label
+   `((kind . "title") (title . ,new-title)))
+  session)
 
 (defun che-session-rewind (session target-entry-id)
   "Rewind SESSION active head to TARGET-ENTRY-ID without rewriting history."
