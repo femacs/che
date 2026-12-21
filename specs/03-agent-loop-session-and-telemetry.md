@@ -24,7 +24,7 @@
 
 - **`che-loop` 紧致契约（`< 850` 行）**：支持 `steer`、`follow-up`、`abort`；只读工具并发执行（严格按原始下标回填结果）+ 写工具串行执行。
 - **分级超时与重试**：`first-byte-timeout` 45s、`idle-timeout` 30s、半流分级重试并在任一成功步后清零退避。
-- **多厂商 LLM 适配（`che-llm*`）**：兼容 OpenAI Chat/Responses 与 Anthropic Messages；保留厂商推理字段与路由策略；未设可选参数一律省略（禁止发送 `max_tokens: null`）。
+- **多厂商 LLM 与模型表（`che-llm*` & `che-llm-models`）**：统一注册上下文窗口、输出上限、能力标签、默认思考档位与估算定价并自动接入 `che-loop`；Anthropic 支持 `cache_control` 断点、`thinking` 预算、`signature_delta` 回放与 `image/base64` 多模态块；OpenAI Chat/Responses 支持 `image_url`/`input_image`、Responses `function_call`/`function_call_output` 往返与 `reasoning.effort` 透传；未设可选参数一律省略（禁止发送 `max_tokens: null`）。
 
 ---
 

@@ -21,7 +21,9 @@
   "Create mutable ACP protocol server state bound to RUNTIME."
   (list :runtime runtime
         :sessions (make-hash-table :test 'equal)
-        :active-runs (make-hash-table :test 'equal)))
+        :active-runs (make-hash-table :test 'equal)
+        :pending-permissions (make-hash-table :test 'equal)
+        :next-perm-id 0))
 
 (defun che-base-acp--reply (send-fn id result)
   "Emit JSON-RPC 2.0 success response for ID with RESULT via SEND-FN."
@@ -54,17 +56,32 @@
       (mapconcat (lambda (b) (or (che-types-alist-get b 'text) "")) blocks "\n"))
      (t ""))))
 
-(defun che-base-acp-handle-message (state msg send-fn)
+(cl-defun che-base-acp-handle-message (state msg send-fn)
   "Dispatch decoded ACP JSON-RPC MSG against STATE, emitting replies via SEND-FN."
   (let* ((rt (plist-get state :runtime))
          (sessions (plist-get state :sessions))
          (runs (plist-get state :active-runs))
+         (perms (plist-get state :pending-permissions))
          (id (che-types-alist-get msg 'id))
-         (method (or (che-types-alist-get msg 'method) ""))
+         (method (che-types-alist-get msg 'method))
          (params (che-types-alist-get msg 'params))
          (prof (plist-get rt :profile))
          (root (plist-get rt :root-dir))
          (cwd (plist-get rt :cwd)))
+    ;; Handle client JSON-RPC responses to outbound `session/request_permission'
+    (when (and (null method) id perms)
+      (let* ((key (format "%s" id))
+             (cont (gethash key perms)))
+        (when cont
+          (remhash key perms)
+          (let* ((res (che-types-alist-get msg 'result))
+                 (outcome (and (listp res) (che-types-alist-get res 'outcome)))
+                 (dec (or (and (listp outcome) (che-types-alist-get outcome 'decision))
+                          (and (listp res) (che-types-alist-get res 'decision))
+                          "deny")))
+            (funcall cont dec)))
+        (cl-return-from che-base-acp-handle-message nil)))
+    (setq method (or method ""))
     (condition-case err
         (pcase method
           ("initialize"
@@ -141,15 +158,76 @@
                               :prompt prompt
                               :profile prof
                               :cwd (che-session-cwd sess)
+                              :approve-fn
+                              (lambda (req reply)
+                                (let* ((pid (1+ (or (plist-get state :next-perm-id) 0)))
+                                       (req-id (format "perm-%d" pid))
+                                       (tool (or (plist-get req :tool) "tool"))
+                                       (args (plist-get req :args)))
+                                  (plist-put state :next-perm-id pid)
+                                  (puthash req-id
+                                           (lambda (decision)
+                                             (pcase (downcase (format "%s" decision))
+                                               ((or "allow" "allow_once" "selected")
+                                                (funcall reply t "approved by ACP client"))
+                                               ("allow_session"
+                                                (setf (che-session-approve-mode sess) 'full-auto)
+                                                (funcall reply t "approved for session by ACP client"))
+                                               (_
+                                                (funcall reply nil "denied by ACP client"))))
+                                           perms)
+                                  (funcall send-fn
+                                           (concat (che-host-json-encode
+                                                    `((jsonrpc . "2.0")
+                                                      (id . ,req-id)
+                                                      (method . "session/request_permission")
+                                                      (params . ((sessionId . ,sid)
+                                                                 (toolName . ,tool)
+                                                                 (arguments . ,(or args (che-host-empty-object)))))))
+                                                   "\n"))))
                               :on-event
                               (lambda (ev)
-                                (when (eq (plist-get ev :type) 'text_delta)
-                                  (che-base-acp--notify
-                                   send-fn "session/update"
-                                   `((sessionId . ,sid)
-                                     (update . ((sessionUpdate . "agent_message_chunk")
-                                                (content . ((type . "text")
-                                                            (text . ,(plist-get ev :text))))))))))
+                                (pcase (plist-get ev :type)
+                                  ('thinking_delta
+                                   (che-base-acp--notify
+                                    send-fn "session/update"
+                                    `((sessionId . ,sid)
+                                      (update . ((sessionUpdate . "agent_thought_chunk")
+                                                 (content . ((type . "text")
+                                                             (text . ,(or (plist-get ev :text) "")))))))))
+                                  ('text_delta
+                                   (che-base-acp--notify
+                                    send-fn "session/update"
+                                    `((sessionId . ,sid)
+                                      (update . ((sessionUpdate . "agent_message_chunk")
+                                                 (content . ((type . "text")
+                                                             (text . ,(or (plist-get ev :text) "")))))))))
+                                  ('tool_start
+                                   (che-base-acp--notify
+                                    send-fn "session/update"
+                                    `((sessionId . ,sid)
+                                      (update . ((sessionUpdate . "tool_call")
+                                                 (toolCallId . ,(or (plist-get ev :call-id) ""))
+                                                 (title . ,(or (plist-get ev :name) "tool"))
+                                                 (status . "in_progress"))))))
+                                  ('tool_output_delta
+                                   (che-base-acp--notify
+                                    send-fn "session/update"
+                                    `((sessionId . ,sid)
+                                      (update . ((sessionUpdate . "tool_call_update")
+                                                 (toolCallId . ,(or (plist-get ev :call-id) ""))
+                                                 (status . "in_progress")
+                                                 (content . ((type . "text")
+                                                             (text . ,(or (plist-get ev :text) "")))))))))
+                                  ('tool_done
+                                   (let ((tr (plist-get ev :result)))
+                                     (che-base-acp--notify
+                                      send-fn "session/update"
+                                      `((sessionId . ,sid)
+                                        (update . ((sessionUpdate . "tool_call_update")
+                                                   (toolCallId . ,(or (and tr (che-tool-result-call-id tr)) ""))
+                                                   (status . ,(if (and tr (che-tool-result-ok tr))
+                                                                  "completed" "failed"))))))))))
                               :on-done
                               (lambda (res)
                                 (remhash sid runs)

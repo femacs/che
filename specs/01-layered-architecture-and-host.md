@@ -21,7 +21,7 @@ flowchart LR
 
 ## 2. 双宿主契约（`components/host`）
 
-- **公共语义子集**：全部核心逻辑严格限定在 **GNU Emacs 31/32 ∩ Eliscript** 公共子集（`lexical-binding: t`、`cl-defstruct`、`pcase`、`seq`、`when-let*`/`if-let*`）。
+- **公共语义子集**：全部核心逻辑严格限定在 **FEmacs 0.0.4 / GNU Emacs 31/32 ∩ Eliscript 0.1.6** 公共子集（`lexical-binding: t`、`cl-defstruct`、`pcase`、`seq`、`when-let*`/`if-let*`）。
 - **JSON 与编码规范**：统一经由 `che-host-json-encode` / `che-host-json-decode` 编解码，强制 `utf-8-unix`：
 
 | Lisp 值 | JSON 序列化约定 | 说明 |

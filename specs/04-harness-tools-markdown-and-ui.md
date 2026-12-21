@@ -13,8 +13,8 @@
 
 | 类别 | 工具列表 | 核心约束 |
 | --- | --- | --- |
-| **只读探索（可并发）** | `read`、`glob`、`grep`、`history_search`、`self_inspect` | 按原始调用顺序回填结果；`read` 支持偏移与范围分页 |
-| **变更执行（串行）** | `write`、`edit`（含 `apply_patch`）、`bash`、`todo`、`skill_load`、`self_operate` | `bash` 经 `/bin/sh -c` 异步流式执行，受 4MB 硬限与即时取消约束 |
+| **只读探索（可并发）** | `read`、`glob`、`grep`、`history_search`、`self_inspect`、`web_search`、`web_fetch`、`bash_status` | 按原始调用顺序回填结果；`read` 支持偏移分页、单行 2000 字截断与图片 `base64` 多模态块；`web_search` 支持可插拔提供方与结构化 HTML→Markdown |
+| **变更执行（串行）** | `write`、`edit`、`apply_patch`、`bash`、`bash_kill`、`todo`、`skill_load`、`self_operate` | `edit`/`apply_patch` 保留 CRLF/LF、提供近似行诊断与统一 diff、按路径串行写锁队列；`bash` 支持 `tool_output_delta` 实时输出、`background: true` 与 Fiber 清理 |
 
 ---
 
@@ -26,5 +26,5 @@
 
 | 宿主前端 | 交互与视觉设计细节 |
 | --- | --- |
-| **Emacs Workbench (`che-base-emacs`)** | `'invisible` 源码零破坏复制、LRU Fontify、代码块 `[Copy]`/`[Fold]`、Turn 页脚按钮栏（`[Copy]`/`[⏱ 耗时·步数·思考]`/`[⚙ 次数/类数]`/`[📁 文件列表]`/`[Tok·Cache]`/`[Raw]`）、60ms 流式节流与回看滚动锁定、单色 Dingbats/SVG 徽标、`che-log-view` 面板与 5 个反向编辑器工具。 |
-| **终端 TUI (`che-base-tui`)** | 双缓冲 UTF-8 全屏视口、紧凑单行遥测卡、全异步本机剪贴板 + OSC-52 兜底，内置 `/copy`、`/files`、`/steps`、`/logs`、`/expand` 快捷指令。 |
+| **Emacs Workbench (`che-base-emacs`)** | `M-x che` 统一单缓冲对话+底部可编辑输入页、五区 Marker `O(tail)` 增量流式渲染（零历史重写与输入光标保活）、`'invisible` 源码零破坏复制、真 LRU Fontify（15+ 语言）、代码块 `[Copy]`/`[Fold]`、内联 `[Allow]/[Session]/[Deny]` 审批、输入相邻可折叠 Work Shelf（`[Open]`/`[Diff]`）、`che-log-view` 面板与 6 个带完整 JSON Schema 的反向编辑器工具（含 `emacs_apply_diff_review`）。 |
+| **终端 TUI (`che-base-tui`)** | 异步 raw-mode PTY 输入/还原、双缓冲 UTF-8 全屏视口、光标/方向键/历史/多行输入、`[y/a/n]` 交互审批条、实时工具进度与增量 Markdown 缓存，内置 `/copy`、`/files`、`/steps`、`/logs`、`/expand`、`/compact`、`/branch`、`/model`、`/effort`、`/clear` 快捷指令。 |

@@ -52,7 +52,7 @@
   "Send HTTP response with STATUS, CTYPE, BODY, and EXTRA-HDRS over CONN."
   (let* ((reason (pcase status
                    (200 "OK") (400 "Bad Request") (401 "Unauthorized")
-                   (404 "Not Found") (413 "Payload Too Large")
+                   (404 "Not Found") (409 "Conflict") (413 "Payload Too Large")
                    (_ "Internal Server Error")))
          (raw-body (or body ""))
          (hdr (concat (format "HTTP/1.1 %d %s\r\n" status reason)
@@ -64,6 +64,44 @@
     (funcall (plist-get conn :send) (concat hdr raw-body))
     (funcall (plist-get conn :close))))
 
+(defconst che-daemon-mutating-rpcs
+  '("run.start" "run.steer" "run.queue" "run.cancel" "session.create"
+    "self.operate" "schedule.add" "schedule.remove" "schedule.pause" "schedule.resume")
+  "RPC methods subject to `expected_generation' fencing checks.")
+
+(defun che-base-daemon--parse-after-seq (path hdr)
+  "Extract integer `after' sequence cursor from request PATH query or header."
+  (cond
+   ((string-match "[?&]after=\\([0-9]+\\)" (or path ""))
+    (string-to-number (match-string 1 path)))
+   ((let ((case-fold-search t))
+      (string-match "Last-Event-ID:[ \t]*\\([0-9]+\\)" (or hdr "")))
+    (string-to-number (match-string 1 hdr)))
+   (t nil)))
+
+(defun che-base-daemon--serialize-event (seq generation ev)
+  "Serialize structured SSE event frame with SEQ, GENERATION, and EV plist."
+  (let* ((etype (format "%s" (or (plist-get ev :type) "event")))
+         (rid (plist-get ev :run-id))
+         (sid (plist-get ev :session-id))
+         (text (plist-get ev :text))
+         (name (plist-get ev :name))
+         (obj `((seq . ,seq)
+                (generation . ,generation)
+                (type . ,etype)
+                (run_id . ,(or rid :null))
+                (session_id . ,(or sid :null))
+                (payload . ,(delq nil
+                                  (list (when text (cons 'text text))
+                                        (when name (cons 'name name))
+                                        (when (plist-get ev :call-id)
+                                          (cons 'call_id (plist-get ev :call-id)))
+                                        (when (plist-get ev :status)
+                                          (cons 'status (format "%s" (plist-get ev :status))))
+                                        (when (plist-get ev :step)
+                                          (cons 'step (plist-get ev :step)))))))))
+    (format "id: %d\ndata: %s\n\n" seq (che-host-json-encode obj))))
+
 (defun che-base-daemon--dispatch-rpc (runtime method params)
   "Dispatch daemon JSON-RPC METHOD with PARAMS against RUNTIME."
   (let ((prof (plist-get runtime :profile))
@@ -73,7 +111,9 @@
         (self-reg (plist-get runtime :self-registry)))
     (pcase method
       ("health"
-       `((ok . t) (host . ,(symbol-name (che-host-kind))) (profile . ,prof)))
+       `((ok . t) (host . ,(symbol-name (che-host-kind)))
+         (profile . ,prof)
+         (generation . ,(or (plist-get runtime :generation) ""))))
       ("session.create"
        (let ((s (che-session-create
                  :profile prof :root root
@@ -82,6 +122,34 @@
          `((session_id . ,(che-session-id s)) (dir . ,(che-session-dir s)))))
       ("session.list"
        `((sessions . ,(vconcat (che-session-list prof root)))))
+      ("session.page"
+       (let* ((sid (che-types-alist-get params 'session_id))
+              (sdir (and sid (expand-file-name
+                              sid (che-config-profile-subdir prof "sessions" root))))
+              (sess (and sdir (file-directory-p sdir) (che-session-open sdir root)))
+              (cursor (max 0 (or (che-types-alist-get params 'cursor) 0)))
+              (limit (max 1 (min 200 (or (che-types-alist-get params 'limit) 50)))))
+         (if (null sess)
+             (error "Session not found: %s" sid)
+           (let* ((all (che-session-entries sess))
+                  (total (length all))
+                  (slice (if (>= cursor total) nil
+                           (cl-subseq all cursor (min total (+ cursor limit)))))
+                  (next (if (< (+ cursor (length slice)) total)
+                            (+ cursor (length slice))
+                          :null)))
+             `((session_id . ,sid)
+               (total . ,total)
+               (cursor . ,cursor)
+               (next_cursor . ,next)
+               (entries . ,(vconcat
+                            (mapcar (lambda (e)
+                                      `((id . ,(che-session-entry-id e))
+                                        (type . ,(symbol-name (che-session-entry-type e)))
+                                        (ts . ,(che-session-entry-ts e))
+                                        (payload . ,(or (che-session-entry-payload e)
+                                                        (che-host-empty-object)))))
+                                    slice))))))))
       ("logs.query"
        (let ((filters (list
                        :level (when-let* ((l (che-types-alist-get params 'level)))
@@ -137,14 +205,62 @@
               (sess (if (and sdir (file-directory-p sdir))
                         (che-session-open sdir root)
                       (che-session-create :profile prof :cwd cwd :root root)))
+              (runs-tbl (plist-get runtime :runs-table))
+              (bcast (plist-get runtime :sse-broadcast))
               (h (che-loop-run
                   (list :kernel kernel :self-registry self-reg
                         :session sess
                         :prompt (or (che-types-alist-get params 'prompt) "")
+                        :provider (che-types-alist-get params 'provider)
+                        :model (che-types-alist-get params 'model)
+                        :base-url (che-types-alist-get params 'base_url)
+                        :api-key (che-types-alist-get params 'api_key)
                         :profile prof :cwd cwd
-                        :on-event (plist-get runtime :sse-broadcast)))))
-         `((run_id . ,(che-run-id (plist-get h :run)))
-           (session_id . ,(che-session-id sess)))))
+                        :on-event (lambda (ev)
+                                    (when bcast
+                                      (funcall bcast
+                                               (append (list :session-id (che-session-id sess))
+                                                       ev)))))))
+              (rid (che-run-id (plist-get h :run))))
+         (when runs-tbl (puthash rid h runs-tbl))
+         `((run_id . ,rid)
+           (session_id . ,(che-session-id sess))
+           (generation . ,(or (plist-get runtime :generation) "")))))
+      ("run.steer"
+       (let* ((rid (che-types-alist-get params 'run_id))
+              (txt (or (che-types-alist-get params 'text) ""))
+              (h (and (plist-get runtime :runs-table)
+                      (gethash rid (plist-get runtime :runs-table)))))
+         (if (null h)
+             (error "Unknown run_id: %s" rid)
+           (funcall (plist-get h :steer) txt)
+           `((ok . t) (run_id . ,rid) (action . "steered")))))
+      ("run.queue"
+       (let* ((rid (che-types-alist-get params 'run_id))
+              (txt (or (che-types-alist-get params 'text) ""))
+              (h (and (plist-get runtime :runs-table)
+                      (gethash rid (plist-get runtime :runs-table)))))
+         (if (null h)
+             (error "Unknown run_id: %s" rid)
+           (funcall (plist-get h :follow-up) txt)
+           `((ok . t) (run_id . ,rid) (action . "queued")))))
+      ("run.cancel"
+       (let* ((rid (che-types-alist-get params 'run_id))
+              (h (and (plist-get runtime :runs-table)
+                      (gethash rid (plist-get runtime :runs-table)))))
+         (if (null h)
+             (error "Unknown run_id: %s" rid)
+           (funcall (plist-get h :abort))
+           `((ok . t) (run_id . ,rid) (action . "cancelled")))))
+      ("run.status"
+       (let* ((rid (che-types-alist-get params 'run_id))
+              (h (and (plist-get runtime :runs-table)
+                      (gethash rid (plist-get runtime :runs-table)))))
+         (if (null h)
+             (error "Unknown run_id: %s" rid)
+           `((run_id . ,rid)
+             (status . ,(symbol-name (funcall (plist-get h :status))))
+             (generation . ,(or (plist-get runtime :generation) ""))))))
       (_
        (error "Unknown RPC method: %s" method)))))
 
@@ -161,18 +277,29 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
          (max-bytes (or (plist-get opts :max-body-bytes) che-daemon-max-body-bytes))
          (state-file (che-base-daemon--state-file prof root))
          (conns (make-hash-table :test 'eq))
+         (runs-tbl (make-hash-table :test 'equal))
+         (generation (che-host-uuid "gen"))
+         (seq 0)
+         (event-ring nil)
+         (ring-cap 1024)
          (sse-clients nil)
          (keepalive-tmr nil)
+         (broadcast-fn nil)
          (srv nil))
     (che-base-daemon--cleanup-stale-state state-file)
-    (let* ((broadcast-fn
-            (lambda (ev)
-              (let ((frame (format "data: %s\n\n"
-                                   (che-host-json-encode
-                                    `((type . ,(format "%s" (plist-get ev :type))))))))
-                (dolist (c sse-clients)
-                  (ignore-errors (funcall (plist-get c :send) frame))))))
-           (rt (plist-put (copy-sequence runtime) :sse-broadcast broadcast-fn)))
+    (setq broadcast-fn
+          (lambda (ev)
+            (setq seq (1+ seq))
+            (let ((frame (che-base-daemon--serialize-event seq generation ev)))
+              (setq event-ring (cons (cons seq frame) event-ring))
+              (when (> (length event-ring) ring-cap)
+                (setq event-ring (cl-subseq event-ring 0 ring-cap)))
+              (dolist (c sse-clients)
+                (ignore-errors (funcall (plist-get c :send) frame))))))
+    (let ((rt (append (list :sse-broadcast broadcast-fn
+                            :generation generation
+                            :runs-table runs-tbl)
+                      runtime)))
       (setq srv
             (che-host-tcp-listen
              host port
@@ -217,9 +344,16 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                          ((not (equal auth token))
                           (che-base-daemon--send-http conn 401 "application/json"
                                                       "{\"error\":\"unauthorized\"}"))
-                         ((and (string= method "GET") (string= path "/events"))
+                         ((and (string= method "GET")
+                               (or (string= path "/events")
+                                   (string-prefix-p "/events?" path)))
                           (funcall (plist-get conn :send)
                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: ok\n\n")
+                          ;; Replay missed buffered frames when `after=<seq>' or `Last-Event-ID' provided
+                          (when-let* ((after-seq (che-base-daemon--parse-after-seq path hdr)))
+                            (dolist (pair (reverse event-ring))
+                              (when (> (car pair) after-seq)
+                                (ignore-errors (funcall (plist-get conn :send) (cdr pair))))))
                           (push conn sse-clients))
                          ((and (string= method "POST") (string= path "/rpc"))
                           (condition-case err
@@ -227,10 +361,23 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                                      (id (che-types-alist-get req 'id))
                                      (rpc-m (che-types-alist-get req 'method))
                                      (rpc-p (che-types-alist-get req 'params))
-                                     (res (che-base-daemon--dispatch-rpc rt rpc-m rpc-p)))
-                                (che-base-daemon--send-http
-                                 conn 200 "application/json"
-                                 (che-host-json-encode `((jsonrpc . "2.0") (id . ,id) (result . ,res)))))
+                                     (exp-gen (or (che-types-alist-get req 'expected_generation)
+                                                  (and (listp rpc-p)
+                                                       (che-types-alist-get rpc-p 'expected_generation)))))
+                                (if (and (member rpc-m che-daemon-mutating-rpcs)
+                                         (stringp exp-gen)
+                                         (not (string-empty-p exp-gen))
+                                         (not (string= exp-gen generation)))
+                                    (che-base-daemon--send-http
+                                     conn 409 "application/json"
+                                     (che-host-json-encode
+                                      `((error . ((code . 409)
+                                                  (message . "stale_generation")
+                                                  (current_generation . ,generation))))))
+                                  (let ((res (che-base-daemon--dispatch-rpc rt rpc-m rpc-p)))
+                                    (che-base-daemon--send-http
+                                     conn 200 "application/json"
+                                     (che-host-json-encode `((jsonrpc . "2.0") (id . ,id) (result . ,res)))))))
                             (error
                              (che-base-daemon--send-http
                               conn 400 "application/json"
@@ -251,6 +398,7 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
        state-file
        (che-host-json-encode `((host . ,host) (port . ,actual-port)
                                (pid . ,(che-base-daemon--pid)) (token . ,token)
+                               (generation . ,generation)
                                (profile . ,prof))))
       (che-host-set-file-modes state-file #o600)
       (setq keepalive-tmr
@@ -259,6 +407,8 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                       (dolist (c sse-clients)
                         (ignore-errors (funcall (plist-get c :send) ": keepalive\n\n"))))))
       (list :host host :port actual-port :token token :url base-url
+            :generation generation
+            :broadcast broadcast-fn
             :state-file state-file
             :stop (lambda ()
                     (when keepalive-tmr

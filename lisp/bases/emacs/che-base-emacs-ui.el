@@ -205,14 +205,30 @@
         (dolist (a atts)
           (insert (propertize "  📎 " 'face 'shadow) a "\n"))
         (dolist (f files)
-          (let ((fp (or (che-types-alist-get f 'path) "")))
-            (insert (format "  %-6s +%d -%d  "
-                            (or (che-types-alist-get f 'op) "mod")
-                            (or (che-types-alist-get f 'added) 0)
-                            (or (che-types-alist-get f 'removed) 0)))
+          (let ((fp (or (che-types-alist-get f 'path) ""))
+                (op (or (che-types-alist-get f 'op) "mod"))
+                (added (or (che-types-alist-get f 'added) 0))
+                (removed (or (che-types-alist-get f 'removed) 0)))
+            (insert (format "  %-6s +%d -%d  " op added removed))
             (if (and (not (string-empty-p fp)) (file-exists-p fp))
-                (insert-text-button fp 'face 'link
-                                    'action (lambda (_b) (find-file-other-window fp)))
+                (progn
+                  (insert-text-button fp 'face 'link
+                                      'action (lambda (_b) (find-file-other-window fp)))
+                  (insert " ")
+                  (insert-text-button "[Open]" 'face 'button
+                                      'action (lambda (_b) (find-file-other-window fp)))
+                  (insert " ")
+                  (insert-text-button
+                   "[Diff]" 'face 'button
+                   'action (lambda (_b)
+                             (let ((dbuf (get-buffer-create
+                                          (format "*che-diff:%s*" (file-name-nondirectory fp)))))
+                               (with-current-buffer dbuf
+                                 (let ((inhibit-read-only t))
+                                   (erase-buffer)
+                                   (insert (format "Diff stats for %s (%s +%d -%d)\n"
+                                                   fp op added removed))))
+                               (unless noninteractive (display-buffer dbuf))))))
               (insert fp))
             (insert "\n")))))))
 

@@ -7,8 +7,8 @@
 > [!TIP]
 > 同一 Epoch 内保持前缀字节级完全稳定，可使支持前缀缓存的模型达到 80%+ 命中率。
 
-- **冻结前缀结构**：`System Core (<2,000 字) + Sorted Tool Schemas + Rules + Skill Index + Resident Memory Snapshot`；运行期动态变更信息仅追加到最新尾部提示中，绝不回溯改写前文。
-- **80%/30% 自动压缩**：当上下文占用触及窗口 `80%` 时触发压缩；保留最近约 `30%` 原文且**严禁拆散成对的 `tool_call` / `tool_result`**；若摘要模型调用失败则确定性降级裁剪兜底；压缩后开启新 Epoch，历史细节仍可通过 `history_search` 检索。
+- **冻结前缀结构**：`System Core (<2,000 字) + Sorted Tool Schemas + Rules + Skill Index + Resident Memory Snapshot`；动态 `<runtime_context>` 仅使用按日冻结的 `session_date`（`YYYY-MM-DD`），且绝不在 `tool_result` 后伪造 `user` 消息。
+- **校准型 80%/30% 自动压缩**：按 CJK/ASCII 差异化估算 token；当上下文占用触及窗口 `80%` 时触发压缩，仅追加一条记录 `first_kept_id`、`active_files` 与摘要的 `compaction` 节点（**零重复写盘**），保留最近约 `30%` 原文且**严禁拆散成对的 `tool_call` / `tool_result`**；提供 `che-context-branch-summary` 支持切分支摘要；若摘要模型调用失败则确定性降级兜底。
 
 ---
 
@@ -18,7 +18,7 @@
 | --- | --- |
 | **`che-rules`** | 自动按层级发现并加载 Profile / 全局 / 祖先链 `AGENTS.md`，锁定进冻结前缀。 |
 | **`che-skills`** | 扫描标准 `SKILL.md` 的 YAML frontmatter 建立轻量索引，按需由 `skill_load` 加载正文。 |
-| **`che-mcp`** | 全异步 stdio NDJSON 与 Streamable HTTP/SSE 客户端；每个 Server 托管为独立 `Fiber`；接入工具总数 `> 15` 时自动切换为 Deferred `mcp_search` 按需暴露 Schema。 |
+| **`che-mcp`** | 全异步 stdio NDJSON 与 Streamable HTTP/SSE 客户端；每个 Server 托管为独立 `Fiber`；接入工具总数 `> 15` 时启用真 Deferred 延迟索引，初始仅注册 `mcp_search` + `mcp_activate`（`<= 2` 工具），按需激活后方可调用。 |
 
 ---
 

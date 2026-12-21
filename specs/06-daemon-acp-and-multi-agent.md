@@ -10,8 +10,8 @@
 | 端点 | 方法与安全约束 | 功能 |
 | --- | --- | --- |
 | `GET /health` | 无需或轻量探活 | 返回 Daemon 状态、运行时与存活探测 |
-| `POST /rpc` | `Authorization: Bearer`；4MB 请求体上限（401 / 413 精确状态码） | 执行会话、控制、自省/自操作与日志查询 JSON-RPC |
-| `GET /events` | Bearer 鉴权 + 15s keepalive `Effect` | 持续推送实时 SSE 事件流 |
+| `POST /rpc` | `Authorization: Bearer`；请求体上限（401 / 413）及 `expected_generation` 代际防呆（409 `stale_generation`） | 执行 `health`、`session.create|list|page`、`run.start|steer|queue|cancel|status`、自省/自操作、调度与日志查询 JSON-RPC |
+| `GET /events` | Bearer 鉴权 + `?after=<seq>` / `Last-Event-ID` 断线补帧 + 15s keepalive `Effect` | 持续推送带 `seq`、`generation`、`run_id`、`session_id` 与完整负载的结构化 SSE 事件环 |
 
 ---
 
@@ -29,7 +29,7 @@ sequenceDiagram
     Bridge->>Engine: Immediate out-of-band forward (<200ms)
 ```
 
-- **ACP Server (`che-base-acp-server`)**：完整覆盖 `initialize`、`authenticate`、`session/*`、`session/update` 与 `session/request_permission`；主引擎运行在异步回环 TCP，`bin/che acp` 充当极薄非阻塞 stdio 桥确保流中 `session/cancel < 200ms` 送达。
+- **ACP Server (`che-base-acp-server`)**：完整覆盖 `initialize`、`session/*`、`session/update`（`agent_thought_chunk`、`agent_message_chunk`、`tool_call`、`tool_call_update`）与双向 `session/request_permission` 异步审批往返；主引擎运行在异步回环 TCP，`bin/che acp` 充当极薄非阻塞 stdio 桥确保流中 `session/cancel < 200ms` 送达。
 - **ACP Client (`che-acp-client`)**：作为 `Fiber` 托管外部 ACP Agent 子进程，统一寻址为 `acp://<peer>/<sid>`。
 
 ---
