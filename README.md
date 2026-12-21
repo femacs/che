@@ -43,11 +43,16 @@ Requires **FEmacs 0.0.4 / GNU Emacs 31/32** (default CLI runtime) and an API key
 git clone https://github.com/femacs/che.git
 cd che
 
-# Launch the full-screen double-buffered UTF-8 TUI (/copy, /files, /steps, /logs, /expand)
+# Launch the full-screen double-buffered UTF-8 TUI (raw PTY, /copy, /files, /steps, /logs, /compact, /branch, /model, /effort)
 ./bin/che tui
 
-# Run a one-shot task (or add --runtime eliscript / --output-format json)
+# Run a one-shot task (add --runtime femacs|emacs|eliscript, --reasoning-effort, --context-window, or --output-format json)
 ./bin/che run --mode readonly "Inspect the repository structure and summarize it."
+
+# Start, inspect, or stop the headless loopback daemon (0600 Bearer + seq SSE catch-up)
+./bin/che daemon start
+./bin/che daemon status
+./bin/che daemon stop
 ```
 
 ### GNU Emacs 31/32 Workbench
@@ -63,9 +68,10 @@ cd che
 <summary>More CLI workflows: sessions, filtered logs, offline self-control, ACP &amp; schedules</summary>
 
 ```bash
-# List and resume append-only branching sessions
+# List and resume append-only branching sessions (interactive TUI or one-shot -p)
 ./bin/che sessions
 ./bin/che resume
+./bin/che resume <session-id> -p "Continue from the last step."
 
 # Query redacted rotating telemetry logs offline
 ./bin/che logs --level warn --limit 30
@@ -92,13 +98,13 @@ make test
 
 | Area | Highlights |
 | --- | --- |
-| **Native GNU Emacs Workbench** | Run `M-x che` without freezing the editor loop: live streaming Markdown, lossless raw-source copy (`'invisible` source preservation), collapsible `[Copy]`/`[Fold]` code blocks, Work Shelf file panel, per-turn action bar (`[Copy]`, elapsed/steps/thinking, tools, files, tokens/cache, `[Raw]`), live `che-log-view`, and bidirectional buffer tools. |
-| **Terminal TUI &amp; Scriptable CLI** | Double-buffered UTF-8 TUI (`./bin/che tui`) with CJK-aligned tables, native clipboard + OSC-52 fallback, compact single-line telemetry cards, and `/copy`, `/files`, `/steps`, `/logs` slash commands—plus scriptable `./bin/che run --output-format json`. |
-| **Branching Sessions &amp; KV-Cache Stability** | Crash-safe append-only tree JSONL sessions (`sessions`, `resume`, branch/fork/rewind without history rewrites), frozen system prefixes for high prompt-cache hits, automatic compaction under pressure, and disk spill summaries for oversized outputs. |
-| **Predictable Safety Modes** | Four deterministic approval policies (`readonly`, `default`, `auto-workspace`, `full-auto`) plus generation-stamped human takeover barriers—without extra guard-model latency. |
-| **Prompt-Clean Telemetry &amp; Offline Override** | Records steps, duration, TTFT, reasoning duration &amp; depth, tool call counts &amp; kinds, token cache reuse, and diff stats—strictly isolated from LLM prompts, rotated with key redaction (`che logs`), and paired with offline `che self inspect\|operate` controls. |
-| **Profiles, Skills &amp; Async MCP** | Project `AGENTS.md` rule discovery, standard `SKILL.md` skills, async stdio/HTTP MCP servers with deferred search, and physically + scoped isolated profiles (`personal`, `work`, `team-*`) backed by local SQLite FTS5 memory and secret filtering. |
-| **ACP, Daemon &amp; Formula Automation** | Bidirectional ACP stdio bridge (`./bin/che acp`), headless HTTP/JSON-RPC/SSE daemon assembly, persistent mailbox &amp; `prefix-fork` subagents, HMAC webhooks, silent Heartbeats, and a 6-mode calendar/holiday/formula scheduler (`./bin/che schedule`). |
+| **Native Emacs Workbench** | Run `M-x che` without freezing the editor loop: single-buffer unified transcript + editable bottom input page (`RET`/`C-c C-c` submit & mid-run steer, `S-RET`/`C-j` newline, `M-p`/`M-n` history), five-region Marker `O(tail)` streaming (zero history rewrites & cursor/scroll lock), lossless raw-source copy (`'invisible` & `'display` preservation), 15+ language LRU fontification, `[Copy]`/`[Fold]` code blocks, inline `[Allow]/[Session]/[Deny]` approvals, collapsible Work Shelf (`[Open]`/`[Diff]`), `che-log-view`, and 6 schema-typed reverse editor tools (including `emacs_apply_diff_review`). |
+| **Terminal TUI &amp; Scriptable CLI** | Raw-mode double-buffered UTF-8 TUI (`./bin/che tui`) with dynamic terminal sizing, arrow/history/multiline editing, live tool output tails, `[y/a/n]` interactive approval bar, CJK-aligned tables, native clipboard + OSC-52 fallback, and `/copy`, `/files`, `/steps`, `/logs`, `/compact`, `/branch`, `/model`, `/effort`, `/clear`—plus `./bin/che run --reasoning-effort --context-window --output-format json` and `./bin/che resume -p`. |
+| **Branching Sessions &amp; KV-Cache Stability** | Crash-safe append-only tree JSONL sessions (`sessions`, `resume`, branch/fork/rewind without history rewrites), date-stable frozen system prefixes, model capability/window/cost registry, calibrated `first_kept_id` zero-duplication compaction retaining active files/todos/errors, and disk spill summaries for oversized outputs. |
+| **Predictable Safety Modes** | Four deterministic approval policies (`readonly`, `default`, `auto-workspace`, `full-auto`), per-tool session approvals, plus generation-stamped human takeover barriers—without extra guard-model latency. |
+| **Prompt-Clean Telemetry &amp; Offline Override** | Records steps, duration, TTFT, reasoning duration &amp; depth, tool call counts &amp; kinds, token/cache reuse, and diff stats—strictly isolated from LLM prompts, rotated with key redaction (`che logs`), and paired with offline `che self inspect\|operate` controls. |
+| **Profiles, Skills, Tools &amp; Async MCP** | Project `AGENTS.md` rules, on-demand `SKILL.md` skills, multimodal `read`/`edit`/`apply_patch` with per-path write locks, streaming + background `bash` (`bash_status`/`bash_kill`), pluggable `web_search` / HTML→Markdown `web_fetch`, deferred `mcp_search`/`mcp_activate` above 15 MCP tools, and isolated profiles (`personal`, `work`, `team-*`) backed by local SQLite FTS5 memory. |
+| **ACP, Daemon &amp; Formula Automation** | Bidirectional ACP stdio bridge (`./bin/che acp`) with thought/tool streams, permission roundtrips, and `<200ms` cancel; headless `127.0.0.1` JSON-RPC/SSE daemon (`./bin/che daemon`) with persistent monotonic `seq`, `after=<seq>` catch-up, `session.page`, and `409` generation fencing; persistent mailbox &amp; `prefix-fork` subagents; HMAC webhooks, silent Heartbeats, and a 6-mode calendar/holiday/formula scheduler (`./bin/che schedule`). |
 
 ---
 

@@ -92,6 +92,26 @@ FN receives a `release-fn' it must invoke once done (synchronously or async)."
       (unless (plist-get slot :busy)
         (drain)))))
 
+(defun che-tools-fs--with-file-locks (paths fn)
+  "Acquire serial write locks for canonical PATHS in sorted order, call FN.
+FN receives a single `release-all' callback."
+  (let* ((canon (sort (delete-dups
+                       (mapcar (lambda (p)
+                                 (condition-case nil (file-truename p)
+                                   (error (expand-file-name p))))
+                               paths))
+                      #'string<)))
+    (cl-labels
+        ((acquire (remaining releases)
+           (if (null remaining)
+               (funcall fn (lambda ()
+                             (dolist (rel releases) (ignore-errors (funcall rel)))))
+             (che-tools-fs--with-file-lock
+              (car remaining)
+              (lambda (rel)
+                (acquire (cdr remaining) (cons rel releases)))))))
+      (acquire canon nil))))
+
 (defun che-tools-fs--crlf-p (text)
   "Return non-nil when TEXT predominantly uses CRLF line endings."
   (and (stringp text) (string-search "\r\n" text) t))
@@ -149,13 +169,13 @@ FN receives a `release-fn' it must invoke once done (synchronously or async)."
         (mapconcat #'identity (nreverse out) "\n")))))
 
 (defun che-tools-fs--closest-line-hint (text needle)
-  "Find best approximate line number and snippet in TEXT matching NEEDLE."
+  "Find best approximate line number and 3-line surrounding context in TEXT."
   (let* ((first-ln (string-trim (or (car (split-string needle "\n")) "")))
          (tokens (split-string (downcase first-ln) "[^a-z0-9_]+" t))
          (lines (che-tools-fs--split-lines (che-tools-fs--normalize-lf text)))
+         (total (length lines))
          (best-score 0)
          (best-idx nil)
-         (best-ln nil)
          (idx 1))
     (dolist (ln lines)
       (let ((low (downcase ln))
@@ -167,10 +187,18 @@ FN receives a `release-fn' it must invoke once done (synchronously or async)."
             (when (and (>= (length tok) 2) (string-search tok low))
               (setq score (1+ score)))))
         (when (> score best-score)
-          (setq best-score score best-idx idx best-ln ln)))
+          (setq best-score score best-idx idx)))
       (setq idx (1+ idx)))
     (when (and best-idx (> best-score 0))
-      (format "Closest match at line %d: %s" best-idx (che-tools-fs--truncate-line best-ln)))))
+      (let* ((lo (max 1 (- best-idx 3)))
+             (hi (min total (+ best-idx 3)))
+             (ctx-lines
+              (cl-loop for ln-no from lo to hi
+                       collect (format "%s %4d: %s"
+                                       (if (= ln-no best-idx) ">>>" "   ")
+                                       ln-no
+                                       (che-tools-fs--truncate-line (nth (1- ln-no) lines))))))
+        (format "Closest match at line %d:\n%s" best-idx (mapconcat #'identity ctx-lines "\n"))))))
 
 (defun che-tools-fs-read (call-id args ctx-plist done-fn)
   "Execute `read' tool for CALL-ID with ARGS and CTX-PLIST."
@@ -248,7 +276,9 @@ FN receives a `release-fn' it must invoke once done (synchronously or async)."
            (unwind-protect
                (let* ((existed (file-exists-p path))
                       (old (if existed (che-host-read-file path) ""))
-                      (stats (che-tools-fs--diff-stats path (if existed 'update 'create) old content)))
+                      (diff-txt (che-tools-fs--unified-diff-snippet path old content))
+                      (base-stats (che-tools-fs--diff-stats path (if existed 'update 'create) old content))
+                      (stats (plist-put (copy-sequence base-stats) :diff diff-txt)))
                  (che-host-write-file path content)
                  (funcall done-fn
                           (che-tool-result-create
@@ -325,8 +355,9 @@ FN receives a `release-fn' it must invoke once done (synchronously or async)."
                                                     norm-new
                                                     (substring norm-orig (+ idx (length norm-old)))))))
                             (updated (che-tools-fs--restore-eol updated-lf crlf-p))
-                            (stats (che-tools-fs--diff-stats path 'update orig updated))
-                            (diff-txt (che-tools-fs--unified-diff-snippet path norm-orig updated-lf)))
+                            (diff-txt (che-tools-fs--unified-diff-snippet path norm-orig updated-lf))
+                            (base-stats (che-tools-fs--diff-stats path 'update orig updated))
+                            (stats (plist-put (copy-sequence base-stats) :diff diff-txt)))
                        (che-host-write-file path updated)
                        (funcall done-fn
                                 (che-tool-result-create
@@ -484,51 +515,70 @@ Each op plist has :op (add|update|delete), :path, and :content or :hunks."
              (paths nil))
         (unless ops
           (error "No valid patch operations found"))
-        ;; Stage & validate all operations before committing writes.
-        (dolist (op ops)
-          (let* ((kind (plist-get op :op))
-                 (abs (che-tools-fs--resolve-path (plist-get op :path) cwd)))
-            (push abs paths)
-            (pcase kind
-              ('add
-               (let* ((new-txt (or (plist-get op :content) ""))
-                      (st (che-tools-fs--diff-stats abs 'create "" new-txt)))
-                 (setq total-added (+ total-added (plist-get st :added)))
-                 (push (car (plist-get st :files)) file-stats)
-                 (push (list :op 'write :path abs :content new-txt) staged)))
-              ('delete
-               (unless (file-regular-p abs)
-                 (error "Cannot delete missing file: %s" abs))
-               (let* ((old-txt (che-host-read-file abs))
-                      (st (che-tools-fs--diff-stats abs 'delete old-txt "")))
-                 (setq total-removed (+ total-removed (plist-get st :removed)))
-                 (push (car (plist-get st :files)) file-stats)
-                 (push (list :op 'delete :path abs) staged)))
-              ('update
-               (unless (file-regular-p abs)
-                 (error "Cannot patch missing file: %s" abs))
-               (let* ((old-txt (che-host-read-file abs))
-                      (new-txt (che-tools-fs--apply-hunks old-txt (plist-get op :hunks)))
-                      (st (che-tools-fs--diff-stats abs 'update old-txt new-txt)))
-                 (setq total-added (+ total-added (plist-get st :added))
-                       total-removed (+ total-removed (plist-get st :removed)))
-                 (push (car (plist-get st :files)) file-stats)
-                 (push (list :op 'write :path abs :content new-txt) staged))))))
-        ;; Commit validated writes/deletes.
-        (dolist (act (nreverse staged))
-          (if (eq (plist-get act :op) 'delete)
-              (delete-file (plist-get act :path))
-            (che-host-write-file (plist-get act :path) (plist-get act :content))))
-        (let* ((uniq-paths (delete-dups (nreverse paths)))
-               (stats (list :added total-added :removed total-removed
-                            :files (nreverse file-stats))))
-          (funcall done-fn
-                   (che-tool-result-create
-                    :call-id call-id :name "apply_patch" :ok t
-                    :diff-stats stats
-                    :content (format "Applied patch to %d file(s) (+%d -%d lines):\n%s"
-                                     (length uniq-paths) total-added total-removed
-                                     (mapconcat #'identity uniq-paths "\n"))))))
+        ;; Acquire per-path serial write locks across all patch targets in sorted order.
+        (let ((target-paths (mapcar (lambda (op)
+                                      (che-tools-fs--resolve-path (plist-get op :path) cwd))
+                                    ops)))
+          (che-tools-fs--with-file-locks
+           target-paths
+           (lambda (release-all)
+             (unwind-protect
+                 (condition-case inner-err
+                     (progn
+                       ;; Stage & validate all operations before committing writes.
+                       (dolist (op ops)
+                         (let* ((kind (plist-get op :op))
+                                (abs (che-tools-fs--resolve-path (plist-get op :path) cwd)))
+                           (push abs paths)
+                           (pcase kind
+                             ('add
+                              (let* ((new-txt (or (plist-get op :content) ""))
+                                     (st (che-tools-fs--diff-stats abs 'create "" new-txt))
+                                     (diff-txt (che-tools-fs--unified-diff-snippet abs "" new-txt)))
+                                (setq total-added (+ total-added (plist-get st :added)))
+                                (push (plist-put (copy-sequence (car (plist-get st :files))) :diff diff-txt) file-stats)
+                                (push (list :op 'write :path abs :content new-txt) staged)))
+                             ('delete
+                              (unless (file-regular-p abs)
+                                (error "Cannot delete missing file: %s" abs))
+                              (let* ((old-txt (che-host-read-file abs))
+                                     (st (che-tools-fs--diff-stats abs 'delete old-txt ""))
+                                     (diff-txt (che-tools-fs--unified-diff-snippet abs old-txt "")))
+                                (setq total-removed (+ total-removed (plist-get st :removed)))
+                                (push (plist-put (copy-sequence (car (plist-get st :files))) :diff diff-txt) file-stats)
+                                (push (list :op 'delete :path abs) staged)))
+                             ('update
+                              (unless (file-regular-p abs)
+                                (error "Cannot patch missing file: %s" abs))
+                              (let* ((old-txt (che-host-read-file abs))
+                                     (new-txt (che-tools-fs--apply-hunks old-txt (plist-get op :hunks)))
+                                     (st (che-tools-fs--diff-stats abs 'update old-txt new-txt))
+                                     (diff-txt (che-tools-fs--unified-diff-snippet abs old-txt new-txt)))
+                                (setq total-added (+ total-added (plist-get st :added))
+                                      total-removed (+ total-removed (plist-get st :removed)))
+                                (push (plist-put (copy-sequence (car (plist-get st :files))) :diff diff-txt) file-stats)
+                                (push (list :op 'write :path abs :content new-txt) staged))))))
+                       ;; Commit validated writes/deletes.
+                       (dolist (act (nreverse staged))
+                         (if (eq (plist-get act :op) 'delete)
+                             (delete-file (plist-get act :path))
+                           (che-host-write-file (plist-get act :path) (plist-get act :content))))
+                       (let* ((uniq-paths (delete-dups (nreverse paths)))
+                              (stats (list :added total-added :removed total-removed
+                                           :files (nreverse file-stats))))
+                         (funcall done-fn
+                                  (che-tool-result-create
+                                   :call-id call-id :name "apply_patch" :ok t
+                                   :diff-stats stats
+                                   :content (format "Applied patch to %d file(s) (+%d -%d lines):\n%s"
+                                                    (length uniq-paths) total-added total-removed
+                                                    (mapconcat #'identity uniq-paths "\n"))))))
+                   (error
+                    (funcall done-fn
+                             (che-tool-result-create
+                              :call-id call-id :name "apply_patch" :ok nil
+                              :content (format "apply_patch error: %s" (error-message-string inner-err))))))
+               (funcall release-all))))))
     (error
      (funcall done-fn
               (che-tool-result-create

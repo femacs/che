@@ -19,6 +19,9 @@
 (defvar che-markdown-ansi-osc8-p t
   "When non-nil, emit OSC 8 terminal hyperlinks.")
 
+(defvar che-markdown-ansi-max-width nil
+  "Optional default maximum column width for ANSI box lines, rules, and tables.")
+
 (defun che-markdown-ansi--sgr (code text)
   "Wrap TEXT in ANSI SGR CODE when colors are enabled."
   (if che-markdown-ansi-color-p
@@ -65,8 +68,9 @@
   (let ((s (replace-regexp-in-string "\033\\]8;;[^\033]*\033\\\\" "" (or str ""))))
     (replace-regexp-in-string "\033\\[[0-9;]*m" "" s)))
 
-(defun che-markdown-ansi--render-table (block)
-  "Render table IR BLOCK with Unicode box borders and exact CJK width alignment."
+(defun che-markdown-ansi--render-table (block &optional max-width)
+  "Render table IR BLOCK with Unicode box borders and exact CJK width alignment.
+When MAX-WIDTH is non-nil, gracefully caps column widths to fit terminal."
   (let* ((headers (plist-get block :headers))
          (aligns (plist-get block :aligns))
          (rows (plist-get block :rows))
@@ -75,20 +79,41 @@
          (widths (make-vector ncols 1))
          (rendered-rows nil))
     (dolist (row all-rows)
-      (let ((r nil)
-            (i 0))
+      (let ((r nil))
         (dotimes (col ncols)
           (let* ((cell (nth col row))
                  (txt (if cell (che-markdown-ansi-render-inlines cell) ""))
                  (w (string-width (che-markdown-ansi--strip-ansi txt))))
             (when (> w (aref widths col))
               (aset widths col w))
-            (push txt r)
-            (setq i (1+ i))))
+            (push txt r)))
         (push (nreverse r) rendered-rows)))
+    ;; Shrink widest columns when total rendered width exceeds MAX-WIDTH
+    (when (and max-width (> max-width 20))
+      (let* ((chrome (+ 4 (* ncols 3) 1))
+             (avail (max ncols (- max-width chrome)))
+             (total (cl-loop for c from 0 below ncols sum (aref widths c))))
+        (while (> total avail)
+          (let ((max-i 0))
+            (dotimes (c ncols)
+              (when (> (aref widths c) (aref widths max-i))
+                (setq max-i c)))
+            (if (<= (aref widths max-i) 4)
+                (setq total avail)
+              (aset widths max-i (1- (aref widths max-i)))
+              (setq total (1- total)))))))
     (setq rendered-rows (nreverse rendered-rows))
     (cl-labels
-        ((hline (left mid right)
+        ((clip-cell (cell max-w)
+           (let ((plain (che-markdown-ansi--strip-ansi cell)))
+             (if (<= (string-width plain) max-w)
+                 cell
+               (let ((out nil) (w 0) (i 0) (len (length plain)))
+                 (while (and (< i len) (<= (+ w (char-width (aref plain i))) (max 1 (1- max-w))))
+                   (push (aref plain i) out)
+                   (setq w (+ w (char-width (aref plain i))) i (1+ i)))
+                 (concat (apply #'string (nreverse out)) "…")))))
+         (hline (left mid right)
            (che-markdown-ansi--sgr
             "90"
             (concat "  " left
@@ -101,8 +126,8 @@
             "  " (che-markdown-ansi--sgr "90" "│ ")
             (mapconcat
              (lambda (idx)
-               (let* ((cell (or (nth idx cells) ""))
-                      (w (aref widths idx))
+               (let* ((w (aref widths idx))
+                      (cell (clip-cell (or (nth idx cells) "") w))
                       (vis-w (string-width (che-markdown-ansi--strip-ansi cell)))
                       (gap (max 0 (- w vis-w)))
                       (align (or (nth idx aligns) 'left))
@@ -143,9 +168,11 @@ Only colors leading `+'/`-' as diff lines when LANG is `diff' or `patch'."
          (lambda (m) (che-markdown-ansi--sgr "35" m))
          line t t)))))
 
-(defun che-markdown-ansi-render-blocks (blocks)
-  "Render parsed Markdown IR BLOCKS into terminal ANSI string."
-  (let ((out nil))
+(defun che-markdown-ansi-render-blocks (blocks &optional max-width)
+  "Render parsed Markdown IR BLOCKS into terminal ANSI string.
+Optional MAX-WIDTH adapts box borders, horizontal rules, and table widths."
+  (let ((out nil)
+        (box-w (max 24 (or max-width che-markdown-ansi-max-width 76))))
     (dolist (b blocks)
       (push
        (pcase (plist-get b :kind)
@@ -160,17 +187,18 @@ Only colors leading `+'/`-' as diff lines when LANG is `diff' or `patch'."
                  (lang (let ((l (plist-get b :lang)))
                          (if (and l (not (string-empty-p l))) l "code")))
                  (lines (plist-get b :lines))
-                 (nlines (length lines)))
+                 (nlines (length lines))
+                 (hdr (format "  ╭─ #%d · %s · %d line%s · /copy %d "
+                              idx lang nlines (if (= nlines 1) "" "s") idx))
+                 (pad-n (max 2 (- box-w (string-width hdr))))
+                 (bot-n (max 10 (- box-w 3))))
             (concat
-             (che-markdown-ansi--sgr
-              "90"
-              (format "  ╭─ #%d · %s · %d line%s · /copy %d ────────────────\n"
-                      idx lang nlines (if (= nlines 1) "" "s") idx))
+             (che-markdown-ansi--sgr "90" (concat hdr (make-string pad-n ?─) "\n"))
              (mapconcat (lambda (ln)
                           (concat (che-markdown-ansi--sgr "90" "  │ ")
                                   (che-markdown-ansi--highlight-line ln lang) "\n"))
                         lines "")
-             (che-markdown-ansi--sgr "90" "  ╰───────────────────────────────────────────────\n"))))
+             (che-markdown-ansi--sgr "90" (concat "  ╰" (make-string bot-n ?─) "\n")))))
          ('callout
           (let* ((ckind (plist-get b :callout))
                  (sgr (pcase ckind
@@ -183,20 +211,20 @@ Only colors leading `+'/`-' as diff lines when LANG is `diff' or `patch'."
             (concat
              (che-markdown-ansi--sgr (concat "1;" sgr) (format "  ▎ [%s]\n" ckind))
              (mapconcat (lambda (child-b)
-                          (let ((s (che-markdown-ansi-render-blocks (list child-b))))
+                          (let ((s (che-markdown-ansi-render-blocks (list child-b) (max 20 (- box-w 4)))))
                             (mapconcat (lambda (ln)
                                          (if (string-empty-p ln) ""
                                            (concat (che-markdown-ansi--sgr sgr "  ▎ ") ln "\n")))
                                        (split-string s "\n" t) "")))
                         (plist-get b :children) ""))))
          ('quote
-          (let ((inner (che-markdown-ansi-render-blocks (plist-get b :children))))
+          (let ((inner (che-markdown-ansi-render-blocks (plist-get b :children) (max 20 (- box-w 4)))))
             (mapconcat (lambda (ln)
                          (if (string-empty-p ln) ""
                            (concat (che-markdown-ansi--sgr "90" "  ▎ ")
                                    (che-markdown-ansi--sgr "3" ln) "\n")))
                        (split-string inner "\n" t) "")))
-         ('table (che-markdown-ansi--render-table b))
+         ('table (che-markdown-ansi--render-table b box-w))
          ('list-item
           (let* ((depth (or (plist-get b :depth) 0))
                  (pad (make-string (* depth 2) ?\s))
@@ -212,7 +240,7 @@ Only colors leading `+'/`-' as diff lines when LANG is `diff' or `patch'."
           (concat (che-markdown-ansi--sgr "90" "  $$\n")
                   (che-markdown-ansi--sgr "35" (format "  %s\n" (plist-get b :raw)))
                   (che-markdown-ansi--sgr "90" "  $$\n")))
-         ('rule (che-markdown-ansi--sgr "90" (concat "  " (make-string 56 ?─) "\n")))
+         ('rule (che-markdown-ansi--sgr "90" (concat "  " (make-string (max 16 (- box-w 4)) ?─) "\n")))
          ('blank "\n")
          ('paragraph
           (concat (che-markdown-ansi-render-inlines (plist-get b :inlines)) "\n"))

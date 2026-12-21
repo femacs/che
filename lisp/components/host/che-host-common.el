@@ -208,6 +208,16 @@
 (defun che-host--spawn-kill-tree (proc)
   "Best-effort terminate PROC and any descendants."
   (when (and proc (process-live-p proc))
+    (let ((pid (ignore-errors (process-id proc))))
+      (when (and (integerp pid) (> pid 0) (che-host-executable-find "pkill"))
+        (let ((process-connection-type nil))
+          (ignore-errors
+            (make-process
+             :name "che-kill-tree"
+             :connection-type 'pipe
+             :command (list "pkill" "-TERM" "-P" (number-to-string pid))
+             :noquery t
+             :sentinel #'ignore)))))
     (ignore-errors (delete-process proc))))
 
 (cl-defun che-host-spawn (spec on-stdout on-stderr on-exit)
@@ -258,43 +268,45 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
                                  (che-host--spawn-kill-tree main-proc))
                              (funcall on-stderr chunk))))))))
     (setq main-proc
-          (make-process
-           :name (file-name-nondirectory (car argv))
-           :command argv
-           :buffer nil
-           :stderr (or stderr-proc err-buf)
-           :noquery t
-           :coding coding
-           :filter (lambda (_p chunk)
-                     (when (and (not cancelled) (not truncated) on-stdout
-                                (stringp chunk) (> (length chunk) 0))
-                       (setq out-bytes (+ out-bytes (string-bytes chunk)))
-                       (if (> out-bytes max-bytes)
-                           (progn
-                             (setq truncated t)
-                             (che-host--spawn-kill-tree main-proc))
-                         (funcall on-stdout chunk))))
-           :sentinel (lambda (p event)
-                       (when (and (not exited) (not (process-live-p p)))
-                         (setq exited t)
-                         (when (and (null stderr-proc) (buffer-live-p err-buf) on-stderr (not cancelled))
-                           (let ((err-txt (with-current-buffer err-buf (buffer-string))))
-                             (when (> (length err-txt) 0)
-                               (funcall on-stderr err-txt))))
-                         (when (and stderr-proc (process-live-p stderr-proc))
-                           (ignore-errors (delete-process stderr-proc)))
-                         (when (buffer-live-p err-buf)
-                           (ignore-errors (kill-buffer err-buf)))
-                         (let* ((status (process-status p))
-                                (code (if (fboundp 'process-exit-status) (process-exit-status p) 0))
-                                (sig (cond (cancelled 'cancelled)
-                                           (truncated 'output-limit)
-                                           ((eq status 'signal) event)
-                                           (t nil))))
-                           (when (and on-exit (not cancelled))
-                             (funcall on-exit code sig))
-                           (when (and on-exit cancelled)
-                             (funcall on-exit (or code 130) 'cancelled)))))))
+          (let ((process-connection-type nil))
+            (make-process
+             :name (file-name-nondirectory (car argv))
+             :connection-type 'pipe
+             :command argv
+             :buffer nil
+             :stderr (or stderr-proc err-buf)
+             :noquery t
+             :coding coding
+             :filter (lambda (_p chunk)
+                       (when (and (not cancelled) (not truncated) on-stdout
+                                  (stringp chunk) (> (length chunk) 0))
+                         (setq out-bytes (+ out-bytes (string-bytes chunk)))
+                         (if (> out-bytes max-bytes)
+                             (progn
+                               (setq truncated t)
+                               (che-host--spawn-kill-tree main-proc))
+                           (funcall on-stdout chunk))))
+             :sentinel (lambda (p event)
+                         (when (and (not exited) (not (process-live-p p)))
+                           (setq exited t)
+                           (when (and (null stderr-proc) (buffer-live-p err-buf) on-stderr (not cancelled))
+                             (let ((err-txt (with-current-buffer err-buf (buffer-string))))
+                               (when (> (length err-txt) 0)
+                                 (funcall on-stderr err-txt))))
+                           (when (and stderr-proc (process-live-p stderr-proc))
+                             (ignore-errors (delete-process stderr-proc)))
+                           (when (buffer-live-p err-buf)
+                             (ignore-errors (kill-buffer err-buf)))
+                           (let* ((status (process-status p))
+                                  (code (if (fboundp 'process-exit-status) (process-exit-status p) 0))
+                                  (sig (cond (cancelled 'cancelled)
+                                             (truncated 'output-limit)
+                                             ((eq status 'signal) event)
+                                             (t nil))))
+                             (when (and on-exit (not cancelled))
+                               (funcall on-exit code sig))
+                             (when (and on-exit cancelled)
+                               (funcall on-exit (or code 130) 'cancelled))))))))
     (list :pid (and main-proc (ignore-errors (process-id main-proc)))
           :process main-proc
           :live-p (lambda () (and main-proc (process-live-p main-proc)))
@@ -815,12 +827,43 @@ Returns client handle (:send fn :close fn)."
     ;; Avoid synchronous call-process — rely on fd probe only via async or env.
     nil)))
 
+(defvar che-host--tty-cached-size nil
+  "Cached `(COLS . ROWS)' pair last read asynchronously via `stty size'.")
+
 (defun che-host-tty-size ()
   "Return (COLS . ROWS) for current terminal."
-  (let ((cols (string-to-number (or (getenv "COLUMNS") "")))
-        (rows (string-to-number (or (getenv "LINES") ""))))
-    (cons (if (> cols 0) cols (if (fboundp 'frame-width) (frame-width) 80))
-          (if (> rows 0) rows (if (fboundp 'frame-height) (frame-height) 24)))))
+  (if (and (consp che-host--tty-cached-size)
+           (> (car che-host--tty-cached-size) 0)
+           (> (cdr che-host--tty-cached-size) 0))
+      che-host--tty-cached-size
+    (let ((cols (string-to-number (or (getenv "COLUMNS") "")))
+          (rows (string-to-number (or (getenv "LINES") ""))))
+      (cons (if (> cols 0) cols (if (fboundp 'frame-width) (frame-width) 80))
+            (if (> rows 0) rows (if (fboundp 'frame-height) (frame-height) 24))))))
+
+(defun che-host-tty-refresh-size (&optional on-done)
+  "Asynchronously query live terminal size via `stty size' and update cache.
+Calls optional ON-DONE with `(COLS . ROWS)' or nil."
+  (if (or che-host--test-stdin-fn
+          (not (che-host-executable-find "stty")))
+      (when on-done (funcall on-done che-host--tty-cached-size))
+    (let ((tty-dev (che-host--tty-device))
+          (acc nil))
+      (che-host-spawn
+       (list :argv (list "sh" "-c" "trap '' TTOU; stty size < \"$1\"" "_" tty-dev))
+       (lambda (ch) (push ch acc))
+       nil
+       (lambda (code _sig)
+         (let* ((out (string-trim (apply #'concat (nreverse acc))))
+                (sz (when (and (eql code 0)
+                               (string-match "\\`\\([0-9]+\\)[ \t]+\\([0-9]+\\)\\'" out))
+                      (let ((r (string-to-number (match-string 1 out)))
+                            (c (string-to-number (match-string 2 out))))
+                        (when (and (> c 0) (> r 0))
+                          (cons c r))))))
+           (when sz
+             (setq che-host--tty-cached-size sz))
+           (when on-done (funcall on-done sz))))))))
 
 (defun che-host--tty-device ()
   "Return controlling TTY device path if known, or `/dev/tty'."
@@ -856,20 +899,20 @@ Calls optional ON-DONE with non-nil on success."
             (setq che-host--saved-stty nil)
             (che-host-spawn
              (list :argv (if (and (stringp saved) (not (string-empty-p saved)))
-                             (list "sh" "-c" "stty \"$2\" < \"$1\"" "_" tty-dev saved)
-                           (list "sh" "-c" "stty sane < \"$1\"" "_" tty-dev)))
+                             (list "sh" "-c" "trap '' TTOU; stty \"$2\" < \"$1\"" "_" tty-dev saved)
+                           (list "sh" "-c" "trap '' TTOU; stty sane < \"$1\"" "_" tty-dev)))
              nil nil
              (lambda (code _sig) (when on-done (funcall on-done (eql code 0))))))
         (let ((acc nil))
           (che-host-spawn
-           (list :argv (list "sh" "-c" "stty -g < \"$1\"" "_" tty-dev))
+           (list :argv (list "sh" "-c" "trap '' TTOU; stty -g < \"$1\"" "_" tty-dev))
            (lambda (ch) (push ch acc))
            nil
            (lambda (code _sig)
              (when (eql code 0)
                (setq che-host--saved-stty (string-trim (apply #'concat (nreverse acc)))))
              (che-host-spawn
-              (list :argv (list "sh" "-c" "stty -icanon -echo -isig min 1 time 0 < \"$1\"" "_" tty-dev))
+              (list :argv (list "sh" "-c" "trap '' TTOU; stty -icanon -echo -isig min 1 time 0 < \"$1\"" "_" tty-dev))
               nil nil
               (lambda (c2 _s2) (when on-done (funcall on-done (eql c2 0))))))))))))
 

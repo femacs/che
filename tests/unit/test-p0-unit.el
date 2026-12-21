@@ -87,5 +87,30 @@
             (should (string= (che-types-alist-get (car (last msgs)) 'role) "tool"))))
       (delete-directory tmp t))))
 
+(ert-deftest che-p0-unit-policy-session-allow-tool ()
+  "Per-tool session approval allows only that tool without escalating to full-auto."
+  (let* ((tmp (make-temp-file "che-p0-pol-" t))
+         (sess (che-session-create :profile "p0p" :cwd tmp :root tmp :approve-mode 'default)))
+    (unwind-protect
+        (progn
+          (should (eq (plist-get (che-policy-evaluate
+                                  (list :tool "bash" :args '((command . "echo 1"))
+                                        :mode 'default :workspace tmp :session sess))
+                                 :decision)
+                      'ask))
+          (che-policy-allow-tool-for-session sess "bash")
+          (should (eq (che-session-approve-mode sess) 'default))
+          (should (eq (plist-get (che-policy-evaluate
+                                  (list :tool "bash" :args '((command . "echo 1"))
+                                        :mode 'default :workspace tmp :session sess))
+                                 :decision)
+                      'allow))
+          (should (eq (plist-get (che-policy-evaluate
+                                  (list :tool "write" :args '((path . "a.txt"))
+                                        :mode 'default :workspace tmp :session sess))
+                                 :decision)
+                      'ask)))
+      (delete-directory tmp t))))
+
 (provide 'test-p0-unit)
 ;;; test-p0-unit.el ends here

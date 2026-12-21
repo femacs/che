@@ -271,14 +271,23 @@
          (profile (plist-get rt :profile))
          (cwd (plist-get rt :cwd))
          (root-dir (plist-get rt :root-dir))
+         (sess-id (alist-get "session" flags nil nil #'string=))
+         (sdir (when sess-id
+                 (expand-file-name
+                  sess-id (che-config-profile-subdir profile "sessions" root-dir))))
+         (existing-sess (when (and sdir (file-directory-p sdir))
+                          (che-session-open sdir root-dir)))
          (provider (or (alist-get "provider" flags nil nil #'string=)
+                       (and existing-sess (che-session-provider existing-sess))
                        (alist-get 'default_provider cfg)
                        "openai"))
          (model (or (alist-get "model" flags nil nil #'string=)
+                    (and existing-sess (che-session-model existing-sess))
                     (alist-get 'default_model cfg)))
          (mode (che-policy-normalize-mode
                 (or (alist-get "mode" flags nil nil #'string=)
                     (alist-get "approve" flags nil nil #'string=)
+                    (and existing-sess (che-session-approve-mode existing-sess))
                     (alist-get 'approve_mode cfg)
                     'auto-workspace)))
          (fmt (alist-get "output-format" flags nil nil #'string=))
@@ -292,16 +301,11 @@
                            (string-to-number cw)))
          (base-url (alist-get "base-url" flags nil nil #'string=))
          (api-key (alist-get "api-key" flags nil nil #'string=))
-         (sess-id (alist-get "session" flags nil nil #'string=))
-         (sdir (when sess-id
-                 (expand-file-name
-                  sess-id (che-config-profile-subdir profile "sessions" root-dir))))
-         (session (if (and sdir (file-directory-p sdir))
-                      (che-session-open sdir root-dir)
-                    (che-session-create :id sess-id :profile profile :cwd cwd
-                                        :provider (if (symbolp provider) provider (intern provider))
-                                        :model model
-                                        :approve-mode mode :root root-dir)))
+         (session (or existing-sess
+                      (che-session-create :id sess-id :profile profile :cwd cwd
+                                          :provider (if (symbolp provider) provider (intern provider))
+                                          :model model
+                                          :approve-mode mode :root root-dir)))
          (rules (che-rules-load cwd profile nil root-dir))
          (skills (che-skills-discover cwd profile nil root-dir))
          (done nil)
@@ -370,6 +374,26 @@
             (princ (che-base-cli-format-summary-card summary))))
         (if (memq status '(done max-steps)) 0 1)))))
 
+(defun che-base-cli--enrich-tui-runtime (rt flags)
+  "Return RT plist enriched with CLI FLAGS for TUI sessions."
+  (let ((out (copy-sequence rt)))
+    (when-let* ((v (alist-get "provider" flags nil nil #'string=)))
+      (setq out (plist-put out :provider v)))
+    (when-let* ((v (alist-get "model" flags nil nil #'string=)))
+      (setq out (plist-put out :model v)))
+    (when-let* ((v (alist-get "base-url" flags nil nil #'string=)))
+      (setq out (plist-put out :base-url v)))
+    (when-let* ((v (alist-get "api-key" flags nil nil #'string=)))
+      (setq out (plist-put out :api-key v)))
+    (when-let* ((v (or (alist-get "mode" flags nil nil #'string=)
+                       (alist-get "approve" flags nil nil #'string=))))
+      (setq out (plist-put out :mode v)))
+    (when-let* ((v (alist-get "reasoning-effort" flags nil nil #'string=)))
+      (setq out (plist-put out :reasoning-effort v)))
+    (when-let* ((v (alist-get "context-window" flags nil nil #'string=)))
+      (setq out (plist-put out :context-window (string-to-number v))))
+    out))
+
 (defun che-base-cli-main (&optional args runtime)
   "Execute CLI dispatch for ARGS using optional pre-built RUNTIME."
   (let* ((parsed (che-base-cli-parse-args (or args (che-base-cli--raw-args))))
@@ -416,7 +440,8 @@
           ("self"
            (or (che-base-cli--cmd-self rt pos flags) 0))
           ("tui"
-           (che-base-tui-start rt)
+           (let ((tui-rt (che-base-cli--enrich-tui-runtime rt flags)))
+             (che-base-tui-start tui-rt))
            0)
           ("run"
            (che-base-cli--cmd-run rt pos flags))
@@ -437,7 +462,9 @@
                 rt nil
                 (cons (cons "session" (che-session-id target)) flags)))
               ((che-host-stdin-tty-p)
-               (che-base-tui-start (append (list :resume-session target) rt))
+               (che-base-tui-start
+                (append (list :resume-session target)
+                        (che-base-cli--enrich-tui-runtime rt flags)))
                0)
               (t
                (princ (format "Resumed session %s (%d entries)\n"

@@ -116,6 +116,16 @@
       (when (string= tool-name "apply_patch")
         (che-types-alist-get args 'cwd))))
 
+(defun che-policy-allow-tool-for-session (session tool)
+  "Grant session-scoped approval for TOOL on SESSION without full-auto."
+  (when (and session (stringp tool) (not (string-empty-p tool)))
+    (let* ((meta (che-session-runtime-meta session))
+           (cur (plist-get meta :session-allow-tools))
+           (next (if (member tool cur) cur (cons tool cur))))
+      (setf (che-session-runtime-meta session)
+            (plist-put meta :session-allow-tools next))
+      next)))
+
 (defun che-policy-evaluate (req)
   "Evaluate authorization request plist REQ synchronously.
 REQ keys: :tool :args :mode :workspace :rules :session :generation.
@@ -175,6 +185,12 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
      ;; Read-only tools are always allowed outside strict deny rules.
      ((member tool che-policy-readonly-tools)
       (list :decision 'allow :reason "Read-only inspection tool"))
+     ;; Per-tool session approvals granted via interactive [Session]/[a] choice.
+     ((and session
+           (member tool (plist-get (che-session-runtime-meta session) :session-allow-tools)))
+      (list :decision 'allow
+            :reason (format "Session-approved tool `%s'" tool)
+            :rule-id "session-allow-tool"))
      ;; Auto-workspace allows mutations strictly inside workspace and safe read bash.
      ((eq mode 'auto-workspace)
       (cond

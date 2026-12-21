@@ -177,11 +177,10 @@
       ('image
        (let* ((alt (or (plist-get node :alt) ""))
               (url (or (plist-get node :url) ""))
-              (raw (or (plist-get node :raw) (format "![%s](%s)" alt url))))
-         (insert (che-markdown-emacs--invis raw)
-                 (propertize (format "[image: %s]" (if (string-empty-p alt) url alt))
-                             'face 'font-lock-constant-face
-                             'help-echo url))))
+              (raw (or (plist-get node :raw) (format "![%s](%s)" alt url)))
+              (label (propertize (format "[image: %s]" (if (string-empty-p alt) url alt))
+                                 'face 'font-lock-constant-face)))
+         (insert (propertize raw 'display label 'help-echo url))))
       ('link
        (let* ((url (or (plist-get node :url) ""))
               (ref (che-markdown-emacs--parse-file-ref url))
@@ -279,13 +278,14 @@ Respects optional ALIGNS list (`left', `center', `right')."
                             'che-fold-ov ov
                             'face 'button)))))
 
-(defun che-markdown-emacs--insert-prefixed-children (children prefix face)
-  "Render block CHILDREN recursively with PREFIX styled in FACE on each line."
+(defun che-markdown-emacs--insert-prefixed-children (children raw-prefix vis-prefix face)
+  "Render block CHILDREN with lossless RAW-PREFIX displayed as VIS-PREFIX."
   (let ((rendered (with-temp-buffer
                     (che-markdown-emacs-insert-blocks children)
                     (buffer-string))))
     (dolist (ln (split-string (string-trim-right rendered "\n") "\n"))
-      (insert (propertize prefix 'face face) ln "\n"))))
+      (insert (propertize raw-prefix 'display (propertize vis-prefix 'face face))
+              ln "\n"))))
 
 (defun che-markdown-emacs-insert-blocks (blocks)
   "Insert parsed Markdown BLOCKS into current Emacs buffer with rich properties."
@@ -307,8 +307,8 @@ Respects optional ALIGNS list (`left', `center', `right')."
       ('blank
        (insert "\n"))
       ('rule
-       (insert (che-markdown-emacs--invis (or (plist-get b :raw) "---"))
-               (propertize (make-string 56 ?─) 'face 'shadow)
+       (insert (propertize (or (plist-get b :raw) "---")
+                           'display (propertize (make-string 56 ?─) 'face 'shadow))
                "\n"))
       ('math-block
        (let ((delim (or (plist-get b :delim) "$$"))
@@ -325,26 +325,27 @@ Respects optional ALIGNS list (`left', `center', `right')."
               (pad (make-string (* depth 2) ?\s))
               (marker (or (plist-get b :marker) "•"))
               (chk (plist-get b :checkbox))
-              (raw-prefix (concat pad
-                                  (if (string= marker "•") "- " (concat marker " "))
-                                  (pcase chk
-                                    ('checked "[x] ")
-                                    ('unchecked "[ ] ")
-                                    (_ ""))))
+              (raw-prefix (or (plist-get b :raw-prefix)
+                              (concat pad
+                                      (if (string= marker "•") "- " (concat marker " "))
+                                      (pcase chk
+                                        ('checked "[x] ")
+                                        ('unchecked "[ ] ")
+                                        (_ "")))))
               (vis-marker (concat pad marker " "
                                   (pcase chk
                                     ('checked "☑ ")
                                     ('unchecked "☐ ")
                                     (_ "")))))
-         (insert (che-markdown-emacs--invis raw-prefix)
-                 (propertize vis-marker 'face 'font-lock-keyword-face 'display vis-marker))
+         (insert (propertize raw-prefix
+                             'display (propertize vis-marker 'face 'font-lock-keyword-face)))
          (che-markdown-emacs--insert-inlines (plist-get b :inlines))
          (insert "\n")))
       ('quote
        (let ((children (plist-get b :children)))
          (if children
-             (che-markdown-emacs--insert-prefixed-children children "┃ " 'shadow)
-           (insert (propertize "┃ " 'face 'shadow))
+             (che-markdown-emacs--insert-prefixed-children children "> " "┃ " 'shadow)
+           (insert (propertize "> " 'display (propertize "┃ " 'face 'shadow)))
            (che-markdown-emacs--insert-inlines (plist-get b :inlines))
            (insert "\n"))))
       ('callout
@@ -356,12 +357,16 @@ Respects optional ALIGNS list (`left', `center', `right')."
                       ("IMPORTANT" 'font-lock-keyword-face)
                       (_ 'font-lock-constant-face)))
               (children (plist-get b :children)))
-         (insert (propertize (format "┌─ [%s]\n" tag) 'face (list :inherit face :weight 'bold)))
+         (insert (propertize (format "> [!%s]\n" tag)
+                             'display (propertize (format "┌─ [%s]\n" tag)
+                                                  'face (list :inherit face :weight 'bold))))
          (if children
-             (che-markdown-emacs--insert-prefixed-children children "│ " face)
+             (che-markdown-emacs--insert-prefixed-children children "> " "│ " face)
            (dolist (ln (plist-get b :lines))
-             (insert (propertize "│ " 'face face) ln "\n")))
-         (insert (propertize "└─\n" 'face face))))
+             (insert (propertize "> " 'display (propertize "│ " 'face face)) ln "\n")))
+         (when (> (point) (point-min))
+           (let ((ov (make-overlay (1- (point)) (point))))
+             (overlay-put ov 'after-string (propertize "└─\n" 'face face))))))
       ('table
        (che-markdown-emacs--render-table (plist-get b :headers)
                                          (plist-get b :rows)

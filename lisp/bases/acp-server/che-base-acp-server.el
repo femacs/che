@@ -71,10 +71,13 @@
     ;; Handle client JSON-RPC responses to outbound `session/request_permission'
     (when (and (null method) id perms)
       (let* ((key (format "%s" id))
-             (cont (gethash key perms)))
-        (when cont
+             (entry (gethash key perms)))
+        (when entry
           (remhash key perms)
-          (let* ((res (che-types-alist-get msg 'result))
+          (let* ((cont (if (and (listp entry) (plist-get entry :cont))
+                           (plist-get entry :cont)
+                         entry))
+                 (res (che-types-alist-get msg 'result))
                  (outcome (and (listp res) (che-types-alist-get res 'outcome)))
                  (dec (or (and (listp outcome) (che-types-alist-get outcome 'decision))
                           (and (listp res) (che-types-alist-get res 'decision))
@@ -138,11 +141,22 @@
                                        (reason . ,(or (plist-get dec :reason) ""))))))))
           ("session/cancel"
            (let* ((sid (che-types-alist-get params 'sessionId))
-                  (handle (gethash sid runs)))
+                  (handle (gethash sid runs))
+                  (stale-keys nil))
+             (maphash (lambda (k entry)
+                        (when (and (listp entry) (equal (plist-get entry :session-id) sid))
+                          (push k stale-keys)))
+                      perms)
+             (dolist (k stale-keys)
+               (let ((entry (gethash k perms)))
+                 (remhash k perms)
+                 (when-let* ((cont (and (listp entry) (plist-get entry :cont))))
+                   (ignore-errors (funcall cont "deny")))))
              (when handle
-               (funcall (plist-get handle :abort)))
+               (funcall (plist-get handle :abort))
+               (remhash sid runs))
              (when id
-               (che-base-acp--reply send-fn id `((cancelled . ,(if handle t :false)))))))
+               (che-base-acp--reply send-fn id `((cancelled . ,(if (or handle stale-keys) t :false)))))))
           ("session/prompt"
            (let* ((sid (che-types-alist-get params 'sessionId))
                   (sess (gethash sid sessions))
@@ -166,15 +180,17 @@
                                        (args (plist-get req :args)))
                                   (plist-put state :next-perm-id pid)
                                   (puthash req-id
-                                           (lambda (decision)
-                                             (pcase (downcase (format "%s" decision))
-                                               ((or "allow" "allow_once" "selected")
-                                                (funcall reply t "approved by ACP client"))
-                                               ("allow_session"
-                                                (setf (che-session-approve-mode sess) 'full-auto)
-                                                (funcall reply t "approved for session by ACP client"))
-                                               (_
-                                                (funcall reply nil "denied by ACP client"))))
+                                           (list :session-id sid
+                                                 :cont
+                                                 (lambda (decision)
+                                                   (pcase (downcase (format "%s" decision))
+                                                     ((or "allow" "allow_once" "selected")
+                                                      (funcall reply t "approved by ACP client"))
+                                                     ("allow_session"
+                                                      (setf (che-session-approve-mode sess) 'full-auto)
+                                                      (funcall reply t "approved for session by ACP client"))
+                                                     (_
+                                                      (funcall reply nil "denied by ACP client")))))
                                            perms)
                                   (funcall send-fn
                                            (concat (che-host-json-encode

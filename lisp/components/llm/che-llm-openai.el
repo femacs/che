@@ -181,7 +181,8 @@
          (api-key (plist-get req :api-key))
          (messages (plist-get req :messages))
          (tools (plist-get req :tools))
-         (max-tok (plist-get req :max-output-tokens))
+         (max-tok (or (plist-get req :max-output-tokens)
+                      (plist-get req :max-tokens)))
          (effort (plist-get req :reasoning-effort))
          (input-items nil)
          (headers (append
@@ -213,7 +214,9 @@
          ((string= role "tool")
           (push (list (cons 'type "function_call_output")
                       (cons 'call_id (or call-id ""))
-                      (cons 'output (che-llm-openai--content-to-text content)))
+                      (cons 'output (if (che-llm-openai--has-image-p content)
+                                        (che-llm-openai--format-responses-content content)
+                                      (che-llm-openai--content-to-text content))))
                 input-items))
          (t
           (push (list (cons 'role role)

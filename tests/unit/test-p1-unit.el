@@ -62,5 +62,18 @@
               "{\"results\":[{\"title\":\"T\",\"url\":\"https://u.test\",\"snippet\":\"S\"}]}" 1000)))
     (should (string-match-p "\\[T\\](https://u\\.test)" res))))
 
+(ert-deftest che-p1-unit-working-state-todos-and-errors ()
+  "Working-state extractor retains files, pending todos, and failed tool errors."
+  (let* ((e1 (che-session-entry-create
+              :id "1" :type 'todos
+              :payload '((items . [((status . "in_progress") (text . "fix-pty"))
+                                   ((status . "done") (text . "old"))]))))
+         (e2 (che-session-entry-create
+              :id "2" :type 'tool_result
+              :payload '((name . "edit") (ok . :false) (content . "not found"))))
+         (ws (che-context-compact-extract-working-state (list e1 e2))))
+    (should (equal (plist-get ws :todos) '("[in_progress] fix-pty")))
+    (should (equal (plist-get ws :errors) '("edit: not found")))))
+
 (provide 'test-p1-unit)
 ;;; test-p1-unit.el ends here

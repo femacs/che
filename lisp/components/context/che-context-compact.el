@@ -49,11 +49,16 @@
       tok)))
 
 (defun che-context-compact--active-slice (entries)
-  "Return active slice of ENTRIES from latest compaction's `first_kept_id'."
-  (let ((last-comp nil))
+  "Return active slice of ENTRIES from latest compaction's `first_kept_id'.
+If null/missing, returns entries strictly after latest compaction."
+  (let ((last-comp nil)
+        (last-comp-idx -1)
+        (idx 0))
     (dolist (e entries)
       (when (eq (che-session-entry-type e) 'compaction)
-        (setq last-comp e)))
+        (setq last-comp e
+              last-comp-idx idx))
+      (setq idx (1+ idx)))
     (if (null last-comp)
         entries
       (let* ((pl (che-session-entry-payload last-comp))
@@ -67,7 +72,13 @@
               (setq found t))
             (when (and found (not (eq (che-session-entry-type e) 'compaction)))
               (push e tail))))
-        (cons last-comp (nreverse tail))))))
+        (if found
+            (cons last-comp (nreverse tail))
+          (let ((after-tail nil))
+            (dolist (e (nthcdr (1+ last-comp-idx) entries))
+              (unless (eq (che-session-entry-type e) 'compaction)
+                (push e after-tail)))
+            (cons last-comp (nreverse after-tail))))))))
 
 (defun che-context-compact-extract-working-set (entries)
   "Extract unique file paths touched by recent tool calls in ENTRIES."
@@ -85,12 +96,70 @@
                   (cl-pushnew fp files :test #'equal))))))))
     (nreverse files)))
 
+(defun che-context-compact-extract-working-state (entries)
+  "Extract full active working state plist (:files :todos :errors) from ENTRIES."
+  (let ((files (che-context-compact-extract-working-set entries))
+        (todos nil)
+        (errors nil))
+    (dolist (e entries)
+      (let ((tp (che-session-entry-type e))
+            (pl (che-session-entry-payload e)))
+        (pcase tp
+          ('todos
+           (let ((raw-items (che-types-alist-get pl 'items)))
+             (setq todos nil)
+             (dolist (it (if (vectorp raw-items) (append raw-items nil) raw-items))
+               (when (listp it)
+                 (let ((st (format "%s" (or (che-types-alist-get it 'status) "pending")))
+                       (txt (or (che-types-alist-get it 'text)
+                                (che-types-alist-get it 'title) "")))
+                   (unless (member (downcase st) '("done" "completed" "cancelled"))
+                     (push (format "[%s] %s" st txt) todos)))))))
+          ('assistant
+           (when-let* ((tcs (che-types-alist-get pl 'tool_calls)))
+             (dolist (tc (if (vectorp tcs) (append tcs nil) tcs))
+               (when (and (listp tc) (equal (che-types-alist-get tc 'name) "todo"))
+                 (let* ((args (che-types-alist-get tc 'arguments))
+                        (raw-items (and (listp args) (che-types-alist-get args 'items))))
+                   (when raw-items
+                     (setq todos nil)
+                     (dolist (it (if (vectorp raw-items) (append raw-items nil) raw-items))
+                       (when (listp it)
+                         (let ((st (format "%s" (or (che-types-alist-get it 'status) "pending")))
+                               (txt (or (che-types-alist-get it 'text)
+                                        (che-types-alist-get it 'content)
+                                        (che-types-alist-get it 'title) "")))
+                           (unless (member (downcase st) '("done" "completed" "cancelled"))
+                             (push (format "[%s] %s" st txt) todos)))))))))))
+          ('tool_result
+           (let ((ok (che-types-alist-get pl 'ok)))
+             (when (or (null ok) (eq ok :false))
+               (let* ((nm (or (che-types-alist-get pl 'name) "tool"))
+                      (ct (or (che-types-alist-get pl 'content) ""))
+                      (snip (if (> (length ct) 120) (concat (substring ct 0 117) "...") ct)))
+                 (push (format "%s: %s" nm snip) errors))))))))
+    (list :files files
+          :todos (nreverse todos)
+          :errors (cl-subseq (nreverse errors) 0 (min 5 (length errors))))))
+
 (defun che-context-compact-needed-p (session context-window &optional latest-input-tokens)
-  "Return non-nil when SESSION active entries reach 80% of CONTEXT-WINDOW."
+  "Return non-nil when SESSION active entries reach 80% of CONTEXT-WINDOW.
+Calibrates with LATEST-INPUT-TOKENS plus delta entries since last reply."
   (let* ((win (max 2048 (or context-window 128000)))
          (active (che-context-compact--active-slice (che-session-entries session)))
-         (est (max (or latest-input-tokens 0)
-                   (che-context-compact--estimate-tokens active))))
+         (local-est (che-context-compact--estimate-tokens active))
+         (calibrated
+          (if (and (integerp latest-input-tokens) (> latest-input-tokens 0))
+              (let ((delta nil))
+                (dolist (e (reverse active))
+                  (if (eq (che-session-entry-type e) 'assistant)
+                      (setq delta (or delta :stop))
+                    (unless (eq delta :stop)
+                      (push e delta))))
+                (setq delta (if (eq delta :stop) nil delta))
+                (+ latest-input-tokens (che-context-compact--estimate-tokens delta)))
+            0))
+         (est (max calibrated local-est)))
     (>= est (truncate (* win che-context-compact-trigger-ratio)))))
 
 (defun che-context-compact--safe-cut-index (entries keep-budget)
@@ -124,10 +193,13 @@
 
 (defun che-context-compact-fallback-summary (dropped-entries)
   "Deterministic extractive fallback summary preserving active working set."
-  (let ((users nil)
-        (tools nil)
-        (active-files (che-context-compact-extract-working-set dropped-entries))
-        (last-assistant nil))
+  (let* ((wstate (che-context-compact-extract-working-state dropped-entries))
+         (active-files (plist-get wstate :files))
+         (active-todos (plist-get wstate :todos))
+         (recent-errors (plist-get wstate :errors))
+         (users nil)
+         (tools nil)
+         (last-assistant nil))
     (dolist (e dropped-entries)
       (let ((tp (che-session-entry-type e))
             (pl (che-session-entry-payload e)))
@@ -158,6 +230,12 @@
      (when active-files
        (format "- Active working set: %s\n"
                (string-join (cl-subseq active-files 0 (min 20 (length active-files))) ", ")))
+     (when active-todos
+       (format "- Open todos: %s\n"
+               (string-join (cl-subseq active-todos 0 (min 10 (length active-todos))) "; ")))
+     (when recent-errors
+       (format "- Recent tool errors: %s\n"
+               (string-join recent-errors " | ")))
      (when tools
        (format "- Tools used: %s\n" (string-join (sort tools #'string<) ", ")))
      (when last-assistant

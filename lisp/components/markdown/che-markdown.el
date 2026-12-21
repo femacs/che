@@ -416,24 +416,28 @@
             (setq i end)))
 
          ;; Unordered list item (+ optional checkbox)
-         ((string-match "\\`\\([ \t]*\\)[-*+][ \t]+\\(\\[[ xX]\\][ \t]+\\)?\\(.*\\)\\'" line)
-          (let* ((indent (match-string 1 line))
-                 (chk (match-string 2 line))
-                 (body (match-string 3 line))
+         ((string-match "\\`\\(\\([ \t]*\\)[-*+][ \t]+\\(\\[[ xX]\\][ \t]+\\)?\\)\\(.*\\)\\'" line)
+          (let* ((raw-pfx (match-string 1 line))
+                 (indent (match-string 2 line))
+                 (chk (match-string 3 line))
+                 (body (match-string 4 line))
                  (depth (/ (string-width indent) 2)))
             (push (list :kind 'list-item :depth depth :marker "•"
+                        :raw-prefix raw-pfx
                         :checkbox (when chk (if (string-match-p "[xX]" chk) 'checked 'unchecked))
                         :inlines (che-markdown-parse-inlines body))
                   blocks)
             (setq i (1+ i))))
 
          ;; Ordered list item
-         ((string-match "\\`\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\(.*\\)\\'" line)
-          (let* ((indent (match-string 1 line))
-                 (num (match-string 2 line))
-                 (body (match-string 3 line))
+         ((string-match "\\`\\(\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\)\\(.*\\)\\'" line)
+          (let* ((raw-pfx (match-string 1 line))
+                 (indent (match-string 2 line))
+                 (num (match-string 3 line))
+                 (body (match-string 4 line))
                  (depth (/ (string-width indent) 2)))
             (push (list :kind 'list-item :depth depth :marker num
+                        :raw-prefix raw-pfx
                         :inlines (che-markdown-parse-inlines body))
                   blocks)
             (setq i (1+ i))))
@@ -567,9 +571,10 @@ and blockquotes so incremental renderers never commit partial constructs."
             (setq stable consumed))))))
     (min (length (or source "")) stable)))
 
-(defun che-markdown-render-ansi (source)
-  "Render Markdown SOURCE using the terminal ANSI backend."
-  (che-markdown-ansi-render-blocks (che-markdown-parse source)))
+(defun che-markdown-render-ansi (source &optional max-width)
+  "Render Markdown SOURCE using the terminal ANSI backend.
+Optional MAX-WIDTH caps rules, code boxes, and tables."
+  (che-markdown-ansi-render-blocks (che-markdown-parse source) max-width))
 
 (defun che-markdown-insert-emacs (source)
   "Insert Markdown SOURCE using rich Emacs frontend, or plain text fallback."

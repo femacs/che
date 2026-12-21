@@ -217,7 +217,7 @@
          (buf nil))
     (unwind-protect
         (progn
-          ;; Markdown Emacs lossless rendering check
+          ;; Markdown Emacs lossless rendering check (exact copy without duplicate visible text!)
           (with-temp-buffer
             (che-markdown-insert-emacs
              (concat "Read [spec](https://example.com) and ![img](x.png).\n\n"
@@ -232,15 +232,27 @@
             (let ((raw (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "\\[spec\\](https://example\\.com)" raw))
               (should (string-match-p "!\\[img\\](x\\.png)" raw))
-              (should (string-match-p "quoted" raw))
-              (should (string-match-p "helpful" raw))
+              (should-not (string-match-p "\\[image: img\\]" raw))
+              (should (string-match-p "> quoted" raw))
+              (should-not (string-match-p "┃" raw))
+              (should (string-match-p "> \\[!TIP\\]" raw))
+              (should (string-match-p "> helpful" raw))
+              (should-not (string-match-p "┌─ \\[TIP\\]" raw))
               (should (string-match-p "````md" raw))
               (should (string-match-p "````" raw))
-              (should (string-match-p "done" raw))
-              (should (string-match-p "nested" raw))
+              (should (string-match-p "- \\[x\\] done" raw))
+              (should-not (string-match-p "☑" raw))
+              (should (string-match-p "  1\\. nested" raw))
               (should (string-match-p "x=1" raw))
+              (should (string-match-p "---" raw))
+              (should-not (string-match-p "────────" raw))
               (should (string-match-p "┌" raw))
               (should (string-match-p "└" raw))))
+          ;; ANSI width adaptation check (max-width=40)
+          (let* ((che-markdown-ansi-color-p nil)
+                 (rendered (che-markdown-render-ansi "```elisp\n(+ 1 2)\n```\n\n---\n" 40)))
+            (dolist (ln (split-string rendered "\n" t))
+              (should (<= (string-width ln) 42))))
           ;; True LRU cache order promotion on hit
           (let ((che-markdown-emacs--fontify-cache (make-hash-table :test 'equal))
                 (che-markdown-emacs--fontify-order nil))
@@ -249,8 +261,8 @@
             (let ((k1 (concat "elisp:" (che-host-sha256 "(+ 1 1)"))))
               (che-markdown-emacs--fontify-code "(+ 1 1)" "elisp")
               (should (string= (car che-markdown-emacs--fontify-order) k1))))
-          ;; Unified workbench single-buffer chat + editable bottom input
-          (setq buf (che-emacs-open rt "*che-p0-wb*"))
+          ;; Unified workbench via M-x che entrypoint with real after-change-functions 0-rewrite proof
+          (setq buf (che tmp "p0e"))
           (with-current-buffer buf
             (should-not buffer-read-only)
             (should (get-text-property (point-min) 'read-only))
@@ -265,41 +277,153 @@
             (che-base-emacs-ui-render-now buf t)
             (let ((hist-beg (marker-position (plist-get che-base-emacs--regions :history-beg)))
                   (hist-end (marker-position (plist-get che-base-emacs--regions :history-end)))
+                  (hist-writes 0)
                   (hist-snap nil))
               (setq hist-snap (buffer-substring-no-properties hist-beg hist-end))
-              ;; Type draft and position cursor in the middle
-              (che-base-emacs-ui-set-input-text "my draft prompt" buf)
-              (goto-char (+ (che-base-emacs-ui-input-start) 8))
-              (let ((expected-off 8))
-                ;; Stream 50 chunks and verify history is untouched & draft/cursor preserved
-                (dotimes (k 50)
-                  (setq che-base-emacs--state
-                        (plist-put che-base-emacs--state :stream-text
-                                   (concat (plist-get che-base-emacs--state :stream-text)
-                                           (if (= (% k 10) 9) "\n\n" (format "w%d " k)))))
-                  (che-base-emacs-ui-render-now buf))
-                (should (string= (buffer-substring-no-properties
-                                  (marker-position (plist-get che-base-emacs--regions :history-beg))
-                                  (marker-position (plist-get che-base-emacs--regions :history-end)))
-                                 hist-snap))
-                (should (string= (che-base-emacs-ui-input-text buf) "my draft prompt"))
-                (should (= (- (point) (che-base-emacs-ui-input-start)) expected-off))))
-            ;; Staged attachment + Work Shelf toggle
+              (let ((hook-fn (lambda (beg end _len)
+                               (let ((hb (marker-position (plist-get che-base-emacs--regions :history-beg)))
+                                     (he (marker-position (plist-get che-base-emacs--regions :history-end))))
+                                 (when (and (< beg he) (> end hb))
+                                   (setq hist-writes (1+ hist-writes)))))))
+                (add-hook 'after-change-functions hook-fn nil t)
+                (unwind-protect
+                    (progn
+                      ;; (a) Cursor inside bottom input draft stays at exact offset while streaming
+                      (che-base-emacs-ui-set-input-text "my draft prompt" buf)
+                      (goto-char (+ (che-base-emacs-ui-input-start) 8))
+                      (dotimes (k 50)
+                        (when (= (% k 15) 5)
+                          (setq che-base-emacs--state
+                                (plist-put che-base-emacs--state :stream-thinking
+                                           (concat (plist-get che-base-emacs--state :stream-thinking)
+                                                   (format "t%d " k)))))
+                        (setq che-base-emacs--state
+                              (plist-put che-base-emacs--state :stream-text
+                                         (concat (plist-get che-base-emacs--state :stream-text)
+                                                 (if (= (% k 10) 9) "\n\n" (format "w%d " k)))))
+                        (che-base-emacs-ui-render-now buf))
+                      (should (= hist-writes 0))
+                      (should (string= (buffer-substring-no-properties
+                                        (marker-position (plist-get che-base-emacs--regions :history-beg))
+                                        (marker-position (plist-get che-base-emacs--regions :history-end)))
+                                       hist-snap))
+                      (should (string= (che-base-emacs-ui-input-text buf) "my draft prompt"))
+                      (should (= (- (point) (che-base-emacs-ui-input-start)) 8))
+                      ;; (b) Cursor moved into history is NOT yanked back down to input box
+                      (let ((hist-pt (+ (marker-position (plist-get che-base-emacs--regions :history-beg)) 5)))
+                        (goto-char hist-pt)
+                        (setq che-base-emacs--state
+                              (plist-put che-base-emacs--state :stream-text
+                                         (concat (plist-get che-base-emacs--state :stream-text) "extra ")))
+                        (che-base-emacs-ui-render-now buf)
+                        (should (= (point) hist-pt))
+                        (should (= hist-writes 0))))
+                  (remove-hook 'after-change-functions hook-fn t))))
+            ;; Staged attachment + Work Shelf + slash commands (/files, /branch, /copy)
             (che-emacs--handle-slash "/attach README.md" buf)
             (should (equal (plist-get che-base-emacs--state :staged-attachments) '("README.md")))
             (should (string-match-p "README\\.md" (buffer-substring-no-properties (point-min) (point-max))))
-            ;; Inline approval buttons
-            (let ((approved nil))
-              (setq che-base-emacs--state
-                    (plist-put che-base-emacs--state :pending-approval
-                               (list :tool "edit" :detail "a.el"
-                                     :resolve-fn (lambda (d) (setq approved d)))))
-              (che-base-emacs-ui-render-now buf)
-              (should (string-match-p "\\[Allow\\]" (buffer-substring-no-properties (point-min) (point-max))))
-              (should (string-match-p "\\[Session\\]" (buffer-substring-no-properties (point-min) (point-max))))
-              (should (string-match-p "\\[Deny\\]" (buffer-substring-no-properties (point-min) (point-max))))
-              (funcall (plist-get (plist-get che-base-emacs--state :pending-approval) :resolve-fn) 'once)
-              (should (eq approved 'once)))))
+            (should (che-emacs--handle-slash "/files" buf))
+            (should (che-emacs--handle-slash "/branch" buf))
+            (should (che-emacs--handle-slash "/copy" buf))
+            ;; M-p / M-n input history
+            (setq che-base-emacs--state
+                  (plist-put che-base-emacs--state :input-history '("hist-two" "hist-one")))
+            (setq che-base-emacs--state
+                  (plist-put che-base-emacs--state :history-idx -1))
+            (che-emacs-history-prev)
+            (should (string= (che-base-emacs-ui-input-text buf) "hist-two"))
+            (che-emacs-history-prev)
+            (should (string= (che-base-emacs-ui-input-text buf) "hist-one"))
+            (che-emacs-history-next)
+            (should (string= (che-base-emacs-ui-input-text buf) "hist-two"))
+            (che-emacs-history-next)
+            (should (string= (che-base-emacs-ui-input-text buf) ""))
+            ;; Real interactive submit -> mock SSE -> tool_call -> inline [Allow]/[Session]/[Deny] -> steer -> done
+            (let* ((step 0)
+                   (conns (make-hash-table :test 'eq))
+                   (mock-srv
+                    (che-host-tcp-listen
+                     "127.0.0.1" 0
+                     (list
+                      :on-data
+                      (lambda (conn data)
+                        (let* ((proc (plist-get conn :proc))
+                               (acc (concat (or (gethash proc conns) "") data))
+                               (sep-crlf (string-search "\r\n\r\n" acc))
+                               (sep-lf (string-search "\n\n" acc))
+                               (sep (cond (sep-crlf (cons sep-crlf 4))
+                                          (sep-lf (cons sep-lf 2)))))
+                          (puthash proc acc conns)
+                          (when sep
+                            (let* ((hdr (substring acc 0 (car sep)))
+                                   (body (substring acc (+ (car sep) (cdr sep))))
+                                   (clen (let ((case-fold-search t))
+                                           (if (string-match "Content-Length:[ \t]*\\([0-9]+\\)" hdr)
+                                               (string-to-number (match-string 1 hdr))
+                                             0))))
+                              (when (>= (string-bytes body) clen)
+                                (remhash proc conns)
+                                (setq step (1+ step))
+                                (let ((sse
+                                       (if (= step 1)
+                                           (concat
+                                            (format "data: %s\n\n"
+                                                    (che-host-json-encode
+                                                     '((choices . [((delta . ((tool_calls . [((index . 0)
+                                                                                               (id . "em_tc1")
+                                                                                               (function . ((name . "bash")
+                                                                                                            (arguments . "{\"command\":\"echo em_ok\"}"))))]))))]))))
+                                            (format "data: %s\n\n"
+                                                    (che-host-json-encode
+                                                     `((choices . [((delta . ,(che-host-empty-object)) (finish_reason . "tool_calls"))]))))
+                                            "data: [DONE]\n\n")
+                                         (concat
+                                          (format "data: %s\n\n"
+                                                  (che-host-json-encode
+                                                   '((choices . [((delta . ((content . "wb_interactive_done"))))])
+                                                     (usage . ((prompt_tokens . 10) (completion_tokens . 5))))))
+                                          "data: [DONE]\n\n"))))
+                                  (funcall (plist-get conn :send)
+                                           (concat "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                                                   "Content-Length: " (number-to-string (string-bytes sse))
+                                                   "\r\nConnection: close\r\n\r\n" sse))
+                                  (funcall (plist-get conn :close))))))))))))
+              (unwind-protect
+                  (progn
+                    (setf (che-session-approve-mode (plist-get che-base-emacs--state :session)) 'default)
+                    (che-emacs-send
+                     "run check" buf
+                     (list :provider "openai" :model "gpt-test" :api-key "k"
+                           :base-url (format "http://127.0.0.1:%d" (plist-get mock-srv :port))))
+                    ;; Submit mid-run steer from bottom editable input area
+                    (che-base-emacs-ui-set-input-text "mid-run steer" buf)
+                    (che-emacs-submit-input buf)
+                    (should (equal (che-run-steer-queue
+                                    (plist-get (plist-get che-base-emacs--state :active-run) :run))
+                                   '("mid-run steer")))
+                    ;; Wait for real inline approval button to appear
+                    (let ((dl (+ (float-time) 5.0)))
+                      (while (and (null (plist-get che-base-emacs--state :pending-approval))
+                                  (< (float-time) dl))
+                        (che-host-drain-events 0.02)))
+                    (should (plist-get che-base-emacs--state :pending-approval))
+                    (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+                      (should (string-match-p "\\[Allow\\]" txt))
+                      (should (string-match-p "\\[Session\\]" txt))
+                      (should (string-match-p "\\[Deny\\]" txt)))
+                    ;; Resolve with 'session -> must NOT escalate whole session to full-auto!
+                    (funcall (plist-get (plist-get che-base-emacs--state :pending-approval) :resolve-fn) 'session)
+                    (should-not (eq (che-session-approve-mode (plist-get che-base-emacs--state :session)) 'full-auto))
+                    (should (member "bash" (plist-get (che-session-runtime-meta (plist-get che-base-emacs--state :session))
+                                                      :session-allow-tools)))
+                    (let ((dl (+ (float-time) 6.0)))
+                      (while (and (plist-get che-base-emacs--state :active-run)
+                                  (< (float-time) dl))
+                        (che-host-drain-events 0.02)))
+                    (should (string-match-p "wb_interactive_done"
+                                            (buffer-substring-no-properties (point-min) (point-max)))))
+                (funcall (plist-get mock-srv :close))))))
       (when (buffer-live-p buf) (kill-buffer buf))
       (when-let* ((d (plist-get rt :dispose))) (funcall d))
       (delete-directory tmp t)))))
@@ -325,7 +449,15 @@
                               '((call_id . "tc1") (name . "read") (ok . t) (content . "ok")))
           (let* ((msgs (che-context-assemble-messages sess (list :cwd tmp :profile "p0c")))
                  (last-role (che-types-alist-get (car (last msgs)) 'role)))
-            (should (string= last-role "tool"))))
+            (should (string= last-role "tool")))
+          ;; Multimodal trailing user message must not crash concat
+          (che-session-append sess 'user
+                              '((parts . [((type . "text") (text . "describe"))
+                                          ((type . "image") (mime . "image/png") (data . "AAAA"))])))
+          (let* ((msgs2 (che-context-assemble-messages sess (list :cwd tmp :profile "p0c")))
+                 (last-c (che-types-alist-get (car (last msgs2)) 'content)))
+            (should (listp last-c))
+            (should (cl-some (lambda (p) (eq (che-content-part-type p) 'image)) last-c))))
       (delete-directory tmp t))))
 
 (ert-deftest che-p0-true-deferred-mcp-20-tools ()

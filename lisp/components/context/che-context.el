@@ -191,7 +191,14 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
       (cond
        ((and last-msg (string= (che-types-alist-get last-msg 'role) "user"))
         (let* ((orig (che-types-alist-get last-msg 'content))
-               (updated (cons (cons 'content (concat tail-ctx "\n\n" orig))
+               (new-content
+                (cond
+                 ((listp orig)
+                  (cons (che-content-part-create :type 'text :text (concat tail-ctx "\n\n"))
+                        orig))
+                 (t
+                  (concat tail-ctx "\n\n" (or orig "")))))
+               (updated (cons (cons 'content new-content)
                               (assq-delete-all 'content (copy-alist last-msg)))))
           (nreverse (cons updated (cdr rev)))))
        ;; Never append a synthetic `user' message after a trailing `tool' result.

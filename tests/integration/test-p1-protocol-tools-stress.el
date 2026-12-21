@@ -41,11 +41,18 @@
 
 (ert-deftest che-p1-models-anthropic-and-openai-protocols ()
   "Verify model registry, Anthropic caching/thinking/signature/image, and OpenAI Responses roundtrip."
-  ;; 1. Model registry
+  ;; 1. Model registry + che-llm-model-resolve
   (should (= (che-llm-model-context-window "gpt-4.1") 1047576))
+  (should (= (che-llm-model-context-window "openai/gpt-5") 400000))
   (should (= (che-llm-model-context-window "claude-sonnet-4-20250514") 200000))
   (should (= (che-llm-model-context-window "deepseek-v4.1-flash") 128000))
   (should (= (che-llm-model-context-window "unknown-custom-xyz") 128000))
+  (let ((r1 (che-llm-model-resolve "gpt-5" "openai"))
+        (r2 (che-llm-model-resolve "custom-local-llm" "local")))
+    (should (plist-get r1 :known-p))
+    (should (= (plist-get r1 :context-window) 400000))
+    (should-not (plist-get r2 :known-p))
+    (should (= (plist-get r2 :context-window) 128000)))
   (let ((cost (che-llm-model-cost "claude-sonnet-4"
                                   (che-usage-create :input 1000000 :cache-read 500000 :output 100000 :known-p t))))
     (should (and (numberp cost) (> cost 0.0))))
@@ -92,6 +99,22 @@
                          (and (string= (che-types-alist-get b 'type) "image")
                               (string= (che-types-alist-get (che-types-alist-get b 'source) 'type) "base64")))
                        (che-types-alist-get u1 'content)))))
+
+  ;; Anthropic parallel tool_result merging (no consecutive role:"user" messages)
+  (let* ((tc1 (che-tool-call-create :id "t1" :name "read" :arguments '((path . "a"))))
+         (tc2 (che-tool-call-create :id "t2" :name "read" :arguments '((path . "b"))))
+         (pmsgs (list (list (cons 'role "user") (cons 'content "go"))
+                      (list (cons 'role "assistant") (cons 'content "") (cons 'tool-calls (list tc1 tc2)))
+                      (list (cons 'role "tool") (cons 'tool-call-id "t1") (cons 'content "r1"))
+                      (list (cons 'role "tool") (cons 'tool-call-id "t2") (cons 'content "r2"))))
+         (preq (che-llm-anthropic-build-request
+                (list :model "claude-sonnet-4" :messages pmsgs :api-key "k")
+                (list :base-url "http://127.0.0.1:1")))
+         (pbody (che-host-json-decode (plist-get preq :body)))
+         (pout (che-types-alist-get pbody 'messages)))
+    (should (= (length pout) 3))
+    (should (string= (che-types-alist-get (nth 2 pout) 'role) "user"))
+    (should (= (length (che-types-alist-get (nth 2 pout) 'content)) 2)))
 
   ;; Anthropic signature_delta SSE parsing
   (let* ((done-res nil)
@@ -156,8 +179,8 @@
          (srv nil))
     (unwind-protect
         (progn
-          ;; 1. Single-line truncation >2000 chars
-          (che-host-write-file long-f (concat (make-string 2600 ?x) "\n"))
+          ;; 1. Single-line truncation on 50KB single-line file (>2000 chars)
+          (che-host-write-file long-f (concat (make-string 51200 ?x) "\n"))
           (let ((res nil))
             (che-tools-dispatch reg (che-tool-call-create :id "r1" :name "read" :arguments `((path . ,long-f)))
                                 ctx-p (lambda (r) (setq res r)))
@@ -190,6 +213,9 @@
                                 ctx-p (lambda (r) (setq miss r)))
             (should-not (che-tool-result-ok miss))
             (should (string-match-p "Closest match at line 2" (che-tool-result-content miss)))
+            (should (string-match-p ">>>    2:" (che-tool-result-content miss)))
+            (should (string-match-p "   1: alpha" (che-tool-result-content miss)))
+            (should (string-match-p "   3: gamma" (che-tool-result-content miss)))
             (che-tools-dispatch reg (che-tool-call-create :id "eo" :name "edit"
                                                           :arguments `((path . ,crlf-f)
                                                                        (old_string . "beta line")
@@ -218,20 +244,36 @@
             (should (che-tool-result-ok pr))
             (should (string-match-p "HELLO WORLD" (che-host-read-file ws-f))))
 
-          ;; 5. Per-path serial write-lock queue
+          ;; 5. Async concurrent per-path serial write-lock queue (write + edit + apply_patch)
           (let ((lock-f (expand-file-name "lock.txt" tmp))
-                (order nil))
+                (order nil)
+                (rel1-fn nil)
+                (edit-res nil)
+                (patch-res nil))
+            (che-host-write-file lock-f "line1\nline2\n")
             (che-tools-fs--with-file-lock
              lock-f
              (lambda (rel1)
-               (push 1 order)
-               (che-tools-fs--with-file-lock
-                lock-f
-                (lambda (rel2)
-                  (push 2 order)
-                  (funcall rel2)))
-               (funcall rel1)))
-            (should (equal (nreverse order) '(1 2))))
+               (push 'lock1 order)
+               (setq rel1-fn rel1)))
+            (che-tools-dispatch
+             reg (che-tool-call-create :id "le1" :name "edit"
+                                       :arguments `((path . ,lock-f) (old_string . "line1") (new_string . "LINE1")))
+             ctx-p (lambda (r) (push 'edit order) (setq edit-res r)))
+            (che-tools-dispatch
+             reg (che-tool-call-create
+                  :id "lp1" :name "apply_patch"
+                  :arguments `((patch . ,(concat "*** Begin Patch\n*** Update File: lock.txt\n@@\n"
+                                                 " LINE1\n-line2\n+LINE2\n*** End Patch\n"))))
+             ctx-p (lambda (r) (push 'patch order) (setq patch-res r)))
+            ;; Neither edit nor apply_patch ran before lock1 released
+            (should (null edit-res))
+            (should (null patch-res))
+            (funcall rel1-fn)
+            (should (che-tool-result-ok edit-res))
+            (should (che-tool-result-ok patch-res))
+            (should (equal (nreverse order) '(lock1 edit patch)))
+            (should (string-match-p "LINE1\nLINE2" (che-host-read-file lock-f))))
 
           ;; 6. bash streaming tool_output_delta + background job + bash_status/bash_kill + Fiber cleanup
           (let ((deltas nil)
@@ -466,7 +508,29 @@
                     (should (plist-get c2 :compacted))
                     (should (= lines-after-2 (1+ lines-before-2))))))
               (should (string-match-p "Branch summary"
-                                      (che-context-branch-summary (che-session-entries csess)))))))
+                                      (che-context-branch-summary (che-session-entries csess))))
+              ;; Verify first_kept_id=:null never drops subsequently appended entries
+              (let ((nsess (che-session-create :profile "p1null" :cwd ws :root tmp)))
+                (che-session-append nsess 'user '((text . "old")))
+                (che-session-append nsess 'compaction
+                                    '((summary . "sum") (first_kept_id . :null)))
+                (che-session-append nsess 'user '((text . "fresh-after-null")))
+                (let ((slice (che-context-compact--active-slice (che-session-entries nsess))))
+                  (should (= (length slice) 2))
+                  (should (string= (che-types-alist-get (che-session-entry-payload (nth 1 slice)) 'text)
+                                   "fresh-after-null"))))
+              ;; Verify fallback summary preserves unfinished todos and recent tool errors
+              (let* ((e-todo (che-session-entry-create
+                              :id "td1" :type 'todos
+                              :payload '((items . [((status . "pending") (text . "finish-audit"))
+                                                   ((status . "done") (text . "ignored"))]))))
+                     (e-err (che-session-entry-create
+                             :id "er1" :type 'tool_result
+                             :payload '((name . "bash") (ok . :false) (content . "boom failed"))))
+                     (sum (che-context-compact-fallback-summary (list e-todo e-err))))
+                (should (string-match-p "finish-audit" sum))
+                (should-not (string-match-p "ignored" sum))
+                (should (string-match-p "boom failed" sum))))))
       (when srv (funcall (plist-get srv :close)))
       (when-let* ((d (plist-get rt :dispose))) (funcall d))
       (delete-directory tmp t))))

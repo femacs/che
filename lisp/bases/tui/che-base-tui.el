@@ -17,6 +17,7 @@
 (require 'che-rules)
 (require 'che-skills)
 (require 'che-context)
+(require 'che-llm)
 (require 'che-loop)
 
 (cl-defstruct che-tui-state
@@ -121,7 +122,7 @@
             (txt (cdr m)))
         (push (if (eq role 'user)
                   (format "\033[1;32m> %s\033[0m" txt)
-                (che-markdown-render-ansi txt))
+                (che-markdown-render-ansi txt (max 24 (- cols 2))))
               body-lines)))
     (when (and (che-tui-state-expanded-p state)
                (not (string-empty-p (che-tui-state-streaming-thinking state))))
@@ -131,24 +132,32 @@
     ;; Active tool progress indicator
     (when-let* ((tools (che-tui-state-active-tools state)))
       (dolist (item (reverse tools))
-        (let ((pl (cdr item)))
+        (let* ((pl (cdr item))
+               (out-tail (plist-get pl :tail)))
           (push (format "\033[36m◆ %s\033[0m %s"
                         (or (plist-get pl :name) "tool")
                         (or (plist-get pl :detail) "..."))
-                body-lines))))
+                body-lines)
+          (when (and (stringp out-tail) (not (string-empty-p out-tail)))
+            (push (format "\033[2m  %s\033[0m"
+                          (che-base-tui-truncate-width
+                           (replace-regexp-in-string "[\r\n]+" " " out-tail)
+                           (max 16 (- cols 4))))
+                  body-lines)))))
     ;; Incremental streaming Markdown (cached finalized prefix + active tail)
-    (let ((live (che-tui-state-streaming-text state)))
+    (let ((live (che-tui-state-streaming-text state))
+          (md-w (max 24 (- cols 2))))
       (unless (string-empty-p live)
         (let* ((st-len (min (length live) (che-tui-state-stream-stable-len state)))
                (new-st (che-markdown-stable-prefix-length live)))
           (when (> new-st st-len)
             (setf (che-tui-state-stream-stable-ansi state)
                   (concat (che-tui-state-stream-stable-ansi state)
-                          (che-markdown-render-ansi (substring live st-len new-st)))
+                          (che-markdown-render-ansi (substring live st-len new-st) md-w))
                   (che-tui-state-stream-stable-len state) new-st
                   st-len new-st))
           (let ((tail (if (< st-len (length live))
-                          (che-markdown-render-ansi (substring live st-len))
+                          (che-markdown-render-ansi (substring live st-len) md-w)
                         "")))
             (push (concat (che-tui-state-stream-stable-ansi state) tail) body-lines)))))
     ;; Pending interactive approval prompt bar
@@ -324,18 +333,21 @@
       ("/compact"
        (if (not sess)
            (setf (che-tui-state-status-line state) "no session to compact")
-         (che-context-compact-run
-          sess
-          (list :context-window 128000
-                :summarize-fn (lambda (_d cb) (funcall cb nil)))
-          (lambda (res)
-            (setf (che-tui-state-status-line state)
-                  (if (plist-get res :compacted)
-                      (format "compacted (dropped %d, kept %d)"
-                              (or (plist-get res :dropped) 0)
-                              (or (plist-get res :kept) 0))
-                    "nothing to compact"))
-            (setf (che-tui-state-dirty-p state) t))))
+         (let ((win (che-llm-model-context-window
+                     (che-session-model sess)
+                     (che-session-provider sess))))
+           (che-context-compact-run
+            sess
+            (list :context-window win
+                  :summarize-fn (lambda (_d cb) (funcall cb nil)))
+            (lambda (res)
+              (setf (che-tui-state-status-line state)
+                    (if (plist-get res :compacted)
+                        (format "compacted (dropped %d, kept %d)"
+                                (or (plist-get res :dropped) 0)
+                                (or (plist-get res :kept) 0))
+                      "nothing to compact"))
+              (setf (che-tui-state-dirty-p state) t)))))
        (setf (che-tui-state-dirty-p state) t)
        t)
       ("/branch"
@@ -401,10 +413,18 @@
                    :self-registry (plist-get rt :self-registry)
                    :session sess
                    :prompt text
-                   :provider (or (alist-get 'default_provider cfg) "openai")
+                   :provider (or (plist-get rt :provider)
+                                 (and sess (che-session-provider sess))
+                                 (alist-get 'default_provider cfg)
+                                 "openai")
                    :model (or (and sess (che-session-model sess))
+                              (plist-get rt :model)
                               (alist-get 'default_model cfg))
-                   :reasoning-effort (che-tui-state-reasoning-effort state)
+                   :base-url (plist-get rt :base-url)
+                   :api-key (plist-get rt :api-key)
+                   :reasoning-effort (or (che-tui-state-reasoning-effort state)
+                                         (plist-get rt :reasoning-effort))
+                   :context-window (plist-get rt :context-window)
                    :profile prof
                    :cwd cwd
                    :rules (che-rules-load cwd prof nil root-dir)
@@ -433,11 +453,22 @@
                                   (let ((cid (plist-get ev :call-id))
                                         (nm (plist-get ev :name))
                                         (det (che-base-tui--tool-detail (plist-get ev :arguments))))
-                                    (push (cons cid (list :name nm :detail det))
+                                    (push (cons cid (list :name nm :detail det :tail ""))
                                           (che-tui-state-active-tools state))
                                     (setf (che-tui-state-status-line state)
                                           (format "tool: %s" nm)
                                           (che-tui-state-dirty-p state) t)))
+                                 ('tool_output_delta
+                                  (let* ((cid (plist-get ev :call-id))
+                                         (chunk (or (plist-get ev :text) ""))
+                                         (slot (cdr (assoc cid (che-tui-state-active-tools state)))))
+                                    (when slot
+                                      (let* ((combined (concat (or (plist-get slot :tail) "") chunk))
+                                             (clipped (if (> (length combined) 120)
+                                                          (substring combined (- (length combined) 120))
+                                                        combined)))
+                                        (plist-put slot :tail clipped)))
+                                    (setf (che-tui-state-dirty-p state) t)))
                                  ('tool_done
                                   (let* ((res (plist-get ev :result))
                                          (cid (and res (che-tool-result-call-id res))))
@@ -520,9 +551,12 @@
          (setf (che-tui-state-status-line state) "approved (once)")
          (funcall reply t "user approved once"))
         ('session
-         (when sess (setf (che-session-approve-mode sess) 'full-auto))
-         (setf (che-tui-state-status-line state) "approved (session -> full-auto)")
-         (funcall reply t "user approved for session"))
+         (let ((tool (plist-get pend :tool)))
+           (when (and sess tool)
+             (che-policy-allow-tool-for-session sess tool))
+           (setf (che-tui-state-status-line state)
+                 (format "approved %s (session)" (or tool "tool"))))
+         (funcall reply t "user approved tool for session"))
         (_
          (setf (che-tui-state-status-line state) "denied")
          (funcall reply nil "user denied"))))))
@@ -648,16 +682,26 @@
          (cwd (plist-get runtime :cwd))
          (root-dir (plist-get runtime :root-dir))
          (cfg (plist-get runtime :config))
-         (prov (or (alist-get 'default_provider cfg) "openai"))
+         (prov (or (plist-get runtime :provider)
+                   (alist-get 'default_provider cfg)
+                   "openai"))
          (sess (or (plist-get runtime :resume-session)
                    (che-session-create
                     :profile prof :cwd cwd
                     :provider (if (symbolp prov) prov (intern prov))
-                    :model (alist-get 'default_model cfg)
+                    :model (or (plist-get runtime :model)
+                               (alist-get 'default_model cfg))
                     :approve-mode (che-policy-normalize-mode
-                                   (or (alist-get 'approve_mode cfg) 'auto-workspace))
+                                   (or (plist-get runtime :mode)
+                                       (alist-get 'approve_mode cfg)
+                                       'auto-workspace))
                     :root root-dir)))
          (msgs nil))
+    (when (and (plist-get runtime :resume-session) (plist-get runtime :mode))
+      (setf (che-session-approve-mode sess)
+            (che-policy-normalize-mode (plist-get runtime :mode))))
+    (when (and (plist-get runtime :resume-session) (plist-get runtime :model))
+      (setf (che-session-model sess) (plist-get runtime :model)))
     (when (plist-get runtime :resume-session)
       (dolist (e (che-session-entries sess))
         (pcase (che-session-entry-type e)
@@ -668,6 +712,7 @@
     (make-che-tui-state
      :runtime runtime
      :session sess
+     :reasoning-effort (plist-get runtime :reasoning-effort)
      :messages msgs
      :cols (car sz)
      :rows (cdr sz))))
@@ -679,8 +724,19 @@
         (princ "che tui requires an interactive TTY.\n")
         nil)
     (let* ((state (che-base-tui-create-state runtime))
-           (stdin-h nil))
-      (che-host-tty-set-raw t)
+           (stdin-h nil)
+           (raw-ready nil)
+           (last-resize (float-time)))
+      (che-host-tty-set-raw t (lambda (_ok) (setq raw-ready t)))
+      (che-host-tty-refresh-size
+       (lambda (sz)
+         (when sz
+           (setf (che-tui-state-cols state) (car sz)
+                 (che-tui-state-rows state) (cdr sz)
+                 (che-tui-state-dirty-p state) t))))
+      (let ((dl (+ (float-time) 0.5)))
+        (while (and (not raw-ready) (< (float-time) dl))
+          (che-host-drain-events 0.02)))
       (setq stdin-h
             (che-host-tty-open-stdin
              (lambda (chunk)
@@ -691,6 +747,16 @@
       (che-host-tty-write "\033[?1049h\033[2J")
       (unwind-protect
           (while (not (che-tui-state-quit-p state))
+            (when (>= (- (float-time) last-resize) 1.0)
+              (setq last-resize (float-time))
+              (che-host-tty-refresh-size
+               (lambda (sz)
+                 (when (and sz (or (/= (car sz) (che-tui-state-cols state))
+                                   (/= (cdr sz) (che-tui-state-rows state))))
+                   (setf (che-tui-state-cols state) (car sz)
+                         (che-tui-state-rows state) (cdr sz)
+                         (che-tui-state-prev-frame state) nil
+                         (che-tui-state-dirty-p state) t)))))
             (when (che-tui-state-dirty-p state)
               (let* ((next (che-base-tui-render-lines state))
                      (diff (che-base-tui-diff-frames (che-tui-state-prev-frame state) next)))
@@ -701,7 +767,11 @@
             (che-host-drain-events 0.05))
         (when-let* ((h (che-tui-state-stdin-handle state)))
           (ignore-errors (funcall (plist-get h :close))))
-        (che-host-tty-set-raw nil)
+        (let ((restored nil))
+          (che-host-tty-set-raw nil (lambda (_ok) (setq restored t)))
+          (let ((dl (+ (float-time) 0.8)))
+            (while (and (not restored) (< (float-time) dl))
+              (che-host-drain-events 0.02))))
         (che-host-tty-write "\033[?1049l")))))
 
 (provide 'che-base-tui)

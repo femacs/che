@@ -15,6 +15,7 @@
 (require 'che-skills)
 (require 'che-policy)
 (require 'che-context)
+(require 'che-llm)
 (require 'che-loop)
 (require 'che-base-emacs-ui)
 (require 'che-base-emacs-logs)
@@ -86,6 +87,7 @@
                   :pending-approval nil
                   :staged-attachments nil
                   :recent-files nil
+                  :file-diffs (make-hash-table :test 'equal)
                   :shelf-open nil
                   :reasoning-effort nil
                   :input-history nil
@@ -175,6 +177,27 @@
              (plist-put che-base-emacs--state :turns nil))
        (che-base-emacs-ui-render-now buf t)
        t)
+      ("/copy"
+       (let* ((turns (plist-get che-base-emacs--state :turns))
+              (ans (or (and turns (plist-get (car turns) :answer)) "")))
+         (if (string-empty-p ans)
+             (message "CH.E: nothing to copy")
+           (che-host-clipboard-write ans nil nil)
+           (message "CH.E: copied %d chars" (length ans))))
+       t)
+      ("/files"
+       (setq che-base-emacs--state
+             (plist-put che-base-emacs--state :shelf-open t))
+       (che-base-emacs-ui-render-now buf)
+       t)
+      ("/branch"
+       (if (not sess)
+           (message "CH.E: no active session")
+         (let* ((entries (che-session-entries sess))
+                (last-e (car (last entries)))
+                (leaf (and last-e (che-session-entry-id last-e))))
+           (message "CH.E branch leaf=%s (entries=%d)" (or leaf "root") (length entries))))
+       t)
       ("/raw" (che-emacs-toggle-raw buf) t)
       ("/shelf" (che-emacs-toggle-shelf buf) t)
       ("/logs" (che-emacs-logs) t)
@@ -207,14 +230,17 @@
        t)
       ("/compact"
        (when sess
-         (che-context-compact-run
-          sess
-          (list :context-window 128000
-                :summarize-fn (lambda (_d cb) (funcall cb nil)))
-          (lambda (res)
-            (message "Compaction: dropped=%d kept=%d"
-                     (or (plist-get res :dropped) 0)
-                     (or (plist-get res :kept) 0)))))
+         (let ((win (che-llm-model-context-window
+                     (che-session-model sess)
+                     (che-session-provider sess))))
+           (che-context-compact-run
+            sess
+            (list :context-window win
+                  :summarize-fn (lambda (_d cb) (funcall cb nil)))
+            (lambda (res)
+              (message "Compaction: dropped=%d kept=%d"
+                       (or (plist-get res :dropped) 0)
+                       (or (plist-get res :kept) 0))))))
        t)
       (_ nil))))
 
@@ -313,8 +339,9 @@
                                        (pcase dec
                                          ('once (funcall reply t "approved once"))
                                          ('session
-                                          (when sess (setf (che-session-approve-mode sess) 'full-auto))
-                                          (funcall reply t "approved for session"))
+                                          (when sess
+                                            (che-policy-allow-tool-for-session sess tool))
+                                          (funcall reply t "approved tool for session"))
                                          (_ (funcall reply nil "denied by user"))))))
                                (setq che-base-emacs--state
                                      (plist-put che-base-emacs--state :pending-approval
@@ -343,17 +370,40 @@
                                       (det (che-emacs--tool-detail (plist-get ev :arguments))))
                                   (setq che-base-emacs--state
                                         (plist-put che-base-emacs--state :active-tools
-                                                   (cons (cons cid (list :name nm :detail det))
+                                                   (cons (cons cid (list :name nm :detail det :tail ""))
                                                          (plist-get che-base-emacs--state :active-tools))))
+                                  (che-base-emacs-ui-schedule-render target)))
+                               ('tool_output_delta
+                                (let* ((cid (plist-get ev :call-id))
+                                       (chunk (or (plist-get ev :text) ""))
+                                       (slot (cdr (assoc cid (plist-get che-base-emacs--state :active-tools)))))
+                                  (when slot
+                                    (let* ((combined (concat (or (plist-get slot :tail) "") chunk))
+                                           (clipped (if (> (length combined) 160)
+                                                        (substring combined (- (length combined) 160))
+                                                      combined)))
+                                      (plist-put slot :tail clipped)))
                                   (che-base-emacs-ui-schedule-render target)))
                                ('tool_done
                                 (let* ((res (plist-get ev :result))
-                                       (cid (and res (che-tool-result-call-id res))))
+                                       (cid (and res (che-tool-result-call-id res)))
+                                       (ds (and res (che-tool-result-diff-stats res)))
+                                       (fdiffs (plist-get che-base-emacs--state :file-diffs)))
+                                  (when (and ds (hash-table-p fdiffs))
+                                    (dolist (f (or (plist-get ds :files) (list ds)))
+                                      (when-let* ((fp (and (listp f) (plist-get f :path)))
+                                                  (df (and (listp f) (plist-get f :diff))))
+                                        (puthash fp df fdiffs))))
                                   (setq che-base-emacs--state
                                         (plist-put che-base-emacs--state :active-tools
                                                    (cl-remove-if (lambda (it) (equal (car it) cid))
                                                                  (plist-get che-base-emacs--state :active-tools))))
-                                  (che-base-emacs-ui-schedule-render target)))))))
+                                  (che-base-emacs-ui-schedule-render target)))
+                               ('context_compacted
+                                (message "CH.E compacted context (dropped=%d kept=%d)"
+                                         (or (plist-get ev :dropped) 0)
+                                         (or (plist-get ev :kept) 0))
+                                (che-base-emacs-ui-schedule-render target))))))
                        :on-done
                        (lambda (res)
                          (when (buffer-live-p target)

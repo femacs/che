@@ -68,18 +68,28 @@
           <tbody>
             <tr>
               <td><code>./bin/che tui</code></td>
-              <td>Launch double-buffered UTF-8 interactive terminal UI</td>
-              <td><code>--provider</code>, <code>--model</code>, <code>--profile</code>, <code>--cwd</code></td>
+              <td>Launch raw-mode double-buffered UTF-8 interactive terminal UI</td>
+              <td><code>--provider</code>, <code>--model</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--profile</code>, <code>--cwd</code></td>
             </tr>
             <tr>
               <td><code>./bin/che run "&lt;prompt&gt;"</code></td>
               <td>Execute a headless one-shot agent task</td>
-              <td><code>--mode</code>, <code>--output-format json</code>, <code>--max-steps</code></td>
+              <td><code>--mode</code>, <code>--reasoning-effort</code>, <code>--context-window</code>, <code>--output-format json</code>, <code>--max-steps</code></td>
             </tr>
             <tr>
-              <td><code>./bin/che sessions</code> / <code>resume</code></td>
-              <td>List saved append-only sessions or continue one</td>
-              <td><code>[session-id]</code>, <code>--profile</code></td>
+              <td><code>./bin/che resume [id]</code></td>
+              <td>Continue a saved append-only session (TUI or one-shot)</td>
+              <td><code>-p "&lt;prompt&gt;"</code>, <code>--profile</code>, <code>--provider</code>, <code>--model</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che daemon</code></td>
+              <td>Manage the headless loopback JSON-RPC/SSE daemon</td>
+              <td><code>start|status|stop</code>, <code>--profile</code>, <code>--root</code>, <code>--port</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che sessions</code></td>
+              <td>List saved append-only branching sessions</td>
+              <td><code>--profile</code></td>
             </tr>
             <tr>
               <td><code>./bin/che logs</code></td>
@@ -135,16 +145,16 @@
       </div>
 
       <div class="grid-2">
-        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="emacs workbench m-x che markdown copy shelf buttons buffer tools">
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="emacs workbench m-x che markdown copy shelf buttons buffer tools input">
           <span class="card-tag">workbenches</span>
-          <h3>GNU Emacs Workbench (<code>M-x che</code>)</h3>
-          <p>Run directly inside GNU Emacs 31/32 without blocking the editor event loop. Streamed Markdown supports syntax-highlighted code blocks with <code>[Copy]</code> and <code>[Fold]</code> buttons, lossless raw copy via <code>'invisible</code> text properties, a Work Shelf file panel, per-turn footer actions (Copy, Elapsed, Tools, Files, Raw), live <code>che-log-view</code>, and editor buffer tools.</p>
+          <h3>Emacs Workbench (<code>M-x che</code>)</h3>
+          <p>Unified single-buffer transcript + editable bottom input page inside FEmacs 0.0.4 / GNU Emacs 31/32. Five-region Marker streaming keeps history untouched and preserves draft cursor/scroll lock. Includes lossless <code>'invisible</code>/<code>'display</code> Markdown copy, 15+ language LRU fontification, inline <code>[Allow]/[Session]/[Deny]</code> approvals, collapsible Work Shelf (<code>[Open]/[Diff]</code>), <code>che-log-view</code>, and 6 schema-typed reverse tools including <code>emacs_apply_diff_review</code>.</p>
         </article>
 
-        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="tui terminal utf8 copy files steps logs expand osc52">
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="tui terminal utf8 copy files steps logs expand osc52 approval raw">
           <span class="card-tag">workbenches</span>
           <h3>Terminal TUI (<code>./bin/che tui</code>)</h3>
-          <p>Full-screen double-buffered UTF-8 terminal interface displaying live streaming Markdown, CJK-aligned tables, compact single-line telemetry cards, asynchronous native clipboard + OSC-52 fallback, and quick slash commands: <code>/copy</code>, <code>/files</code>, <code>/steps</code>, <code>/logs</code>, and <code>/expand</code>.</p>
+          <p>Raw-mode double-buffered UTF-8 terminal interface with dynamic sizing, cursor/arrow/history/multiline editing, live tool output tails, interactive <code>[y/a/n]</code> approval bar, width-aware CJK tables, native clipboard + OSC-52 fallback, and slash commands: <code>/copy</code>, <code>/files</code>, <code>/steps</code>, <code>/logs</code>, <code>/expand</code>, <code>/compact</code>, <code>/branch</code>, <code>/model</code>, <code>/effort</code>, and <code>/clear</code>.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="cli run one-shot json runtime eliscript emacs flags">

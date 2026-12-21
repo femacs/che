@@ -117,10 +117,30 @@ INFO keys: :context-window :max-output :capabilities :cost-in :cost-out
   "Look up capability/window/cost plist for MODEL using exact then prefix match."
   (when (and model (not (string-empty-p (format "%s" model))))
     (let* ((raw (downcase (format "%s" model)))
-           (clean (if (string-prefix-p "go/" raw) (substring raw 3) raw)))
-      (or (gethash clean che-llm-models--registry)
+           (clean (if (string-match "\\`[^/]+/\\(.*\\)\\'" raw)
+                      (match-string 1 raw)
+                    raw)))
+      (or (gethash raw che-llm-models--registry)
+          (gethash clean che-llm-models--registry)
           (cdr (cl-find-if (lambda (pair) (string-prefix-p (car pair) clean))
                            che-llm-models--prefixes))))))
+
+(defun che-llm-model-resolve (model &optional provider)
+  "Resolve normalized metadata plist for MODEL under optional PROVIDER.
+Always returns a complete plist with safe defaults for unknown models."
+  (let ((info (che-llm-model-info model provider)))
+    (list :model (if model (format "%s" model) "unknown")
+          :provider (if provider (format "%s" provider) nil)
+          :context-window (or (and info (plist-get info :context-window))
+                              che-llm-default-context-window)
+          :max-output (or (and info (plist-get info :max-output))
+                          che-llm-default-max-output)
+          :capabilities (and info (plist-get info :capabilities))
+          :default-effort (and info (plist-get info :default-effort))
+          :cost-in (and info (plist-get info :cost-in))
+          :cost-out (and info (plist-get info :cost-out))
+          :cache-read-cost (and info (plist-get info :cache-read-cost))
+          :known-p (not (null info)))))
 
 (defun che-llm-model-context-window (model &optional provider)
   "Return context window size in tokens for MODEL under optional PROVIDER."

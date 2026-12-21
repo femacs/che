@@ -131,6 +131,8 @@ Returns cancellation handle `(:cancel fn)'."
         (when-let* ((fiber (plist-get ctx-plist :fiber)))
           (che-kernel-effect fiber (format "bash-bg:%s" jid)
                              (lambda () (che-tools-bash-kill-job jid))))
+        (when-let* ((on-bg (plist-get ctx-plist :on-bg-job)))
+          (funcall on-bg (lambda () (che-tools-bash-kill-job jid))))
         (funcall done-fn
                  (che-tool-result-create
                   :call-id call-id :name "bash" :ok t

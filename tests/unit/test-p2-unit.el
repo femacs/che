@@ -33,5 +33,15 @@
     (should (hash-table-p (plist-get st :pending-permissions)))
     (should (= (plist-get st :next-perm-id) 0))))
 
+(ert-deftest che-p2-unit-daemon-rich-sse-tool-result ()
+  "Daemon SSE frame preserves stream, error, and structured tool_result payload."
+  (let* ((tr (che-tool-result-create :call-id "c9" :name "bash" :ok t :duration-ms 42 :content "out9"))
+         (frame (che-base-daemon--serialize-event
+                 11 "gen-2" (list :type 'tool_done :stream 'stdout :result tr :run-id "r9" :session-id "s9"))))
+    (should (string-match-p "\"seq\":11" frame))
+    (should (string-match-p "\"stream\":\"stdout\"" frame))
+    (should (string-match-p "\"duration_ms\":42" frame))
+    (should (string-match-p "\"content\":\"out9\"" frame))))
+
 (provide 'test-p2-unit)
 ;;; test-p2-unit.el ends here

@@ -102,6 +102,13 @@
                (list :cwd tmp) (lambda (r) (setq r2 r)))
               (should (and r2 (che-tool-result-ok r2)))
               (should (string-match-p "new-fn" (che-host-read-file f)))))
+            ;; Work Shelf real unified diff buffer
+            (let ((dbuf (che-base-emacs-ui--show-file-diff
+                         f "update" 1 1 "--- demo.el\n+++ demo.el\n@@ -1,1 +1,1 @@\n-(defun old-fn () 1)\n+(defun new-fn () 1)\n")))
+              (should (buffer-live-p dbuf))
+              (with-current-buffer dbuf
+                (should (string-match-p "@@ -1,1 \\+1,1 @@" (buffer-string))))
+              (kill-buffer dbuf))
         (when-let* ((d (plist-get rt :dispose))) (funcall d))
         (delete-directory tmp t)))))
 
@@ -121,11 +128,23 @@
                  (res (che-types-alist-get (che-host-json-decode (cdr h)) 'result)))
             (should (= (car h) 200))
             (should (string= (che-types-alist-get res 'generation) gen)))
-          ;; 2. 409 Conflict on stale expected_generation
+          ;; 2. 409 Conflict via BOTH body expected_generation AND HTTP header X-Che-Generation
           (let ((stale (che-p2-test--rpc port tok "session.create" '((title . "bad")) "gen-stale-000")))
             (should (= (car stale) 409))
             (should (string-match-p "stale_generation" (cdr stale))))
-          ;; 3. Create session, append 5 entries, verify session.page pagination
+          (let* ((body (che-host-json-encode '((jsonrpc . "2.0") (id . "hg") (method . "session.create") (params . ((title . "hdrbad"))))))
+                 (raw (che-p2-test--http-raw
+                       port
+                       (concat "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                               "Content-Type: application/json\r\n"
+                               "Authorization: Bearer " tok "\r\n"
+                               "X-Che-Generation: hdr-stale-999\r\n"
+                               "Content-Length: " (number-to-string (string-bytes body))
+                               "\r\nConnection: close\r\n\r\n" body)
+                       2.0)))
+            (should (string-match-p "HTTP/1\\.1 409" raw))
+            (should (string-match-p "stale_generation" raw)))
+          ;; 3. Create session, append 5 entries, verify session.page (has_more, as_of_seq, after/before)
           (let* ((cr (che-p2-test--rpc port tok "session.create" '((title . "paged")) gen))
                  (sid (che-types-alist-get (che-types-alist-get (che-host-json-decode (cdr cr)) 'result) 'session_id))
                  (sdir (expand-file-name sid (che-config-profile-subdir "p2d" "sessions" tmp)))
@@ -138,25 +157,48 @@
               (should (= (car p1) 200))
               (should (= (length (che-types-alist-get r1 'entries)) 3))
               (should (= next 3))
-              (let* ((p2 (che-p2-test--rpc port tok "session.page" `((session_id . ,sid) (cursor . ,next) (limit . 10))))
+              (should (eq (che-types-alist-get r1 'has_more) t))
+              (should (integerp (che-types-alist-get r1 'as_of_seq)))
+              (let* ((p2 (che-p2-test--rpc port tok "session.page" `((session_id . ,sid) (after . 2) (limit . 10))))
                      (r2 (che-types-alist-get (che-host-json-decode (cdr p2)) 'result)))
                 (should (= (car p2) 200))
                 (should (= (length (che-types-alist-get r2 'entries)) 3))
+                (should (eq (che-types-alist-get r2 'has_more) :false))
                 (should (eq (che-types-alist-get r2 'next_cursor) :null)))))
-          ;; 4. Monotonic seq SSE event ring + GET /events?after=1 catch-up
-          (funcall bcast (list :type 'text_delta :text "one" :run-id "r1" :session-id "s1"))
-          (funcall bcast (list :type 'text_delta :text "two" :run-id "r1" :session-id "s1"))
-          (funcall bcast (list :type 'tool_start :name "read" :call-id "c1" :run-id "r1" :session-id "s1"))
+          ;; 4. Monotonic seq SSE event ring (1..20) + GET /events?after=5 exact 6..20 + rich payload
+          (dotimes (i 20)
+            (funcall bcast (list :type 'tool_output_delta
+                                 :text (format "ev-%d" (1+ i))
+                                 :stream 'stdout
+                                 :call-id (format "c%d" (1+ i))
+                                 :run-id "r1" :session-id "s1")))
           (let* ((sse-raw (che-p2-test--http-raw
                            port
-                           (concat "GET /events?after=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                           (concat "GET /events?after=5 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                                    "Authorization: Bearer " tok "\r\n\r\n")
                            0.3)))
-            (should-not (string-match-p "\"text\":\"one\"" sse-raw))
-            (should (string-match-p "id: 2" sse-raw))
-            (should (string-match-p "\"text\":\"two\"" sse-raw))
-            (should (string-match-p "id: 3" sse-raw))
-            (should (string-match-p "\"name\":\"read\"" sse-raw)))
+            (should-not (string-match-p "\"text\":\"ev-5\"" sse-raw))
+            (should (string-match-p "id: 6" sse-raw))
+            (should (string-match-p "\"text\":\"ev-6\"" sse-raw))
+            (should (string-match-p "\"stream\":\"stdout\"" sse-raw))
+            (should (string-match-p "id: 20" sse-raw))
+            (should (string-match-p "\"text\":\"ev-20\"" sse-raw)))
+          ;; 4b. Persistent seq survives daemon restart
+          (funcall (plist-get handle :stop))
+          (setq handle (funcall (plist-get rt :start-daemon) (list :port 0 :keepalive-sec 60))
+                port (plist-get handle :port)
+                tok (plist-get handle :token)
+                gen (plist-get handle :generation)
+                bcast (plist-get handle :broadcast))
+          (funcall bcast (list :type 'text_delta :text "after-restart" :run-id "r2" :session-id "s1"))
+          (let ((sse-r (che-p2-test--http-raw
+                        port
+                        (concat "GET /events?after=19 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                                "Authorization: Bearer " tok "\r\n\r\n")
+                        0.3)))
+            (should (string-match-p "id: 20" sse-r))
+            (should (string-match-p "id: 21" sse-r))
+            (should (string-match-p "\"text\":\"after-restart\"" sse-r)))
           ;; 5. run.start / run.status / run.steer / run.queue / run.cancel via delayed mock server
           (let ((held nil)
                 (mock-srv nil))
@@ -195,14 +237,15 @@
   "ACP emits thought/tool session/update events and roundtrips session/request_permission."
   (let* ((tmp (make-temp-file "che-p2-acp-" t))
          (mock nil)
+         (step 0)
          (conns (make-hash-table :test 'eq))
          (emitted nil)
          (send-fn (lambda (line) (push line emitted)))
          (rt (che-assembly-core-create (list :profile "p2a" :cwd tmp :root-dir tmp))))
     (unwind-protect
         (progn
-          ;; Mock OpenAI SSE emitting thinking + write tool call + final reply
-          (let ((step 0))
+          ;; Mock OpenAI SSE emitting thinking + bash tool call + final reply
+          (progn
             (setq mock
                   (che-host-tcp-listen
                    "127.0.0.1" 0
@@ -295,7 +338,32 @@
                 (should (string-match-p "agent_thought_chunk" all-txt))
                 (should (string-match-p "tool_call" all-txt))
                 (should (string-match-p "tool_call_update" all-txt))
-                (should (string-match-p "acp_bidir_done" all-txt))))))
+                (should (string-match-p "acp_bidir_done" all-txt)))
+              ;; Test <200ms session/cancel while blocked on pending session/request_permission!
+              (setq step 0
+                    emitted nil)
+              (che-base-acp-handle-message
+               state `((jsonrpc . "2.0") (id . 4) (method . "session/prompt")
+                       (params . ((sessionId . ,sid) (prompt . "cancel during perm"))))
+               send-fn)
+              (let ((dl (+ (float-time) 5.0))
+                    (got-perm nil))
+                (while (and (not got-perm) (< (float-time) dl))
+                  (che-host-drain-events 0.02)
+                  (dolist (line emitted)
+                    (when (string-match-p "session/request_permission" line)
+                      (setq got-perm t))))
+                (should got-perm)
+                (should (= (hash-table-count (plist-get state :pending-permissions)) 1))
+                (let ((t0 (che-host-now-ms)))
+                  (che-base-acp-handle-message
+                   state `((jsonrpc . "2.0") (id . 5) (method . "session/cancel")
+                           (params . ((sessionId . ,sid))))
+                   send-fn)
+                  (let ((elapsed (- (che-host-now-ms) t0)))
+                    (should (< elapsed 200))))
+                (should (= (hash-table-count (plist-get state :pending-permissions)) 0))
+                (should (null (gethash sid (plist-get state :active-runs))))))))
       (when mock (funcall (plist-get mock :close)))
       (when-let* ((d (plist-get rt :dispose))) (funcall d))
       (delete-directory tmp t))))
