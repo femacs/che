@@ -159,6 +159,10 @@ code {
   display: block;
   width: 32px;
   height: 32px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: #fff;
 }
 
 .brand-wordmark {
