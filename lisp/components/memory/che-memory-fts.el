@@ -97,15 +97,19 @@
   (let* ((pdir (che-config-ensure-profile profile root))
          (db (che-memory-fts-db-path profile root))
          (bin (che-memory-fts--sqlite3-bin))
-         (sql-file (expand-file-name "memory/.rebuild.sql" pdir)))
+         (sql-file (expand-file-name
+                    (format "memory/.rebuild-%s.sql" (che-host-random-hex 6))
+                    pdir)))
     (puthash pdir docs che-memory-fts--mem-docs)
     (if (not bin)
         (when done-fn
           (funcall done-fn (list :ok t :backend 'elisp :count (length docs) :db db)))
       (let ((stmts
              (list
+              "CREATE VIRTUAL TABLE docs USING fts5(doc_id UNINDEXED, layer UNINDEXED, tags, content);"
               "DROP TABLE IF EXISTS docs;"
-              "CREATE VIRTUAL TABLE docs USING fts5(doc_id UNINDEXED, layer UNINDEXED, tags, content);")))
+              "BEGIN IMMEDIATE;"
+              "PRAGMA busy_timeout = 5000;")))
         (dolist (d docs)
           (let ((id (che-memory-fts--sql-escape (or (alist-get 'id d) "")))
                 (layer (che-memory-fts--sql-escape (or (alist-get 'layer d) "")))
@@ -114,6 +118,7 @@
             (push (format "INSERT INTO docs(doc_id, layer, tags, content) VALUES ('%s', '%s', '%s', '%s');"
                           id layer tags txt)
                   stmts)))
+        (push "COMMIT;" stmts)
         (che-host-write-file sql-file (mapconcat #'identity (nreverse stmts) "\n"))
         (che-memory-fts--run-argv
          (list "sh" "-c"

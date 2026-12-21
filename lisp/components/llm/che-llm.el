@@ -36,18 +36,6 @@ SPEC supports `:protocol' (`openai', `openai-responses', `anthropic'),
     (maphash (lambda (k _v) (push k ids)) che-llm--providers)
     (sort ids #'string<)))
 
-(defun che-llm--custom-gateway-headers (req)
-  "Build dynamic routing headers for custom-gateway provider requests."
-  (let* ((cwd (or (plist-get req :cwd) default-directory))
-         (real-cwd (condition-case nil (file-truename cwd) (error cwd)))
-         (proj-hash (concat "sha256:" (che-host-sha256 real-cwd)))
-         (sid (or (plist-get req :session-id) "ses_default"))
-         (rid (or (plist-get req :request-id) (che-host-uuid "req"))))
-    (list (cons "x-custom-client" "cli")
-          (cons "x-custom-gateway-session" sid)
-          (cons "x-custom-gateway-request" rid)
-          (cons "x-custom-gateway-project" proj-hash))))
-
 (defun che-llm--register-builtins ()
   "Populate built-in provider definitions."
   (che-llm-register-provider
@@ -89,55 +77,12 @@ SPEC supports `:protocol' (`openai', `openai-responses', `anthropic'),
          :auth-hosts '("api.kimi.com")
          :reasoning-replay 'all-assistant))
   (che-llm-register-provider
-   "custom-gateway"
+   "gemini"
    (list :protocol 'openai
-         :base-url "https://custom-gateway.ai/zen/v1"
-         :default-model "big-pickle"
-         :env-vars '("custom-gateway_API_KEY")
-         :auth-hosts '("custom-gateway.ai")
-         :route-fn
-         (lambda (req spec)
-           (let* ((model (or (plist-get req :model) ""))
-                  (go-p (string-prefix-p "go/" model))
-                  (clean-model (if go-p (substring model 3) model))
-                  (base (or (plist-get req :base-url)
-                            (if go-p "https://custom-gateway.ai/zen/go/v1" "https://custom-gateway.ai/zen/v1")))
-                  (proto (cond
-                          ((string-match-p "^claude-" clean-model) 'anthropic)
-                          ((string-match-p "^gpt-" clean-model) 'openai-responses)
-                          (t 'openai)))
-                  (replay (when (string-match-p "deepseek\\|kimi" clean-model)
-                            'all-assistant)))
-             (list :req (plist-put (copy-sequence req) :model clean-model)
-                   :spec (append
-                          (list :protocol proto
-                                :base-url base
-                                :extra-headers (che-llm--custom-gateway-headers req))
-                          (when replay (list :reasoning-replay replay))
-                          spec))))))
-  (che-llm-register-provider
-   "custom-gateway"
-   (list :protocol 'openai
-         :base-url "https://custom-gateway.ai/zen/go/v1"
-         :default-model "deepseek-v4.1-flash"
-         :env-vars '("custom-gateway_GO_API_KEY" "custom-gateway_API_KEY")
-         :auth-hosts '("custom-gateway.ai")
-         :reasoning-replay 'all-assistant
-         :route-fn
-         (lambda (req spec)
-           (let* ((model (or (plist-get req :model) "deepseek-v4.1-flash"))
-                  (clean-model (if (string-prefix-p "go/" model)
-                                   (substring model 3)
-                                 model))
-                  (proto (cond
-                          ((string-match-p "^claude-" clean-model) 'anthropic)
-                          ((string-match-p "^gpt-" clean-model) 'openai-responses)
-                          (t 'openai))))
-             (list :req (plist-put (copy-sequence req) :model clean-model)
-                   :spec (append
-                          (list :protocol proto
-                                :extra-headers (che-llm--custom-gateway-headers req))
-                          spec))))))
+         :base-url "https://generativelanguage.googleapis.com/v1beta/openai"
+         :default-model "gemini-2.5-flash"
+         :env-vars '("GEMINI_API_KEY" "GOOGLE_API_KEY")
+         :auth-hosts '("generativelanguage.googleapis.com")))
   (che-llm-register-provider
    "qwen"
    (list :protocol 'openai
@@ -220,6 +165,7 @@ Returns cancel handle plist `(:cancel fn)'."
             (_ (che-llm-openai-build-chat-request r-req r-spec))))
          (error-delivered nil)
          (http-status nil)
+         (retry-after-sec nil)
          (err-body nil)
          (safe-callbacks
           (list
@@ -238,8 +184,13 @@ Returns cancel handle plist `(:cancel fn)'."
                    (che-llm-openai-make-stream-parser safe-callbacks))))
     (che-host-http-stream
      http-spec
-     (lambda (status _headers)
-       (setq http-status status))
+     (lambda (status headers)
+       (setq http-status status)
+       (when-let* ((ra (and (listp headers) (cdr (assoc "retry-after" headers)))))
+         (let ((n (string-to-number (string-trim ra))))
+           (when (and (numberp n) (>= n 0)
+                      (string-match-p "\\`[0-9]+\\(?:\\.[0-9]+\\)?\\'" (string-trim ra)))
+             (setq retry-after-sec n)))))
      (lambda (chunk)
        (if (and http-status (>= http-status 400))
            (push chunk err-body)
@@ -251,6 +202,7 @@ Returns cancel handle plist `(:cancel fn)'."
              (when-let* ((cb (plist-get callbacks :on-error)))
                (funcall cb (list :type 'http-error
                                  :status http-status
+                                 :retry-after retry-after-sec
                                  :message (format "HTTP %s: %s"
                                                   http-status
                                                   (apply #'concat (nreverse err-body)))))))

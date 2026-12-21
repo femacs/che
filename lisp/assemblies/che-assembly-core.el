@@ -182,7 +182,6 @@ OPTS keys: :profile :cwd :root-dir :approve-mode :parent-kernel
          (self-reg (che-self-make-registry)))
     (che-assembly-core--register-base-services ctx self-reg profile root-dir)
     (che-memory-register ctx profile root-dir)
-    (che-markdown-register-stub)
     (che-llm-register ctx)
     (che-policy-register ctx)
     (che-spill-register ctx)
@@ -207,10 +206,6 @@ OPTS keys: :profile :cwd :root-dir :approve-mode :parent-kernel
                      (che-kernel-dispose-context ctx)
                      (when own-root-p
                        (che-kernel-dispose-context root-ctx))))))
-
-(defun che-markdown-register-stub ()
-  "No-op hook ensuring markdown subsystem readiness."
-  t)
 
 (provide 'che-assembly-core)
 ;;; che-assembly-core.el ends here

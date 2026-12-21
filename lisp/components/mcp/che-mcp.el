@@ -17,14 +17,18 @@
 (defconst che-mcp-progressive-threshold 15
   "Register `mcp_search' progressive discovery above this tool count.")
 
+(defconst che-mcp-default-timeout 30.0
+  "Default timeout in seconds for MCP JSON-RPC requests.")
+
 (cl-defstruct (che-mcp-server (:constructor che-mcp-server-create))
   name
   transport     ; 'stdio | 'http
-  spec          ; plist (:argv :url :headers :cwd)
+  spec          ; plist (:argv :url :headers :cwd :timeout)
   proc          ; che-host-spawn handle for stdio
-  pending       ; hash-table id -> callback
+  pending       ; hash-table id -> plist (:cb fn :timer tmr)
   next-id
   buf
+  session-id    ; optional Mcp-Session-Id from Streamable HTTP server
   tools         ; list of discovered tool alists
   status)       ; 'connecting | 'ready | 'closed | 'error
 
@@ -37,47 +41,127 @@
       (setq obj (append obj (list (cons 'params params)))))
     (che-host-json-encode obj)))
 
+(defun che-mcp--jsonrpc-notification (method &optional params)
+  "Encode one JSON-RPC 2.0 notification line (without `id')."
+  (let ((obj (list (cons 'jsonrpc "2.0")
+                   (cons 'method method))))
+    (when params
+      (setq obj (append obj (list (cons 'params params)))))
+    (che-host-json-encode obj)))
+
+(defun che-mcp--parse-http-body (raw)
+  "Extract JSON response string from plain JSON or multi-line SSE RAW body."
+  (let ((trimmed (string-trim (or raw ""))))
+    (cond
+     ((string-empty-p trimmed) "")
+     ((or (string-prefix-p "{" trimmed) (string-prefix-p "[" trimmed)) trimmed)
+     (t
+      (let ((events (split-string trimmed "\r?\n\r?\n" t))
+            (last-json nil))
+        (dolist (ev events)
+          (let ((data-lines nil))
+            (dolist (ln (split-string ev "\r?\n"))
+              (when (string-prefix-p "data:" ln)
+                (push (string-trim (substring ln 5)) data-lines)))
+            (when data-lines
+              (let ((joined (mapconcat #'identity (nreverse data-lines) "\n")))
+                (when (and (not (string-empty-p joined))
+                           (not (string= joined "[DONE]")))
+                  (setq last-json joined))))))
+        (or last-json trimmed))))))
+
 (defun che-mcp--dispatch-response (srv msg)
   "Route incoming JSON-RPC response alist MSG on SRV."
   (let ((id (che-types-alist-get msg 'id)))
-    (when-let* ((cb (and id (gethash id (che-mcp-server-pending srv)))))
+    (when-let* ((entry (and id (gethash id (che-mcp-server-pending srv)))))
       (remhash id (che-mcp-server-pending srv))
-      (funcall cb msg))))
+      (let ((cb (if (listp entry) (plist-get entry :cb) entry))
+            (tmr (and (listp entry) (plist-get entry :timer))))
+        (when tmr (che-host-timer-cancel tmr))
+        (when cb (funcall cb msg))))))
 
-(defun che-mcp-request (srv method params done-fn)
+(defun che-mcp-notify (srv method &optional params)
+  "Send a JSON-RPC 2.0 notification METHOD with PARAMS on SRV (no reply)."
+  (let ((payload (che-mcp--jsonrpc-notification method params)))
+    (if (eq (che-mcp-server-transport srv) 'stdio)
+        (let ((proc (che-mcp-server-proc srv)))
+          (when (and proc (funcall (plist-get proc :live-p)))
+            (funcall (plist-get proc :send) (concat payload "\n"))))
+      (let* ((spec (che-mcp-server-spec srv))
+             (url (plist-get spec :url))
+             (sid (che-mcp-server-session-id srv))
+             (hdrs (append '(("Content-Type" . "application/json")
+                             ("Accept" . "application/json, text/event-stream"))
+                           (when (and (stringp sid) (not (string-empty-p sid)))
+                             (list (cons "Mcp-Session-Id" sid)))
+                           (plist-get spec :headers))))
+        (when (and (stringp url) (not (string-empty-p url)))
+          (che-host-http-stream
+           (list :url url :method "POST" :headers hdrs :body payload
+                 :first-byte-timeout 5 :idle-timeout 5)
+           (lambda (_st resp-hdrs)
+             (when-let* ((new-sid (and (listp resp-hdrs) (cdr (assoc "mcp-session-id" resp-hdrs)))))
+               (when (and (stringp new-sid) (not (string-empty-p new-sid)))
+                 (setf (che-mcp-server-session-id srv) new-sid))))
+           #'ignore #'ignore #'ignore)))))
+  t)
+
+(defun che-mcp-request (srv method params done-fn &optional timeout-sec)
   "Send async JSON-RPC request METHOD with PARAMS on SRV, invoking DONE-FN."
   (let* ((id (setf (che-mcp-server-next-id srv) (1+ (che-mcp-server-next-id srv))))
-         (payload (che-mcp--jsonrpc-req id method params)))
-    (puthash id done-fn (che-mcp-server-pending srv))
+         (payload (che-mcp--jsonrpc-req id method params))
+         (tsec (or timeout-sec
+                   (plist-get (che-mcp-server-spec srv) :timeout)
+                   che-mcp-default-timeout))
+         (timer nil)
+         (resolve (lambda (resp)
+                    (when timer
+                      (che-host-timer-cancel timer)
+                      (setq timer nil))
+                    (funcall done-fn resp))))
+    (setq timer
+          (che-host-timer-after
+           tsec
+           (lambda ()
+             (when-let* ((entry (gethash id (che-mcp-server-pending srv))))
+               (remhash id (che-mcp-server-pending srv))
+               (let ((cb (if (listp entry) (plist-get entry :cb) entry)))
+                 (when cb
+                   (funcall cb `((error . ((message . ,(format "MCP request timed out (%s)" method))))))))))))
+    (puthash id (list :cb resolve :timer timer) (che-mcp-server-pending srv))
     (if (eq (che-mcp-server-transport srv) 'stdio)
         (let ((proc (che-mcp-server-proc srv)))
           (if (and proc (funcall (plist-get proc :live-p)))
               (funcall (plist-get proc :send) (concat payload "\n"))
             (remhash id (che-mcp-server-pending srv))
-            (funcall done-fn `((error . ((message . "MCP stdio server not live")))))))
+            (funcall resolve `((error . ((message . "MCP stdio server not live")))))))
       ;; Streamable HTTP transport
       (let* ((spec (che-mcp-server-spec srv))
              (url (plist-get spec :url))
+             (sid (che-mcp-server-session-id srv))
              (hdrs (append '(("Content-Type" . "application/json")
                              ("Accept" . "application/json, text/event-stream"))
+                           (when (and (stringp sid) (not (string-empty-p sid)))
+                             (list (cons "Mcp-Session-Id" sid)))
                            (plist-get spec :headers)))
              (acc nil))
         (che-host-http-stream
          (list :url url :method "POST" :headers hdrs :body payload)
-         nil
+         (lambda (_st resp-hdrs)
+           (when-let* ((new-sid (and (listp resp-hdrs) (cdr (assoc "mcp-session-id" resp-hdrs)))))
+             (when (and (stringp new-sid) (not (string-empty-p new-sid)))
+               (setf (che-mcp-server-session-id srv) new-sid))))
          (lambda (chunk) (push chunk acc))
          (lambda ()
            (remhash id (che-mcp-server-pending srv))
-           (let ((raw (string-trim (apply #'concat (nreverse acc)))))
-             (when (string-prefix-p "data:" raw)
-               (setq raw (string-trim (substring raw 5))))
+           (let ((raw (che-mcp--parse-http-body (apply #'concat (nreverse acc)))))
              (condition-case err
-                 (funcall done-fn (che-host-json-decode raw))
+                 (funcall resolve (che-host-json-decode raw))
                (error
-                (funcall done-fn `((error . ((message . ,(error-message-string err))))))))))
+                (funcall resolve `((error . ((message . ,(error-message-string err))))))))))
          (lambda (err)
            (remhash id (che-mcp-server-pending srv))
-           (funcall done-fn `((error . ((message . ,(or (plist-get err :message)
+           (funcall resolve `((error . ((message . ,(or (plist-get err :message)
                                                         "MCP HTTP error"))))))))))))
 
 (defun che-mcp-close-server (srv)
@@ -86,8 +170,11 @@
   (when-let* ((proc (che-mcp-server-proc srv)))
     (ignore-errors (funcall (plist-get proc :kill)))
     (setf (che-mcp-server-proc srv) nil))
-  (maphash (lambda (_k cb)
-             (funcall cb '((error . ((message . "MCP server closed"))))))
+  (maphash (lambda (_k entry)
+             (let ((cb (if (listp entry) (plist-get entry :cb) entry))
+                   (tmr (and (listp entry) (plist-get entry :timer))))
+               (when tmr (che-host-timer-cancel tmr))
+               (when cb (funcall cb '((error . ((message . "MCP server closed"))))))))
            (che-mcp-server-pending srv))
   (clrhash (che-mcp-server-pending srv))
   t)
@@ -137,20 +224,21 @@ Registers cleanup on optional kernel FIBER and calls DONE-FN with SRV."
      `((protocolVersion . "2024-11-05")
        (capabilities . ,(che-host-empty-object))
        (clientInfo . ((name . "che") (version . "0.1.0"))))
-     (lambda (init-resp)
-       (if (che-types-alist-get init-resp 'error)
-           (progn
-             (setf (che-mcp-server-status srv) 'error)
-             (when done-fn (funcall done-fn srv)))
-         (che-mcp-request
-          srv "tools/list" nil
-          (lambda (list-resp)
-            (let* ((res (che-types-alist-get list-resp 'result))
-                   (raw-tools (and (listp res) (che-types-alist-get res 'tools)))
-                   (tools (if (vectorp raw-tools) (append raw-tools nil) raw-tools)))
-              (setf (che-mcp-server-tools srv) tools
-                    (che-mcp-server-status srv) 'ready)
-              (when done-fn (funcall done-fn srv))))))))
+       (lambda (init-resp)
+         (if (che-types-alist-get init-resp 'error)
+             (progn
+               (setf (che-mcp-server-status srv) 'error)
+               (when done-fn (funcall done-fn srv)))
+           (che-mcp-notify srv "notifications/initialized")
+           (che-mcp-request
+            srv "tools/list" nil
+            (lambda (list-resp)
+              (let* ((res (che-types-alist-get list-resp 'result))
+                     (raw-tools (and (listp res) (che-types-alist-get res 'tools)))
+                     (tools (if (vectorp raw-tools) (append raw-tools nil) raw-tools)))
+                (setf (che-mcp-server-tools srv) tools
+                      (che-mcp-server-status srv) 'ready)
+                (when done-fn (funcall done-fn srv))))))))
     srv))
 
 (defun che-mcp--make-tool-struct (srv sname orig-name full-name desc schema)

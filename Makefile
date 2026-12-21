@@ -1,6 +1,7 @@
 EMACS ?= $(or $(shell command -v femacs 2>/dev/null),emacs)
 ELISCRIPT ?= $(shell command -v eliscript 2>/dev/null)
-EMACS_BATCH := LANG=en_US.UTF-8 $(EMACS) -Q --batch -L . \
+UTF8_LANG := $(shell if echo "$${LANG:-}" | grep -qiE 'utf-?8'; then printf '%s' "$$LANG"; elif locale -a 2>/dev/null | grep -qiE '^C\.utf-?8$$'; then printf 'C.UTF-8'; else printf 'en_US.UTF-8'; fi)
+EMACS_BATCH := LANG=$(UTF8_LANG) $(EMACS) -Q --batch -L . \
 	-L lisp/assemblies \
 	-L lisp/bases/cli -L lisp/bases/tui -L lisp/bases/emacs \
 	-L lisp/bases/daemon -L lisp/bases/acp-server -L lisp/bases/webhook \
@@ -24,7 +25,7 @@ check-compile:
 	@if [ -d lisp ]; then \
 		files=$$(find che.el lisp -name '*.el' 2>/dev/null | sort); \
 		if [ -n "$$files" ]; then \
-			LANG=en_US.UTF-8 $(EMACS) -Q --batch -L . \
+			LANG=$(UTF8_LANG) $(EMACS) -Q --batch -L . \
 				-L lisp/assemblies \
 				-L lisp/bases/cli -L lisp/bases/tui -L lisp/bases/emacs \
 				-L lisp/bases/daemon -L lisp/bases/acp-server -L lisp/bases/webhook \

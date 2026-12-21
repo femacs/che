@@ -110,6 +110,24 @@ SPEC keys: :endpoint (format URL with %s) :parser (fn body limit -> string)."
 
 (che-tools-web--register-default-providers)
 
+(defconst che-tools-web-max-bytes (* 2 1024 1024)
+  "Maximum response body bytes accepted by `web_fetch' (2 MiB).")
+
+(defun che-tools-web--binary-content-type-p (ctype)
+  "Return non-nil when Content-Type header CTYPE denotes binary payloads."
+  (when (and (stringp ctype) (not (string-empty-p ctype)))
+    (let ((norm (downcase (car (split-string ctype ";")))))
+      (or (string-prefix-p "image/" (string-trim norm))
+          (string-prefix-p "video/" (string-trim norm))
+          (string-prefix-p "audio/" (string-trim norm))
+          (member (string-trim norm)
+                  '("application/octet-stream"
+                    "application/zip"
+                    "application/gzip"
+                    "application/x-gzip"
+                    "application/pdf"
+                    "application/wasm"))))))
+
 (defun che-tools-web-fetch (call-id args ctx-plist done-fn)
   "Execute async `web_fetch' for CALL-ID with ARGS and CTX-PLIST."
   (let* ((url (or (che-types-alist-get args 'url) ""))
@@ -124,35 +142,77 @@ SPEC keys: :endpoint (format URL with %s) :parser (fn body limit -> string)."
           (list :cancel #'ignore))
       (let ((status-code nil)
             (chunks nil)
-            (finished nil))
-        (funcall
-         fetcher
-         (list :url url :method "GET"
-               :headers '(("User-Agent" . "che-agent/0.1")
-                          ("Accept" . "text/markdown, text/html, application/json, */*"))
-               :first-byte-timeout 20
-               :idle-timeout 15)
-         (lambda (st _hdrs) (setq status-code st))
-         (lambda (c) (push c chunks))
-         (lambda ()
-           (unless finished
-             (setq finished t)
-             (let* ((body (apply #'concat (nreverse chunks)))
-                    (out (if raw-mode body (che-tools-web--html-to-text body))))
-               (funcall done-fn
-                        (che-tool-result-create
-                         :call-id call-id :name "web_fetch"
-                         :ok (or (null status-code) (< status-code 400))
-                         :content (format "HTTP %s (%s)\n\n%s"
-                                          (or status-code 200) url out))))))
-         (lambda (err)
-           (unless finished
-             (setq finished t)
-             (funcall done-fn
-                      (che-tool-result-create
-                       :call-id call-id :name "web_fetch" :ok nil
-                       :content (format "web_fetch error (%s): %s"
-                                        url (or (plist-get err :message) err)))))))))))
+            (total-bytes 0)
+            (capped nil)
+            (finished nil)
+            (req-handle nil))
+        (setq req-handle
+              (funcall
+               fetcher
+               (list :url url :method "GET"
+                     :headers '(("User-Agent" . "che-agent/0.1")
+                                ("Accept" . "text/markdown, text/html, application/json, */*"))
+                     :first-byte-timeout 20
+                     :idle-timeout 15)
+               (lambda (st hdrs)
+                 (setq status-code st)
+                 (let ((ctype (and (listp hdrs) (cdr (assoc "content-type" hdrs)))))
+                   (when (and (not finished)
+                              (che-tools-web--binary-content-type-p ctype))
+                     (setq finished t)
+                     (when (and req-handle (plist-get req-handle :cancel))
+                       (ignore-errors (funcall (plist-get req-handle :cancel))))
+                     (funcall done-fn
+                              (che-tool-result-create
+                               :call-id call-id :name "web_fetch" :ok nil
+                               :content (format "Refused binary Content-Type (%s) from %s"
+                                                ctype url))))))
+               (lambda (c)
+                 (unless (or finished capped)
+                   (let ((cb (string-bytes c)))
+                     (if (<= (+ total-bytes cb) che-tools-web-max-bytes)
+                         (progn
+                           (setq total-bytes (+ total-bytes cb))
+                           (push c chunks))
+                       (let* ((remain (max 0 (- che-tools-web-max-bytes total-bytes)))
+                              (piece (if (> remain 0)
+                                         (substring c 0 (min (length c) remain))
+                                       "")))
+                         (when (> (length piece) 0)
+                           (push piece chunks))
+                         (setq total-bytes che-tools-web-max-bytes
+                               capped t
+                               finished t)
+                         (when (and req-handle (plist-get req-handle :cancel))
+                           (ignore-errors (funcall (plist-get req-handle :cancel))))
+                         (let* ((body (apply #'concat (nreverse chunks)))
+                                (out (if raw-mode body (che-tools-web--html-to-text body))))
+                           (funcall done-fn
+                                    (che-tool-result-create
+                                     :call-id call-id :name "web_fetch"
+                                     :ok (or (null status-code) (< status-code 400))
+                                     :truncated-p t
+                                     :content (format "HTTP %s (%s)\n\n%s\n\n[truncated at 2MB]"
+                                                      (or status-code 200) url out)))))))))
+               (lambda ()
+                 (unless finished
+                   (setq finished t)
+                   (let* ((body (apply #'concat (nreverse chunks)))
+                          (out (if raw-mode body (che-tools-web--html-to-text body))))
+                     (funcall done-fn
+                              (che-tool-result-create
+                               :call-id call-id :name "web_fetch"
+                               :ok (or (null status-code) (< status-code 400))
+                               :content (format "HTTP %s (%s)\n\n%s"
+                                                (or status-code 200) url out))))))
+               (lambda (err)
+                 (unless finished
+                   (setq finished t)
+                   (funcall done-fn
+                            (che-tool-result-create
+                             :call-id call-id :name "web_fetch" :ok nil
+                             :content (format "web_fetch error (%s): %s"
+                                              url (or (plist-get err :message) err))))))))))))
 
 (defun che-tools-web--extract-links-or-text (body limit)
   "Extract clean search summary snippets from HTML or JSON BODY up to LIMIT."

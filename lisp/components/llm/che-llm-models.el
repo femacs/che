@@ -89,6 +89,15 @@ INFO keys: :context-window :max-output :capabilities :cost-in :cost-out
            ("deepseek-chat" . (:context-window 128000 :max-output 8192
                                :capabilities (tools caching)
                                :cost-in 0.27 :cost-out 1.1 :cache-read-cost 0.07))
+           ;; Gemini
+           ("gemini-2.5-pro" . (:context-window 1048576 :max-output 65536
+                                :capabilities (vision thinking tools caching)
+                                :cost-in 1.25 :cost-out 10.0 :cache-read-cost 0.31
+                                :default-effort "medium"))
+           ("gemini-2.5-flash" . (:context-window 1048576 :max-output 65536
+                                  :capabilities (vision thinking tools caching)
+                                  :cost-in 0.3 :cost-out 2.5 :cache-read-cost 0.075
+                                  :default-effort "medium"))
            ;; Kimi / Qwen / Grok / Mistral / GLM / Doubao
            ("kimi-for-coding" . (:context-window 256000 :max-output 32768
                                  :capabilities (vision thinking tools caching)

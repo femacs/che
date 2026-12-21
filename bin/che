@@ -3,7 +3,18 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-export LANG=en_US.UTF-8
+case "${LANG:-}" in
+  *UTF-8*|*utf8*)
+    export LANG
+    ;;
+  *)
+    if command -v locale >/dev/null 2>&1 && locale -a 2>/dev/null | grep -qiE '^C\.utf-?8$'; then
+      export LANG=C.UTF-8
+    else
+      export LANG=en_US.UTF-8
+    fi
+    ;;
+esac
 if [ -t 0 ]; then
   export CHE_TTY_STDIN=1
   if [ -z "${CHE_TTY_DEV:-}" ]; then
@@ -102,11 +113,57 @@ if [ "${1:-}" = "daemon" ]; then
     -- "$@"
 fi
 
+STDIN_TMP=""
+cleanup_stdin_tmp() {
+  if [ -n "$STDIN_TMP" ] && [ -f "$STDIN_TMP" ]; then
+    rm -f "$STDIN_TMP"
+  fi
+}
+
+maybe_stage_stdin() {
+  if [ -t 0 ]; then
+    return 0
+  fi
+  for arg in "$@"; do
+    case "$arg" in
+      --) break ;;
+      -h|--help|-V|--version) return 0 ;;
+    esac
+  done
+  first="${1:-}"
+  case "$first" in
+    ""|help|version|doctor|sessions|logs|schedule|bot|self|config|resume|tui|acp|daemon)
+      return 0
+      ;;
+  esac
+  STDIN_TMP=$(mktemp "${TMPDIR:-/tmp}/che-stdin.XXXXXX" 2>/dev/null || true)
+  if [ -n "$STDIN_TMP" ]; then
+    trap cleanup_stdin_tmp EXIT INT TERM
+    dd bs=1024 count=256 of="$STDIN_TMP" 2>/dev/null || true
+    if [ -s "$STDIN_TMP" ]; then
+      export CHE_STDIN_DATA_FILE="$STDIN_TMP"
+    else
+      rm -f "$STDIN_TMP"
+      STDIN_TMP=""
+    fi
+  fi
+}
+
 if [ "$RUNTIME" = "eliscript" ]; then
   ELISCRIPT_BIN=$(find_eliscript)
   if [ -z "$ELISCRIPT_BIN" ] || [ ! -x "$ELISCRIPT_BIN" ]; then
     echo "che: eliscript binary not found (set ELISCRIPT=/path/to/eliscript)" >&2
     exit 127
+  fi
+  maybe_stage_stdin "$@"
+  if [ -n "$STDIN_TMP" ]; then
+    "$ELISCRIPT_BIN" --load "$ROOT_DIR/che.el" \
+      --load "$ROOT_DIR/lisp/assemblies/che-assembly-embedded.el" \
+      --eval "(che-assembly-embedded-main (cdr (member \"--\" command-line-args)))" \
+      -- "$@"
+    rc=$?
+    cleanup_stdin_tmp
+    exit "$rc"
   fi
   exec "$ELISCRIPT_BIN" --load "$ROOT_DIR/che.el" \
     --load "$ROOT_DIR/lisp/assemblies/che-assembly-embedded.el" \
@@ -115,6 +172,15 @@ if [ "$RUNTIME" = "eliscript" ]; then
 fi
 
 EMACS_BIN=$(find_emacs)
+maybe_stage_stdin "$@"
+if [ -n "$STDIN_TMP" ]; then
+  "$EMACS_BIN" -Q --batch -L "$ROOT_DIR" -l che -l che-assembly-embedded \
+    --eval "(kill-emacs (che-assembly-embedded-main (cdr (member \"--\" command-line-args))))" \
+    -- "$@"
+  rc=$?
+  cleanup_stdin_tmp
+  exit "$rc"
+fi
 exec "$EMACS_BIN" -Q --batch -L "$ROOT_DIR" -l che -l che-assembly-embedded \
   --eval "(kill-emacs (che-assembly-embedded-main (cdr (member \"--\" command-line-args))))" \
   -- "$@"

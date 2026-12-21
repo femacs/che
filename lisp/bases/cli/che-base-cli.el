@@ -20,6 +20,7 @@
 (require 'che-rules)
 (require 'che-skills)
 (require 'che-tools)
+(require 'che-llm)
 (require 'che-loop)
 (require 'che-scheduler)
 (require 'che-assembly-core)
@@ -45,9 +46,13 @@
          ((string= cur "--")
           (setq pos (append pos rest)
                 rest nil))
-         ((or (string= cur "-p") (string= cur "--prompt"))
-          (when rest
-            (push (cons "prompt" (pop rest)) flags)))
+        ((or (string= cur "-h") (string= cur "--help"))
+         (push (cons "help" t) flags))
+        ((or (string= cur "-V") (string= cur "--version"))
+         (push (cons "version" t) flags))
+        ((or (string= cur "-p") (string= cur "--prompt"))
+         (when rest
+           (push (cons "prompt" (pop rest)) flags)))
          ((string= cur "--json")
           (push (cons "json" t) flags))
          ((string= cur "--tui")
@@ -65,8 +70,11 @@
           flags (nreverse flags))
     (let* ((first (car pos))
            (cmd (cond
+                 ((alist-get "help" flags nil nil #'string=) "help")
+                 ((alist-get "version" flags nil nil #'string=) "version")
                  ((and first (member first '("run" "tui" "resume" "sessions" "logs"
-                                             "schedule" "bot" "self" "config" "version" "help")))
+                                             "doctor" "schedule" "bot" "self" "config"
+                                             "version" "help")))
                   (setq pos (cdr pos))
                   first)
                  ((alist-get "prompt" flags nil nil #'string=) "run")
@@ -122,18 +130,69 @@
    (concat
     "che - Dual-host AI Agent Engine\n\n"
     "Usage:\n"
-    "  che run <prompt> [--provider P] [--model M] [--mode MODE] [--cwd DIR]\n"
-    "                   [--reasoning-effort E] [--context-window N]\n"
-    "  che tui [--provider P] [--model M] [--profile P] [--cwd DIR]\n"
+    "  che run [prompt] [--prompt P] [--provider P] [--model M] [--mode MODE]\n"
+    "                   [--base-url URL] [--api-key KEY] [--cwd DIR] [--profile P]\n"
+    "                   [--reasoning-effort E] [--context-window N] [--max-steps N]\n"
+    "                   [--output-format json] [--runtime femacs|emacs|eliscript]\n"
+    "                   (reads piped stdin automatically when non-TTY)\n"
+    "  che tui [--provider P] [--model M] [--base-url URL] [--api-key KEY]\n"
+    "          [--profile P] [--cwd DIR] [--runtime femacs|emacs|eliscript]\n"
     "  che resume [session-id] [--profile P] [-p PROMPT]\n"
-    "  che daemon start|status|stop [--profile P] [--root DIR] [--port N]\n"
+    "  che daemon start|status|stop [--profile P] [--root DIR] [--host H] [--port N]\n"
+    "  che acp [--runtime femacs|emacs|eliscript]\n"
+    "  che doctor [--profile P] [--json]\n"
     "  che sessions [--profile P]\n"
     "  che logs [--level L] [--category C] [--limit N] [--json]\n"
     "  che schedule list|add|preview|remove [--profile P] [--json]\n"
     "  che self inspect [--scope S] [--target T] [--limit N]\n"
     "  che self operate <action> [--target T] [--params JSON] [--reason R]\n"
     "  che config show [--profile P]\n"
-    "  che version\n")))
+    "  che version | -V | --version\n"
+    "  che help | -h | --help\n")))
+
+(defun che-base-cli--cmd-doctor (rt flags)
+  "Print offline runtime diagnostics (zero secret values leaked)."
+  (let* ((prof (plist-get rt :profile))
+         (root (plist-get rt :root-dir))
+         (pdir (che-config-profile-dir prof root))
+         (host-ver (cond
+                    ((and (eq (che-host-kind) 'eliscript) (boundp 'eliscript-version))
+                     (format "%s" eliscript-version))
+                    ((boundp 'emacs-version) (format "%s" emacs-version))
+                    (t "unknown")))
+         (tool-checks
+          (mapcar (lambda (bin)
+                    (cons (intern bin) (if (che-host-executable-find bin) t :false)))
+                  '("rg" "fd" "sqlite3" "git" "stty")))
+         (prov-checks
+          (mapcar (lambda (pid)
+                    (let* ((spec (che-llm-get-provider pid))
+                           (key (che-config-resolve-api-key
+                                 pid nil
+                                 (plist-get spec :env-vars)
+                                 (plist-get spec :auth-hosts))))
+                      (cons (intern pid) (if (and (stringp key) (not (string-empty-p key))) t :false))))
+                  (che-llm-list-providers)))
+         (report `((host . ,(symbol-name (che-host-kind)))
+                   (host_version . ,host-ver)
+                   (profile . ,prof)
+                   (profile_dir . ,pdir)
+                   (profile_dir_exists . ,(if (file-directory-p pdir) t :false))
+                   (tools . ,tool-checks)
+                   (provider_credentials . ,prov-checks))))
+    (if (alist-get "json" flags nil nil #'string=)
+        (princ (concat (che-host-json-encode report) "\n"))
+      (princ (format "che doctor (%s %s)\n" (che-host-kind) host-ver))
+      (princ (format "profile: %s (%s, exists=%s)\n"
+                     prof pdir (if (file-directory-p pdir) "yes" "no")))
+      (princ (format "tools: %s\n"
+                     (mapconcat (lambda (p) (format "%s=%s" (car p) (if (eq (cdr p) t) "ok" "missing")))
+                                tool-checks " ")))
+      (let ((ready (delq nil (mapcar (lambda (p) (when (eq (cdr p) t) (symbol-name (car p))))
+                                     prov-checks))))
+        (princ (format "credentials configured: %s\n"
+                       (if ready (string-join ready ", ") "none")))))
+    0))
 
 (defun che-base-cli--cmd-logs (profile flags root-dir)
   "Handle `che logs' subcommand for PROFILE with FLAGS and ROOT-DIR."
@@ -265,8 +324,23 @@
 
 (defun che-base-cli--cmd-run (rt positionals flags)
   "Execute one headless asynchronous `che run' turn."
-  (let* ((prompt (or (alist-get "prompt" flags nil nil #'string=)
-                     (string-join positionals " ")))
+  (let* ((base-prompt (or (alist-get "prompt" flags nil nil #'string=)
+                          (string-join positionals " ")))
+         (stdin-file (getenv "CHE_STDIN_DATA_FILE"))
+         (stdin-text (when (and (stringp stdin-file)
+                                (not (string-empty-p stdin-file))
+                                (file-regular-p stdin-file))
+                       (string-trim-right
+                        (condition-case nil
+                            (che-host-read-file stdin-file (* 256 1024))
+                          (error "")))))
+         (prompt (cond
+                  ((and (stringp stdin-text) (not (string-empty-p stdin-text))
+                        (not (string-empty-p (string-trim base-prompt))))
+                   (concat base-prompt "\n\n" stdin-text))
+                  ((and (stringp stdin-text) (not (string-empty-p stdin-text)))
+                   stdin-text)
+                  (t base-prompt)))
          (cfg (plist-get rt :config))
          (profile (plist-get rt :profile))
          (cwd (plist-get rt :cwd))
@@ -414,6 +488,8 @@
           ("help"
            (che-base-cli--print-help)
            0)
+          ("doctor"
+           (che-base-cli--cmd-doctor rt flags))
           ("config"
            (princ (concat (che-host-json-encode (plist-get rt :config)) "\n"))
            0)
