@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-site-lang="en">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,7 +32,6 @@
         <a href="architecture.html">Design</a>
       </nav>
       <div class="header-actions">
-        <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
         <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
@@ -41,12 +40,8 @@
   <main class="shell" id="main-content">
     <section class="page-hero">
       <p class="eyebrow">User Documentation · CLI Reference &amp; Feature Guide</p>
-      <h1>
-        <span data-lang-en lang="en">User Guide &amp; <em>Feature Reference</em>.</span>
-        <span data-lang-zh lang="zh-CN">用户文档与<em>核心功能参考</em>。</span>
-      </h1>
-      <p class="lede" data-lang-en lang="en">Practical documentation for every capability CH.E ships—CLI commands at a glance, workbench workflows, safety policies, observability, isolated profiles, and automation.</p>
-      <p class="lede" data-lang-zh lang="zh-CN">面向日常使用的完整参考：CLI 速查表、工作台操作、安全审批模式、可观测日志、多档案记忆与日历调度。</p>
+      <h1>User Guide &amp; <em>Feature Reference</em>.</h1>
+      <p class="lede">Practical documentation for every capability CH.E ships—CLI commands at a glance, workbench workflows, safety policies, observability, isolated profiles, and automation.</p>
     </section>
 
     <section class="section" aria-labelledby="cli-ref-title">
@@ -68,7 +63,7 @@
           <tbody>
             <tr>
               <td><code>./bin/che tui</code></td>
-              <td>Launch raw-mode double-buffered UTF-8 interactive terminal UI</td>
+              <td>Launch the full-screen interactive terminal UI</td>
               <td><code>--runtime</code>, <code>--provider</code>, <code>--model</code>, <code>--base-url</code>, <code>--api-key</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--profile</code>, <code>--cwd</code></td>
             </tr>
             <tr>
@@ -118,7 +113,7 @@
             </tr>
             <tr>
               <td><code>./bin/che acp</code></td>
-              <td>Run bidirectional non-blocking ACP stdio server</td>
+              <td>Run the bidirectional ACP server over stdio for external editors</td>
               <td><code>--runtime femacs|emacs|eliscript</code></td>
             </tr>
           </tbody>
@@ -153,13 +148,13 @@
         <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="emacs workbench m-x che markdown copy shelf buttons buffer tools input">
           <span class="card-tag">workbenches</span>
           <h3>Emacs Workbench (<code>M-x che</code>)</h3>
-          <p>Unified single-buffer transcript + editable bottom input page inside FEmacs 0.0.4 / GNU Emacs 31/32. Five-region Marker streaming keeps history untouched and preserves draft cursor/scroll lock. Includes lossless <code>'invisible</code>/<code>'display</code> Markdown copy, 15+ language LRU fontification, inline <code>[Allow]/[Session]/[Deny]</code> approvals, collapsible Work Shelf (<code>[Open]/[Diff]</code>), <code>che-log-view</code>, and 6 schema-typed reverse tools including <code>emacs_apply_diff_review</code>.</p>
+          <p>Unified conversation transcript and editable bottom input page inside FEmacs 0.0.4 / GNU Emacs 31/32. Keeps history intact while streaming, preserves draft cursor position and scroll lock, and includes lossless raw Markdown copy, syntax highlighting across 15+ languages, inline <code>[Allow]/[Session]/[Deny]</code> approvals, collapsible Work Shelf (<code>[Open]/[Diff]</code>), <code>che-log-view</code>, and 6 reverse editor tools including <code>emacs_apply_diff_review</code>.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="tui terminal utf8 copy files steps logs expand osc52 approval raw">
           <span class="card-tag">workbenches</span>
           <h3>Terminal TUI (<code>./bin/che tui</code>)</h3>
-          <p>Raw-mode double-buffered UTF-8 terminal interface with dynamic sizing, cursor/arrow/history/multiline editing, live tool output tails, interactive <code>[y/a/n]</code> approval bar, width-aware CJK tables, native clipboard + OSC-52 fallback, and slash commands: <code>/copy</code>, <code>/files</code>, <code>/steps</code>, <code>/logs</code>, <code>/expand</code>, <code>/compact</code>, <code>/branch</code>, <code>/model</code>, <code>/effort</code>, and <code>/clear</code>.</p>
+          <p>Full-screen interactive terminal interface with automatic resizing, cursor/arrow/history/multiline editing, live tool output tails, interactive <code>[y/a/n]</code> approval bar, CJK-aligned tables, native clipboard + OSC-52 fallback, and slash commands: <code>/copy</code>, <code>/files</code>, <code>/steps</code>, <code>/logs</code>, <code>/expand</code>, <code>/compact</code>, <code>/branch</code>, <code>/model</code>, <code>/effort</code>, and <code>/clear</code>.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="cli run one-shot json runtime eliscript emacs flags">
@@ -206,8 +201,8 @@
 
         <article class="card" data-doc-item data-doc-category-tag="profiles" data-doc-keywords="rules agents skills mcp stdio http search deferred">
           <span class="card-tag">profiles &amp; mcp</span>
-          <h3>Rules, Skills &amp; Async MCP Tools</h3>
-          <p>Automatically loads project <code>AGENTS.md</code> instruction chains, indexes reusable <code>SKILL.md</code> skill packages on demand, and connects to external stdio or HTTP/SSE MCP servers asynchronously—switching large MCP toolsets to deferred search automatically to protect context budgets.</p>
+          <h3>Rules, Skills &amp; MCP Tools</h3>
+          <p>Automatically loads project <code>AGENTS.md</code> instruction chains, indexes reusable <code>SKILL.md</code> skill packages on demand, and connects to external stdio or HTTP/SSE MCP servers—switching large MCP toolsets to deferred search automatically to protect context budgets.</p>
         </article>
 
         <article class="card" id="automation" data-doc-item data-doc-category-tag="automation" data-doc-keywords="schedule cron holiday workday formula dsl calendar preview heartbeat webhook">
@@ -219,7 +214,7 @@
         <article class="card" data-doc-item data-doc-category-tag="automation" data-doc-keywords="acp daemon rpc sse subagent fork mailbox cancel">
           <span class="card-tag">automation &amp; acp</span>
           <h3>Headless Daemon, Bidirectional ACP &amp; Subagents</h3>
-          <p>Connect external editors through <code>./bin/che acp</code> with non-blocking mid-stream cancellation, run the headless <code>127.0.0.1</code> JSON-RPC/SSE daemon assembly with <code>0600</code> bearer authentication, and delegate parallel work via persistent mailboxes and prompt-cache-sharing <code>prefix-fork</code> subagents.</p>
+          <p>Connect external editors through <code>./bin/che acp</code> with instant mid-stream cancellation, run the headless local JSON-RPC/SSE service with bearer authentication, and delegate parallel work via persistent mailboxes and prompt-cache-sharing <code>prefix-fork</code> subagents.</p>
         </article>
       </div>
 

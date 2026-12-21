@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-site-lang="en">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,7 +32,6 @@
         <a href="pages/architecture.html">Design</a>
       </nav>
       <div class="header-actions">
-        <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
         <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
@@ -41,31 +40,15 @@
   <main class="shell" id="main-content">
     <section class="hero" aria-labelledby="hero-heading">
       <div>
-        <p class="eyebrow"><span class="dot-live" aria-hidden="true"></span> GNU Emacs 31/32 (FEmacs 0.0.4) &amp; Eliscript 0.1.6 · 100% Non-Blocking</p>
-        <h1 id="hero-heading">
-          <span data-lang-en lang="en">An AI-Native <em>Agent engine</em> &amp; Emacs workbench.</span>
-          <span data-lang-zh lang="zh-CN">双宿主纯 Lisp 驱动的<br><em>超级 AI-Native</em> Agent 引擎。</span>
-        </h1>
-        <p class="lede" data-lang-en lang="en">
-          One pure-Lisp asynchronous engine powers your interactive GNU Emacs workbench, full-screen terminal TUI, scriptable CLI, headless RPC daemon, ACP editor integration, isolated multi-profile memory, and formula-driven scheduler.
-        </p>
-        <p class="lede" data-lang-zh lang="zh-CN">
-          同一套纯 Lisp 全异步引擎同时驱动 GNU Emacs 原生工作台、双缓冲终端 TUI、可编程 CLI、无头 Daemon、双向 ACP 协议、物理隔离多档案记忆与安全日历公式调度器。
+        <p class="eyebrow"><span class="dot-live" aria-hidden="true"></span> FEmacs 0.0.4 · GNU Emacs 31/32 · Eliscript 0.1.6</p>
+        <h1 id="hero-heading">An AI-Native <em>Agent engine</em> &amp; Emacs workbench.</h1>
+        <p class="lede">
+          One pure-Lisp agent powers your interactive GNU Emacs workbench, full-screen terminal UI, scriptable CLI, background RPC service, ACP editor integration, isolated multi-profile memory, and formula-driven scheduler.
         </p>
         <div class="hero-actions">
-          <a class="primary-button" href="#quick-start-strip">
-            <span data-lang-en lang="en">Quick start</span>
-            <span data-lang-zh lang="zh-CN">快速开始</span>
-            <span aria-hidden="true">↓</span>
-          </a>
-          <a class="secondary-button" href="pages/docs.html">
-            <span data-lang-en lang="en">User docs</span>
-            <span data-lang-zh lang="zh-CN">用户文档</span>
-          </a>
-          <a class="secondary-button" href="pages/architecture.html">
-            <span data-lang-en lang="en">Macro design</span>
-            <span data-lang-zh lang="zh-CN">宏观设计</span>
-          </a>
+          <a class="primary-button" href="#quick-start-strip">Quick start <span aria-hidden="true">↓</span></a>
+          <a class="secondary-button" href="pages/docs.html">User docs</a>
+          <a class="secondary-button" href="pages/architecture.html">Macro design</a>
         </div>
         <p class="system-note">1PL-1.0 Reciprocal · Pure Lisp · Native Emacs Workbench &amp; Standalone CLI/TUI</p>
       </div>
@@ -100,9 +83,9 @@
 <span class="tk-muted">Rich Markdown with lossless raw copy &amp; collapsible code blocks</span>
 <span class="tk-pink">[Copy]</span>  <span class="tk-pink">[⏱ 1.8s]</span>  <span class="tk-pink">[⚙ 4 tools]</span>  <span class="tk-pink">[📁 2 files]</span>  <span class="tk-pink">[Raw]</span></code></pre>
           <div class="telemetry-strip">
-            <span>non-blocking stream</span>
+            <span>live streaming</span>
             <span>editor buffer tools</span>
-            <span>che-log-view filter</span>
+            <span>filtered logs</span>
           </div>
         </div>
         <div class="workbench-panel" data-workflow-panel="schedule" hidden>
@@ -124,12 +107,8 @@
     <section class="section" id="quick-start-strip" aria-labelledby="qs-title">
       <div class="section-heading">
         <div>
-          <h2 id="qs-title">
-            <span data-lang-en lang="en">Quick Start</span>
-            <span data-lang-zh lang="zh-CN">快速启动</span>
-          </h2>
-          <p class="section-sub" data-lang-en lang="en">Pick your preferred surface right away—terminal TUI/CLI or inside GNU Emacs. Need configuration details? Open the <a href="pages/guide.html">Getting Started guide</a>.</p>
-          <p class="section-sub" data-lang-zh lang="zh-CN">无需额外守护进程即可在终端或 GNU Emacs 中直接启动；需要配置说明可查看 <a href="pages/guide.html">完整上手指南</a>。</p>
+          <h2 id="qs-title">Quick Start</h2>
+          <p class="section-sub">Pick your preferred surface right away—terminal TUI/CLI or inside GNU Emacs. Need configuration details? Open the <a href="pages/guide.html">Getting Started guide</a>.</p>
         </div>
       </div>
       <div class="quick-strip">
@@ -157,55 +136,45 @@
     <section class="section" aria-labelledby="pillars-title">
       <div class="section-heading">
         <div>
-          <h2 id="pillars-title">
-            <span data-lang-en lang="en">Capabilities at a Glance</span>
-            <span data-lang-zh lang="zh-CN">核心能力一览</span>
-          </h2>
-          <p class="section-sub" data-lang-en lang="en">Every surface shares one non-blocking core, predictable safety controls, and clean observability.</p>
-          <p class="section-sub" data-lang-zh lang="zh-CN">从 Emacs 编辑器到终端与自动化服务，共享一套非阻塞内核、确定性安全策略与精细可观测能力。</p>
+          <h2 id="pillars-title">Capabilities at a Glance</h2>
+          <p class="section-sub">Use the same sessions, safety controls, and rich telemetry from Emacs, your terminal, or automated services.</p>
         </div>
       </div>
       <div class="grid-3">
         <article class="card">
           <span class="card-tag">workbenches</span>
           <h3>Emacs &amp; Terminal First</h3>
-          <p data-lang-en lang="en">Work inside GNU Emacs with <code>M-x che</code>, Work Shelf, lossless Markdown copy, and live buffer tools—or launch the double-buffered UTF-8 TUI and one-shot CLI.</p>
-          <p data-lang-zh lang="zh-CN">既可在 Emacs 中用 <code>M-x che</code>、Work Shelf、无损 Markdown 复制与缓冲区工具协同，也可直接在终端运行全屏 TUI 与 CLI。</p>
+          <p>Work inside GNU Emacs with <code>M-x che</code>, Work Shelf, lossless Markdown copy, and live buffer tools—or launch the full-screen terminal UI and one-shot CLI.</p>
           <a class="card-link" href="pages/guide.html">Workflows →</a>
         </article>
         <article class="card">
           <span class="card-tag">sessions &amp; cache</span>
-          <h3>Branching Sessions &amp; KV Efficiency</h3>
-          <p data-lang-en lang="en">Append-only JSONL conversation trees support safe branching, resume, automatic compaction, large-output spill handling, and stable prompt-cache prefixes.</p>
-          <p data-lang-zh lang="zh-CN">Append-Only 树状会话支持随时分支与续接、自动上下文压缩、大输出溢写保护，以及高命中率的冻结前缀缓存。</p>
+          <h3>Branching Sessions &amp; Prompt Efficiency</h3>
+          <p>Append-only JSONL conversation trees support safe branching, resume, automatic compaction, large-output spill handling, and stable prompt-cache prefixes.</p>
           <a class="card-link" href="pages/docs.html#sessions">Read user docs →</a>
         </article>
         <article class="card">
           <span class="card-tag">telemetry &amp; override</span>
           <h3>Observable &amp; Offline Controllable</h3>
-          <p data-lang-en lang="en">Inspect per-turn timing, thinking effort, tool distribution, token cache hits, and file diffs—with prompt-clean rotating logs and deterministic offline <code>che self</code> commands.</p>
-          <p data-lang-zh lang="zh-CN">精细采集耗时、思考深度、工具与缓存指标却绝不污染模型 Prompt；支持脱敏日志筛选与断网确定性手动控制。</p>
+          <p>Inspect per-turn timing, thinking effort, tool distribution, token cache hits, and file diffs—with prompt-clean rotating logs and deterministic offline <code>che self</code> commands.</p>
           <a class="card-link" href="pages/guide.html#logs">Logs &amp; self-control →</a>
         </article>
         <article class="card">
-          <span class="card-tag">microkernel</span>
-          <h3>Scoped Plugin Microkernel</h3>
-          <p data-lang-en lang="en">Capabilities bind explicitly through scoped contexts, lifecycle cleanup, hot-swap safety, and transparent local or loopback RPC routing.</p>
-          <p data-lang-zh lang="zh-CN">以层次化作用域、显式端口绑定、副作用自动回收与热插拔回滚作为底座，支撑整套系统的可组合与高可靠。</p>
+          <span class="card-tag">extensions</span>
+          <h3>Modular Scoped Capabilities</h3>
+          <p>Add, replace, or isolate tools, providers, and integrations cleanly with explicit lifecycle cleanup and local or remote routing.</p>
           <a class="card-link" href="pages/architecture.html">Explore macro design →</a>
         </article>
         <article class="card">
           <span class="card-tag">profiles &amp; mcp</span>
           <h3>Isolated Profiles, Skills &amp; MCP</h3>
-          <p data-lang-en lang="en">Separate <code>personal</code>, <code>work</code>, and <code>team-*</code> profiles isolate memory, FTS5 search indexes, rules, skills, and async MCP integrations cleanly.</p>
-          <p data-lang-zh lang="zh-CN">个人、工作与团队 Profile 在磁盘与作用域双重隔离，原生接入项目规则、Skill、异步 MCP 与本地 FTS5 记忆。</p>
+          <p>Separate <code>personal</code>, <code>work</code>, and <code>team-*</code> profiles keep memory, full-text search indexes, project rules, skills, and MCP integrations cleanly apart.</p>
           <a class="card-link" href="pages/docs.html#profiles">Configure profiles →</a>
         </article>
         <article class="card">
           <span class="card-tag">automation</span>
           <h3>ACP, Daemon &amp; Formula Scheduler</h3>
-          <p data-lang-en lang="en">Integrate with editors over bidirectional ACP, deploy a headless RPC/SSE daemon, or automate workflows using holidays, extended Cron, and safe condition formulas.</p>
-          <p data-lang-zh lang="zh-CN">支持双向 ACP 协议接入、无头 HTTP/JSON-RPC/SSE 服务，以及结合节假日、扩展 Cron 与安全条件公式的灵活调度。</p>
+          <p>Connect editors over bidirectional ACP, run a headless RPC/SSE service, or automate recurring work with holidays, extended Cron, and safe condition formulas.</p>
           <a class="card-link" href="pages/docs.html#automation">See automation →</a>
         </article>
       </div>
@@ -214,35 +183,31 @@
     <section class="section" aria-labelledby="macro-strip-title">
       <div class="section-heading">
         <div>
-          <h2 id="macro-strip-title">
-            <span data-lang-en lang="en">Four-Layer Architecture</span>
-            <span data-lang-zh lang="zh-CN">四层宏观拓扑</span>
-          </h2>
-          <p class="section-sub" data-lang-en lang="en">Thin surfaces sit above shared domain components and a non-blocking dual-host core—zero duplicated state machines.</p>
-          <p class="section-sub" data-lang-zh lang="zh-CN">所有交互表面共用底层领域组件与全异步双宿主端口，零重复状态机。</p>
+          <h2 id="macro-strip-title">Four-Layer Architecture</h2>
+          <p class="section-sub">Every interface shares the same sessions, safety policy, and agent capabilities on a unified pure-Lisp runtime.</p>
         </div>
         <a class="secondary-button" href="pages/architecture.html">Deep dive: Macro Design →</a>
       </div>
       <div class="flow-grid">
         <div class="flow-step">
-          <span class="flow-label">01 · Assemblies</span>
-          <h3>Deploy Topologies</h3>
-          <p>Wire embedded CLI/TUI, Emacs client, headless daemon, or ACP stdio cleanly.</p>
+          <span class="flow-label">01 · Deployment Modes</span>
+          <h3>Run Anywhere</h3>
+          <p>Embedded CLI/TUI, native Emacs client, background RPC daemon, or ACP editor server.</p>
         </div>
         <div class="flow-step">
-          <span class="flow-label">02 · Bases</span>
-          <h3>Surface Adapters</h3>
-          <p>Thin UI and transport adapters for Emacs, terminal, RPC/SSE, ACP, and webhooks.</p>
+          <span class="flow-label">02 · Interfaces</span>
+          <h3>User &amp; Tool Surfaces</h3>
+          <p>Interactive Emacs workbench, terminal UI, HTTP/SSE RPC, ACP protocol, and webhooks.</p>
         </div>
         <div class="flow-step">
-          <span class="flow-label">03 · Components</span>
-          <h3>Acyclic Domain</h3>
-          <p>Kernel, self-model, loop, sessions, telemetry, Markdown, memory, and scheduler.</p>
+          <span class="flow-label">03 · Agent Capabilities</span>
+          <h3>Shared Core Features</h3>
+          <p>Planning loop, branching sessions, telemetry, streaming Markdown, memory, and scheduler.</p>
         </div>
         <div class="flow-step">
-          <span class="flow-label">04 · L0 Host</span>
-          <h3>Full-Async Port</h3>
-          <p>Unified async processes, TLS/HTTP, timers, SQLite, and clipboard for Emacs &amp; Eliscript.</p>
+          <span class="flow-label">04 · Dual-Host Runtime</span>
+          <h3>Emacs &amp; Eliscript</h3>
+          <p>One pure-Lisp codebase targeting FEmacs 0.0.4, GNU Emacs 31/32, and Eliscript 0.1.6.</p>
         </div>
       </div>
     </section>

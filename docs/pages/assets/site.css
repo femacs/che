@@ -73,14 +73,6 @@ body {
   display: none !important;
 }
 
-html[data-site-lang="en"] [data-lang-zh] {
-  display: none;
-}
-
-html[data-site-lang="zh"] [data-lang-en] {
-  display: none;
-}
-
 .skip-link {
   position: absolute;
   left: -9999px;
@@ -225,7 +217,6 @@ code {
   gap: 0.65rem;
 }
 
-.language-button,
 .source-link {
   display: inline-flex;
   align-items: center;
@@ -240,12 +231,6 @@ code {
   cursor: pointer;
 }
 
-.language-button:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
-.language-button:hover:not(:disabled),
 .source-link:hover {
   border-color: var(--border-strong);
   background: var(--surface-alt);

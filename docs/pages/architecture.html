@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en" data-site-lang="en">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Macro Design — CH.E</title>
-  <meta name="description" content="Macro architectural design of CH.E: layered acyclic composition, dual-host full-async Lisp runtime, scoped plugin microkernel, self-model, and prompt isolation.">
+  <meta name="description" content="Macro design of CH.E: layered product architecture, dual-host Lisp runtime, modular scoped capabilities, self-awareness, lossless Markdown, and isolated profiles.">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/site.css">
   <script type="importmap">
@@ -32,7 +32,6 @@
         <a href="architecture.html" aria-current="page">Design</a>
       </nav>
       <div class="header-actions">
-        <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
         <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
@@ -41,41 +40,37 @@
   <main class="shell" id="main-content">
     <section class="page-hero">
       <p class="eyebrow">Macro Design · Principles &amp; System Topology</p>
-      <h1>
-        <span data-lang-en lang="en">One async core, <em>many surfaces</em>.</span>
-        <span data-lang-zh lang="zh-CN">一套全异步纯 Lisp 内核，<em>驱动多种使用形态</em>。</span>
-      </h1>
-      <p class="lede" data-lang-en lang="en">CH.E is designed to stay simple as it grows: strict unidirectional layers prevent UI surfaces from owning business logic, while a scoped microkernel isolates capabilities cleanly across profiles and hosts.</p>
-      <p class="lede" data-lang-zh lang="zh-CN">CH.E 通过严格的单向分层阻止逻辑在各界面复制膨胀，并用作用域插件微内核与多维自省/受控自操作保障系统的长期可维护性与可控性。</p>
+      <h1>One pure-Lisp core, <em>many ways to work</em>.</h1>
+      <p class="lede">CH.E is designed to stay simple as it grows: clear boundaries keep every interface thin and consistent, while modular capabilities isolate state cleanly across profiles and hosts.</p>
     </section>
 
     <section class="section" aria-labelledby="layers-title">
       <div class="section-heading">
         <div>
           <h2 id="layers-title">Four-Layer Macro Topology</h2>
-          <p class="section-sub">Dependencies flow strictly left-to-right from Assemblies → Bases → Components → Dual-Host Port.</p>
+          <p class="section-sub">Dependencies flow strictly left-to-right from Deployment Modes → Interfaces → Agent Capabilities → Dual-Host Runtime.</p>
         </div>
       </div>
       <div class="flow-grid">
         <div class="flow-step">
-          <span class="flow-label">01 · Assemblies</span>
-          <h3>Deploy Topologies</h3>
-          <p>Declaratively wire embedded CLI/TUI, Emacs client, headless daemon, or stdio ACP without copying domain code.</p>
+          <span class="flow-label">01 · Deployment Modes</span>
+          <h3>Run Anywhere</h3>
+          <p>Wire embedded CLI/TUI, native Emacs client, background RPC service, or stdio ACP from the same modules.</p>
         </div>
         <div class="flow-step">
-          <span class="flow-label">02 · Bases</span>
-          <h3>Surface Adapters</h3>
-          <p>Thin adapters for CLI, TUI, Emacs UI, HTTP/SSE RPC, ACP protocol, and webhooks—zero duplicate state machines.</p>
+          <span class="flow-label">02 · Interfaces</span>
+          <h3>User &amp; Tool Surfaces</h3>
+          <p>Thin interfaces for CLI, terminal UI, Emacs workbench, HTTP/SSE RPC, ACP protocol, and webhooks.</p>
         </div>
         <div class="flow-step">
-          <span class="flow-label">03 · Components</span>
-          <h3>Acyclic Domain</h3>
-          <p>Self-contained bricks for kernel, self-model, loop, sessions, telemetry, Markdown, memory, and scheduling.</p>
+          <span class="flow-label">03 · Agent Capabilities</span>
+          <h3>Shared Core Features</h3>
+          <p>Planning loop, branching sessions, telemetry, streaming Markdown, memory, skills, MCP, and scheduler.</p>
         </div>
         <div class="flow-step">
-          <span class="flow-label">04 · L0 Host</span>
-          <h3>Full-Async Port</h3>
-          <p>Isolates async processes, TLS/HTTP streaming, timers, SQLite, and clipboard across FEmacs 0.0.4 / GNU Emacs 31/32 and Eliscript 0.1.6.</p>
+          <span class="flow-label">04 · Dual-Host Runtime</span>
+          <h3>Emacs &amp; Eliscript</h3>
+          <p>One pure-Lisp runtime covering FEmacs 0.0.4, GNU Emacs 31/32, and standalone Eliscript 0.1.6.</p>
         </div>
       </div>
     </section>
@@ -102,40 +97,40 @@
       </div>
 
       <div class="grid-2">
-        <article class="card" data-doc-item data-doc-category-tag="runtime" data-doc-keywords="dual-host emacs eliscript async non-blocking utf8">
+        <article class="card" data-doc-item data-doc-category-tag="runtime" data-doc-keywords="dual-host emacs eliscript lisp utf8 portable">
           <span class="card-tag">runtime</span>
-          <h3>1. Dual-Host Pure Lisp &amp; Zero Blocking I/O</h3>
-          <p>Writing the entire engine in the common lexical-binding subset of FEmacs 0.0.4 / GNU Emacs 31/32 and Eliscript 0.1.6 eliminates split CLI vs. editor codebases. All network streams, shell commands, MCP servers, and clipboard writes run asynchronously so interactive editing never freezes.</p>
+          <h3>1. Dual-Host Pure Lisp Runtime</h3>
+          <p>Writing the entire agent in the common lexical-binding subset of FEmacs 0.0.4 / GNU Emacs 31/32 and Eliscript 0.1.6 eliminates split CLI vs. editor codebases—keeping features and behavior identical whether you work inside Emacs or from a terminal.</p>
         </article>
 
-        <article class="card" data-doc-item data-doc-category-tag="runtime" data-doc-keywords="microkernel kernel context port binding fiber effect swap proxy">
-          <span class="card-tag">microkernel</span>
-          <h3>2. Scoped Plugin Microkernel</h3>
-          <p>Capabilities connect through explicit Context scopes and Port contracts rather than hidden global state. Every activation registers structured lifecycle cleanup and ordered Effect teardown, supports safe hot-swap rollback, and routes seamlessly between local calls and loopback RPC.</p>
+        <article class="card" data-doc-item data-doc-category-tag="runtime" data-doc-keywords="modular capabilities scope plugin lifecycle swap proxy">
+          <span class="card-tag">capabilities</span>
+          <h3>2. Modular Scoped Capabilities</h3>
+          <p>Tools, providers, and integrations register through explicit scopes and contracts rather than hidden global state. Capabilities clean up automatically when deactivated, support safe replacement, and work transparently locally or over loopback RPC.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="control" data-doc-keywords="self-model introspection action pipeline manual override takeover">
           <span class="card-tag">self-model</span>
-          <h3>3. Self-Awareness &amp; Offline Manual Override</h3>
-          <p>Every subsystem separates its declarative metadata, live multi-dimensional health assessment, and audited control surface. Mutations run through a staged validation/reconciliation pipeline, while deterministic CLI and Emacs commands keep humans in full control even offline.</p>
+          <h3>3. Self-Awareness &amp; Offline Control</h3>
+          <p>Every subsystem exposes its metadata, live health status, and audited actions. Changes pass through structured validation, while deterministic CLI and Emacs commands keep humans in full control even offline.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="control" data-doc-keywords="session jsonl kv-cache prefix compaction prompt isolation telemetry">
           <span class="card-tag">context &amp; telemetry</span>
-          <h3>4. Append-Only Sessions, Prompt Stability &amp; Telemetry Isolation</h3>
-          <p>Append-only tree logs replace brittle in-place mutations and make branching/rewinding free. System prefixes remain frozen within an epoch for high KV-cache reuse, while rich execution telemetry and UI annotations are strictly stripped before reaching LLM prompts.</p>
+          <h3>4. Branching Sessions &amp; Prompt-Clean Telemetry</h3>
+          <p>Append-only conversation logs make branching, resuming, and rewinding effortless. System prefixes stay stable for high prompt-cache reuse, while rich execution metrics and UI annotations never leak into model prompts.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="scale" data-doc-keywords="markdown ansi emacs invisible tables math rendering">
           <span class="card-tag">rendering</span>
-          <h3>5. Unified Streaming Markdown Across Terminal &amp; Emacs</h3>
-          <p>A single linear-time incremental parser drives both ANSI/OSC-8 terminal output and native GNU Emacs buffers—preserving exact raw Markdown under invisible text properties so copying or saving never suffers lossy UI reformatting.</p>
+          <h3>5. Lossless Streaming Markdown</h3>
+          <p>One incremental Markdown engine renders both styled terminal output and native GNU Emacs buffers—preserving exact raw Markdown source underneath so copying or saving never loses formatting.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="scale" data-doc-keywords="profile isolation memory fts5 acp subagent scheduler formula">
           <span class="card-tag">isolation &amp; automation</span>
-          <h3>6. Physical Profile Isolation &amp; Safe Formula Automation</h3>
-          <p>Work, personal, and team profiles are separated both on disk and inside isolated runtime scopes, preventing cross-context memory leaks. Automation composes extended calendars, pluggable holidays, and a non-eval formula DSL into deterministic schedules and silent heartbeats.</p>
+          <h3>6. Isolated Profiles, Memory &amp; Formula Scheduling</h3>
+          <p>Work, personal, and team profiles are separated on disk and at runtime, preventing cross-context memory leaks. Automation combines calendars, pluggable holidays, and safe condition formulas into repeatable schedules and quiet heartbeats.</p>
         </article>
       </div>
 

@@ -12,7 +12,6 @@
     <a href="https://github.com/femacs/che/actions/workflows/ci.yml"><img src="https://github.com/femacs/che/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://femacs.github.io/che/"><img src="https://img.shields.io/badge/Docs-femacs.github.io%2Fche-7F5AB6?style=flat-square" alt="Documentation"></a>
     <img src="https://img.shields.io/badge/Hosts-FEmacs%200.0.4%20%7C%20GNU%20Emacs%2031%2F32%20%7C%20Eliscript%200.1.6-5B4DF5?style=flat-square" alt="Dual Hosts">
-    <img src="https://img.shields.io/badge/I%2FO-100%25%20Full--Async-0D9488?style=flat-square" alt="Full Async">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-1PL--1.0-4B5563?style=flat-square" alt="License 1PL-1.0"></a>
   </p>
 
@@ -27,7 +26,7 @@
 
 ---
 
-**CH.E** (`che`) is a general-purpose AI Agent engine and native GNU Emacs workbench built in pure Lisp. One non-blocking codebase runs inside **FEmacs 0.0.4 / GNU Emacs 31/32** and standalone in **Eliscript 0.1.6**, sharing the same append-only sessions, tools, telemetry, isolated profiles, and automation across your editor, terminal, headless daemon, and ACP integrations.
+**CH.E** (`che`) is a general-purpose AI Agent engine and native GNU Emacs workbench built in pure Lisp. One codebase runs inside **FEmacs 0.0.4 / GNU Emacs 31/32** and standalone in **Eliscript 0.1.6**, sharing the same branching sessions, tools, telemetry, isolated profiles, and automation across your editor, terminal, background service, and ACP integrations.
 
 > [!NOTE]
 > Online User Guide &amp; Interactive Docs: **[https://femacs.github.io/che/](https://femacs.github.io/che/)**
@@ -44,7 +43,7 @@ Requires **FEmacs 0.0.4 / GNU Emacs 31/32** (default CLI runtime) and an API key
 git clone https://github.com/femacs/che.git
 cd che
 
-# Launch the full-screen double-buffered UTF-8 TUI (raw PTY, /copy, /files, /steps, /logs, /compact, /branch, /model, /effort)
+# Launch the full-screen interactive terminal UI (/copy, /files, /steps, /logs, /compact, /branch, /model, /effort)
 ./bin/che tui
 
 # Run a one-shot task (supports piped stdin, --runtime, --base-url, --api-key, --reasoning-effort, --context-window, --output-format json)
@@ -103,13 +102,13 @@ make test
 
 | Area | Highlights |
 | --- | --- |
-| **Native Emacs Workbench** | Run `M-x che` on FEmacs 0.0.4 / GNU Emacs 31/32 without freezing the editor loop: single-buffer unified transcript + editable bottom input page (`RET`/`C-c C-c` submit & mid-run steer, `S-RET`/`C-j` newline, `M-p`/`M-n` history), five-region Marker `O(tail)` streaming (zero history rewrites & cursor/scroll lock), lossless raw-source copy (`'invisible` & `'display` preservation), 15+ language LRU fontification, `[Copy]`/`[Fold]` code blocks, inline `[Allow]/[Session]/[Deny]` approvals, visible `[error]` turn diagnostics, collapsible Work Shelf (`[Open]`/`[Diff]`), `che-log-view`, and 6 schema-typed reverse editor tools (including `emacs_apply_diff_review`). |
-| **Terminal TUI &amp; Scriptable CLI** | Raw-mode double-buffered UTF-8 TUI (`./bin/che tui`) with dynamic terminal sizing, arrow/history/multiline editing, live tool output tails, `[y/a/n]` interactive approval bar, CJK-aligned tables, native clipboard + OSC-52 fallback, and `/copy`, `/files`, `/steps`, `/logs`, `/compact`, `/branch`, `/model`, `/effort`, `/clear`—plus `./bin/che run --reasoning-effort --context-window --output-format json` and `./bin/che resume -p`. |
+| **Native Emacs Workbench** | Run `M-x che` on FEmacs 0.0.4 / GNU Emacs 31/32: unified conversation transcript and editable bottom input page (`RET`/`C-c C-c` submit & mid-run steer, `S-RET`/`C-j` newline, `M-p`/`M-n` history), smooth live streaming with cursor/scroll lock, lossless raw Markdown copy, syntax highlighting across 15+ languages, `[Copy]`/`[Fold]` code blocks, inline `[Allow]/[Session]/[Deny]` approvals, visible `[error]` diagnostics, collapsible Work Shelf (`[Open]`/`[Diff]`), `che-log-view`, and 6 reverse editor tools (including `emacs_apply_diff_review`). |
+| **Terminal TUI &amp; Scriptable CLI** | Full-screen interactive terminal UI (`./bin/che tui`) with automatic resizing, arrow/history/multiline editing, live tool output tails, `[y/a/n]` approval bar, CJK-aligned tables, native clipboard + OSC-52 fallback, and `/copy`, `/files`, `/steps`, `/logs`, `/compact`, `/branch`, `/model`, `/effort`, `/clear`—plus `./bin/che run --reasoning-effort --context-window --output-format json` and `./bin/che resume -p`. |
 | **Branching Sessions &amp; Resilient Streaming** | Crash-safe append-only tree JSONL sessions (`sessions`, `resume`, branch/fork/rewind without history rewrites), date-stable frozen system prefixes, model capability/window/cost registry, calibrated `first_kept_id` zero-duplication compaction retaining active files/todos/errors, automatic backoff retry on `429`/`5xx`/premature SSE drops (fast-fail on `400`/`401`), and disk spill summaries for oversized outputs. |
 | **Predictable Safety Modes** | Four deterministic approval policies (`readonly`, `default`, `auto-workspace`, `full-auto`), per-tool session approvals, plus generation-stamped human takeover barriers—without extra guard-model latency. |
 | **Prompt-Clean Telemetry &amp; Offline Override** | Records steps, duration, TTFT, reasoning duration &amp; depth, tool call counts &amp; kinds, token/cache reuse, and diff stats—strictly isolated from LLM prompts, rotated with key redaction (`che logs`), and paired with offline `che self inspect\|operate` controls. |
-| **Profiles, Skills, Tools &amp; Async MCP** | Project `AGENTS.md` rules, on-demand `SKILL.md` skills, multimodal `read`/`edit`/`apply_patch` with per-path write locks, streaming + background `bash` (`bash_status`/`bash_kill`), pluggable `web_search` / HTML→Markdown `web_fetch`, deferred `mcp_search`/`mcp_activate` above 15 MCP tools, and isolated profiles (`personal`, `work`, `team-*`) backed by local SQLite FTS5 memory. |
-| **ACP, Daemon &amp; Formula Automation** | Bidirectional ACP stdio bridge (`./bin/che acp`) with thought/tool streams, permission roundtrips, and `<200ms` cancel; headless `127.0.0.1` JSON-RPC/SSE daemon (`./bin/che daemon`) with persistent monotonic `seq`, `after=<seq>` catch-up, `session.page`, and `409` generation fencing; persistent mailbox &amp; `prefix-fork` subagents; HMAC webhooks, silent Heartbeats, and a 6-mode calendar/holiday/formula scheduler (`./bin/che schedule`). |
+| **Profiles, Skills, Tools &amp; MCP** | Project `AGENTS.md` rules, on-demand `SKILL.md` skills, multimodal `read`/`edit`/`apply_patch` with per-path write locks, streaming + background `bash` (`bash_status`/`bash_kill`), pluggable `web_search` / HTML→Markdown `web_fetch`, deferred `mcp_search`/`mcp_activate` above 15 MCP tools, and isolated profiles (`personal`, `work`, `team-*`) backed by local SQLite FTS5 memory. |
+| **ACP, Daemon &amp; Formula Automation** | Bidirectional ACP stdio bridge (`./bin/che acp`) with thought/tool streams, permission roundtrips, and instant cancel; headless local JSON-RPC/SSE daemon (`./bin/che daemon`) with persistent monotonic `seq`, `after=<seq>` catch-up, `session.page`, and `409` generation fencing; persistent mailbox &amp; `prefix-fork` subagents; HMAC webhooks, silent Heartbeats, and a 6-mode calendar/holiday/formula scheduler (`./bin/che schedule`). |
 
 ---
 
@@ -136,15 +135,15 @@ Credentials resolve automatically from explicit `--api-key` / provider config, e
 
 ```mermaid
 flowchart LR
-    A["Assemblies (4)<br/>embedded · emacs-client<br/>daemon · acp-stdio"] --> B["Bases (6)<br/>cli · tui · emacs<br/>daemon · acp · webhook"]
-    B --> C["Components (22)<br/>Acyclic Domain DAG<br/>che-&lt;name&gt;.el"]
-    C --> D["L0 Host (che-host)<br/>Async Proc · TLS/HTTP<br/>Timers · SQLite · Clip"]
+    A["Deployment Modes<br/>CLI/TUI · Emacs Client<br/>Daemon · ACP Stdio"] --> B["Interfaces<br/>Emacs UI · Terminal UI<br/>RPC/SSE · ACP · Webhooks"]
+    B --> C["Agent Capabilities<br/>Loop · Sessions · Telemetry<br/>Markdown · Memory · Scheduler"]
+    C --> D["Dual-Host Runtime<br/>FEmacs 0.0.4 · GNU Emacs 31/32<br/>Eliscript 0.1.6"]
 ```
 
-- **Dual-Host Pure Lisp &amp; 100% Async I/O**: One shared lexical-binding subset runs natively on **FEmacs 0.0.4 / GNU Emacs 31/32** and **Eliscript 0.1.6** with strictly asynchronous processes, timers, and native TLS/HTTP streams.
-- **Layered Acyclic Composition**: Domain **Components** feed thin interface **Bases**, wired declaratively by **Assemblies**—every interface shares one loop, session store, and tool runtime without duplicated state machines.
-- **Scoped Plugin Microkernel**: Hierarchical `Context` scopes, typed `Port` bindings, ordered resource/effect cleanup, hot-swap rollback, and local/RPC location transparency keep modules clean and isolated.
-- **Self-Awareness with Human Manual Override**: Every capability exposes read-only health introspection and audited control actions so AI workflows and offline human operators act on the same registry.
+- **Dual-Host Pure Lisp Runtime**: One shared codebase runs natively inside **FEmacs 0.0.4 / GNU Emacs 31/32** and standalone in **Eliscript 0.1.6** with identical features across editor and terminal.
+- **Layered Composition**: Shared agent capabilities power every user and automation interface cleanly, so new workflows stay consistent everywhere.
+- **Modular Scoped Capabilities**: Tools, providers, and integrations register with explicit scopes, automatic cleanup, safe replacement, and local or remote routing.
+- **Self-Awareness with Human Manual Override**: Every capability exposes read-only health inspection and audited control actions so AI workflows and offline human operators share the same registry.
 
 ---
 

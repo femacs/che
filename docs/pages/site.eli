@@ -230,28 +230,6 @@
                      (js-call event :preventDefault)
                      (js-call search-input :focus))))))))
 
-  ;; ------------------------------------------------ bilingual summary switch
-
-  (defun apply-language (lang)
-    (let ((root (field page "documentElement"))
-          (buttons (nodes "[data-lang-switch]")))
-      (set-attr root "data-site-lang" lang)
-      (set-attr root "lang" (if (same? lang "zh") "zh-CN" "en"))
-      (each buttons
-            (lambda (candidate)
-              (set-attr candidate "lang" (if (same? lang "zh") "en" "zh-CN"))
-              (set-text candidate (if (same? lang "zh") "English" "中文摘要"))))))
-
-  (defun bind-language-switch ()
-    (let ((root (field page "documentElement"))
-          (buttons (nodes "[data-lang-switch]")))
-      (each buttons
-            (lambda (button)
-              (watch button "click"
-                     (lambda (event)
-                       (let ((current (attr root "data-site-lang")))
-                         (apply-language (if (same? current "zh") "en" "zh")))))))))
-
   ;; ----------------------------------------------------- runtime readiness
 
   (defun bind-eli-status ()
@@ -266,7 +244,6 @@
     (bind-workflow-tabs)
     (bind-copy-buttons)
     (bind-doc-hub)
-    (bind-language-switch)
     (each (nodes "[data-eli-control]") (lambda (control) (set-field control "disabled" false)))
     (each (nodes "[data-eli-tools]") (lambda (section) (set-hidden section false)))
     (bind-eli-status))

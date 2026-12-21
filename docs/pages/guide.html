@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-site-lang="en">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,7 +32,6 @@
         <a href="architecture.html">Design</a>
       </nav>
       <div class="header-actions">
-        <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
         <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
@@ -41,12 +40,8 @@
   <main class="shell" id="main-content">
     <section class="page-hero">
       <p class="eyebrow">Getting Started · Terminal &amp; GNU Emacs</p>
-      <h1>
-        <span data-lang-en lang="en">Up and running in <em>two minutes</em>.</span>
-        <span data-lang-zh lang="zh-CN">两分钟启动并上手 <em>CH.E</em>。</span>
-      </h1>
-      <p class="lede" data-lang-en lang="en">Clone the repository, provide a model API key, and launch CH.E in your terminal or directly inside GNU Emacs 31/32.</p>
-      <p class="lede" data-lang-zh lang="zh-CN">克隆仓库并配置模型密钥，即可在终端交互界面、脚本命令行或 GNU Emacs 31/32 中立即运行。</p>
+      <h1>Up and running in <em>two minutes</em>.</h1>
+      <p class="lede">Clone the repository, provide a model API key, and launch CH.E in your terminal or directly inside GNU Emacs 31/32.</p>
     </section>
 
     <section class="section" aria-labelledby="setup-title">
@@ -98,7 +93,7 @@ make test</code></pre>
 
         <div class="code-card" data-workflow-panel="tui">
           <div class="code-card-head">
-            <span>Full-screen double-buffered UTF-8 TUI</span>
+            <span>Full-screen interactive terminal UI (UTF-8)</span>
             <button type="button" class="copy-button" data-copy-target="#wf-tui" data-eli-control disabled>Copy</button>
           </div>
           <pre><code id="wf-tui">./bin/che tui --profile default
@@ -139,7 +134,7 @@ make test</code></pre>
             <span>Bidirectional ACP stdio bridge &amp; schedule formulas</span>
             <button type="button" class="copy-button" data-copy-target="#wf-acp" data-eli-control disabled>Copy</button>
           </div>
-          <pre><code id="wf-acp"># Non-blocking bidirectional ACP server over stdio
+          <pre><code id="wf-acp"># Bidirectional ACP server over stdio
 ./bin/che acp
 
 # Preview next 5 workday/non-holiday slots
