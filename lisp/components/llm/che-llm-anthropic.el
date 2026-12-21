@@ -24,13 +24,67 @@
      ""))
    (t "")))
 
-(defun che-llm-anthropic--format-messages (messages)
-  "Convert internal MESSAGES into `(system-str . api-messages-vec)'."
+(defun che-llm-anthropic--content-to-blocks (content)
+  "Convert string or `che-content-part' list CONTENT into Anthropic blocks.
+Preserves `image' parts as base64 image blocks instead of flattening."
+  (cond
+   ((stringp content)
+    (if (string-empty-p content) nil
+      (list (list (cons 'type "text") (cons 'text content)))))
+   ((listp content)
+    (let ((blocks nil))
+      (dolist (p content)
+        (cond
+         ((and (che-content-part-p p) (eq (che-content-part-type p) 'image))
+          (push (list (cons 'type "image")
+                      (cons 'source
+                            (list (cons 'type "base64")
+                                  (cons 'media_type (or (che-content-part-mime p) "image/png"))
+                                  (cons 'data (or (che-content-part-data p) "")))))
+                blocks))
+         ((che-content-part-p p)
+          (let ((txt (or (che-content-part-text p) "")))
+            (unless (string-empty-p txt)
+              (push (list (cons 'type "text") (cons 'text txt)) blocks))))
+         ((stringp p)
+          (unless (string-empty-p p)
+            (push (list (cons 'type "text") (cons 'text p)) blocks)))))
+      (nreverse blocks)))
+   (t nil)))
+
+(defun che-llm-anthropic--has-image-p (content)
+  "Return non-nil when CONTENT contains any `image' `che-content-part'."
+  (and (listp content)
+       (cl-some (lambda (p)
+                  (and (che-content-part-p p)
+                       (eq (che-content-part-type p) 'image)))
+                content)))
+
+(defun che-llm-anthropic--thinking-budget (req)
+  "Resolve Anthropic thinking token budget from REQ plist, or nil."
+  (let ((explicit (plist-get req :thinking-budget))
+        (effort (plist-get req :reasoning-effort)))
+    (cond
+     ((and (integerp explicit) (>= explicit 1024)) explicit)
+     ((stringp effort)
+      (pcase (downcase effort)
+        ("low" 4096)
+        ("medium" 10000)
+        ("high" 24000)
+        ("xhigh" 32000)
+        (_ nil)))
+     (t nil))))
+
+(defun che-llm-anthropic--format-messages (messages &optional cache-p)
+  "Convert internal MESSAGES into `(system-str . api-messages-vec)'.
+When CACHE-P is non-nil, marks cache breakpoints on the penultimate user turn."
   (let ((sys-parts nil)
         (out nil))
     (dolist (m messages)
       (let ((role (che-types-alist-get m 'role))
             (content (che-types-alist-get m 'content))
+            (thinking (che-types-alist-get m 'thinking))
+            (sig (che-types-alist-get m 'thinking-signature))
             (tcs (che-types-alist-get m 'tool-calls))
             (call-id (che-types-alist-get m 'tool-call-id)))
         (cond
@@ -39,6 +93,12 @@
          ((string= role "assistant")
           (let ((blocks nil)
                 (txt (che-llm-anthropic--content-to-text content)))
+            (when (and thinking (not (string-empty-p thinking)))
+              (let ((tb (list (cons 'type "thinking")
+                              (cons 'thinking thinking))))
+                (when (and sig (not (string-empty-p sig)))
+                  (setq tb (append tb (list (cons 'signature sig)))))
+                (push tb blocks)))
             (unless (string-empty-p txt)
               (push (list (cons 'type "text") (cons 'text txt)) blocks))
             (dolist (tc tcs)
@@ -52,31 +112,67 @@
                         (cons 'content (vconcat (nreverse blocks))))
                   out)))
          ((string= role "tool")
-          (push (list (cons 'role "user")
-                      (cons 'content
-                            (vector
-                             (list (cons 'type "tool_result")
-                                   (cons 'tool_use_id (or call-id ""))
-                                   (cons 'content (che-llm-anthropic--content-to-text content))))))
-                out))
+          (let ((tr-content (if (che-llm-anthropic--has-image-p content)
+                                (vconcat (che-llm-anthropic--content-to-blocks content))
+                              (che-llm-anthropic--content-to-text content))))
+            (push (list (cons 'role "user")
+                        (cons 'content
+                              (vector
+                               (list (cons 'type "tool_result")
+                                     (cons 'tool_use_id (or call-id ""))
+                                     (cons 'content tr-content)))))
+                  out)))
          (t
-          (push (list (cons 'role "user")
-                      (cons 'content (che-llm-anthropic--content-to-text content)))
-                out)))))
-    (cons (mapconcat #'identity (nreverse sys-parts) "\n\n")
-          (vconcat (nreverse out)))))
+          (let ((u-content (if (che-llm-anthropic--has-image-p content)
+                               (vconcat (che-llm-anthropic--content-to-blocks content))
+                             (che-llm-anthropic--content-to-text content))))
+            (push (list (cons 'role "user") (cons 'content u-content)) out))))))
+    (let ((ordered (nreverse out)))
+      ;; Place ephemeral cache breakpoint on the penultimate user turn when enabled.
+      (when cache-p
+        (let ((user-indices nil)
+              (idx 0))
+          (dolist (msg ordered)
+            (when (string= (che-types-alist-get msg 'role) "user")
+              (push idx user-indices))
+            (setq idx (1+ idx)))
+          (when (>= (length user-indices) 2)
+            (let* ((pen-idx (nth 1 user-indices))
+                   (target (nth pen-idx ordered))
+                   (c (che-types-alist-get target 'content))
+                   (cc '((type . "ephemeral")))
+                   (new-c (cond
+                           ((stringp c)
+                            (vector (list (cons 'type "text")
+                                          (cons 'text c)
+                                          (cons 'cache_control cc))))
+                           ((vectorp c)
+                            (let ((lst (append c nil)))
+                              (when lst
+                                (let* ((last-b (car (last lst)))
+                                       (tagged (append last-b (list (cons 'cache_control cc)))))
+                                  (setf (car (last lst)) tagged)))
+                              (vconcat lst)))
+                           (t c))))
+              (setf (nth pen-idx ordered)
+                    (list (cons 'role "user") (cons 'content new-c)))))))
+      (cons (mapconcat #'identity (nreverse sys-parts) "\n\n")
+            (vconcat ordered)))))
 
 (defun che-llm-anthropic-build-request (req provider-spec)
   "Build HTTP spec plist for Anthropic `/messages' API from REQ & PROVIDER-SPEC."
   (let* ((base (string-trim-right (or (plist-get provider-spec :base-url) "") "/"))
          (model (or (plist-get req :model) (plist-get provider-spec :default-model)))
          (api-key (plist-get req :api-key))
-         (formatted (che-llm-anthropic--format-messages (plist-get req :messages)))
+         (cache-p (if (plist-member req :prompt-caching) (plist-get req :prompt-caching) t))
+         (think-budget (che-llm-anthropic--thinking-budget req))
+         (formatted (che-llm-anthropic--format-messages (plist-get req :messages) cache-p))
          (sys-str (car formatted))
          (api-msgs (cdr formatted))
          (tools (plist-get req :tools))
-         (max-tok (or (plist-get req :max-tokens) 4096))
-         (temp (plist-get req :temperature))
+         (raw-max (or (plist-get req :max-tokens) 4096))
+         (max-tok (if think-budget (max raw-max (+ think-budget 1024)) raw-max))
+         (temp (unless think-budget (plist-get req :temperature)))
          (headers (append
                    (list (cons "Content-Type" "application/json")
                          (cons "Accept" "text/event-stream")
@@ -91,21 +187,40 @@
                         (cons 'stream t)
                         (cons 'messages api-msgs))))
     (unless (string-empty-p sys-str)
-      (setq payload (cons (cons 'system sys-str) payload)))
+      (setq payload
+            (cons (cons 'system
+                        (if cache-p
+                            (vector (list (cons 'type "text")
+                                          (cons 'text sys-str)
+                                          (cons 'cache_control '((type . "ephemeral")))))
+                          sys-str))
+                  payload)))
+    (when think-budget
+      (setq payload
+            (cons (cons 'thinking
+                        (list (cons 'type "enabled")
+                              (cons 'budget_tokens think-budget)))
+                  payload)))
     (when temp
       (setq payload (cons (cons 'temperature temp) payload)))
     (when (and tools (> (length tools) 0))
-      (setq payload
-            (cons (cons 'tools
-                        (vconcat
-                         (mapcar (lambda (tl)
-                                   (list (cons 'name (che-tool-name tl))
-                                         (cons 'description (che-tool-description tl))
-                                         (cons 'input_schema
-                                               (or (che-tool-parameters-schema tl)
-                                                   (che-host-empty-object)))))
-                                 tools)))
-                  payload)))
+      (let* ((last-i (1- (length tools)))
+             (idx 0)
+             (tvec
+              (vconcat
+               (mapcar (lambda (tl)
+                         (let* ((is-last (= idx last-i))
+                                (obj (list (cons 'name (che-tool-name tl))
+                                           (cons 'description (che-tool-description tl))
+                                           (cons 'input_schema
+                                                 (or (che-tool-parameters-schema tl)
+                                                     (che-host-empty-object))))))
+                           (setq idx (1+ idx))
+                           (if (and cache-p is-last)
+                               (append obj (list (cons 'cache_control '((type . "ephemeral")))))
+                             obj)))
+                       tools))))
+        (setq payload (cons (cons 'tools tvec) payload))))
     (list :url (concat base "/messages")
           :method "POST"
           :headers headers
@@ -122,6 +237,7 @@
         (thinking-end-ms nil)
         (text-acc nil)
         (thinking-acc nil)
+        (sig-acc nil)
         (blocks (make-hash-table :test 'eql))
         (finish-reason nil)
         (usage (che-usage-create))
@@ -188,6 +304,9 @@
                      (push th thinking-acc)
                      (when-let* ((cb (plist-get callbacks :on-thinking)))
                        (funcall cb th))))
+                  ((string= dtype "signature_delta")
+                   (when-let* ((sg (che-types-alist-get delta 'signature)))
+                     (push sg sig-acc)))
                   ((string= dtype "input_json_delta")
                    (when-let* ((pj (che-types-alist-get delta 'partial_json))
                                (slot (gethash idx blocks)))
@@ -232,12 +351,14 @@
                            :raw-arguments raw)))
                       indices))
                     (thinking-str (apply #'concat (nreverse thinking-acc)))
+                    (sig-str (apply #'concat (nreverse sig-acc)))
                     (text-str (apply #'concat (nreverse text-acc)))
                     (thinking-ms (if (and thinking-start-ms thinking-end-ms)
                                      (max 1 (- thinking-end-ms thinking-start-ms))
                                    0))
                     (res (list :text text-str
                                :thinking thinking-str
+                               :thinking-signature (unless (string-empty-p sig-str) sig-str)
                                :thinking-ms thinking-ms
                                :thinking-chars (length thinking-str)
                                :tool-calls tool-calls

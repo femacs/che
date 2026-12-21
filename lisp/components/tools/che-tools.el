@@ -98,9 +98,24 @@
            :parameters-schema (che-tools--schema
                                '(("command" . ((type . "string")))
                                  ("cwd" . ((type . "string")))
-                                 ("timeout" . ((type . "integer"))))
+                                 ("timeout" . ((type . "integer")))
+                                 ("background" . ((type . "boolean"))))
                                '("command"))
            :fn #'che-tools-bash-run)
+          (che-tool-create
+           :name "bash_status" :concurrency 'parallel :read-only-p t :risk 'safe
+           :description "Inspect status and output tail of a background bash job."
+           :parameters-schema (che-tools--schema
+                               '(("job_id" . ((type . "string"))))
+                               '("job_id"))
+           :fn #'che-tools-bash-status-tool)
+          (che-tool-create
+           :name "bash_kill" :concurrency 'serial :read-only-p nil :risk 'normal
+           :description "Terminate a running background bash job."
+           :parameters-schema (che-tools--schema
+                               '(("job_id" . ((type . "string"))))
+                               '("job_id"))
+           :fn #'che-tools-bash-kill-tool)
           (che-tool-create
            :name "glob" :concurrency 'parallel :read-only-p t :risk 'safe
            :description "Find files matching a glob pattern."

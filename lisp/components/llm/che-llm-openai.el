@@ -28,6 +28,56 @@
      ""))
    (t "")))
 
+(defun che-llm-openai--has-image-p (content)
+  "Return non-nil when CONTENT contains any `image' `che-content-part'."
+  (and (listp content)
+       (cl-some (lambda (p)
+                  (and (che-content-part-p p)
+                       (eq (che-content-part-type p) 'image)))
+                content)))
+
+(defun che-llm-openai--format-chat-content (content)
+  "Format string or multimodal `che-content-part' list for Chat Completions."
+  (if (not (che-llm-openai--has-image-p content))
+      (che-llm-openai--content-to-text content)
+    (vconcat
+     (delq nil
+           (mapcar
+            (lambda (p)
+              (cond
+               ((and (che-content-part-p p) (eq (che-content-part-type p) 'image))
+                (let ((url (format "data:%s;base64,%s"
+                                   (or (che-content-part-mime p) "image/png")
+                                   (or (che-content-part-data p) ""))))
+                  (list (cons 'type "image_url")
+                        (cons 'image_url (list (cons 'url url))))))
+               ((che-content-part-p p)
+                (list (cons 'type "text") (cons 'text (or (che-content-part-text p) ""))))
+               ((stringp p)
+                (list (cons 'type "text") (cons 'text p)))))
+            content)))))
+
+(defun che-llm-openai--format-responses-content (content)
+  "Format string or multimodal `che-content-part' list for Responses API."
+  (if (not (che-llm-openai--has-image-p content))
+      (che-llm-openai--content-to-text content)
+    (vconcat
+     (delq nil
+           (mapcar
+            (lambda (p)
+              (cond
+               ((and (che-content-part-p p) (eq (che-content-part-type p) 'image))
+                (let ((url (format "data:%s;base64,%s"
+                                   (or (che-content-part-mime p) "image/png")
+                                   (or (che-content-part-data p) ""))))
+                  (list (cons 'type "input_image")
+                        (cons 'image_url url))))
+               ((che-content-part-p p)
+                (list (cons 'type "input_text") (cons 'text (or (che-content-part-text p) ""))))
+               ((stringp p)
+                (list (cons 'type "input_text") (cons 'text p)))))
+            content)))))
+
 (defun che-llm-openai--format-tool-calls (tool-calls)
   "Convert list of `che-tool-call' structs into OpenAI API JSON vector."
   (vconcat
@@ -68,9 +118,9 @@
             (setq obj (cons (cons 'reasoning_content thinking) obj))))
          ((string= role "tool")
           (setq obj (cons (cons 'tool_call_id (or call-id "")) obj))
-          (setq obj (cons (cons 'content (che-llm-openai--content-to-text content)) obj)))
+          (setq obj (cons (cons 'content (che-llm-openai--format-chat-content content)) obj)))
          (t
-          (setq obj (cons (cons 'content (che-llm-openai--content-to-text content)) obj))))
+          (setq obj (cons (cons 'content (che-llm-openai--format-chat-content content)) obj))))
         (push (nreverse obj) out)))
     (vconcat (nreverse out))))
 
@@ -125,13 +175,14 @@
           :idle-timeout (or (plist-get req :idle-timeout) 30))))
 
 (defun che-llm-openai-build-responses-request (req provider-spec)
-  "Build HTTP spec plist for OpenAI `/responses' endpoint."
+  "Build HTTP spec plist for OpenAI `/responses' endpoint with full tool roundtrip."
   (let* ((base (string-trim-right (or (plist-get provider-spec :base-url) "") "/"))
          (model (or (plist-get req :model) (plist-get provider-spec :default-model)))
          (api-key (plist-get req :api-key))
          (messages (plist-get req :messages))
          (tools (plist-get req :tools))
          (max-tok (plist-get req :max-output-tokens))
+         (effort (plist-get req :reasoning-effort))
          (input-items nil)
          (headers (append
                    (list (cons "Content-Type" "application/json")
@@ -142,8 +193,32 @@
                    (plist-get provider-spec :extra-headers))))
     (dolist (m messages)
       (let ((role (che-types-alist-get m 'role))
-            (txt (che-llm-openai--content-to-text (che-types-alist-get m 'content))))
-        (push (list (cons 'role role) (cons 'content txt)) input-items)))
+            (content (che-types-alist-get m 'content))
+            (tcs (che-types-alist-get m 'tool-calls))
+            (call-id (che-types-alist-get m 'tool-call-id)))
+        (cond
+         ((string= role "assistant")
+          (let ((txt (che-llm-openai--content-to-text content)))
+            (unless (string-empty-p txt)
+              (push (list (cons 'role "assistant") (cons 'content txt)) input-items)))
+          (dolist (tc tcs)
+            (push (list (cons 'type "function_call")
+                        (cons 'call_id (che-tool-call-id tc))
+                        (cons 'name (che-tool-call-name tc))
+                        (cons 'arguments (or (che-tool-call-raw-arguments tc)
+                                             (che-host-json-encode
+                                              (or (che-tool-call-arguments tc)
+                                                  (che-host-empty-object))))))
+                  input-items)))
+         ((string= role "tool")
+          (push (list (cons 'type "function_call_output")
+                      (cons 'call_id (or call-id ""))
+                      (cons 'output (che-llm-openai--content-to-text content)))
+                input-items))
+         (t
+          (push (list (cons 'role role)
+                      (cons 'content (che-llm-openai--format-responses-content content)))
+                input-items)))))
     (let ((payload (list (cons 'model model)
                          (cons 'input (vconcat (nreverse input-items)))
                          (cons 'stream t))))
@@ -159,6 +234,8 @@
                                                                  (che-host-empty-object)))))
                                    tools)))
                     payload)))
+      (when (and (stringp effort) (not (string-empty-p effort)))
+        (setq payload (cons (cons 'reasoning (list (cons 'effort effort))) payload)))
       (setq payload (che-llm-openai--maybe-put payload 'max_output_tokens max-tok))
       (list :url (concat base "/responses")
             :method "POST"
@@ -247,6 +324,42 @@ Returns plist `(:feed fn :finish fn)'."
                  (push d text-acc)
                  (when-let* ((cb (plist-get callbacks :on-text)))
                    (funcall cb d))))
+              ((and (stringp ev-type)
+                    (member ev-type '("response.reasoning_summary_text.delta"
+                                      "response.reasoning.delta")))
+               (when-let* ((d (che-types-alist-get json 'delta)))
+                 (mark-ttft)
+                 (unless thinking-start-ms
+                   (setq thinking-start-ms (che-host-now-ms)))
+                 (setq thinking-end-ms (che-host-now-ms))
+                 (push d thinking-acc)
+                 (when-let* ((cb (plist-get callbacks :on-thinking)))
+                   (funcall cb d))))
+              ((and (stringp ev-type) (string= ev-type "response.output_item.added"))
+               (let* ((idx (or (che-types-alist-get json 'output_index) 0))
+                      (item (che-types-alist-get json 'item)))
+                 (when (and (listp item)
+                            (string= (or (che-types-alist-get item 'type) "") "function_call"))
+                   (mark-ttft)
+                   (puthash idx
+                            (list :id (or (che-types-alist-get item 'call_id)
+                                          (che-types-alist-get item 'id)
+                                          (che-host-uuid "call"))
+                                  :name (or (che-types-alist-get item 'name) "")
+                                  :args nil)
+                            tool-map))))
+              ((and (stringp ev-type) (string= ev-type "response.function_call_arguments.delta"))
+               (let* ((idx (or (che-types-alist-get json 'output_index) 0))
+                      (d (che-types-alist-get json 'delta))
+                      (slot (or (gethash idx tool-map)
+                                (let ((s (list :id (or (che-types-alist-get json 'call_id)
+                                                       (che-host-uuid "call"))
+                                               :name "" :args nil)))
+                                  (puthash idx s tool-map)
+                                  s))))
+                 (when (and (stringp d) (not (string-empty-p d)))
+                   (mark-ttft)
+                   (plist-put slot :args (cons d (plist-get slot :args))))))
               ((and (stringp ev-type) (string= ev-type "response.completed"))
                (when-let* ((resp (che-types-alist-get json 'response))
                            (ru (che-types-alist-get resp 'usage)))

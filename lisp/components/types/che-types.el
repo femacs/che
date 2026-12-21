@@ -32,6 +32,7 @@
   truncated-p
   (duration-ms 0)
   diff-stats   ; plist (:added N :removed M :files (...)) or nil
+  parts        ; optional list of che-content-part (e.g. image)
   metadata)
 
 (cl-defstruct (che-usage (:constructor che-usage-create))

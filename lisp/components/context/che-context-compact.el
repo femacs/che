@@ -20,20 +20,77 @@
 (defconst che-context-compact-target-ratio 0.30
   "Target recent tail budget ratio kept intact during compaction.")
 
-(defun che-context-compact--estimate-tokens (entries)
-  "Estimate approximate token count for session ENTRIES list (~4 chars/token)."
-  (let ((chars 0))
+(defun che-context-compact--string-tokens (text)
+  "Estimate tokens for TEXT distinguishing CJK (~1.5 ch/tok) vs ASCII (~4 ch/tok)."
+  (let ((s (or text ""))
+        (cjk 0)
+        (ascii 0)
+        (i 0)
+        (n nil))
+    (setq n (length s))
+    (while (< i n)
+      (if (> (aref s i) 127)
+          (setq cjk (1+ cjk))
+        (setq ascii (1+ ascii)))
+      (setq i (1+ i)))
+    (+ (/ (+ (* cjk 2) 2) 3)
+       (/ (+ ascii 3) 4))))
+
+(defun che-context-compact--estimate-tokens (entries &optional scale-factor)
+  "Estimate token count for session ENTRIES with optional SCALE-FACTOR."
+  (let ((tok 0))
     (dolist (e entries)
       (unless (memq (che-session-entry-type e)
                     '(run_summary telemetry mode_change todos header meta label action_trace))
-        (setq chars (+ chars (length (format "%S" (che-session-entry-payload e)))))))
-    (/ (+ chars 3) 4)))
+        (setq tok (+ tok (che-context-compact--string-tokens
+                          (format "%S" (che-session-entry-payload e)))))))
+    (if (and (numberp scale-factor) (> scale-factor 0.0))
+        (max tok (truncate (* tok scale-factor)))
+      tok)))
+
+(defun che-context-compact--active-slice (entries)
+  "Return active slice of ENTRIES from latest compaction's `first_kept_id'."
+  (let ((last-comp nil))
+    (dolist (e entries)
+      (when (eq (che-session-entry-type e) 'compaction)
+        (setq last-comp e)))
+    (if (null last-comp)
+        entries
+      (let* ((pl (che-session-entry-payload last-comp))
+             (fkid (or (che-types-alist-get pl 'first_kept_id)
+                       (che-types-alist-get pl 'kept_from_id)))
+             (tail nil)
+             (found nil))
+        (when (and (stringp fkid) (not (string-empty-p fkid)))
+          (dolist (e entries)
+            (when (equal (che-session-entry-id e) fkid)
+              (setq found t))
+            (when (and found (not (eq (che-session-entry-type e) 'compaction)))
+              (push e tail))))
+        (cons last-comp (nreverse tail))))))
+
+(defun che-context-compact-extract-working-set (entries)
+  "Extract unique file paths touched by recent tool calls in ENTRIES."
+  (let ((files nil))
+    (dolist (e entries)
+      (when (eq (che-session-entry-type e) 'assistant)
+        (when-let* ((tcs (che-types-alist-get (che-session-entry-payload e) 'tool_calls)))
+          (dolist (tc (if (vectorp tcs) (append tcs nil) tcs))
+            (when (listp tc)
+              (let* ((nm (che-types-alist-get tc 'name))
+                     (args (che-types-alist-get tc 'arguments))
+                     (fp (and (listp args) (che-types-alist-get args 'path))))
+                (when (and (member nm '("read" "write" "edit" "apply_patch"))
+                           (stringp fp) (not (string-empty-p fp)))
+                  (cl-pushnew fp files :test #'equal))))))))
+    (nreverse files)))
 
 (defun che-context-compact-needed-p (session context-window &optional latest-input-tokens)
   "Return non-nil when SESSION active entries reach 80% of CONTEXT-WINDOW."
   (let* ((win (max 2048 (or context-window 128000)))
+         (active (che-context-compact--active-slice (che-session-entries session)))
          (est (max (or latest-input-tokens 0)
-                   (che-context-compact--estimate-tokens (che-session-entries session)))))
+                   (che-context-compact--estimate-tokens active))))
     (>= est (truncate (* win che-context-compact-trigger-ratio)))))
 
 (defun che-context-compact--safe-cut-index (entries keep-budget)
@@ -44,7 +101,8 @@
          (cut n))
     (while (>= idx 0)
       (let* ((e (nth idx entries))
-             (tok (/ (+ (length (format "%S" (che-session-entry-payload e))) 3) 4)))
+             (tok (che-context-compact--string-tokens
+                   (format "%S" (che-session-entry-payload e)))))
         (when (and (< idx (1- n)) (> (+ acc-tok tok) keep-budget))
           (setq cut (1+ idx))
           (setq idx -1))
@@ -52,11 +110,11 @@
           (setq acc-tok (+ acc-tok tok)
                 cut idx
                 idx (1- idx)))))
-    ;; Advance or back up cut so we never begin kept tail on an orphan tool_result.
+    ;; Advance past orphan tool_result or compaction entries.
     (while (and (< cut n)
                 (memq (che-session-entry-type (nth cut entries)) '(tool_result compaction)))
       (setq cut (1+ cut)))
-    ;; If we have assistant+tool_calls before cut whose tool_results fell after cut, pull cut forward.
+    ;; If assistant+tool_calls fell right before cut, pull cut forward.
     (when (and (> cut 0) (< cut n))
       (let ((prev (nth (1- cut) entries)))
         (when (and (eq (che-session-entry-type prev) 'assistant)
@@ -65,9 +123,10 @@
     cut))
 
 (defun che-context-compact-fallback-summary (dropped-entries)
-  "Deterministic extractive fallback summary from DROPPED-ENTRIES."
+  "Deterministic extractive fallback summary preserving active working set."
   (let ((users nil)
         (tools nil)
+        (active-files (che-context-compact-extract-working-set dropped-entries))
         (last-assistant nil))
     (dolist (e dropped-entries)
       (let ((tp (che-session-entry-type e))
@@ -96,22 +155,33 @@
      (when users
        (format "- Prior requests:\n  * %s\n"
                (string-join (nreverse (cl-subseq users 0 (min 5 (length users)))) "\n  * ")))
+     (when active-files
+       (format "- Active working set: %s\n"
+               (string-join (cl-subseq active-files 0 (min 20 (length active-files))) ", ")))
      (when tools
        (format "- Tools used: %s\n" (string-join (sort tools #'string<) ", ")))
      (when last-assistant
        (format "- Latest prior note: %s" last-assistant)))))
 
+(defun che-context-branch-summary (entries)
+  "Produce concise summary of a discarded branch's ENTRIES before switching."
+  (let ((files (che-context-compact-extract-working-set entries))
+        (reqs nil))
+    (dolist (e entries)
+      (when (eq (che-session-entry-type e) 'user)
+        (let ((txt (or (che-types-alist-get (che-session-entry-payload e) 'text) "")))
+          (unless (string-empty-p txt)
+            (push (if (> (length txt) 100) (concat (substring txt 0 100) "...") txt) reqs)))))
+    (format "Branch summary (%d entries)%s%s"
+            (length entries)
+            (if reqs (format "\n- Requests: %s" (string-join (nreverse (cl-subseq reqs 0 (min 3 (length reqs)))) " | ")) "")
+            (if files (format "\n- Files touched: %s" (string-join files ", ")) ""))))
+
 (defun che-context-compact-run (session opts done-fn)
-  "Compact SESSION older turns targeting 30% retention and call DONE-FN.
-OPTS keys: :context-window :provider :model :api-key :base-url :protocol
-:summarize-fn. DONE-FN gets (:compacted :summary :dropped :kept :fallback)."
-  (let* ((entries (che-session-entries session))
-         (start-after-compact
-          (let ((last-ci nil) (i 0))
-            (dolist (e entries)
-              (when (eq (che-session-entry-type e) 'compaction) (setq last-ci i))
-              (setq i (1+ i)))
-            (if last-ci (nthcdr last-ci entries) entries)))
+  "Compact SESSION older turns with zero entry duplication on disk.
+Appends one `compaction' entry storing `first_kept_id' and `active_files'.
+Never re-appends kept entries into `events.jsonl'."
+  (let* ((start-after-compact (che-context-compact--active-slice (che-session-entries session)))
          (win (max 2048 (or (plist-get opts :context-window) 128000)))
          (keep-budget (truncate (* win che-context-compact-target-ratio)))
          (cut (che-context-compact--safe-cut-index start-after-compact keep-budget)))
@@ -119,7 +189,10 @@ OPTS keys: :context-window :provider :model :api-key :base-url :protocol
         (funcall done-fn (list :compacted nil :dropped 0 :kept (length start-after-compact)))
       (let* ((dropped (cl-subseq start-after-compact 0 cut))
              (kept (nthcdr cut start-after-compact))
+             (first-kept-id (and kept (che-session-entry-id (car kept))))
              (anchor-id (che-session-entry-id (car (last dropped))))
+             (active-files (che-context-compact-extract-working-set
+                            (append dropped kept)))
              (commit
               (lambda (summary fallback-p)
                 (che-session-append
@@ -127,17 +200,17 @@ OPTS keys: :context-window :provider :model :api-key :base-url :protocol
                  (list (cons 'summary summary)
                        (cons 'dropped_count (length dropped))
                        (cons 'kept_count (length kept))
-                       (cons 'kept_from_id (che-session-entry-id (car kept)))
+                       (cons 'first_kept_id (or first-kept-id :null))
+                       (cons 'kept_from_id (or first-kept-id :null))
+                       (cons 'active_files (vconcat active-files))
                        (cons 'anchor_id anchor-id)
                        (cons 'fallback (if fallback-p t :false))))
-                ;; Append kept entries after compaction boundary on active branch.
-                (dolist (k kept)
-                  (unless (eq (che-session-entry-type k) 'compaction)
-                    (che-session-append session (che-session-entry-type k)
-                                        (che-session-entry-payload k))))
+                ;; Zero duplication: do NOT re-append kept entries!
                 (funcall done-fn
                          (list :compacted t
                                :summary summary
+                               :first-kept-id first-kept-id
+                               :active-files active-files
                                :dropped (length dropped)
                                :kept (length kept)
                                :fallback fallback-p)))))

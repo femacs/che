@@ -11,6 +11,7 @@
 (require 'che-types)
 (require 'che-config)
 (require 'che-kernel)
+(require 'che-llm-models)
 (require 'che-llm-openai)
 (require 'che-llm-anthropic)
 

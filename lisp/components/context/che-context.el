@@ -113,52 +113,76 @@ Uses date-only `session_date' (YYYY-MM-DD) to keep prompt-cache prefixes stable.
           (t nil)))
        seq))))
 
+(defun che-context--decode-parts (raw)
+  "Decode persisted multimodal parts list RAW into `che-content-part' structs."
+  (when raw
+    (let ((seq (if (vectorp raw) (append raw nil) raw)))
+      (delq nil
+            (mapcar
+             (lambda (p)
+               (cond
+                ((che-content-part-p p) p)
+                ((listp p)
+                 (let ((tp (che-types-alist-get p 'type)))
+                   (che-content-part-create
+                    :type (if (stringp tp) (intern tp) tp)
+                    :text (che-types-alist-get p 'text)
+                    :mime (che-types-alist-get p 'mime)
+                    :path (che-types-alist-get p 'path)
+                    :data (che-types-alist-get p 'data)
+                    :signature (che-types-alist-get p 'signature))))
+                (t nil)))
+             seq)))))
+
 (defun che-context-assemble-messages (session opts)
-  "Assemble ordered LLM message list for SESSION active branch with OPTS."
+  "Assemble ordered LLM message list for SESSION active branch with OPTS.
+Resolves latest compaction via `first_kept_id' with zero entry duplication."
   (let* ((prefix (che-context-build-prefix opts))
          (branch (if session (che-session-entries session) nil))
          (msgs (list (list (cons 'role "system")
                            (cons 'content (plist-get prefix :system)))))
-         (compaction-idx nil))
-    (let ((idx 0))
-      (dolist (e branch)
-        (when (eq (che-session-entry-type e) 'compaction)
-          (setq compaction-idx idx))
-        (setq idx (1+ idx))))
-    (let ((entries (if compaction-idx (nthcdr compaction-idx branch) branch)))
-      (dolist (e entries)
-        (let ((tp (che-session-entry-type e))
-              (pl (che-session-entry-payload e)))
-          (unless (memq tp che-context-excluded-entry-types)
-            (pcase tp
-              ('compaction
+         (entries (che-context-compact--active-slice branch)))
+    (dolist (e entries)
+      (let ((tp (che-session-entry-type e))
+            (pl (che-session-entry-payload e)))
+        (unless (memq tp che-context-excluded-entry-types)
+          (pcase tp
+            ('compaction
+             (push (list (cons 'role "user")
+                         (cons 'content
+                               (format "[Conversation Summary]\n%s"
+                                       (or (che-types-alist-get pl 'summary) ""))))
+                   msgs))
+            ('user
+             (let ((parts (che-context--decode-parts (che-types-alist-get pl 'parts))))
                (push (list (cons 'role "user")
-                           (cons 'content
-                                 (format "[Conversation Summary]\n%s"
-                                         (or (che-types-alist-get pl 'summary) ""))))
-                     msgs))
-              ('user
-               (push (list (cons 'role "user")
-                           (cons 'content (or (che-types-alist-get pl 'text)
+                           (cons 'content (or parts
+                                              (che-types-alist-get pl 'text)
                                               (che-types-alist-get pl 'content)
                                               "")))
-                     msgs))
-              ('assistant
-               (let ((m (list (cons 'role "assistant")
-                              (cons 'content (or (che-types-alist-get pl 'text)
-                                                 (che-types-alist-get pl 'content)
-                                                 "")))))
-                 (when-let* ((th (che-types-alist-get pl 'thinking)))
-                   (unless (string-empty-p th)
-                     (push (cons 'thinking th) m)))
-                 (when-let* ((tcs (che-context--decode-tool-calls
-                                   (che-types-alist-get pl 'tool_calls))))
-                   (push (cons 'tool-calls tcs) m))
-                 (push m msgs)))
-              ('tool_result
+                     msgs)))
+            ('assistant
+             (let ((m (list (cons 'role "assistant")
+                            (cons 'content (or (che-types-alist-get pl 'text)
+                                               (che-types-alist-get pl 'content)
+                                               "")))))
+               (when-let* ((th (che-types-alist-get pl 'thinking)))
+                 (unless (string-empty-p th)
+                   (push (cons 'thinking th) m)))
+               (when-let* ((sig (che-types-alist-get pl 'thinking_signature)))
+                 (unless (string-empty-p sig)
+                   (push (cons 'thinking-signature sig) m)))
+               (when-let* ((tcs (che-context--decode-tool-calls
+                                 (che-types-alist-get pl 'tool_calls))))
+                 (push (cons 'tool-calls tcs) m))
+               (push m msgs)))
+            ('tool_result
+             (let ((parts (che-context--decode-parts (che-types-alist-get pl 'parts))))
                (push (list (cons 'role "tool")
                            (cons 'tool-call-id (or (che-types-alist-get pl 'call_id) ""))
-                           (cons 'content (or (che-types-alist-get pl 'content) "")))
+                           (cons 'content (or parts
+                                              (che-types-alist-get pl 'content)
+                                              "")))
                      msgs)))))))
     (let* ((ordered (nreverse msgs))
            (tail-ctx (che-context-format-runtime-tail opts))

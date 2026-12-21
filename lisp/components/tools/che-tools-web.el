@@ -14,22 +14,101 @@
   "https://html.duckduckgo.com/html/?q=%s"
   "Format URL used by `web_search' when no custom endpoint is supplied.")
 
-(defun che-tools-web--html-to-text (html)
-  "Strip scripts/styles/tags and decode common entities from HTML."
+(defvar che-tools-web--search-providers (make-hash-table :test 'equal)
+  "Registry of pluggable search provider specs keyed by provider name.")
+
+(defun che-tools-web-register-search-provider (name spec)
+  "Register pluggable web search provider NAME with plist SPEC.
+SPEC keys: :endpoint (format URL with %s) :parser (fn body limit -> string)."
+  (puthash (downcase (format "%s" name)) spec che-tools-web--search-providers)
+  spec)
+
+(defun che-tools-web-list-search-providers ()
+  "Return sorted list of registered search provider names."
+  (let ((names nil))
+    (maphash (lambda (k _v) (push k names)) che-tools-web--search-providers)
+    (sort names #'string<)))
+
+(defun che-tools-web--decode-entities (s)
+  "Decode common HTML entities in S."
+  (setq s (string-replace "&amp;" "&" s))
+  (setq s (string-replace "&lt;" "<" s))
+  (setq s (string-replace "&gt;" ">" s))
+  (setq s (string-replace "&quot;" "\"" s))
+  (setq s (string-replace "&#39;" "'" s))
+  (string-replace "&nbsp;" " " s))
+
+(defun che-tools-web--html-to-markdown (html)
+  "Convert HTML to structured Markdown (headings, links, lists, code)."
   (let ((s (or html "")))
     (setq s (replace-regexp-in-string "<script[^>]*>\\(?:.\\|\n\\)*?</script>" " " s))
     (setq s (replace-regexp-in-string "<style[^>]*>\\(?:.\\|\n\\)*?</style>" " " s))
+    (setq s (replace-regexp-in-string "<nav[^>]*>\\(?:.\\|\n\\)*?</nav>" " " s))
+    (setq s (replace-regexp-in-string "<footer[^>]*>\\(?:.\\|\n\\)*?</footer>" " " s))
+    ;; Code blocks <pre><code>...</code></pre>
+    (setq s (replace-regexp-in-string
+             "<pre[^>]*>\\s-*<code[^>]*>\\(\\(?:.\\|\n\\)*?\\)</code>\\s-*</pre>"
+             "\n```\n\\1\n```\n" s))
+    (setq s (replace-regexp-in-string "<code[^>]*>\\([^<]*\\)</code>" "`\\1`" s))
+    ;; Headings
+    (setq s (replace-regexp-in-string "<h1[^>]*>\\([^<]*\\)</h1>" "\n# \\1\n" s))
+    (setq s (replace-regexp-in-string "<h2[^>]*>\\([^<]*\\)</h2>" "\n## \\1\n" s))
+    (setq s (replace-regexp-in-string "<h3[^>]*>\\([^<]*\\)</h3>" "\n### \\1\n" s))
+    ;; Links
+    (setq s (replace-regexp-in-string
+             "<a[^>]*href=[\"']\\([^\"']+\\)[\"'][^>]*>\\([^<]*\\)</a>"
+             "[\\2](\\1)" s))
+    ;; List items & breaks
+    (setq s (replace-regexp-in-string "<li[^>]*>" "\n- " s))
     (setq s (replace-regexp-in-string "<\\(br\\|/p\\|/div\\|/li\\|/h[1-6]\\|/tr\\)[^>]*>" "\n" s))
     (setq s (replace-regexp-in-string "<[^>]+>" "" s))
-    (setq s (string-replace "&amp;" "&" s))
-    (setq s (string-replace "&lt;" "<" s))
-    (setq s (string-replace "&gt;" ">" s))
-    (setq s (string-replace "&quot;" "\"" s))
-    (setq s (string-replace "&#39;" "'" s))
-    (setq s (string-replace "&nbsp;" " " s))
+    (setq s (che-tools-web--decode-entities s))
     (setq s (replace-regexp-in-string "[ \t]+" " " s))
     (setq s (replace-regexp-in-string "\n[ \t\n]+" "\n\n" s))
     (string-trim s)))
+
+(defun che-tools-web--html-to-text (html)
+  "Convert HTML to cleaned Markdown text."
+  (che-tools-web--html-to-markdown html))
+
+(defun che-tools-web--parse-json-results (body limit)
+  "Format JSON search API BODY (array or `{results:[...]}') up to LIMIT chars."
+  (let ((parsed (condition-case nil (che-host-json-decode body) (error nil))))
+    (if (not (listp parsed))
+        (che-tools-web--html-to-markdown body)
+      (let* ((raw-items (or (che-types-alist-get parsed 'results)
+                            (che-types-alist-get parsed 'items)
+                            parsed))
+             (items (if (vectorp raw-items) (append raw-items nil) raw-items))
+             (lines nil))
+        (dolist (it items)
+          (when (listp it)
+            (let ((title (or (che-types-alist-get it 'title) ""))
+                  (url (or (che-types-alist-get it 'url) ""))
+                  (snip (or (che-types-alist-get it 'snippet)
+                            (che-types-alist-get it 'content) "")))
+              (push (format "- [%s](%s)%s"
+                            title url
+                            (if (string-empty-p snip) "" (concat "\n  " snip)))
+                    lines))))
+        (let ((txt (if lines (string-join (nreverse lines) "\n")
+                     (che-tools-web--html-to-markdown body))))
+          (if (> (length txt) limit) (substring txt 0 limit) txt))))))
+
+(defun che-tools-web--register-default-providers ()
+  "Register built-in `html' and `json' search providers."
+  (che-tools-web-register-search-provider
+   "html"
+   (list :endpoint che-tools-web-search-endpoint
+         :parser (lambda (body limit)
+                   (let ((clean (che-tools-web--html-to-markdown body)))
+                     (if (> (length clean) limit) (substring clean 0 limit) clean)))))
+  (che-tools-web-register-search-provider
+   "json"
+   (list :endpoint che-tools-web-search-endpoint
+         :parser #'che-tools-web--parse-json-results)))
+
+(che-tools-web--register-default-providers)
 
 (defun che-tools-web-fetch (call-id args ctx-plist done-fn)
   "Execute async `web_fetch' for CALL-ID with ARGS and CTX-PLIST."
@@ -83,12 +162,19 @@
       clean)))
 
 (defun che-tools-web-search (call-id args ctx-plist done-fn)
-  "Execute async `web_search' for CALL-ID with ARGS and CTX-PLIST."
+  "Execute async `web_search' via pluggable provider registry."
   (let* ((query (or (che-types-alist-get args 'query) ""))
          (limit (max 1 (min 15 (or (che-types-alist-get args 'limit) 5))))
+         (prov-name (downcase (or (che-types-alist-get args 'provider)
+                                  (plist-get ctx-plist :web-search-provider)
+                                  "html")))
+         (prov (or (gethash prov-name che-tools-web--search-providers)
+                   (gethash "html" che-tools-web--search-providers)))
          (endpoint (or (che-types-alist-get args 'endpoint)
                        (plist-get ctx-plist :web-search-endpoint)
+                       (plist-get prov :endpoint)
                        che-tools-web-search-endpoint))
+         (parser (or (plist-get prov :parser) #'che-tools-web--extract-links-or-text))
          (fetcher (or (plist-get ctx-plist :http-stream-fn) #'che-host-http-stream)))
     (if (string-empty-p (string-trim query))
         (progn
@@ -114,7 +200,7 @@
            (unless finished
              (setq finished t)
              (let* ((body (apply #'concat (nreverse chunks)))
-                    (out (che-tools-web--extract-links-or-text body (* limit 1200))))
+                    (out (funcall parser body (* limit 1200))))
                (funcall done-fn
                         (che-tool-result-create
                          :call-id call-id :name "web_search"

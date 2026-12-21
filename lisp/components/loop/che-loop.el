@@ -127,9 +127,11 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                :status 'running
                :max-steps max-steps
                :takeover-generation (if session (che-session-takeover-generation session) 0)))
+         (context-window (or (plist-get opts :context-window)
+                             (che-llm-model-context-window model provider)))
          (collector (che-telemetry-new-collector
                      run-id (and session (che-session-id session))
-                     turn (or (plist-get opts :context-window) 128000)))
+                     turn context-window))
          (step-idx 0)
          (consecutive-retries 0)
          (active-stream nil)
@@ -231,6 +233,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                 :session-dir (and session (che-session-dir session))
                                 :skills (plist-get opts :skills)
                                 :kernel (plist-get opts :kernel)
+                                :emit-fn (lambda (ev) (che-loop--emit opts ev))
                                 :self-registry (plist-get opts :self-registry))))
                (che-loop--emit opts (list :type 'tool_start
                                           :call-id (che-tool-call-id tc)
@@ -279,12 +282,22 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                     (car calls)
                     (lambda (res)
                       (when session
-                        (che-session-append
-                         session 'tool_result
-                         (list (cons 'call_id (che-tool-result-call-id res))
-                               (cons 'name (che-tool-result-name res))
-                               (cons 'ok (if (che-tool-result-ok res) t :false))
-                               (cons 'content (che-tool-result-content res)))))
+                        (let ((pl (list (cons 'call_id (che-tool-result-call-id res))
+                                        (cons 'name (che-tool-result-name res))
+                                        (cons 'ok (if (che-tool-result-ok res) t :false))
+                                        (cons 'content (che-tool-result-content res)))))
+                          (when-let* ((pts (che-tool-result-parts res)))
+                            (push (cons 'parts
+                                        (vconcat
+                                         (mapcar (lambda (p)
+                                                   (list (cons 'type (symbol-name (che-content-part-type p)))
+                                                         (cons 'text (or (che-content-part-text p) :null))
+                                                         (cons 'mime (or (che-content-part-mime p) :null))
+                                                         (cons 'path (or (che-content-part-path p) :null))
+                                                         (cons 'data (or (che-content-part-data p) :null))))
+                                                 pts)))
+                                  pl))
+                          (che-session-append session 'tool_result pl)))
                       (run-batches (cdr batches) (cons res all-results) on-batches-done)))
                  (let* ((n (length calls))
                         (vec (make-vector n nil))
@@ -302,12 +315,22 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                             (let ((ordered (append vec nil)))
                               (dolist (r ordered)
                                 (when session
-                                  (che-session-append
-                                   session 'tool_result
-                                   (list (cons 'call_id (che-tool-result-call-id r))
-                                         (cons 'name (che-tool-result-name r))
-                                         (cons 'ok (if (che-tool-result-ok r) t :false))
-                                         (cons 'content (che-tool-result-content r)))))
+                                  (let ((pl (list (cons 'call_id (che-tool-result-call-id r))
+                                                  (cons 'name (che-tool-result-name r))
+                                                  (cons 'ok (if (che-tool-result-ok r) t :false))
+                                                  (cons 'content (che-tool-result-content r)))))
+                                    (when-let* ((pts (che-tool-result-parts r)))
+                                      (push (cons 'parts
+                                                  (vconcat
+                                                   (mapcar (lambda (p)
+                                                             (list (cons 'type (symbol-name (che-content-part-type p)))
+                                                                   (cons 'text (or (che-content-part-text p) :null))
+                                                                   (cons 'mime (or (che-content-part-mime p) :null))
+                                                                   (cons 'path (or (che-content-part-path p) :null))
+                                                                   (cons 'data (or (che-content-part-data p) :null))))
+                                                           pts)))
+                                            pl))
+                                    (che-session-append session 'tool_result pl)))
                                 (push r all-results))
                               (run-batches (cdr batches) all-results on-batches-done))))))))))))
          (dispatch-step ()
@@ -338,7 +361,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                :cwd cwd
                                :session-id (and session (che-session-id session))
                                :temperature (plist-get opts :temperature)
-                               :reasoning-effort (plist-get opts :reasoning-effort)
+                               :reasoning-effort (or (plist-get opts :reasoning-effort)
+                                                     (che-llm-model-default-effort model provider))
+                               :thinking-budget (plist-get opts :thinking-budget)
                                :max-tokens (plist-get opts :max-tokens)
                                :first-byte-timeout (plist-get opts :first-byte-timeout)
                                :idle-timeout (plist-get opts :idle-timeout))))
@@ -359,6 +384,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                consecutive-retries 0)
                          (let* ((txt (or (plist-get resp :text) ""))
                                 (th (or (plist-get resp :thinking) ""))
+                                (th-sig (plist-get resp :thinking-signature))
                                 (th-ms (or (plist-get resp :thinking-ms) 0))
                                 (th-chars (or (plist-get resp :thinking-chars) 0))
                                 (tcs (plist-get resp :tool-calls))
@@ -386,6 +412,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                              (cons 'usage (che-types-usage-to-alist u)))))
                                (unless (string-empty-p th)
                                  (push (cons 'thinking th) pl))
+                               (when (and (stringp th-sig) (not (string-empty-p th-sig)))
+                                 (push (cons 'thinking_signature th-sig) pl))
                                (when tcs
                                  (push (cons 'tool_calls (che-loop--encode-tool-calls tcs)) pl))
                                (che-session-append session 'assistant pl)))
@@ -427,7 +455,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
              (setf (che-run-step run) step-idx)
              (che-context-maybe-compact
               session
-              (list :context-window (plist-get opts :context-window)
+              (list :context-window context-window
                     :latest-input-tokens latest-input-tokens
                     :provider provider :model model
                     :api-key (plist-get opts :api-key)
