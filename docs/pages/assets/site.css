@@ -159,10 +159,13 @@ code {
   display: block;
   width: 32px;
   height: 32px;
-  border-radius: 8px;
-  object-fit: cover;
-  border: 1px solid var(--border);
-  background: #fff;
+  object-fit: contain;
+}
+
+@media (prefers-color-scheme: dark) {
+  .brand img {
+    filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.45));
+  }
 }
 
 .brand-wordmark {
