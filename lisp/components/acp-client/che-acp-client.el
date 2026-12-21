@@ -32,7 +32,9 @@
     (if (and proc (funcall (plist-get proc :live-p)))
         (progn
           (puthash id done-fn (che-acp-conn-pending conn))
-          (funcall (plist-get proc :send) (concat (che-host-json-encode req) "\n")))
+          (unless (funcall (plist-get proc :send) (concat (che-host-json-encode req) "\n"))
+            (remhash id (che-acp-conn-pending conn))
+            (funcall done-fn `((error . ((message . "ACP subprocess not live")))))))
       (funcall done-fn `((error . ((message . "ACP subprocess not live")))))))
   nil)
 
@@ -64,14 +66,17 @@
   (setf (che-acp-conn-status conn) (if crashed-p 'crashed 'closed)
         (che-acp-conn-exit-code conn) code)
   (when-let* ((proc (che-acp-conn-proc conn)))
-    (ignore-errors (funcall (plist-get proc :kill)))
+    (when (ignore-errors (funcall (plist-get proc :live-p)))
+      (ignore-errors (funcall (plist-get proc :kill))))
     (setf (che-acp-conn-proc conn) nil))
-  (maphash (lambda (_k cb)
-             (funcall cb `((error . ((message . ,(if crashed-p
-                                                     (format "ACP child crashed (exit %s)" code)
-                                                   "ACP connection closed")))))))
-           (che-acp-conn-pending conn))
-  (clrhash (che-acp-conn-pending conn))
+  (let ((cbs nil))
+    (maphash (lambda (_k cb) (push cb cbs))
+             (che-acp-conn-pending conn))
+    (clrhash (che-acp-conn-pending conn))
+    (dolist (cb (nreverse cbs))
+      (funcall cb `((error . ((message . ,(if crashed-p
+                                              (format "ACP child crashed (exit %s)" code)
+                                            "ACP connection closed"))))))))
   t)
 
 (defun che-acp-client-connect (name argv &optional opts done-fn)
@@ -87,25 +92,28 @@ OPTS keys: :cwd :fiber :on-notify. Invokes DONE-FN with CONN after initialize."
     (when fiber
       (che-kernel-effect fiber (format "acp-client:%s" name)
                          (lambda () (che-acp-client-close conn nil))))
-    (setf (che-acp-conn-proc conn)
-          (che-host-spawn
-           (list :argv argv :cwd (or (plist-get opts :cwd) default-directory))
-           (lambda (chunk) (che-acp-client--handle-chunk conn chunk))
-           #'ignore
-           (lambda (code _st)
-             (unless (eq (che-acp-conn-status conn) 'closed)
-               (che-acp-client-close conn t code)))))
-    (che-acp-client--send-rpc
-     conn "initialize"
-     `((protocolVersion . 1)
-       (clientInfo . ((name . "che") (version . "0.1.0"))))
-     (lambda (resp)
-       (if (che-types-alist-get resp 'error)
-           (progn
-             (setf (che-acp-conn-status conn) 'crashed)
-             (when done-fn (funcall done-fn conn)))
-         (setf (che-acp-conn-status conn) 'ready)
-         (when done-fn (funcall done-fn conn)))))
+    (let ((spawned-proc
+           (che-host-spawn
+            (list :argv argv :cwd (or (plist-get opts :cwd) default-directory))
+            (lambda (chunk) (che-acp-client--handle-chunk conn chunk))
+            #'ignore
+            (lambda (code _st)
+              (unless (eq (che-acp-conn-status conn) 'closed)
+                (che-acp-client-close conn t code))))))
+      (if (memq (che-acp-conn-status conn) '(closed crashed))
+          (when done-fn (funcall done-fn conn))
+        (setf (che-acp-conn-proc conn) spawned-proc)
+        (che-acp-client--send-rpc
+         conn "initialize"
+         `((protocolVersion . 1)
+           (clientInfo . ((name . "che") (version . "0.1.0"))))
+         (lambda (resp)
+           (if (che-types-alist-get resp 'error)
+               (progn
+                 (setf (che-acp-conn-status conn) 'crashed)
+                 (when done-fn (funcall done-fn conn)))
+             (setf (che-acp-conn-status conn) 'ready)
+             (when done-fn (funcall done-fn conn)))))))
     conn))
 
 (defun che-acp-client-new-session (conn cwd done-fn)

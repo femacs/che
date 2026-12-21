@@ -406,7 +406,11 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
           :truncated-p (lambda () truncated)
           :send (lambda (text)
                   (when (and main-proc (process-live-p main-proc) (stringp text))
-                    (process-send-string main-proc (encode-coding-string text 'utf-8))))
+                    (condition-case nil
+                        (progn
+                          (process-send-string main-proc (encode-coding-string text 'utf-8))
+                          t)
+                      (error nil))))
           :eof (lambda ()
                  (when (and main-proc (process-live-p main-proc))
                    (ignore-errors (process-send-eof main-proc))))

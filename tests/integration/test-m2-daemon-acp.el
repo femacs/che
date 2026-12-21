@@ -232,16 +232,18 @@
                                        (setq conn
                                              (che-acp-client-connect
                                               "crash-child"
-                                              '("/bin/sh" "-c" "exit 42")
+                                              '("/bin/sh" "-c" "IFS= read -r line || true; exit 42")
                                               (list :fiber f)
                                               (lambda (_c) (setq done t))))
                                        (list (cons 'acpc-test (lambda (&rest _) t)))))))
           (ignore fib)
           (let ((dl (+ (float-time) 3.0)))
-            (while (and (not (eq (che-acp-conn-status conn) 'crashed)) (< (float-time) dl))
+            (while (and (not (and done (eq (che-acp-conn-status conn) 'crashed))) (< (float-time) dl))
               (che-host-drain-events 0.01)))
-          (should (or done (eq (che-acp-conn-status conn) 'crashed)))
-          (should (eq (che-acp-conn-status conn) 'crashed)))
+          (should done)
+          (should (eq (che-acp-conn-status conn) 'crashed))
+          (should (eql (che-acp-conn-exit-code conn) 42))
+          (should (= (hash-table-count (che-acp-conn-pending conn)) 0)))
       (che-kernel-dispose-context ctx))))
 
 (provide 'test-m2-daemon-acp)
