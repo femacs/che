@@ -412,8 +412,15 @@
                                     (sum (plist-get res :summary))
                                     (files (let ((fv (and sum (che-types-alist-get sum 'files_changed))))
                                              (if (vectorp fv) (append fv nil) fv)))
+                                    (err-str (plist-get res :error))
+                                    (raw-ans (or (plist-get res :answer) ""))
+                                    (display-ans (if (and (stringp err-str) (not (string-empty-p err-str)))
+                                                     (if (string-empty-p raw-ans)
+                                                         (concat "[error] " err-str)
+                                                       (concat raw-ans "\n\n[error] " err-str))
+                                                   raw-ans))
                                     (turn (list :prompt prompt
-                                                :answer (or (plist-get res :answer) "")
+                                                :answer display-ans
                                                 :summary sum)))
                                (setq st2 (plist-put st2 :turns (cons turn (plist-get st2 :turns))))
                                (when files

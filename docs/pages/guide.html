@@ -53,7 +53,7 @@
       <div class="section-heading">
         <div>
           <h2 id="setup-title">1. Clone &amp; Configure</h2>
-          <p class="section-sub">Requires FEmacs 0.0.4 / GNU Emacs 31/32 (default CLI host) or Eliscript 0.1.6 (`--runtime eliscript`). Keys resolve from env vars, `auth-source`, or `~/.authinfo`.</p>
+          <p class="section-sub">Requires FEmacs 0.0.4 / GNU Emacs 31/32 (default CLI host) or Eliscript 0.1.6 (<code>--runtime eliscript</code>). Keys resolve from <code>--api-key</code>, env vars, <code>auth-source</code>, or <code>~/.authinfo</code>; custom endpoints use <code>--base-url</code>.</p>
         </div>
       </div>
       <div class="quick-strip">
@@ -69,7 +69,7 @@ make test</code></pre>
         </div>
         <div class="code-card">
           <div class="code-card-head">
-            <span>Optional `~/.che/config.el` defaults</span>
+            <span>Optional <code>~/.che/config.el</code> defaults</span>
             <button type="button" class="copy-button" data-copy-target="#cmd-config" data-eli-control disabled>Copy</button>
           </div>
           <pre><code id="cmd-config">;; ~/.che/config.el (or ~/.che/profiles/work/config.el)
@@ -123,13 +123,13 @@ make test</code></pre>
 
         <div class="code-card" data-workflow-panel="emacs" hidden>
           <div class="code-card-head">
-            <span>Native GNU Emacs 31/32 Workbench (`init.el`)</span>
+            <span>Native FEmacs 0.0.4 / GNU Emacs 31/32 Workbench (<code>init.el</code>)</span>
             <button type="button" class="copy-button" data-copy-target="#wf-emacs" data-eli-control disabled>Copy</button>
           </div>
           <pre><code id="wf-emacs">(add-to-list 'load-path "/path/to/che")
 (require 'che)
 
-;; M-x che            Open interactive workbench + Work Shelf sidebar
+;; M-x che            Open interactive workbench + collapsible Work Shelf
 ;; M-x che-log-view   Open structured live log filter buffer
 ;; Turn buttons:      [Copy] [Elapsed / Steps] [Tools] [Files] [Raw]</code></pre>
         </div>

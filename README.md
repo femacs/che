@@ -46,7 +46,7 @@ cd che
 # Launch the full-screen double-buffered UTF-8 TUI (raw PTY, /copy, /files, /steps, /logs, /compact, /branch, /model, /effort)
 ./bin/che tui
 
-# Run a one-shot task (add --runtime femacs|emacs|eliscript, --reasoning-effort, --context-window, or --output-format json)
+# Run a one-shot task (supports --runtime, --base-url, --api-key, --reasoning-effort, --context-window, --output-format json)
 ./bin/che run --mode readonly "Inspect the repository structure and summarize it."
 
 # Start, inspect, or stop the headless loopback daemon (0600 Bearer + seq SSE catch-up)
@@ -55,7 +55,7 @@ cd che
 ./bin/che daemon stop
 ```
 
-### GNU Emacs 31/32 Workbench
+### FEmacs 0.0.4 / GNU Emacs 31/32 Workbench
 
 ```elisp
 (add-to-list 'load-path "/path/to/che")
@@ -98,9 +98,9 @@ make test
 
 | Area | Highlights |
 | --- | --- |
-| **Native Emacs Workbench** | Run `M-x che` without freezing the editor loop: single-buffer unified transcript + editable bottom input page (`RET`/`C-c C-c` submit & mid-run steer, `S-RET`/`C-j` newline, `M-p`/`M-n` history), five-region Marker `O(tail)` streaming (zero history rewrites & cursor/scroll lock), lossless raw-source copy (`'invisible` & `'display` preservation), 15+ language LRU fontification, `[Copy]`/`[Fold]` code blocks, inline `[Allow]/[Session]/[Deny]` approvals, collapsible Work Shelf (`[Open]`/`[Diff]`), `che-log-view`, and 6 schema-typed reverse editor tools (including `emacs_apply_diff_review`). |
+| **Native Emacs Workbench** | Run `M-x che` on FEmacs 0.0.4 / GNU Emacs 31/32 without freezing the editor loop: single-buffer unified transcript + editable bottom input page (`RET`/`C-c C-c` submit & mid-run steer, `S-RET`/`C-j` newline, `M-p`/`M-n` history), five-region Marker `O(tail)` streaming (zero history rewrites & cursor/scroll lock), lossless raw-source copy (`'invisible` & `'display` preservation), 15+ language LRU fontification, `[Copy]`/`[Fold]` code blocks, inline `[Allow]/[Session]/[Deny]` approvals, visible `[error]` turn diagnostics, collapsible Work Shelf (`[Open]`/`[Diff]`), `che-log-view`, and 6 schema-typed reverse editor tools (including `emacs_apply_diff_review`). |
 | **Terminal TUI &amp; Scriptable CLI** | Raw-mode double-buffered UTF-8 TUI (`./bin/che tui`) with dynamic terminal sizing, arrow/history/multiline editing, live tool output tails, `[y/a/n]` interactive approval bar, CJK-aligned tables, native clipboard + OSC-52 fallback, and `/copy`, `/files`, `/steps`, `/logs`, `/compact`, `/branch`, `/model`, `/effort`, `/clear`—plus `./bin/che run --reasoning-effort --context-window --output-format json` and `./bin/che resume -p`. |
-| **Branching Sessions &amp; KV-Cache Stability** | Crash-safe append-only tree JSONL sessions (`sessions`, `resume`, branch/fork/rewind without history rewrites), date-stable frozen system prefixes, model capability/window/cost registry, calibrated `first_kept_id` zero-duplication compaction retaining active files/todos/errors, and disk spill summaries for oversized outputs. |
+| **Branching Sessions &amp; Resilient Streaming** | Crash-safe append-only tree JSONL sessions (`sessions`, `resume`, branch/fork/rewind without history rewrites), date-stable frozen system prefixes, model capability/window/cost registry, calibrated `first_kept_id` zero-duplication compaction retaining active files/todos/errors, automatic backoff retry on `429`/`5xx`/premature SSE drops (fast-fail on `400`/`401`), and disk spill summaries for oversized outputs. |
 | **Predictable Safety Modes** | Four deterministic approval policies (`readonly`, `default`, `auto-workspace`, `full-auto`), per-tool session approvals, plus generation-stamped human takeover barriers—without extra guard-model latency. |
 | **Prompt-Clean Telemetry &amp; Offline Override** | Records steps, duration, TTFT, reasoning duration &amp; depth, tool call counts &amp; kinds, token/cache reuse, and diff stats—strictly isolated from LLM prompts, rotated with key redaction (`che logs`), and paired with offline `che self inspect\|operate` controls. |
 | **Profiles, Skills, Tools &amp; Async MCP** | Project `AGENTS.md` rules, on-demand `SKILL.md` skills, multimodal `read`/`edit`/`apply_patch` with per-path write locks, streaming + background `bash` (`bash_status`/`bash_kill`), pluggable `web_search` / HTML→Markdown `web_fetch`, deferred `mcp_search`/`mcp_activate` above 15 MCP tools, and isolated profiles (`personal`, `work`, `team-*`) backed by local SQLite FTS5 memory. |
@@ -123,7 +123,7 @@ Settings layer in three scopes (project overrides profile, profile overrides glo
       che-default-approve-mode 'auto-workspace)
 ```
 
-Credentials resolve automatically from explicit provider config, environment variables, GNU Emacs `auth-source`, or `~/.authinfo`—never stored in project files. Inspect resolved values anytime via `./bin/che config show`.
+Credentials resolve automatically from explicit `--api-key` / provider config, environment variables, GNU Emacs `auth-source`, or `~/.authinfo`—never stored in project files. Point `che` at any OpenAI-, Anthropic-, or DeepSeek-compatible gateway or local test simulator via `--base-url <url>` (honored across all providers, including `custom-gateway` and `custom-gateway`). Inspect resolved values anytime via `./bin/che config show`.
 
 ---
 
@@ -136,7 +136,7 @@ flowchart LR
     C --> D["L0 Host (che-host)<br/>Async Proc · TLS/HTTP<br/>Timers · SQLite · Clip"]
 ```
 
-- **Dual-Host Pure Lisp &amp; 100% Async I/O**: One shared lexical-binding subset runs natively on **GNU Emacs 31/32** and **Eliscript** with strictly asynchronous processes, timers, and native TLS/HTTP streams.
+- **Dual-Host Pure Lisp &amp; 100% Async I/O**: One shared lexical-binding subset runs natively on **FEmacs 0.0.4 / GNU Emacs 31/32** and **Eliscript 0.1.6** with strictly asynchronous processes, timers, and native TLS/HTTP streams.
 - **Layered Acyclic Composition**: Domain **Components** feed thin interface **Bases**, wired declaratively by **Assemblies**—every interface shares one loop, session store, and tool runtime without duplicated state machines.
 - **Scoped Plugin Microkernel**: Hierarchical `Context` scopes, typed `Port` bindings, ordered resource/effect cleanup, hot-swap rollback, and local/RPC location transparency keep modules clean and isolated.
 - **Self-Awareness with Human Manual Override**: Every capability exposes read-only health introspection and audited control actions so AI workflows and offline human operators act on the same registry.

@@ -97,10 +97,50 @@
   "Return an empty JSON object representation that serializes as `{}`."
   (make-hash-table :test 'equal))
 
+(defun che-host--json-alist-p (val)
+  "Return non-nil if VAL is a proper alist suitable for `json-serialize'."
+  (and (consp val)
+       (let ((ok t)
+             (cur val))
+         (while (and ok (consp cur))
+           (let ((pair (car cur)))
+             (if (and (consp pair)
+                      (or (and (symbolp (car pair))
+                               (not (memq (car pair) '(nil t :null :false))))
+                          (stringp (car pair))))
+                 (setq cur (cdr cur))
+               (setq ok nil))))
+         (and ok (null cur)))))
+
+(defun che-host--normalize-json-for-encode (val)
+  "Normalize non-alist lists to vectors and unibyte UTF-8 strings to multibyte."
+  (cond
+   ((and (stringp val) (not che-host--eliscript-p)
+         (fboundp 'multibyte-string-p) (not (multibyte-string-p val)))
+    (decode-coding-string val 'utf-8))
+   ((hash-table-p val)
+    (let ((ht (make-hash-table :test (hash-table-test val))))
+      (maphash (lambda (k v)
+                 (puthash k (che-host--normalize-json-for-encode v) ht))
+               val)
+      ht))
+   ((vectorp val)
+    (vconcat (mapcar #'che-host--normalize-json-for-encode (append val nil))))
+   ((che-host--json-alist-p val)
+    (mapcar (lambda (pair)
+              (cons (car pair) (che-host--normalize-json-for-encode (cdr pair))))
+            val))
+   ((listp val)
+    (if (null val)
+        nil
+      (vconcat (mapcar #'che-host--normalize-json-for-encode val))))
+   (t val)))
+
 (defun che-host-json-encode (value)
-  "Encode VALUE to UTF-8 JSON preserving objects, false, null, and vectors."
-  (let ((raw (json-serialize value)))
-    (if che-host--eliscript-p
+  "Encode VALUE to multibyte UTF-8 JSON (objects, false, null, vectors)."
+  (let ((raw (json-serialize (che-host--normalize-json-for-encode value))))
+    (if (or che-host--eliscript-p
+            (and (fboundp 'multibyte-string-p) (not (multibyte-string-p raw))))
         (decode-coding-string raw 'utf-8)
       raw)))
 

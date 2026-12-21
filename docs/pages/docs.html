@@ -69,12 +69,12 @@
             <tr>
               <td><code>./bin/che tui</code></td>
               <td>Launch raw-mode double-buffered UTF-8 interactive terminal UI</td>
-              <td><code>--provider</code>, <code>--model</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--profile</code>, <code>--cwd</code></td>
+              <td><code>--runtime</code>, <code>--provider</code>, <code>--model</code>, <code>--base-url</code>, <code>--api-key</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--profile</code>, <code>--cwd</code></td>
             </tr>
             <tr>
               <td><code>./bin/che run "&lt;prompt&gt;"</code></td>
               <td>Execute a headless one-shot agent task</td>
-              <td><code>--mode</code>, <code>--reasoning-effort</code>, <code>--context-window</code>, <code>--output-format json</code>, <code>--max-steps</code></td>
+              <td><code>--runtime</code>, <code>--provider</code>, <code>--model</code>, <code>--base-url</code>, <code>--api-key</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--context-window</code>, <code>--output-format json</code>, <code>--max-steps</code></td>
             </tr>
             <tr>
               <td><code>./bin/che resume [id]</code></td>
@@ -178,7 +178,7 @@
         <article class="card" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="spill truncation config authinfo env profile">
           <span class="card-tag">sessions &amp; safety</span>
           <h3>Configuration, Credentials &amp; Spill Handling</h3>
-          <p>Layer settings from <code>~/.che/config.el</code> → <code>~/.che/profiles/&lt;p&gt;/config.el</code> → <code>.che/config.local.el</code> and inspect resolved values via <code>./bin/che config show</code>. Keys resolve from env vars, <code>auth-source</code>, or <code>~/.authinfo</code>. Oversized command outputs automatically spill to disk with bounded head/tail summaries.</p>
+          <p>Layer settings from <code>~/.che/config.el</code> → <code>~/.che/profiles/&lt;p&gt;/config.el</code> → <code>.che/config.local.el</code> and inspect resolved values via <code>./bin/che config show</code>. Keys resolve from <code>--api-key</code>, env vars, <code>auth-source</code>, or <code>~/.authinfo</code>, and <code>--base-url</code> overrides any provider endpoint cleanly. Transient <code>429</code>/<code>5xx</code> errors and premature SSE drops retry automatically with backoff, while fatal errors render visibly as <code>[error]</code> in TUI and Emacs. Oversized command outputs automatically spill to disk with bounded head/tail summaries.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="observability" data-doc-keywords="telemetry logs steps ttft thinking tokens cache diff filter">

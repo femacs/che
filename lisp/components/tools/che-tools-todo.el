@@ -37,14 +37,15 @@
          (items (che-types-alist-get args 'items))
          (cur (and session (che-session-todos session))))
     (cond
-     ((and (string= op "set") (listp items))
-      (when session
-        (setf (che-session-todos session) items)
-        (che-session-append session 'todos (list (cons 'items (vconcat items)))))
-      (funcall done-fn
-               (che-tool-result-create
-                :call-id call-id :name "todo" :ok t
-                :content (che-tools-todo--format items))))
+     ((and (member op '("set" "write")) (or (listp items) (vectorp items)))
+      (let ((norm (if (vectorp items) (append items nil) items)))
+        (when session
+          (setf (che-session-todos session) norm)
+          (che-session-append session 'todos (list (cons 'items (vconcat norm)))))
+        (funcall done-fn
+                 (che-tool-result-create
+                  :call-id call-id :name "todo" :ok t
+                  :content (che-tools-todo--format norm)))))
      (t
       (funcall done-fn
                (che-tool-result-create

@@ -100,7 +100,8 @@ SPEC supports `:protocol' (`openai', `openai-responses', `anthropic'),
            (let* ((model (or (plist-get req :model) ""))
                   (go-p (string-prefix-p "go/" model))
                   (clean-model (if go-p (substring model 3) model))
-                  (base (if go-p "https://custom-gateway.ai/zen/go/v1" "https://custom-gateway.ai/zen/v1"))
+                  (base (or (plist-get req :base-url)
+                            (if go-p "https://custom-gateway.ai/zen/go/v1" "https://custom-gateway.ai/zen/v1")))
                   (proto (cond
                           ((string-match-p "^claude-" clean-model) 'anthropic)
                           ((string-match-p "^gpt-" clean-model) 'openai-responses)

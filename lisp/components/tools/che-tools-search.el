@@ -25,6 +25,12 @@
     (while (< i len)
       (let ((ch (aref glob i)))
         (cond
+         ((and (= ch ?*)
+               (< (+ i 2) len)
+               (= (aref glob (1+ i)) ?*)
+               (= (aref glob (+ i 2)) ?/))
+          (setq rx (concat rx "\\(?:.*/\\)?")
+                i (+ i 3)))
          ((and (= ch ?*) (< (1+ i) len) (= (aref glob (1+ i)) ?*))
           (setq rx (concat rx ".*")
                 i (+ i 2)))
@@ -60,7 +66,12 @@
 
 (defun che-tools-search-glob (call-id args ctx-plist done-fn)
   "Execute `glob' tool for CALL-ID with ARGS and CTX-PLIST."
-  (let* ((pattern (or (che-types-alist-get args 'pattern) "*"))
+  (let* ((raw-pat (or (che-types-alist-get args 'pattern) "*"))
+         (norm-pat (if (string-prefix-p "./" raw-pat)
+                       (substring raw-pat 2)
+                     raw-pat))
+         (has-slash (and (string-search "/" norm-pat) t))
+         (anchored-slash (and has-slash (not (string-prefix-p "**/" norm-pat))))
          (base (expand-file-name
                 (or (che-types-alist-get args 'path)
                     (plist-get ctx-plist :cwd)
@@ -77,16 +88,36 @@
       (if fd
           (let ((out-acc nil)
                 (finished nil)
-                (proc nil))
+                (proc nil)
+                (rx (and anchored-slash (che-tools-search--glob-to-regexp norm-pat)))
+                (fd-argv (if has-slash
+                             (let ((fd-pat (if (string-prefix-p "**/" norm-pat)
+                                               norm-pat
+                                             (concat "**/" norm-pat))))
+                               (list fd "--type" "f" "--max-results"
+                                     (number-to-string (* 4 che-tools-search-max-matches))
+                                     "--full-path" "--glob" fd-pat "."))
+                           (list fd "--type" "f" "--max-results"
+                                 (number-to-string che-tools-search-max-matches)
+                                 "--glob" norm-pat "."))))
             (cl-labels
                 ((finish (_code)
                    (unless finished
                      (setq finished t)
                      (let* ((raw (apply #'concat (nreverse out-acc)))
-                            (lines (delq nil (split-string raw "\n" t)))
-                            (capped (if (> (length lines) che-tools-search-max-matches)
-                                        (cl-subseq lines 0 che-tools-search-max-matches)
-                                      lines)))
+                            (lines (mapcar (lambda (ln)
+                                             (if (string-prefix-p "./" ln)
+                                                 (substring ln 2)
+                                               ln))
+                                           (delq nil (split-string raw "\n" t))))
+                            (filtered (if rx
+                                          (cl-remove-if-not
+                                           (lambda (ln) (string-match-p rx ln))
+                                           lines)
+                                        lines))
+                            (capped (if (> (length filtered) che-tools-search-max-matches)
+                                        (cl-subseq filtered 0 che-tools-search-max-matches)
+                                      filtered)))
                        (funcall done-fn
                                 (che-tool-result-create
                                  :call-id call-id :name "glob" :ok t
@@ -95,9 +126,7 @@
                                             "No matching files")))))))
               (setq proc
                     (che-host-spawn
-                     (list :argv (list fd "--type" "f" "--max-results"
-                                       (number-to-string che-tools-search-max-matches)
-                                       "--glob" pattern ".")
+                     (list :argv fd-argv
                            :cwd base
                            :max-output-bytes che-tools-search-max-bytes)
                      (lambda (c) (push c out-acc))
@@ -115,14 +144,16 @@
                  0.001
                  (lambda ()
                    (unless cancelled
-                     (let* ((rx (che-tools-search--glob-to-regexp pattern))
+                     (let* ((rx (che-tools-search--glob-to-regexp norm-pat))
                             (root-len (length (file-name-as-directory base)))
                             (files (che-tools-search--collect-files
                                     base
                                     (lambda (f)
                                       (let ((rel (substring f root-len)))
-                                        (or (string-match-p rx rel)
-                                            (string-match-p rx (file-name-nondirectory f)))))
+                                        (if has-slash
+                                            (string-match-p rx rel)
+                                          (or (string-match-p rx rel)
+                                              (string-match-p rx (file-name-nondirectory f))))))
                                     che-tools-search-max-matches)))
                        (funcall done-fn
                                 (che-tool-result-create

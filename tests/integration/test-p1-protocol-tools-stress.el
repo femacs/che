@@ -123,7 +123,8 @@
              (concat "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hmm\"}}\n\n"
                      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-part1\"}}\n\n"
                      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"-part2\"}}\n\n"
-                     "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"))
+                     "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"
+                     "data: {\"type\":\"message_stop\"}\n\n"))
     (funcall (plist-get p :finish))
     (should (string= (plist-get done-res :thinking-signature) "sig-part1-part2"))
     (should (string= (plist-get done-res :text) "hi")))

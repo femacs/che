@@ -486,7 +486,8 @@
                                   (push (plist-get ev :metrics)
                                         (che-tui-state-step-history state)))))
                    :on-done (lambda (res)
-                              (let ((ans (or (plist-get res :answer) "")))
+                              (let ((ans (or (plist-get res :answer) ""))
+                                    (err-msg (plist-get res :error)))
                                 (setf (che-tui-state-active-run state) nil
                                       (che-tui-state-active-tools state) nil
                                       (che-tui-state-pending-approval state) nil
@@ -501,6 +502,9 @@
                                       (che-tui-state-dirty-p state) t)
                                 (unless (string-empty-p ans)
                                   (push (cons 'assistant ans)
+                                        (che-tui-state-messages state)))
+                                (when (and (stringp err-msg) (not (string-empty-p err-msg)))
+                                  (push (cons 'system (concat "[error] " err-msg))
                                         (che-tui-state-messages state))))))))))))
 
 (defun che-base-tui--insert-input (state text)

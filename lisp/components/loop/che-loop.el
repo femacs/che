@@ -142,6 +142,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                      (b (che-kernel-get-binding k 'loop)))
                            (che-port-binding-owner-fiber b))))
          (retry-timer nil)
+         (batch-timer nil)
          (finished nil)
          (aborted nil)
          (last-answer "")
@@ -180,6 +181,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
              (when retry-timer
                (che-host-timer-cancel retry-timer)
                (setq retry-timer nil))
+             (when batch-timer
+               (che-host-timer-cancel batch-timer)
+               (setq batch-timer nil))
              (setf (che-run-status run) status
                    (che-run-error-message run) err-msg)
              (let ((summary (che-telemetry-finalize collector status last-answer)))
@@ -230,6 +234,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                          :ok nil
                          :content "Tool execution cancelled"))
              (let ((t0 (che-host-now-ms))
+                   (cb-fired nil)
                    (ctx-p (list :cwd cwd
                                 :profile profile
                                 :root-dir (plist-get opts :root-dir)
@@ -242,42 +247,44 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                 :on-bg-job (lambda (kill-fn) (push kill-fn run-bg-cancels))
                                 :emit-fn (lambda (ev) (che-loop--emit opts ev))
                                 :self-registry (plist-get opts :self-registry))))
-               (che-loop--emit opts (list :type 'tool_start
-                                          :call-id (che-tool-call-id tc)
-                                          :name (che-tool-call-name tc)
-                                          :arguments (che-tool-call-arguments tc)))
-               (che-policy-authorize
-                (list :tool (che-tool-call-name tc)
-                      :args (che-tool-call-arguments tc)
-                      :mode (if session (che-session-approve-mode session) 'default)
-                      :workspace cwd
-                      :rules (plist-get opts :policy-rules)
-                      :session session
-                      :generation (and session (che-session-takeover-generation session)))
-                (plist-get opts :approve-fn)
-                (lambda (dec)
-                  (if (not (eq (plist-get dec :decision) 'allow))
-                      (let ((res (che-tool-result-create
-                                  :call-id (che-tool-call-id tc)
-                                  :name (che-tool-call-name tc)
-                                  :ok nil
-                                  :duration-ms (- (che-host-now-ms) t0)
-                                  :content (format "Policy denied: %s"
-                                                   (or (plist-get dec :reason) "denied")))))
+               (cl-labels
+                   ((finish-tool (res)
+                      (unless cb-fired
+                        (setq cb-fired t)
                         (che-telemetry-record-tool collector (che-tool-call-name tc) res)
                         (che-loop--emit opts (list :type 'tool_done :result res))
-                        (funcall done-cb res))
-                    (let ((handle
-                           (che-tools-dispatch
-                            registry tc ctx-p
-                            (lambda (res)
-                              (setf (che-tool-result-duration-ms res)
-                                    (- (che-host-now-ms) t0))
-                              (che-telemetry-record-tool
-                               collector (che-tool-call-name tc) res)
-                              (che-loop--emit opts (list :type 'tool_done :result res))
-                              (funcall done-cb res)))))
-                      (when handle (push handle active-tool-cancels)))))))))
+                        (funcall done-cb res))))
+                 (che-loop--emit opts (list :type 'tool_start
+                                            :call-id (che-tool-call-id tc)
+                                            :name (che-tool-call-name tc)
+                                            :arguments (che-tool-call-arguments tc)))
+                 (che-policy-authorize
+                  (list :tool (che-tool-call-name tc)
+                        :args (che-tool-call-arguments tc)
+                        :mode (if session (che-session-approve-mode session) 'default)
+                        :workspace cwd
+                        :rules (plist-get opts :policy-rules)
+                        :session session
+                        :generation (and session (che-session-takeover-generation session)))
+                  (plist-get opts :approve-fn)
+                  (lambda (dec)
+                    (if (not (eq (plist-get dec :decision) 'allow))
+                        (finish-tool
+                         (che-tool-result-create
+                          :call-id (che-tool-call-id tc)
+                          :name (che-tool-call-name tc)
+                          :ok nil
+                          :duration-ms (- (che-host-now-ms) t0)
+                          :content (format "Policy denied: %s"
+                                           (or (plist-get dec :reason) "denied"))))
+                      (let ((handle
+                             (che-tools-dispatch
+                              registry tc ctx-p
+                              (lambda (res)
+                                (setf (che-tool-result-duration-ms res)
+                                      (- (che-host-now-ms) t0))
+                                (finish-tool res)))))
+                        (when handle (push handle active-tool-cancels))))))))))
          (run-batches (batches all-results on-batches-done)
            (if (or finished aborted (null batches))
                (funcall on-batches-done (nreverse all-results))
@@ -305,7 +312,14 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                                  pts)))
                                   pl))
                           (che-session-append session 'tool_result pl)))
-                      (run-batches (cdr batches) (cons res all-results) on-batches-done)))
+                      (let ((next-batches (cdr batches))
+                            (next-results (cons res all-results)))
+                        (setq batch-timer
+                              (che-host-timer-after
+                               0
+                               (lambda ()
+                                 (setq batch-timer nil)
+                                 (run-batches next-batches next-results on-batches-done)))))))
                  (let* ((n (length calls))
                         (vec (make-vector n nil))
                         (done-count 0)
@@ -339,9 +353,17 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                             pl))
                                     (che-session-append session 'tool_result pl)))
                                 (push r all-results))
-                              (run-batches (cdr batches) all-results on-batches-done))))))))))))
+                              (let ((next-batches (cdr batches))
+                                    (next-results all-results))
+                                (setq batch-timer
+                                      (che-host-timer-after
+                                       0
+                                       (lambda ()
+                                         (setq batch-timer nil)
+                                         (run-batches next-batches next-results on-batches-done))))))))))))))))
          (dispatch-step ()
-             (let* ((tools (che-tools-list registry))
+           (condition-case step-err
+               (let* ((tools (che-tools-list registry))
                     (ctx-opts (list :cwd cwd
                                     :profile profile
                                     :mode (if session (che-session-approve-mode session) 'default)
@@ -432,7 +454,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                   (che-loop--partition-calls tcs registry)
                                   nil
                                   (lambda (_results)
-                                    (funcall step-runner))))
+                                    (unless (or finished aborted)
+                                      (funcall step-runner)))))
                              (funcall finish-run-fn 'done))))
                        :on-error
                        (lambda (err)
@@ -450,7 +473,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                (setq retry-timer
                                      (che-host-timer-after delay (lambda () (funcall step-runner)))))
                            (funcall finish-run-fn 'error (or (plist-get err :message)
-                                                             (format "%S" err))))))))))
+                                                             (format "%S" err)))))))))
+             (error
+              (funcall finish-run-fn 'error (error-message-string step-err)))))
          (run-step ()
            (cond
             ((or finished aborted) (funcall finish-run-fn 'cancelled "Aborted"))
@@ -485,6 +510,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                        (when-let* ((k (plist-get opts :kernel)))
                          (che-kernel-emit k 'run_aborted
                                           (list :session-id (and session (che-session-id session)))))
+                       (when batch-timer
+                         (che-host-timer-cancel batch-timer)
+                         (setq batch-timer nil))
                        (when active-stream
                          (funcall (plist-get active-stream :cancel)))
                        (dolist (h active-tool-cancels)

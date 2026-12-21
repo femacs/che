@@ -283,6 +283,7 @@ Returns plist `(:feed fn :finish fn)'."
         (tool-map (make-hash-table :test 'eql))
         (finish-reason nil)
         (usage (che-usage-create))
+        (stream-completed nil)
         (done-sent nil))
     (cl-labels
         ((mark-ttft ()
@@ -363,7 +364,11 @@ Returns plist `(:feed fn :finish fn)'."
                  (when (and (stringp d) (not (string-empty-p d)))
                    (mark-ttft)
                    (plist-put slot :args (cons d (plist-get slot :args))))))
-              ((and (stringp ev-type) (string= ev-type "response.completed"))
+              ((and (stringp ev-type)
+                    (member ev-type '("response.completed"
+                                      "response.incomplete"
+                                      "response.failed")))
+               (setq stream-completed t)
                (when-let* ((resp (che-types-alist-get json 'response))
                            (ru (che-types-alist-get resp 'usage)))
                  (setq usage (che-llm-openai--parse-usage ru))))
@@ -404,7 +409,8 @@ Returns plist `(:feed fn :finish fn)'."
              (when (string-prefix-p "data:" trimmed)
                (let ((data (string-trim-left (substring trimmed 5))))
                  (cond
-                  ((string= data "[DONE]") nil)
+                  ((string= data "[DONE]")
+                   (setq stream-completed t))
                   ((not (string-empty-p data))
                    (condition-case nil
                        (let ((json (che-host-json-decode data)))
@@ -414,46 +420,50 @@ Returns plist `(:feed fn :finish fn)'."
          (finalize ()
            (unless done-sent
              (setq done-sent t)
-             (let* ((indices (let ((ks nil))
-                               (maphash (lambda (k _v) (push k ks)) tool-map)
-                               (sort ks #'<)))
-                    (tool-calls
-                     (mapcar
-                      (lambda (idx)
-                        (let* ((slot (gethash idx tool-map))
-                               (raw (apply #'concat (nreverse (plist-get slot :args))))
-                               (parsed (condition-case nil
-                                           (if (string-empty-p raw)
-                                               nil
-                                             (che-host-json-decode raw))
-                                         (error nil))))
-                          (che-tool-call-create
-                           :id (let ((id (plist-get slot :id)))
-                                 (if (string-empty-p id)
-                                     (che-host-uuid "call")
-                                   id))
-                           :name (plist-get slot :name)
-                           :arguments parsed
-                           :raw-arguments raw)))
-                      indices))
-                    (thinking-str (apply #'concat (nreverse thinking-acc)))
-                    (text-str (apply #'concat (nreverse text-acc)))
-                    (thinking-ms (if (and thinking-start-ms thinking-end-ms)
-                                     (max 1 (- thinking-end-ms thinking-start-ms))
-                                   0))
-                    (res (list :text text-str
-                               :thinking thinking-str
-                               :thinking-ms thinking-ms
-                               :thinking-chars (length thinking-str)
-                               :tool-calls tool-calls
-                               :finish-reason (or finish-reason
-                                                  (if tool-calls "tool_calls" "stop"))
-                               :usage usage
-                               :ttft-ms (or ttft-ms (- (che-host-now-ms) started-ms))
-                               :elapsed-ms (- (che-host-now-ms) started-ms))))
-               (when-let* ((cb (plist-get callbacks :on-done)))
-                 (funcall cb res))
-               res))))
+             (if (and (not stream-completed) (not finish-reason))
+                 (when-let* ((cb (plist-get callbacks :on-error)))
+                   (funcall cb (list :type 'network-error
+                                     :message "Premature EOF: SSE stream terminated before completion")))
+               (let* ((indices (let ((ks nil))
+                                 (maphash (lambda (k _v) (push k ks)) tool-map)
+                                 (sort ks #'<)))
+                      (tool-calls
+                       (mapcar
+                        (lambda (idx)
+                          (let* ((slot (gethash idx tool-map))
+                                 (raw (apply #'concat (nreverse (plist-get slot :args))))
+                                 (parsed (condition-case nil
+                                             (if (string-empty-p raw)
+                                                 nil
+                                               (che-host-json-decode raw))
+                                           (error nil))))
+                            (che-tool-call-create
+                             :id (let ((id (plist-get slot :id)))
+                                   (if (string-empty-p id)
+                                       (che-host-uuid "call")
+                                     id))
+                             :name (plist-get slot :name)
+                             :arguments parsed
+                             :raw-arguments raw)))
+                        indices))
+                      (thinking-str (apply #'concat (nreverse thinking-acc)))
+                      (text-str (apply #'concat (nreverse text-acc)))
+                      (thinking-ms (if (and thinking-start-ms thinking-end-ms)
+                                       (max 1 (- thinking-end-ms thinking-start-ms))
+                                     0))
+                      (res (list :text text-str
+                                 :thinking thinking-str
+                                 :thinking-ms thinking-ms
+                                 :thinking-chars (length thinking-str)
+                                 :tool-calls tool-calls
+                                 :finish-reason (or finish-reason
+                                                    (if tool-calls "tool_calls" "stop"))
+                                 :usage usage
+                                 :ttft-ms (or ttft-ms (- (che-host-now-ms) started-ms))
+                                 :elapsed-ms (- (che-host-now-ms) started-ms))))
+                 (when-let* ((cb (plist-get callbacks :on-done)))
+                   (funcall cb res))
+                 res)))))
       (list
        :feed
        (lambda (chunk)
