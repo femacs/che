@@ -153,10 +153,45 @@ Registers cleanup on optional kernel FIBER and calls DONE-FN with SRV."
               (when done-fn (funcall done-fn srv))))))))
     srv))
 
+(defun che-mcp--make-tool-struct (srv sname orig-name full-name desc schema)
+  "Build a `che-tool' struct forwarding calls to MCP server SRV."
+  (let ((cur-srv srv)
+        (tname orig-name))
+    (che-tool-create
+     :name full-name
+     :description (format "[MCP:%s] %s" sname desc)
+     :parameters-schema schema
+     :concurrency 'serial
+     :read-only-p nil
+     :risk 'normal
+     :fn (lambda (call-id args _ctx done-fn)
+           (che-mcp-request
+            cur-srv "tools/call"
+            `((name . ,tname)
+              (arguments . ,(or args (che-host-empty-object))))
+            (lambda (resp)
+              (let* ((err (che-types-alist-get resp 'error))
+                     (res (che-types-alist-get resp 'result))
+                     (content (and (listp res) (che-types-alist-get res 'content)))
+                     (is-err (or err (and (listp res) (eq (che-types-alist-get res 'isError) t))))
+                     (txt (cond
+                           (err (format "MCP error: %s" (or (che-types-alist-get err 'message) err)))
+                           ((listp content)
+                            (mapconcat (lambda (c) (or (che-types-alist-get c 'text) ""))
+                                       content "\n"))
+                           (t (che-host-json-encode (or res (che-host-empty-object)))))))
+                (funcall done-fn
+                         (che-tool-result-create
+                          :call-id call-id :name full-name
+                          :ok (not is-err) :content txt)))))))))
+
 (defun che-mcp-sync-tools (servers tool-registry)
   "Register discovered MCP tools from SERVERS into TOOL-REGISTRY.
-Adds `mcp_search' when total discovered MCP tools exceed 15."
-  (let ((all-entries nil))
+Above `che-mcp-progressive-threshold' (15), defers concrete tools and
+registers only `mcp_search' and `mcp_activate'.
+Returns the total number of discovered MCP tools."
+  (let ((all-entries nil)
+        (deferred-map (make-hash-table :test 'equal)))
     (dolist (srv servers)
       (let ((sname (che-mcp-server-name srv)))
         (dolist (td (che-mcp-server-tools srv))
@@ -165,46 +200,20 @@ Adds `mcp_search' when total discovered MCP tools exceed 15."
                  (desc (or (che-types-alist-get td 'description) ""))
                  (schema (or (che-types-alist-get td 'inputSchema)
                              (che-host-empty-object)))
-                 (cur-srv srv)
-                 (orig-name tname))
-            (push (list :name full-name :server sname :tool orig-name :description desc)
+                 (tool-obj (che-mcp--make-tool-struct srv sname tname full-name desc schema)))
+            (push (list :name full-name :server sname :tool tname
+                        :description desc :schema schema)
                   all-entries)
-            (che-tools-register-tool
-             tool-registry
-             (che-tool-create
-              :name full-name
-              :description (format "[MCP:%s] %s" sname desc)
-              :parameters-schema schema
-              :concurrency 'serial
-              :read-only-p nil
-              :risk 'normal
-              :fn (lambda (call-id args _ctx done-fn)
-                    (che-mcp-request
-                     cur-srv "tools/call"
-                     `((name . ,orig-name)
-                       (arguments . ,(or args (che-host-empty-object))))
-                     (lambda (resp)
-                       (let* ((err (che-types-alist-get resp 'error))
-                              (res (che-types-alist-get resp 'result))
-                              (content (and (listp res) (che-types-alist-get res 'content)))
-                              (is-err (or err (and (listp res) (eq (che-types-alist-get res 'isError) t))))
-                              (txt (cond
-                                    (err (format "MCP error: %s" (or (che-types-alist-get err 'message) err)))
-                                    ((listp content)
-                                     (mapconcat (lambda (c) (or (che-types-alist-get c 'text) ""))
-                                                content "\n"))
-                                    (t (che-host-json-encode (or res (che-host-empty-object)))))))
-                         (funcall done-fn
-                                  (che-tool-result-create
-                                   :call-id call-id :name full-name
-                                   :ok (not is-err) :content txt))))))))))))
-    (when (> (length all-entries) che-mcp-progressive-threshold)
+            (puthash full-name tool-obj deferred-map)))))
+    (if (<= (length all-entries) che-mcp-progressive-threshold)
+        (maphash (lambda (_k tl) (che-tools-register-tool tool-registry tl)) deferred-map)
+      ;; True Deferred MCP: expose only `mcp_search' and `mcp_activate' initially.
       (let ((snapshot (reverse all-entries)))
         (che-tools-register-tool
          tool-registry
          (che-tool-create
           :name "mcp_search" :concurrency 'parallel :read-only-p t :risk 'safe
-          :description "Search registered MCP tools by keyword."
+          :description "Search deferred MCP tools by keyword before activating them."
           :parameters-schema (che-tools--schema
                               '(("query" . ((type . "string")))
                                 ("limit" . ((type . "integer"))))
@@ -228,7 +237,40 @@ Adds `mcp_search' when total discovered MCP tools exceed 15."
                                             (format "- `%s`: %s" (plist-get it :name)
                                                     (plist-get it :description)))
                                           clipped "\n")
-                                       "No matching MCP tools.")))))))))
+                                       "No matching MCP tools.")))))))
+        (che-tools-register-tool
+         tool-registry
+         (che-tool-create
+          :name "mcp_activate" :concurrency 'serial :read-only-p nil :risk 'safe
+          :description "Activate deferred MCP tool(s) by name so they can be called directly."
+          :parameters-schema (che-tools--schema
+                              '(("name" . ((type . "string")))
+                                ("names" . ((type . "array"))))
+                              '())
+          :fn (lambda (call-id args _ctx done-fn)
+                (let* ((single (che-types-alist-get args 'name))
+                       (raw-many (che-types-alist-get args 'names))
+                       (many (cond ((vectorp raw-many) (append raw-many nil))
+                                   ((listp raw-many) raw-many)
+                                   (t nil)))
+                       (targets (delete-dups (delq nil (cons single many))))
+                       (activated nil)
+                       (missing nil))
+                  (dolist (nm targets)
+                    (if-let* ((tl (gethash nm deferred-map)))
+                        (progn
+                          (che-tools-register-tool tool-registry tl)
+                          (push nm activated))
+                      (push nm missing)))
+                  (funcall done-fn
+                           (che-tool-result-create
+                            :call-id call-id :name "mcp_activate"
+                            :ok (and (not (null activated)) (null missing))
+                            :content (format "Activated: %s%s"
+                                             (if activated (string-join (nreverse activated) ", ") "none")
+                                             (if missing
+                                                 (format " | Missing: %s" (string-join (nreverse missing) ", "))
+                                               ""))))))))))
     (length all-entries)))
 
 (defun che-mcp-register (ctx)

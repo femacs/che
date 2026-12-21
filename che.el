@@ -33,5 +33,20 @@
 
 (che-init-load-path che-root-dir)
 
+(declare-function che-assembly-emacs-client-create "che-assembly-emacs-client")
+(declare-function che-emacs-open "che-base-emacs")
+
+;;;###autoload
+(defun che (&optional profile cwd)
+  "Open the interactive CH.E Emacs workbench buffer.
+With optional PROFILE and CWD, connects to that isolated profile and workspace."
+  (interactive)
+  (require 'che-assembly-emacs-client)
+  (require 'che-base-emacs)
+  (let* ((prof (or profile "default"))
+         (dir (or cwd default-directory))
+         (rt (che-assembly-emacs-client-create (list :profile prof :cwd dir))))
+    (che-emacs-open rt "*che*")))
+
 (provide 'che)
 ;;; che.el ends here

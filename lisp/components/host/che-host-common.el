@@ -218,6 +218,7 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
   (let* ((argv (plist-get spec :argv))
          (cwd (or (plist-get spec :cwd) default-directory))
          (env (plist-get spec :env))
+         (coding (or (plist-get spec :coding) 'utf-8-unix))
          (max-bytes (or (plist-get spec :max-output-bytes) (* 4 1024 1024)))
          (default-directory (file-name-as-directory (expand-file-name cwd)))
          (process-environment (if env (append env process-environment) process-environment))
@@ -263,7 +264,7 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
            :buffer nil
            :stderr (or stderr-proc err-buf)
            :noquery t
-           :coding 'utf-8-unix
+           :coding coding
            :filter (lambda (_p chunk)
                      (when (and (not cancelled) (not truncated) on-stdout
                                 (stringp chunk) (> (length chunk) 0))
@@ -797,10 +798,22 @@ Returns client handle (:send fn :close fn)."
 ;; TTY & Async Clipboard (+ OSC 52)
 ;; ------------------------------------------------------------------
 
+(defvar che-host--test-stdin-fn nil
+  "Optional test override returning non-nil when simulating a TTY stdin.")
+
+(defvar che-host--saved-stty nil
+  "Saved `stty -g' state string restored on TUI exit.")
+
 (defun che-host-stdin-tty-p ()
   "Return non-nil when standard input is connected to an interactive TTY."
-  (or (equal (getenv "CHE_TTY_STDIN") "1")
-      (and (not noninteractive) t)))
+  (cond
+   (che-host--test-stdin-fn (funcall che-host--test-stdin-fn))
+   ((equal (getenv "CHE_TTY_STDIN") "1") t)
+   ((not noninteractive) t)
+   (t
+    ;; Probe fd 0 via shell `test -t 0' without blocking; cache only when false?
+    ;; Avoid synchronous call-process — rely on fd probe only via async or env.
+    nil)))
 
 (defun che-host-tty-size ()
   "Return (COLS . ROWS) for current terminal."
@@ -809,10 +822,101 @@ Returns client handle (:send fn :close fn)."
     (cons (if (> cols 0) cols (if (fboundp 'frame-width) (frame-width) 80))
           (if (> rows 0) rows (if (fboundp 'frame-height) (frame-height) 24)))))
 
+(defun che-host--tty-device ()
+  "Return controlling TTY device path if known, or `/dev/tty'."
+  (let ((dev (getenv "CHE_TTY_DEV")))
+    (if (and (stringp dev) (not (string-empty-p dev)) (file-exists-p dev))
+        dev
+      "/dev/tty")))
+
 (defun che-host-tty-write (text)
-  "Write raw ANSI/UTF-8 TEXT to standard output stream."
-  (princ (or text ""))
+  "Write raw ANSI/UTF-8 TEXT unbuffered to TTY device or stdout."
+  (let ((payload (or text ""))
+        (dev (getenv "CHE_TTY_DEV")))
+    (if (and (not che-host--eliscript-p)
+             (stringp dev) (not (string-empty-p dev))
+             (file-exists-p dev))
+        (let ((coding-system-for-write 'raw-text)
+              (bytes (encode-coding-string payload 'utf-8)))
+          (write-region bytes nil dev t 'silent))
+      (princ payload)))
   t)
+
+(defun che-host-tty-set-raw (enabled-p &optional on-done)
+  "Toggle raw no-echo terminal mode asynchronously via `stty'.
+Saves previous stty state on enable and restores on disable.
+Calls optional ON-DONE with non-nil on success."
+  (if (or che-host--test-stdin-fn
+          (not (che-host-executable-find "stty")))
+      (when on-done (funcall on-done nil))
+    (let* ((tty-dev (che-host--tty-device))
+           (saved (bound-and-true-p che-host--saved-stty)))
+      (if (not enabled-p)
+          (progn
+            (setq che-host--saved-stty nil)
+            (che-host-spawn
+             (list :argv (if (and (stringp saved) (not (string-empty-p saved)))
+                             (list "sh" "-c" "stty \"$2\" < \"$1\"" "_" tty-dev saved)
+                           (list "sh" "-c" "stty sane < \"$1\"" "_" tty-dev)))
+             nil nil
+             (lambda (code _sig) (when on-done (funcall on-done (eql code 0))))))
+        (let ((acc nil))
+          (che-host-spawn
+           (list :argv (list "sh" "-c" "stty -g < \"$1\"" "_" tty-dev))
+           (lambda (ch) (push ch acc))
+           nil
+           (lambda (code _sig)
+             (when (eql code 0)
+               (setq che-host--saved-stty (string-trim (apply #'concat (nreverse acc)))))
+             (che-host-spawn
+              (list :argv (list "sh" "-c" "stty -icanon -echo -isig min 1 time 0 < \"$1\"" "_" tty-dev))
+              nil nil
+              (lambda (c2 _s2) (when on-done (funcall on-done (eql c2 0))))))))))))
+
+(defun che-host-tty-open-stdin (on-chunk &optional on-close)
+  "Open non-blocking raw byte reader on standard input.
+Calls ON-CHUNK with each UTF-8 decoded string chunk, and optional ON-CLOSE
+on EOF.  Returns handle plist (:close fn :feed fn)."
+  (let ((closed nil)
+        (carry "")
+        (proc-handle nil))
+    (cl-labels
+        ((emit (raw)
+           (when (and (not closed) (stringp raw) (> (length raw) 0))
+             (let* ((bytes (if (multibyte-string-p raw)
+                               (encode-coding-string raw 'utf-8)
+                             raw))
+                    (combined (concat carry bytes))
+                    (split (che-host--utf8-split-complete combined nil))
+                    (txt (car split)))
+               (setq carry (cdr split))
+               (when (and on-chunk (> (length txt) 0))
+                 (funcall on-chunk txt)))))
+         (finish ()
+           (unless closed
+             (setq closed t)
+             (when (> (length carry) 0)
+               (let ((txt (car (che-host--utf8-split-complete carry t))))
+                 (setq carry "")
+                 (when (and on-chunk (> (length txt) 0))
+                   (funcall on-chunk txt))))
+             (when proc-handle
+               (ignore-errors (funcall (plist-get proc-handle :kill))))
+             (when on-close (funcall on-close)))))
+      (if che-host--test-stdin-fn
+          (list :close #'finish :feed #'emit)
+        (let ((tty-dev (che-host--tty-device)))
+          (when (and (equal (getenv "CHE_TTY_STDIN") "1")
+                     (che-host-executable-find "cat"))
+            (setq proc-handle
+                  (che-host-spawn
+                   (list :argv (list "sh" "-c" "exec cat < \"$1\"" "_" tty-dev)
+                         :coding 'binary)
+                   (lambda (chunk) (emit chunk))
+                   nil
+                   (lambda (_c _s) (finish))))))
+        (list :close #'finish :feed #'emit
+              :process (and proc-handle (plist-get proc-handle :process)))))))
 
 (defun che-host-clipboard-write (text &optional on-done osc52-p)
   "Copy TEXT to system clipboard asynchronously and optionally emit OSC 52.

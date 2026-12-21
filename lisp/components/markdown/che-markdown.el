@@ -125,6 +125,20 @@
       (while (< i n)
         (let ((ch (aref s i)))
           (cond
+           ;; Backslash inline math \(...\) or backslash escape
+           ((and (= ch ?\\) (< (1+ i) n) (= (aref s (1+ i)) ?\())
+            (let ((close (find-substr "\\)" (+ i 2))))
+              (if (and close (> close (+ i 2)))
+                  (progn
+                    (flush-plain)
+                    (push (list :kind 'math
+                                :raw (substring s i (+ close 2))
+                                :expr (substring s (+ i 2) close))
+                          nodes)
+                    (setq i (+ close 2)))
+                (push "\\(" plain-buf)
+                (setq i (+ i 2)))))
+
            ;; Backslash escape
            ((and (= ch ?\\) (< (1+ i) n))
             (push (char-to-string (aref s (1+ i))) plain-buf)
@@ -177,6 +191,20 @@
                     (setq i (1+ close)))
                 (push "$" plain-buf)
                 (setq i (1+ i)))))
+
+           ;; Image ![alt](url)
+           ((and (= ch ?!)
+                 (< (1+ i) n)
+                 (= (aref s (1+ i)) ?\[)
+                 (eq i (string-match "!\\[\\([^]\n]*\\)\\](\\([^)\n]+\\))" s i)))
+            (let ((alt (match-string 1 s))
+                  (url (match-string 2 s))
+                  (mend (match-end 0)))
+              (flush-plain)
+              (push (list :kind 'image :alt alt :url url
+                          :raw (substring s i mend))
+                    nodes)
+              (setq i mend)))
 
            ;; Link [label](url)
            ((and (= ch ?\[)
@@ -293,8 +321,44 @@
                   (setq closed t)
                 (push (aref vec end) body))
               (setq end (1+ end)))
-            (push (list :kind 'math-block :raw (string-join (nreverse body) "\n")) blocks)
+            (push (list :kind 'math-block
+                        :delim "$$"
+                        :closed-p closed
+                        :raw (string-join (nreverse body) "\n"))
+                  blocks)
             (setq i end)))
+
+         ;; Display math block \[ ... \] (single-line or multi-line)
+         ((string-match-p "\\`[ \t]*\\\\\\[" line)
+          (if (string-match "\\`[ \t]*\\\\\\[\\(.*\\)\\\\\\][ \t]*\\'" line)
+              (progn
+                (push (list :kind 'math-block
+                            :delim "\\["
+                            :closed-p t
+                            :raw (string-trim (match-string 1 line)))
+                      blocks)
+                (setq i (1+ i)))
+            (let ((end (1+ i))
+                  (body nil)
+                  (closed nil)
+                  (first-rest (replace-regexp-in-string "\\`[ \t]*\\\\\\[" "" line)))
+              (unless (string-empty-p (string-trim first-rest))
+                (push first-rest body))
+              (while (and (< end n) (not closed))
+                (let ((cur (aref vec end)))
+                  (if (string-match "\\(.*\\)\\\\\\][ \t]*\\'" cur)
+                      (let ((tail (match-string 1 cur)))
+                        (unless (string-empty-p (string-trim tail))
+                          (push tail body))
+                        (setq closed t))
+                    (push cur body)))
+                (setq end (1+ end)))
+              (push (list :kind 'math-block
+                          :delim "\\["
+                          :closed-p closed
+                          :raw (string-join (nreverse body) "\n"))
+                    blocks)
+              (setq i end))))
 
          ;; Horizontal rule
          ((string-match-p "\\`[ \t]*\\(?:---+[ \t]*\\|\\*\\*\\*+[ \t]*\\|___+[ \t]*\\)\\'" line)
@@ -374,11 +438,31 @@
                   blocks)
             (setq i (1+ i))))
 
-         ;; Paragraph
+         ;; Paragraph (coalesce consecutive plain lines)
          (t
-          (push (list :kind 'paragraph :raw line :inlines (che-markdown-parse-inlines line))
-                blocks)
-          (setq i (1+ i))))))
+          (let ((plines (list line))
+                (end (1+ i)))
+            (while (and (< end n)
+                        (let ((nx (aref vec end)))
+                          (and (not (string-empty-p (string-trim nx)))
+                               (not (che-markdown--fence-open-p nx))
+                               (not (string-match-p "\\`[ \t]*\\$\\$[ \t]*\\'" nx))
+                               (not (string-match-p "\\`[ \t]*\\\\\\[" nx))
+                               (not (string-match-p "\\`[ \t]*\\(?:---+[ \t]*\\|\\*\\*\\*+[ \t]*\\|___+[ \t]*\\)\\'" nx))
+                               (not (string-match-p "\\`#\\{1,6\\}[ \t]+" nx))
+                               (not (string-match-p "\\`[ \t]*>" nx))
+                               (not (string-match-p "\\`[ \t]*[-*+][ \t]+" nx))
+                               (not (string-match-p "\\`[ \t]*[0-9]+[.)][ \t]+" nx))
+                               (not (and (che-markdown--table-row-p nx)
+                                         (< (1+ end) n)
+                                         (che-markdown--table-separator-p (aref vec (1+ end))))))))
+              (push (aref vec end) plines)
+              (setq end (1+ end)))
+            (let ((joined (string-join (nreverse plines) "\n")))
+              (push (list :kind 'paragraph :raw joined
+                          :inlines (che-markdown-parse-inlines joined))
+                    blocks))
+            (setq i end))))))
     (nreverse blocks)))
 
 (defun che-markdown-extract-code-blocks (source)
@@ -393,7 +477,9 @@
     (nreverse out)))
 
 (defun che-markdown-stable-prefix-length (source)
-  "Return char length of finalized blocks in streaming SOURCE."
+  "Return char length of finalized blocks in streaming SOURCE.
+Guards unclosed code fences, display math blocks ($$ / \\[), pipe tables,
+and blockquotes so incremental renderers never commit partial constructs."
   (let* ((vec (vconcat (split-string (or source "") "\n")))
          (n (length vec))
          (i 0)
@@ -402,6 +488,7 @@
     (while (< i n)
       (let ((line (aref vec i)))
         (cond
+         ;; Code fence
          ((when-let* ((open (che-markdown--fence-open-p line)))
             (let ((ch (nth 0 open))
                   (min-len (nth 1 open))
@@ -417,6 +504,60 @@
                     i end)
               (when closed (setq stable consumed))
               t)))
+         ;; Display math $$...$$
+         ((string-match-p "\\`[ \t]*\\$\\$[ \t]*\\'" line)
+          (let ((end (1+ i))
+                (closed nil)
+                (w (1+ (length line))))
+            (while (and (< end n) (not closed))
+              (setq w (+ w 1 (length (aref vec end))))
+              (when (string-match-p "\\`[ \t]*\\$\\$[ \t]*\\'" (aref vec end))
+                (setq closed t))
+              (setq end (1+ end)))
+            (setq consumed (+ consumed w)
+                  i end)
+            (when closed (setq stable consumed))))
+         ;; Display math \[...\]
+         ((string-match-p "\\`[ \t]*\\\\\\[" line)
+          (let ((single (string-match-p "\\\\\\][ \t]*\\'" line)))
+            (if single
+                (progn
+                  (setq consumed (+ consumed 1 (length line))
+                        i (1+ i))
+                  (when (< i n) (setq stable consumed)))
+              (let ((end (1+ i))
+                    (closed nil)
+                    (w (1+ (length line))))
+                (while (and (< end n) (not closed))
+                  (setq w (+ w 1 (length (aref vec end))))
+                  (when (string-match-p "\\\\\\][ \t]*\\'" (aref vec end))
+                    (setq closed t))
+                  (setq end (1+ end)))
+                (setq consumed (+ consumed w)
+                      i end)
+                (when closed (setq stable consumed))))))
+         ;; Pipe table: only finalize once followed by a non-table line
+         ((and (che-markdown--table-row-p line)
+               (< (1+ i) n)
+               (che-markdown--table-separator-p (aref vec (1+ i))))
+          (let ((end (+ i 2))
+                (w (+ 2 (length line) (length (aref vec (1+ i))))))
+            (while (and (< end n) (che-markdown--table-row-p (aref vec end)))
+              (setq w (+ w 1 (length (aref vec end)))
+                    end (1+ end)))
+            (setq consumed (+ consumed w)
+                  i end)
+            (when (< i n) (setq stable consumed))))
+         ;; Blockquote: only finalize once followed by a non-quote line
+         ((string-match-p "\\`[ \t]*>" line)
+          (let ((end i)
+                (w 0))
+            (while (and (< end n) (string-match-p "\\`[ \t]*>" (aref vec end)))
+              (setq w (+ w 1 (length (aref vec end)))
+                    end (1+ end)))
+            (setq consumed (+ consumed w)
+                  i end)
+            (when (< i n) (setq stable consumed))))
          (t
           (setq consumed (+ consumed 1 (length line))
                 i (1+ i))

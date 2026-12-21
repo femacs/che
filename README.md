@@ -9,8 +9,8 @@
   <p><strong>AI-Native Dual-Host General Agent Engine &amp; Native Emacs Workbench</strong></p>
 
   <p>
-    <a href="https://liuchong.org/che/"><img src="https://img.shields.io/badge/Docs-liuchong.org%2Fche-7F5AB6?style=flat-square" alt="Documentation"></a>
-    <img src="https://img.shields.io/badge/Hosts-GNU%20Emacs%2031%2F32%20%7C%20Eliscript-5B4DF5?style=flat-square" alt="Dual Hosts">
+    <a href="https://femacs.github.io/che/"><img src="https://img.shields.io/badge/Docs-femacs.github.io%2Fche-7F5AB6?style=flat-square" alt="Documentation"></a>
+    <img src="https://img.shields.io/badge/Hosts-FEmacs%200.0.4%20%7C%20GNU%20Emacs%2031%2F32%20%7C%20Eliscript%200.1.6-5B4DF5?style=flat-square" alt="Dual Hosts">
     <img src="https://img.shields.io/badge/I%2FO-100%25%20Full--Async-0D9488?style=flat-square" alt="Full Async">
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-1PL--1.0-4B5563?style=flat-square" alt="License 1PL-1.0"></a>
   </p>
@@ -26,21 +26,21 @@
 
 ---
 
-**CH.E** (`che`) is a general-purpose AI Agent engine and native GNU Emacs workbench built in pure Lisp. One non-blocking codebase runs inside **GNU Emacs 31/32** and standalone in **Eliscript**, sharing the same append-only sessions, tools, telemetry, isolated profiles, and automation across your editor, terminal, headless daemon, and ACP integrations.
+**CH.E** (`che`) is a general-purpose AI Agent engine and native GNU Emacs workbench built in pure Lisp. One non-blocking codebase runs inside **FEmacs 0.0.4 / GNU Emacs 31/32** and standalone in **Eliscript 0.1.6**, sharing the same append-only sessions, tools, telemetry, isolated profiles, and automation across your editor, terminal, headless daemon, and ACP integrations.
 
 > [!NOTE]
-> Online User Guide &amp; Interactive Docs: **[https://liuchong.org/che/](https://liuchong.org/che/)**
+> Online User Guide &amp; Interactive Docs: **[https://femacs.github.io/che/](https://femacs.github.io/che/)**
 
 ---
 
 <h2 id="quick-start">Quick Start</h2>
 
-Requires **GNU Emacs 31/32** (default CLI runtime) and an API key via environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.), `auth-source`, or `~/.authinfo`. Pass `--runtime eliscript` (or `CHE_HOST=eliscript`) anytime to run on Eliscript instead.
+Requires **FEmacs 0.0.4 / GNU Emacs 31/32** (default CLI runtime) and an API key via environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.), `auth-source`, or `~/.authinfo`. Pass `--runtime femacs|emacs|eliscript` (or `CHE_HOST=eliscript`) anytime to switch hosts.
 
 ### Terminal (TUI &amp; One-Shot CLI)
 
 ```bash
-git clone https://github.com/liuchong/che.git
+git clone https://github.com/femacs/che.git
 cd che
 
 # Launch the full-screen double-buffered UTF-8 TUI (/copy, /files, /steps, /logs, /expand)

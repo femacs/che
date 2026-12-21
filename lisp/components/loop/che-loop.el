@@ -338,6 +338,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                :cwd cwd
                                :session-id (and session (che-session-id session))
                                :temperature (plist-get opts :temperature)
+                               :reasoning-effort (plist-get opts :reasoning-effort)
                                :max-tokens (plist-get opts :max-tokens)
                                :first-byte-timeout (plist-get opts :first-byte-timeout)
                                :idle-timeout (plist-get opts :idle-timeout))))

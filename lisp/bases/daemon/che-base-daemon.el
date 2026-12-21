@@ -306,5 +306,84 @@ Reports `unknown' outcome honestly on disconnect/timeout without blind replay."
         (t (or (che-types-alist-get out 'result) out)))))
    nil healthy-fn))
 
+(defun che-base-daemon--parse-cli-flags (args)
+  "Parse simple daemon CLI ARGS into plist (:cmd :profile :root :port :host)."
+  (let ((cmd "start")
+        (profile "default")
+        (root nil)
+        (port 0)
+        (host "127.0.0.1")
+        (rest args))
+    (when (and rest (member (car rest) '("start" "status" "stop")))
+      (setq cmd (pop rest)))
+    (while rest
+      (let ((cur (pop rest)))
+        (cond
+         ((string= cur "--profile") (when rest (setq profile (pop rest))))
+         ((string= cur "--root") (when rest (setq root (pop rest))))
+         ((string= cur "--host") (when rest (setq host (pop rest))))
+         ((string= cur "--port") (when rest (setq port (string-to-number (pop rest))))))))
+    (list :cmd cmd :profile profile :root root :port port :host host)))
+
+(defun che-base-daemon-cli-main (&optional args)
+  "CLI entrypoint for `che daemon start|status|stop'."
+  (let* ((parsed (che-base-daemon--parse-cli-flags args))
+         (cmd (plist-get parsed :cmd))
+         (prof (plist-get parsed :profile))
+         (root (plist-get parsed :root))
+         (state-file (che-base-daemon--state-file prof root)))
+    (pcase cmd
+      ("status"
+       (if (not (file-regular-p state-file))
+           (progn (princ (che-host-json-encode '((running . :false)))) (princ "\n") 1)
+         (let* ((raw (che-host-read-file state-file 65536))
+                (obj (ignore-errors (che-host-json-decode raw))))
+           (princ (concat (che-host-json-encode
+                           `((running . t)
+                             (host . ,(che-types-alist-get obj 'host))
+                             (port . ,(che-types-alist-get obj 'port))
+                             (pid . ,(che-types-alist-get obj 'pid))
+                             (profile . ,(or (che-types-alist-get obj 'profile) prof))))
+                          "\n"))
+           0)))
+      ("stop"
+       (if (not (file-regular-p state-file))
+           (progn (princ "Daemon not running.\n") 0)
+         (let* ((raw (ignore-errors (che-host-read-file state-file 65536)))
+                (obj (and raw (ignore-errors (che-host-json-decode raw))))
+                (pid (and (listp obj) (che-types-alist-get obj 'pid))))
+           (when (and (integerp pid) (> pid 0) (fboundp 'signal-process))
+             (ignore-errors (signal-process pid 'SIGTERM)))
+           (ignore-errors (delete-file state-file))
+           (princ "Daemon stopped.\n")
+           0)))
+      ("start"
+       (let* ((create-fn (intern "che-assembly-daemon-create"))
+              (rt (when (fboundp create-fn)
+                    (funcall create-fn (list :profile prof :root-dir root :cwd default-directory))))
+              (handle (if (and rt (plist-get rt :start-daemon))
+                          (funcall (plist-get rt :start-daemon)
+                                   (list :host (plist-get parsed :host)
+                                         :port (plist-get parsed :port)))
+                        (che-base-daemon-start
+                         (list :profile prof :root-dir root :cwd default-directory)
+                         (list :host (plist-get parsed :host)
+                               :port (plist-get parsed :port))))))
+         (princ (concat (che-host-json-encode
+                         `((status . "listening")
+                           (url . ,(plist-get handle :url))
+                           (port . ,(plist-get handle :port))
+                           (state_file . ,(plist-get handle :state-file))
+                           (profile . ,prof)))
+                        "\n"))
+         (unwind-protect
+             (while (file-regular-p (plist-get handle :state-file))
+               (che-host-drain-events 0.1))
+           (funcall (plist-get handle :stop)))
+         0))
+      (_
+       (princ "Usage: che daemon start|status|stop [--profile P] [--root DIR] [--port N]\n")
+       2))))
+
 (provide 'che-base-daemon)
 ;;; che-base-daemon.el ends here

@@ -1,9 +1,13 @@
-;;; che-base-emacs-ui.el --- Emacs workbench buffer UI, throttling & action bar -*- lexical-binding: t; -*-
+;;; che-base-emacs-ui.el --- Five-region incremental Emacs workbench UI -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Implements 60ms coalesced stream rendering, scroll-position lock when browsing
-;; history, turn footer Action Bar ([Copy] / [⏱] / [⚙] / [📁] / [Raw]), Work Shelf,
-;; and SVG/Dingbat status header line.
+;; Implements 60ms coalesced O(tail) incremental stream rendering across five
+;; explicit Marker regions inside a single unified buffer:
+;;   1. Header badge & profile strip (read-only)
+;;   2. History transcript of committed turns (read-only, never rewritten)
+;;   3. Active streaming turn + stable Markdown prefix lock (read-only)
+;;   4. Collapsible input-adjacent Work Shelf (files, tools, approvals, staged)
+;;   5. Editable bottom input draft page (native editing, cursor preserved)
 
 ;;; Code:
 
@@ -11,6 +15,7 @@
 (require 'che-host)
 (require 'che-types)
 (require 'che-markdown)
+(require 'che-session)
 (require 'che-base-emacs-logs)
 
 (defconst che-base-emacs-render-interval 0.060
@@ -18,6 +23,9 @@
 
 (defvar-local che-base-emacs--state nil
   "Buffer-local workbench state plist.")
+
+(defvar-local che-base-emacs--regions nil
+  "Buffer-local plist of five Markers bounding the unified workbench layout.")
 
 (defun che-base-emacs-ui--status-badge (status)
   "Render status badge using optional Emacs SVG or Dingbats fallback."
@@ -29,9 +37,45 @@
   "Return non-nil when any live window showing BUF has scrolled away from end."
   (let ((scrolled nil))
     (dolist (win (get-buffer-window-list buf nil t))
-      (when (< (window-point win) (- (buffer-size buf) 4))
+      (when (< (window-point win) (max 1 (- (buffer-size buf) 8)))
         (setq scrolled t)))
     scrolled))
+
+(defun che-base-emacs-ui--ro (beg end)
+  "Mark region BEG..END read-only with sticky boundaries protecting history."
+  (when (< beg end)
+    (add-text-properties beg end
+                         '(read-only t front-sticky (read-only) rear-nonsticky nil))))
+
+(defun che-base-emacs-ui--ro-prompt (beg end)
+  "Mark input prompt boundary BEG..END read-only while keeping END editable."
+  (when (< beg end)
+    (add-text-properties beg end
+                         '(read-only t front-sticky (read-only) rear-nonsticky (read-only)))))
+
+(defun che-base-emacs-ui-input-start ()
+  "Return character position where the editable input area begins."
+  (let ((m (plist-get che-base-emacs--regions :input-beg)))
+    (if (and (markerp m) (marker-buffer m))
+        (marker-position m)
+      (point-max))))
+
+(defun che-base-emacs-ui-input-text (&optional buf)
+  "Return current draft text inside the editable bottom input region of BUF."
+  (with-current-buffer (or buf (current-buffer))
+    (let ((beg (che-base-emacs-ui-input-start)))
+      (if (<= beg (point-max))
+          (buffer-substring-no-properties beg (point-max))
+        ""))))
+
+(defun che-base-emacs-ui-set-input-text (text &optional buf)
+  "Replace draft text inside editable input area of BUF with TEXT."
+  (with-current-buffer (or buf (current-buffer))
+    (let ((inhibit-read-only t)
+          (beg (che-base-emacs-ui-input-start)))
+      (delete-region beg (point-max))
+      (goto-char beg)
+      (insert (or text "")))))
 
 (defun che-base-emacs-ui--insert-action-bar (answer summary raw-mode-p profile root-dir)
   "Insert turn footer Action Bar with [Copy], [Timing], [Tools], [Files], [Raw]."
@@ -70,13 +114,18 @@
                  (with-current-buffer wbuf
                    (let ((inhibit-read-only t))
                      (erase-buffer)
-                     (insert (propertize "che Work Shelf\n\n" 'face 'bold))
+                     (insert (propertize "CH.E Work Shelf\n\n" 'face 'bold))
                      (dolist (f files)
-                       (insert (format "%-8s +%d -%d  %s\n"
-                                       (or (che-types-alist-get f 'op) "mod")
-                                       (or (che-types-alist-get f 'added) 0)
-                                       (or (che-types-alist-get f 'removed) 0)
-                                       (or (che-types-alist-get f 'path) ""))))))
+                       (let ((fp (or (che-types-alist-get f 'path) "")))
+                         (insert (format "%-8s +%d -%d  "
+                                         (or (che-types-alist-get f 'op) "mod")
+                                         (or (che-types-alist-get f 'added) 0)
+                                         (or (che-types-alist-get f 'removed) 0)))
+                         (if (and (not (string-empty-p fp)) (file-exists-p fp))
+                             (insert-text-button fp 'face 'link
+                                                 'action (lambda (_b) (find-file-other-window fp)))
+                           (insert fp))
+                         (insert "\n")))))
                  (unless noninteractive (display-buffer wbuf))))))
   (insert " ")
   (insert-text-button
@@ -87,47 +136,283 @@
                (funcall (plist-get che-base-emacs--state :toggle-raw-fn)))))
   (insert "\n"))
 
-(defun che-base-emacs-ui-render-now (buf)
-  "Re-render workbench transcript BUF respecting scroll lock."
-  (when (buffer-live-p buf)
-    (with-current-buffer buf
-      (let* ((st che-base-emacs--state)
-             (scrolled-up (che-base-emacs-ui-user-scrolled-up-p buf))
-             (saved-win-pts
-              (mapcar (lambda (w) (cons w (window-point w)))
-                      (get-buffer-window-list buf nil t)))
-             (inhibit-read-only t))
-        (erase-buffer)
-        (insert (che-base-emacs-ui--status-badge (or (plist-get st :status) 'idle))
-                (propertize (format "  profile:%s\n" (or (plist-get st :profile) "default"))
-                            'face 'shadow)
-                (make-string 60 ?─) "\n\n")
-        (dolist (turn (reverse (plist-get st :turns)))
-          (insert (propertize (format "> %s\n\n" (plist-get turn :prompt)) 'face 'bold))
-          (let ((ans (or (plist-get turn :answer) ""))
-                (raw-p (plist-get st :raw-mode)))
-            (if raw-p
-                (insert ans "\n")
-              (che-markdown-insert-emacs ans))
-            (when-let* ((sum (plist-get turn :summary)))
-              (che-base-emacs-ui--insert-action-bar
-               ans sum raw-p (plist-get st :profile) (plist-get st :root-dir))))
-          (insert "\n"))
+(defun che-base-emacs-ui--insert-turn (turn raw-p profile root-dir)
+  "Insert a single committed TURN plist into current buffer at point."
+  (insert (propertize (format "> %s\n\n" (plist-get turn :prompt)) 'face 'bold))
+  (let ((ans (or (plist-get turn :answer) "")))
+    (if raw-p
+        (insert ans "\n")
+      (che-markdown-insert-emacs ans))
+    (when-let* ((sum (plist-get turn :summary)))
+      (che-base-emacs-ui--insert-action-bar ans sum raw-p profile root-dir)))
+  (insert "\n"))
+
+(defun che-base-emacs-ui--insert-header-content (st)
+  "Insert header status strip for state plist ST."
+  (let ((mode (if-let* ((s (plist-get st :session)))
+                  (if (fboundp 'che-session-approve-mode) (che-session-approve-mode s) 'default)
+                'default))
+        (effort (plist-get st :reasoning-effort)))
+    (insert (che-base-emacs-ui--status-badge (or (plist-get st :status) 'idle))
+            (propertize (format "  profile:%s  mode:%s%s\n"
+                                (or (plist-get st :profile) "default")
+                                mode
+                                (if effort (format "  effort:%s" effort) ""))
+                        'face 'shadow)
+            (propertize (make-string 60 ?─) 'face 'shadow) "\n")))
+
+(defun che-base-emacs-ui--insert-shelf-content (st)
+  "Insert collapsible input-adjacent Work Shelf & inline approvals for ST."
+  (let ((pend (plist-get st :pending-approval))
+        (tools (plist-get st :active-tools))
+        (atts (plist-get st :staged-attachments))
+        (files (plist-get st :recent-files))
+        (open-p (plist-get st :shelf-open)))
+    ;; Inline approval buttons always render above input when pending
+    (when pend
+      (let ((tool (or (plist-get pend :tool) "tool"))
+            (detail (or (plist-get pend :detail) ""))
+            (resolve-fn (plist-get pend :resolve-fn)))
+        (insert (propertize (format "⚠ Approve %s %s  " tool detail) 'face 'warning))
+        (insert-text-button "[Allow]" 'face 'button
+                            'action (lambda (_b) (when resolve-fn (funcall resolve-fn 'once))))
+        (insert " ")
+        (insert-text-button "[Session]" 'face 'button
+                            'action (lambda (_b) (when resolve-fn (funcall resolve-fn 'session))))
+        (insert " ")
+        (insert-text-button "[Deny]" 'face 'button
+                            'action (lambda (_b) (when resolve-fn (funcall resolve-fn 'deny))))
+        (insert "\n")))
+    (when tools
+      (dolist (it (reverse tools))
+        (let ((pl (cdr it)))
+          (insert (propertize (format "◆ %s" (or (plist-get pl :name) "tool"))
+                              'face 'font-lock-constant-face)
+                  (format " %s\n" (or (plist-get pl :detail) "..."))))))
+    (when (or open-p atts files)
+      (insert (propertize (format "─── Work Shelf (%d files, %d attached) "
+                                  (length files) (length atts))
+                          'face 'shadow))
+      (insert-text-button (if open-p "[Hide]" "[Show]")
+                          'face 'button
+                          'action (lambda (_b)
+                                    (setq che-base-emacs--state
+                                          (plist-put che-base-emacs--state :shelf-open
+                                                     (not (plist-get che-base-emacs--state :shelf-open))))
+                                    (che-base-emacs-ui-render-now (current-buffer))))
+      (insert "\n")
+      (when open-p
+        (dolist (a atts)
+          (insert (propertize "  📎 " 'face 'shadow) a "\n"))
+        (dolist (f files)
+          (let ((fp (or (che-types-alist-get f 'path) "")))
+            (insert (format "  %-6s +%d -%d  "
+                            (or (che-types-alist-get f 'op) "mod")
+                            (or (che-types-alist-get f 'added) 0)
+                            (or (che-types-alist-get f 'removed) 0)))
+            (if (and (not (string-empty-p fp)) (file-exists-p fp))
+                (insert-text-button fp 'face 'link
+                                    'action (lambda (_b) (find-file-other-window fp)))
+              (insert fp))
+            (insert "\n")))))))
+
+(defun che-base-emacs-ui--replace-region (beg-m end-m insert-fn &optional ro-p)
+  "Replace buffer text between markers BEG-M and END-M via INSERT-FN."
+  (let* ((beg (marker-position beg-m))
+         (end (marker-position end-m)))
+    (goto-char beg)
+    (delete-region beg end)
+    (funcall insert-fn)
+    (set-marker end-m (point))
+    (when ro-p
+      (che-base-emacs-ui--ro beg (point)))))
+
+(defun che-base-emacs-ui--init-layout (buf st &optional preserved-input preserved-offset)
+  "Initialize all five Marker regions cleanly inside BUF for state ST."
+  (with-current-buffer buf
+    (let ((inhibit-read-only t)
+          (raw-p (plist-get st :raw-mode))
+          (prof (plist-get st :profile))
+          (root-dir (plist-get st :root-dir))
+          (turns (reverse (plist-get st :turns))))
+      (erase-buffer)
+      (let ((hb (copy-marker (point) nil)) he
+            tb te sb sse stail shelf-b shelf-e pb ib)
+        (che-base-emacs-ui--insert-header-content st)
+        (setq he (copy-marker (point) nil))
+        (che-base-emacs-ui--ro (marker-position hb) (marker-position he))
+        (let ((sep-p (point)))
+          (insert "\n")
+          (che-base-emacs-ui--ro sep-p (point)))
+        (setq tb (copy-marker (point) nil))
+        (dolist (turn turns)
+          (che-base-emacs-ui--insert-turn turn raw-p prof root-dir))
+        (setq te (copy-marker (point) nil))
+        (che-base-emacs-ui--ro (marker-position tb) (marker-position te))
+        (let ((sep-p (point)))
+          (insert "\n")
+          (che-base-emacs-ui--ro sep-p (point)))
+        (setq sb (copy-marker (point) nil))
+        (setq sse (copy-marker (point) nil))
+        ;; Initial streaming content if any
         (let ((live-th (plist-get st :stream-thinking))
               (live-txt (plist-get st :stream-text)))
           (when (and live-th (not (string-empty-p live-th)))
-            (insert (propertize (format "[thinking]\n%s\n\n" live-th) 'face 'shadow)))
+            (insert (propertize (format "[thinking]\n%s\n\n" live-th) 'face 'shadow))
+            (set-marker sse (point)))
           (when (and live-txt (not (string-empty-p live-txt)))
-            (if (plist-get st :raw-mode)
+            (if raw-p
                 (insert live-txt "\n")
-              (che-markdown-insert-emacs live-txt))))
-        (if scrolled-up
-            (dolist (pair saved-win-pts)
-              (when (window-live-p (car pair))
-                (set-window-point (car pair) (min (point-max) (cdr pair)))))
-          (goto-char (point-max))
-          (dolist (w (get-buffer-window-list buf nil t))
-            (set-window-point w (point-max))))))))
+              (let ((st-len (che-markdown-stable-prefix-length live-txt)))
+                (when (> st-len 0)
+                  (che-markdown-insert-emacs (substring live-txt 0 st-len)))
+                (set-marker sse (point))
+                (when (< st-len (length live-txt))
+                  (che-markdown-insert-emacs (substring live-txt st-len)))
+                (setq st (plist-put st :stream-stable-len st-len))))))
+        (setq stail (copy-marker (point) nil))
+        (che-base-emacs-ui--ro (marker-position sb) (marker-position stail))
+        (let ((sep-p (point)))
+          (insert "\n")
+          (che-base-emacs-ui--ro sep-p (point)))
+        (setq shelf-b (copy-marker (point) nil))
+        (che-base-emacs-ui--insert-shelf-content st)
+        (setq shelf-e (copy-marker (point) nil))
+        (che-base-emacs-ui--ro (marker-position shelf-b) (marker-position shelf-e))
+        (let ((sep-p (point)))
+          (insert "\n")
+          (che-base-emacs-ui--ro sep-p (point)))
+        (setq pb (point))
+        (insert (propertize (make-string 60 ?─) 'face 'shadow) "\n"
+                (propertize "che> " 'face 'bold))
+        (che-base-emacs-ui--ro-prompt pb (point))
+        (setq ib (copy-marker (point) nil))
+        (when (and (stringp preserved-input) (not (string-empty-p preserved-input)))
+          (insert preserved-input))
+        (setq che-base-emacs--regions
+              (list :header-beg hb :header-end he
+                    :history-beg tb :history-end te
+                    :stream-beg sb :stream-stable-end sse :stream-end stail
+                    :shelf-beg shelf-b :shelf-end shelf-e
+                    :input-beg ib))
+        (setq st (plist-put st :rendered-turn-count (length turns)))
+        (setq st (plist-put st :history-rewrites (or (plist-get st :history-rewrites) 0)))
+        (setq che-base-emacs--state st)
+        (goto-char (min (point-max) (+ (marker-position ib) (or preserved-offset 0))))))))
+
+(defun che-base-emacs-ui-render-now (buf &optional force-full)
+  "Update workbench BUF incrementally across five Marker regions.
+Never rewrites committed history turns unless FORCE-FULL is non-nil.
+Preserves bottom input draft, cursor offset, and history scroll lock."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (let* ((st che-base-emacs--state)
+             (regs che-base-emacs--regions)
+             (old-in-beg (and regs (plist-get regs :input-beg)))
+             (in-live (and (markerp old-in-beg) (marker-buffer old-in-beg)))
+             (cur-input (if in-live (buffer-substring-no-properties old-in-beg (point-max)) ""))
+             (cur-pt (point))
+             (cur-offset (if (and in-live (>= cur-pt (marker-position old-in-beg)))
+                             (- cur-pt (marker-position old-in-beg))
+                           (length cur-input)))
+             (scrolled-up (and in-live (che-base-emacs-ui-user-scrolled-up-p buf)))
+             (saved-win-pts
+              (mapcar (lambda (w) (cons w (window-point w)))
+                      (get-buffer-window-list buf nil t))))
+        (if (or force-full (not in-live) (= (buffer-size) 0))
+            (che-base-emacs-ui--init-layout buf st cur-input cur-offset)
+          (let* ((inhibit-read-only t)
+                 (raw-p (plist-get st :raw-mode))
+                 (prof (plist-get st :profile))
+                 (root-dir (plist-get st :root-dir))
+                 (turns-chrono (reverse (plist-get st :turns)))
+                 (rendered-n (or (plist-get st :rendered-turn-count) 0))
+                 (hb (plist-get regs :header-beg))
+                 (he (plist-get regs :header-end))
+                 (te (plist-get regs :history-end))
+                 (sb (plist-get regs :stream-beg))
+                 (sse (plist-get regs :stream-stable-end))
+                 (se (plist-get regs :stream-end))
+                 (shb (plist-get regs :shelf-beg))
+                 (she (plist-get regs :shelf-end)))
+            ;; 1. Header badge update (in-place)
+            (che-base-emacs-ui--replace-region
+             hb he (lambda () (che-base-emacs-ui--insert-header-content st)) t)
+            ;; 2. Append ONLY newly committed turns (never erase prior history!)
+            (when (> (length turns-chrono) rendered-n)
+              (let ((new-turns (nthcdr rendered-n turns-chrono))
+                    (ins-pos (marker-position te)))
+                (goto-char ins-pos)
+                (dolist (turn new-turns)
+                  (che-base-emacs-ui--insert-turn turn raw-p prof root-dir))
+                (set-marker te (point))
+                (che-base-emacs-ui--ro ins-pos (point))
+                (setq st (plist-put st :rendered-turn-count (length turns-chrono)))
+                ;; Reset streaming region when turn commits
+                (che-base-emacs-ui--replace-region sb se #'ignore t)
+                (set-marker sse (marker-position sb))
+                (setq st (plist-put st :stream-stable-len 0))))
+            ;; 3. Incremental O(tail) streaming region update
+            (let ((live-th (or (plist-get st :stream-thinking) ""))
+                  (live-txt (or (plist-get st :stream-text) "")))
+              (cond
+               ((and (string-empty-p live-th) (string-empty-p live-txt))
+                (when (< (marker-position sb) (marker-position se))
+                  (che-base-emacs-ui--replace-region sb se #'ignore t)
+                  (set-marker sse (marker-position sb))
+                  (setq st (plist-put st :stream-stable-len 0))))
+               (raw-p
+                (che-base-emacs-ui--replace-region
+                 sb se
+                 (lambda ()
+                   (unless (string-empty-p live-th)
+                     (insert (propertize (format "[thinking]\n%s\n\n" live-th) 'face 'shadow)))
+                   (unless (string-empty-p live-txt)
+                     (insert live-txt "\n")))
+                 t))
+               (t
+                (let* ((prev-st (or (plist-get st :stream-stable-len) 0))
+                       (st-len (min (length live-txt) prev-st))
+                       (new-st (che-markdown-stable-prefix-length live-txt)))
+                  ;; When thinking appears before finalized text, rebuild only stream zone once
+                  (when (and (not (string-empty-p live-th)) (= st-len 0))
+                    (che-base-emacs-ui--replace-region
+                     sb sse
+                     (lambda ()
+                       (insert (propertize (format "[thinking]\n%s\n\n" live-th) 'face 'shadow)))
+                     t))
+                  ;; Advance finalized Markdown prefix without touching prior stable blocks
+                  (when (> new-st st-len)
+                    (let ((ins-p (marker-position sse)))
+                      (goto-char ins-p)
+                      (che-markdown-insert-emacs (substring live-txt st-len new-st))
+                      (set-marker sse (point))
+                      (che-base-emacs-ui--ro ins-p (point))
+                      (setq st-len new-st
+                            st (plist-put st :stream-stable-len new-st))))
+                  ;; Replace ONLY the unstable tail
+                  (let ((tail (if (< st-len (length live-txt))
+                                  (substring live-txt st-len)
+                                "")))
+                    (che-base-emacs-ui--replace-region
+                     sse se
+                     (lambda ()
+                       (unless (string-empty-p tail)
+                         (che-markdown-insert-emacs tail)))
+                     t))))))
+            ;; 4. Refresh collapsible Work Shelf & inline approvals
+            (che-base-emacs-ui--replace-region
+             shb she (lambda () (che-base-emacs-ui--insert-shelf-content st)) t)
+            (setq che-base-emacs--state st)))
+        ;; 5. Restore input cursor offset and window scroll lock
+        (let ((ib-pos (che-base-emacs-ui-input-start)))
+          (goto-char (min (point-max) (+ ib-pos cur-offset)))
+          (if scrolled-up
+              (dolist (pair saved-win-pts)
+                (when (window-live-p (car pair))
+                  (set-window-point (car pair) (min (point-max) (cdr pair)))))
+            (dolist (w (get-buffer-window-list buf nil t))
+              (set-window-point w (point)))))))))
 
 (defun che-base-emacs-ui-schedule-render (buf)
   "Coalesce stream render updates for BUF at >= 60ms cadence."

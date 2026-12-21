@@ -31,19 +31,31 @@
       nil)))
 
 (defun che-check--strip-elisp-comments-and-strings (text)
-  "Return code TEXT with comments and string literals masked for lint scanning."
-  (with-temp-buffer
-    (emacs-lisp-mode)
-    (insert text)
-    (goto-char (point-min))
-    (let ((out nil))
-      (while (not (eobp))
-        (let ((st (syntax-ppss)))
-          (cond
-           ((nth 4 st) (forward-char 1))
-           ((nth 3 st) (forward-char 1))
-           (t (push (char-after) out) (forward-char 1)))))
-      (concat (nreverse out)))))
+  "Return code TEXT with comments and string literals stripped in O(N) time."
+  (let* ((len (length text))
+         (i 0)
+         (out nil))
+    (while (< i len)
+      (let ((c (aref text i)))
+        (cond
+         ((= c ?\;)
+          (while (and (< i len) (/= (aref text i) ?\n))
+            (setq i (1+ i))))
+         ((= c ?\")
+          (setq i (1+ i))
+          (while (and (< i len) (/= (aref text i) ?\"))
+            (if (= (aref text i) ?\\)
+                (setq i (+ i 2))
+              (setq i (1+ i))))
+          (when (< i len) (setq i (1+ i))))
+         ((and (= c ??) (< (1+ i) len))
+          (push c out)
+          (push (aref text (1+ i)) out)
+          (setq i (+ i 2)))
+         (t
+          (push c out)
+          (setq i (1+ i))))))
+    (apply #'string (nreverse out))))
 
 (defun che-check--extract-requires (path)
   "Return list of required feature symbols in Elisp file PATH."

@@ -26,12 +26,14 @@
   "Return static core operating instructions for the agent."
   (concat
    "You are `che', an autonomous engineering and personal assistant agent.\n"
-   "Principles:\n"
-   "- Inspect files before editing; prefer exact minimal changes via `edit' or `apply_patch'.\n"
-   "- Verify code edits with real commands before claiming completion.\n"
-   "- Report only directly observed files, symbols, and command outputs.\n"
-   "- Call `skill_load' before following specialized skill procedures.\n"
-   "- Never invent credentials or fabricate test results."))
+   "Working discipline:\n"
+   "- Read and search files before editing; make minimal, precise changes via `edit' or `apply_patch'.\n"
+   "- Prefer parallel read-only tool calls when gathering context across independent files.\n"
+   "- After code changes, run relevant build, check, or test commands to confirm real results.\n"
+   "- Never claim completion, invent paths/symbols, or fabricate test output you did not observe.\n"
+   "- Handle tool errors by inspecting the exact failure, adjusting your approach, and retrying cleanly.\n"
+   "- For specialized workflows, call `skill_load' before acting.\n"
+   "- Never fabricate credentials, secrets, or external state."))
 
 (defun che-context-build-prefix (&optional opts)
   "Build frozen system prompt and SHA-256 hash from OPTS plist.
@@ -72,14 +74,20 @@ OPTS: :rules :skills :tools :custom-system :profile-instructions
       (list :system sys :sha256 (che-host-sha256 sys)))))
 
 (defun che-context-format-runtime-tail (opts)
-  "Build dynamic `<runtime_context>' block for trailing user turn."
-  (let ((cwd (or (plist-get opts :cwd) default-directory))
-        (profile (or (plist-get opts :profile) "default"))
-        (mode (or (plist-get opts :mode) 'default))
-        (branch (plist-get opts :git-branch))
-        (now (or (plist-get opts :now) (che-host-iso8601))))
-    (format "<runtime_context>\nprofile: %s\ncwd: %s\nmode: %s\ntimestamp: %s%s\n</runtime_context>"
-            profile cwd mode now
+  "Build dynamic `<runtime_context>' block for trailing user turn.
+Uses date-only `session_date' (YYYY-MM-DD) to keep prompt-cache prefixes stable."
+  (let* ((cwd (or (plist-get opts :cwd) default-directory))
+         (profile (or (plist-get opts :profile) "default"))
+         (mode (or (plist-get opts :mode) 'default))
+         (branch (plist-get opts :git-branch))
+         (raw-now (or (plist-get opts :session-date)
+                      (plist-get opts :now)
+                      (che-host-iso8601)))
+         (date-str (if (and (stringp raw-now) (>= (length raw-now) 10))
+                       (substring raw-now 0 10)
+                     raw-now)))
+    (format "<runtime_context>\nprofile: %s\ncwd: %s\nmode: %s\nsession_date: %s%s\n</runtime_context>"
+            profile cwd mode date-str
             (if (and (stringp branch) (not (string-empty-p branch)))
                 (format "\ngit_branch: %s" branch)
               ""))))
@@ -156,13 +164,17 @@ OPTS: :rules :skills :tools :custom-system :profile-instructions
            (tail-ctx (che-context-format-runtime-tail opts))
            (rev (nreverse ordered))
            (last-msg (car rev)))
-      (if (and last-msg (string= (che-types-alist-get last-msg 'role) "user"))
-          (let* ((orig (che-types-alist-get last-msg 'content))
-                 (updated (cons (cons 'content (concat tail-ctx "\n\n" orig))
-                                (assq-delete-all 'content (copy-alist last-msg)))))
-            (nreverse (cons updated (cdr rev))))
-        (append (nreverse rev)
-                (list (list (cons 'role "user") (cons 'content tail-ctx))))))))
+      (cond
+       ((and last-msg (string= (che-types-alist-get last-msg 'role) "user"))
+        (let* ((orig (che-types-alist-get last-msg 'content))
+               (updated (cons (cons 'content (concat tail-ctx "\n\n" orig))
+                              (assq-delete-all 'content (copy-alist last-msg)))))
+          (nreverse (cons updated (cdr rev)))))
+       ;; Never append a synthetic `user' message after a trailing `tool' result.
+       ((and last-msg (string= (che-types-alist-get last-msg 'role) "tool"))
+        (nreverse rev))
+       (t
+        (nreverse rev))))))
 
 (defun che-context-history-search (session query &optional limit)
   "Search SESSION entries matching substring QUERY up to LIMIT."

@@ -125,18 +125,21 @@
         (push (hline "└" "┴" "┘") out)
         (apply #'concat (nreverse out))))))
 
-(defun che-markdown-ansi--highlight-line (line)
-  "Lightweight ANSI keyword/comment tinting for code LINE."
-  (let ((trimmed (string-trim-left line)))
+(defun che-markdown-ansi--highlight-line (line &optional lang)
+  "Lightweight ANSI keyword/comment tinting for code LINE in LANG.
+Only colors leading `+'/`-' as diff lines when LANG is `diff' or `patch'."
+  (let ((trimmed (string-trim-left line))
+        (is-diff (member (downcase (or lang "")) '("diff" "patch"))))
     (cond
+     ((and is-diff (string-prefix-p "+" line)) (che-markdown-ansi--sgr "32" line))
+     ((and is-diff (string-prefix-p "-" line)) (che-markdown-ansi--sgr "31" line))
+     ((and is-diff (string-prefix-p "@@" line)) (che-markdown-ansi--sgr "36" line))
      ((or (string-prefix-p ";;" trimmed)
           (string-prefix-p "//" trimmed)
           (string-prefix-p "# " trimmed))
       (che-markdown-ansi--sgr "90" line))
-     ((string-prefix-p "+" line) (che-markdown-ansi--sgr "32" line))
-     ((string-prefix-p "-" line) (che-markdown-ansi--sgr "31" line))
      (t (replace-regexp-in-string
-         "\\_<\\(defun\\|cl-defstruct\\|let\\*\\|let\\|when\\|unless\\|pcase\\|cond\\|if\\|lambda\\|require\\|provide\\|return\\|async\\|await\\|function\\|const\\|class\\|def\\|fn\\)\\_>"
+         "\\_<\\(defun\\|cl-defstruct\\|let\\*\\|let\\|when\\|unless\\|pcase\\|cond\\|if\\|lambda\\|require\\|provide\\|return\\|async\\|await\\|function\\|const\\|class\\|def\\|fn\\|pub\\|struct\\|impl\\|import\\|export\\)\\_>"
          (lambda (m) (che-markdown-ansi--sgr "35" m))
          line t t)))))
 
@@ -165,7 +168,7 @@
                       idx lang nlines (if (= nlines 1) "" "s") idx))
              (mapconcat (lambda (ln)
                           (concat (che-markdown-ansi--sgr "90" "  │ ")
-                                  (che-markdown-ansi--highlight-line ln) "\n"))
+                                  (che-markdown-ansi--highlight-line ln lang) "\n"))
                         lines "")
              (che-markdown-ansi--sgr "90" "  ╰───────────────────────────────────────────────\n"))))
          ('callout

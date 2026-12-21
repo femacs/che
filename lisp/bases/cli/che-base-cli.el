@@ -65,13 +65,13 @@
           flags (nreverse flags))
     (let* ((first (car pos))
            (cmd (cond
+                 ((and first (member first '("run" "tui" "resume" "sessions" "logs"
+                                             "schedule" "bot" "self" "config" "version" "help")))
+                  (setq pos (cdr pos))
+                  first)
                  ((alist-get "prompt" flags nil nil #'string=) "run")
                  ((alist-get "tui" flags nil nil #'string=) "tui")
                  ((null first) "help")
-                 ((member first '("run" "tui" "resume" "sessions" "logs"
-                                  "schedule" "bot" "self" "config" "version" "help"))
-                  (setq pos (cdr pos))
-                  first)
                  (t "run"))))
       (list :cmd cmd :positionals pos :flags flags))))
 
@@ -123,8 +123,10 @@
     "che - Dual-host AI Agent Engine\n\n"
     "Usage:\n"
     "  che run <prompt> [--provider P] [--model M] [--mode MODE] [--cwd DIR]\n"
+    "                   [--reasoning-effort E] [--context-window N]\n"
     "  che tui [--provider P] [--model M] [--profile P] [--cwd DIR]\n"
-    "  che resume [session-id] [--profile P]\n"
+    "  che resume [session-id] [--profile P] [-p PROMPT]\n"
+    "  che daemon start|status|stop [--profile P] [--root DIR] [--port N]\n"
     "  che sessions [--profile P]\n"
     "  che logs [--level L] [--category C] [--limit N] [--json]\n"
     "  che schedule list|add|preview|remove [--profile P] [--json]\n"
@@ -285,6 +287,11 @@
          (max-steps (if-let* ((ms (alist-get "max-steps" flags nil nil #'string=)))
                         (string-to-number ms)
                       32))
+         (reasoning-effort (alist-get "reasoning-effort" flags nil nil #'string=))
+         (context-window (when-let* ((cw (alist-get "context-window" flags nil nil #'string=)))
+                           (string-to-number cw)))
+         (base-url (alist-get "base-url" flags nil nil #'string=))
+         (api-key (alist-get "api-key" flags nil nil #'string=))
          (sess-id (alist-get "session" flags nil nil #'string=))
          (sdir (when sess-id
                  (expand-file-name
@@ -313,6 +320,10 @@
              :rules rules
              :skills skills
              :max-steps max-steps
+             :reasoning-effort reasoning-effort
+             :context-window context-window
+             :base-url base-url
+             :api-key api-key
              :approve-fn (lambda (_req reply)
                            (funcall reply nil "Non-interactive CLI requires --mode full-auto or auto-workspace"))
              :on-event (lambda (ev)
@@ -415,15 +426,24 @@
                               (let ((d (expand-file-name
                                         sid (che-config-profile-subdir profile "sessions" root-dir))))
                                 (when (file-directory-p d) (che-session-open d root-dir)))
-                            (che-session-latest profile root-dir))))
-             (if target
-                 (progn
-                   (princ (format "Resumed session %s (%d entries)\n"
-                                  (che-session-id target)
-                                  (length (che-session-entries target))))
-                   0)
+                            (che-session-latest profile root-dir)))
+                  (followup-prompt (alist-get "prompt" flags nil nil #'string=)))
+             (cond
+              ((null target)
                (princ "No session found to resume.\n")
-               1)))
+               1)
+              (followup-prompt
+               (che-base-cli--cmd-run
+                rt nil
+                (cons (cons "session" (che-session-id target)) flags)))
+              ((che-host-stdin-tty-p)
+               (che-base-tui-start (append (list :resume-session target) rt))
+               0)
+              (t
+               (princ (format "Resumed session %s (%d entries)\n"
+                              (che-session-id target)
+                              (length (che-session-entries target))))
+               0))))
           (_
            (che-base-cli--print-help)
            2))

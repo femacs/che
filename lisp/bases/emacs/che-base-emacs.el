@@ -1,8 +1,9 @@
-;;; che-base-emacs.el --- Interactive Emacs workbench commands & mode -*- lexical-binding: t; -*-
+;;; che-base-emacs.el --- Interactive unified Emacs workbench & input page -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Top-level Emacs workbench buffer, mode, keymap, prompt submission, run
-;; cancellation, Work Shelf drawer, and log inspection command.
+;; Single-buffer unified Emacs workbench combining read-only streaming
+;; Markdown transcript, collapsible input-adjacent Work Shelf, inline approval
+;; buttons, and a natively editable bottom input draft area.
 
 ;;; Code:
 
@@ -13,21 +14,42 @@
 (require 'che-rules)
 (require 'che-skills)
 (require 'che-policy)
+(require 'che-context)
 (require 'che-loop)
 (require 'che-base-emacs-ui)
 (require 'che-base-emacs-logs)
 
 (defvar che-workbench-mode-map
   (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'che-emacs-ret)
+    (define-key map (kbd "C-c C-c") #'che-emacs-submit-input)
+    (define-key map (kbd "S-RET") #'che-emacs-input-newline)
+    (define-key map (kbd "<S-return>") #'che-emacs-input-newline)
+    (define-key map (kbd "C-j") #'che-emacs-input-newline)
+    (define-key map (kbd "M-p") #'che-emacs-history-prev)
+    (define-key map (kbd "M-n") #'che-emacs-history-next)
     (define-key map (kbd "C-c C-k") #'che-emacs-abort)
     (define-key map (kbd "C-c C-l") #'che-emacs-logs)
     (define-key map (kbd "C-c C-r") #'che-emacs-toggle-raw)
+    (define-key map (kbd "C-c C-s") #'che-emacs-toggle-shelf)
+    (define-key map (kbd "C-c C-m") #'che-emacs-switch-mode)
     map)
   "Keymap for `che-workbench-mode'.")
 
-(define-derived-mode che-workbench-mode special-mode "che"
-  "Major mode for the `che' Emacs AI workbench."
-  (setq-local buffer-read-only t))
+(define-derived-mode che-workbench-mode text-mode "CH.E"
+  "Major mode for the unified `che' Emacs AI workbench."
+  (setq-local buffer-read-only nil))
+
+(defun che-emacs--tool-detail (args)
+  "Return short human-readable detail from tool call ARGS alist."
+  (let ((d (or (che-types-alist-get args 'path)
+               (che-types-alist-get args 'command)
+               (che-types-alist-get args 'pattern)
+               (che-types-alist-get args 'query)
+               (che-types-alist-get args 'url))))
+    (if (and (stringp d) (not (string-empty-p d)))
+        (if (> (length d) 64) (concat (substring d 0 61) "...") d)
+      "")))
 
 (defun che-emacs-open (runtime &optional buffer-name)
   "Create or switch to the `che' Emacs workbench buffer bound to RUNTIME."
@@ -37,14 +59,15 @@
          (root-dir (plist-get runtime :root-dir))
          (cfg (plist-get runtime :config))
          (prov (or (che-types-alist-get cfg 'default_provider) "openai"))
-         (sess (che-session-create
-                :profile prof :cwd cwd
-                :provider (if (symbolp prov) prov (intern prov))
-                :model (let ((m (che-types-alist-get cfg 'default_model)))
-                         (unless (eq m :null) m))
-                :approve-mode (che-policy-normalize-mode
-                               (or (che-types-alist-get cfg 'approve_mode) 'auto-workspace))
-                :root root-dir)))
+         (sess (or (plist-get runtime :resume-session)
+                   (che-session-create
+                    :profile prof :cwd cwd
+                    :provider (if (symbolp prov) prov (intern prov))
+                    :model (let ((m (che-types-alist-get cfg 'default_model)))
+                             (unless (eq m :null) m))
+                    :approve-mode (che-policy-normalize-mode
+                                   (or (che-types-alist-get cfg 'approve_mode) 'auto-workspace))
+                    :root root-dir))))
     (with-current-buffer buf
       (che-workbench-mode)
       (setq che-base-emacs--state
@@ -55,18 +78,183 @@
                   :root-dir root-dir
                   :status 'idle
                   :turns nil
+                  :rendered-turn-count 0
                   :stream-text ""
                   :stream-thinking ""
+                  :stream-stable-len 0
+                  :active-tools nil
+                  :pending-approval nil
+                  :staged-attachments nil
+                  :recent-files nil
+                  :shelf-open nil
+                  :reasoning-effort nil
+                  :input-history nil
+                  :history-idx -1
                   :raw-mode nil
                   :active-run nil
                   :render-timer nil
                   :toggle-raw-fn (lambda () (che-emacs-toggle-raw buf))))
-      (che-base-emacs-ui-render-now buf))
+      (che-base-emacs-ui-render-now buf t))
     (unless noninteractive (pop-to-buffer buf))
     buf))
 
+(defun che-emacs-ret ()
+  "Submit input when point is inside the bottom draft area, else push button."
+  (interactive)
+  (if (>= (point) (che-base-emacs-ui-input-start))
+      (che-emacs-submit-input)
+    (if (and (fboundp 'button-at) (button-at (point)))
+        (push-button)
+      (che-emacs-submit-input))))
+
+(defun che-emacs-input-newline ()
+  "Insert a newline inside the bottom editable input page."
+  (interactive)
+  (when (< (point) (che-base-emacs-ui-input-start))
+    (goto-char (point-max)))
+  (insert "\n"))
+
+(defun che-emacs-history-prev ()
+  "Recall previous prompt from workbench input history."
+  (interactive)
+  (let* ((hist (plist-get che-base-emacs--state :input-history))
+         (idx (or (plist-get che-base-emacs--state :history-idx) -1))
+         (next (1+ idx)))
+    (when (and hist (< next (length hist)))
+      (setq che-base-emacs--state
+            (plist-put che-base-emacs--state :history-idx next))
+      (che-base-emacs-ui-set-input-text (nth next hist)))))
+
+(defun che-emacs-history-next ()
+  "Recall next prompt from workbench input history."
+  (interactive)
+  (let* ((hist (plist-get che-base-emacs--state :input-history))
+         (idx (or (plist-get che-base-emacs--state :history-idx) -1))
+         (next (1- idx)))
+    (cond
+     ((>= next 0)
+      (setq che-base-emacs--state
+            (plist-put che-base-emacs--state :history-idx next))
+      (che-base-emacs-ui-set-input-text (nth next hist)))
+     ((= next -1)
+      (setq che-base-emacs--state
+            (plist-put che-base-emacs--state :history-idx -1))
+      (che-base-emacs-ui-set-input-text "")))))
+
+(defun che-emacs-toggle-shelf (&optional buf)
+  "Toggle the input-adjacent collapsible Work Shelf in BUF."
+  (interactive)
+  (let ((target (or buf (current-buffer))))
+    (with-current-buffer target
+      (setq che-base-emacs--state
+            (plist-put che-base-emacs--state :shelf-open
+                       (not (plist-get che-base-emacs--state :shelf-open))))
+      (che-base-emacs-ui-render-now target))))
+
+(defun che-emacs-switch-mode (&optional mode)
+  "Switch active approval MODE for current workbench session."
+  (interactive)
+  (let* ((sess (plist-get che-base-emacs--state :session))
+         (chosen (or mode
+                     (intern (completing-read "Approve mode: "
+                                              '("readonly" "default" "auto-workspace" "full-auto")
+                                              nil t)))))
+    (when sess
+      (setf (che-session-approve-mode sess) (che-policy-normalize-mode chosen))
+      (che-base-emacs-ui-render-now (current-buffer)))))
+
+(defun che-emacs--handle-slash (text buf)
+  "Handle slash command TEXT in workbench BUF.  Return non-nil if consumed."
+  (let* ((parts (split-string (string-trim text) " " t))
+         (cmd (car parts))
+         (arg (cadr parts))
+         (sess (plist-get che-base-emacs--state :session)))
+    (pcase cmd
+      ("/clear"
+       (setq che-base-emacs--state
+             (plist-put che-base-emacs--state :turns nil))
+       (che-base-emacs-ui-render-now buf t)
+       t)
+      ("/raw" (che-emacs-toggle-raw buf) t)
+      ("/shelf" (che-emacs-toggle-shelf buf) t)
+      ("/logs" (che-emacs-logs) t)
+      ("/mode"
+       (when (and sess arg)
+         (setf (che-session-approve-mode sess) (che-policy-normalize-mode arg))
+         (che-base-emacs-ui-render-now buf))
+       t)
+      ("/model"
+       (when (and sess arg)
+         (setf (che-session-model sess) arg)
+         (che-base-emacs-ui-render-now buf))
+       t)
+      ("/effort"
+       (when arg
+         (setq che-base-emacs--state
+               (plist-put che-base-emacs--state :reasoning-effort
+                          (if (string= arg "off") nil arg)))
+         (che-base-emacs-ui-render-now buf))
+       t)
+      ("/attach"
+       (when arg
+         (let ((atts (plist-get che-base-emacs--state :staged-attachments)))
+           (setq che-base-emacs--state
+                 (plist-put che-base-emacs--state :staged-attachments
+                            (append atts (list arg))))
+           (setq che-base-emacs--state
+                 (plist-put che-base-emacs--state :shelf-open t))
+           (che-base-emacs-ui-render-now buf)))
+       t)
+      ("/compact"
+       (when sess
+         (che-context-compact-run
+          sess
+          (list :context-window 128000
+                :summarize-fn (lambda (_d cb) (funcall cb nil)))
+          (lambda (res)
+            (message "Compaction: dropped=%d kept=%d"
+                     (or (plist-get res :dropped) 0)
+                     (or (plist-get res :kept) 0)))))
+       t)
+      (_ nil))))
+
+(defun che-emacs-submit-input (&optional buf)
+  "Submit draft text from bottom editable input area of BUF (or steer active run)."
+  (interactive)
+  (let ((target (or buf (current-buffer))))
+    (with-current-buffer target
+      (let* ((raw (che-base-emacs-ui-input-text target))
+             (text (string-trim raw)))
+        (unless (string-empty-p text)
+          (che-base-emacs-ui-set-input-text "" target)
+          (cond
+           ((and (string-prefix-p "/" text)
+                 (che-emacs--handle-slash text target))
+            nil)
+           ((when-let* ((run (plist-get che-base-emacs--state :active-run)))
+              (funcall (plist-get run :steer) text)
+              (let ((hist (plist-get che-base-emacs--state :input-history)))
+                (setq che-base-emacs--state
+                      (plist-put che-base-emacs--state :input-history (cons text hist))))
+              t))
+           (t
+            (let* ((hist (plist-get che-base-emacs--state :input-history))
+                   (atts (plist-get che-base-emacs--state :staged-attachments))
+                   (prompt (if atts
+                               (concat (mapconcat (lambda (p) (format "[attached: %s]" p)) atts "\n")
+                                       "\n\n" text)
+                             text)))
+              (setq che-base-emacs--state
+                    (plist-put che-base-emacs--state :input-history (cons text hist)))
+              (setq che-base-emacs--state
+                    (plist-put che-base-emacs--state :history-idx -1))
+              (setq che-base-emacs--state
+                    (plist-put che-base-emacs--state :staged-attachments nil))
+              (che-emacs-send prompt target)))))))))
+
 (defun che-emacs-send (prompt &optional buf override-opts)
   "Submit PROMPT into `che' workbench BUF asynchronously."
+  (interactive "sCH.E Prompt: ")
   (let ((target (or buf (get-buffer "*che*"))))
     (unless (buffer-live-p target)
       (error "No live *che* buffer"))
@@ -82,14 +270,18 @@
                            (che-types-alist-get cfg 'default_provider)
                            "openai"))
              (model (or (plist-get override-opts :model)
+                        (and sess (che-session-model sess))
                         (let ((m (che-types-alist-get cfg 'default_model)))
-                          (unless (eq m :null) m)))))
-        (setq che-base-emacs--state
-              (plist-put st :status 'running))
-        (setq che-base-emacs--state
-              (plist-put che-base-emacs--state :stream-text ""))
-        (setq che-base-emacs--state
-              (plist-put che-base-emacs--state :stream-thinking ""))
+                          (unless (eq m :null) m))))
+             (effort (or (plist-get override-opts :reasoning-effort)
+                         (plist-get st :reasoning-effort))))
+        (setq st (plist-put st :status 'running))
+        (setq st (plist-put st :stream-text ""))
+        (setq st (plist-put st :stream-thinking ""))
+        (setq st (plist-put st :stream-stable-len 0))
+        (setq st (plist-put st :active-tools nil))
+        (setq st (plist-put st :pending-approval nil))
+        (setq che-base-emacs--state st)
         (che-base-emacs-ui-render-now target)
         (let ((run-handle
                (che-loop-run
@@ -100,10 +292,34 @@
                        :prompt prompt
                        :provider provider
                        :model model
+                       :reasoning-effort effort
                        :profile prof
                        :cwd cwd
                        :rules (che-rules-load cwd prof nil root-dir)
                        :skills (che-skills-discover cwd prof nil root-dir)
+                       :approve-fn
+                       (lambda (req reply)
+                         (when (buffer-live-p target)
+                           (with-current-buffer target
+                             (let* ((tool (or (plist-get req :tool) "tool"))
+                                    (det (che-emacs--tool-detail (plist-get req :args)))
+                                    (resolver
+                                     (lambda (dec)
+                                       (when (buffer-live-p target)
+                                         (with-current-buffer target
+                                           (setq che-base-emacs--state
+                                                 (plist-put che-base-emacs--state :pending-approval nil))
+                                           (che-base-emacs-ui-render-now target)))
+                                       (pcase dec
+                                         ('once (funcall reply t "approved once"))
+                                         ('session
+                                          (when sess (setf (che-session-approve-mode sess) 'full-auto))
+                                          (funcall reply t "approved for session"))
+                                         (_ (funcall reply nil "denied by user"))))))
+                               (setq che-base-emacs--state
+                                     (plist-put che-base-emacs--state :pending-approval
+                                                (list :tool tool :detail det :resolve-fn resolver)))
+                               (che-base-emacs-ui-render-now target)))))
                        :on-event
                        (lambda (ev)
                          (when (buffer-live-p target)
@@ -120,19 +336,44 @@
                                       (plist-put che-base-emacs--state :stream-text
                                                  (concat (plist-get che-base-emacs--state :stream-text)
                                                          (plist-get ev :text))))
-                                (che-base-emacs-ui-schedule-render target))))))
+                                (che-base-emacs-ui-schedule-render target))
+                               ('tool_start
+                                (let ((cid (plist-get ev :call-id))
+                                      (nm (plist-get ev :name))
+                                      (det (che-emacs--tool-detail (plist-get ev :arguments))))
+                                  (setq che-base-emacs--state
+                                        (plist-put che-base-emacs--state :active-tools
+                                                   (cons (cons cid (list :name nm :detail det))
+                                                         (plist-get che-base-emacs--state :active-tools))))
+                                  (che-base-emacs-ui-schedule-render target)))
+                               ('tool_done
+                                (let* ((res (plist-get ev :result))
+                                       (cid (and res (che-tool-result-call-id res))))
+                                  (setq che-base-emacs--state
+                                        (plist-put che-base-emacs--state :active-tools
+                                                   (cl-remove-if (lambda (it) (equal (car it) cid))
+                                                                 (plist-get che-base-emacs--state :active-tools))))
+                                  (che-base-emacs-ui-schedule-render target)))))))
                        :on-done
                        (lambda (res)
                          (when (buffer-live-p target)
                            (with-current-buffer target
                              (let* ((st2 che-base-emacs--state)
+                                    (sum (plist-get res :summary))
+                                    (files (let ((fv (and sum (che-types-alist-get sum 'files_changed))))
+                                             (if (vectorp fv) (append fv nil) fv)))
                                     (turn (list :prompt prompt
                                                 :answer (or (plist-get res :answer) "")
-                                                :summary (plist-get res :summary))))
+                                                :summary sum)))
                                (setq st2 (plist-put st2 :turns (cons turn (plist-get st2 :turns))))
+                               (when files
+                                 (setq st2 (plist-put st2 :recent-files files)))
                                (setq st2 (plist-put st2 :status (or (plist-get res :status) 'done)))
                                (setq st2 (plist-put st2 :stream-text ""))
                                (setq st2 (plist-put st2 :stream-thinking ""))
+                               (setq st2 (plist-put st2 :stream-stable-len 0))
+                               (setq st2 (plist-put st2 :active-tools nil))
+                               (setq st2 (plist-put st2 :pending-approval nil))
                                (setq st2 (plist-put st2 :active-run nil))
                                (setq che-base-emacs--state st2))
                              (che-base-emacs-ui-render-now target)))))
@@ -155,7 +396,7 @@
       (setq che-base-emacs--state
             (plist-put che-base-emacs--state :raw-mode
                        (not (plist-get che-base-emacs--state :raw-mode))))
-      (che-base-emacs-ui-render-now target))))
+      (che-base-emacs-ui-render-now target t))))
 
 (defun che-emacs-logs ()
   "Open `*che-logs*' telemetry log viewer for current profile."

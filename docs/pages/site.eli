@@ -1,7 +1,7 @@
 ;; Interactive browser runtime script for the che documentation site.
 ;;
 ;; Maintained as Eliscript source in `docs/pages/site.eli` and compiled in
-;; the browser at runtime via `eliscript@0.1.3`.
+;; the browser at runtime via `eliscript@0.1.6`.
 
 (module che.docs.site
   (import "eliscript/platform/browser"
@@ -260,7 +260,7 @@
             (set-attr pill "data-eli-ready" "true")))
     (each (nodes "[data-eli-status-text]")
           (lambda (label)
-            (set-text label "Eliscript 0.1.3 · live"))))
+            (set-text label "Eliscript 0.1.6 · live"))))
 
   (defun start ()
     (bind-workflow-tabs)

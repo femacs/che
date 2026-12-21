@@ -11,8 +11,8 @@
   <script type="importmap">
     {
       "imports": {
-        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.3/platform/browser.mjs",
-        "eliscript/": "https://unpkg.com/eliscript@0.1.3/"
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.6/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.6/"
       }
     }
   </script>
@@ -33,7 +33,7 @@
       </nav>
       <div class="header-actions">
         <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
-        <a class="source-link" href="https://github.com/liuchong/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+        <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
   </header>
@@ -41,7 +41,7 @@
   <main class="shell" id="main-content">
     <section class="hero" aria-labelledby="hero-heading">
       <div>
-        <p class="eyebrow"><span class="dot-live" aria-hidden="true"></span> GNU Emacs 31/32 &amp; Eliscript · 100% Non-Blocking</p>
+        <p class="eyebrow"><span class="dot-live" aria-hidden="true"></span> GNU Emacs 31/32 (FEmacs 0.0.4) &amp; Eliscript 0.1.6 · 100% Non-Blocking</p>
         <h1 id="hero-heading">
           <span data-lang-en lang="en">An AI-Native <em>Agent engine</em> &amp; Emacs workbench.</span>
           <span data-lang-zh lang="zh-CN">双宿主纯 Lisp 驱动的<br><em>超级 AI-Native</em> Agent 引擎。</span>
@@ -138,7 +138,7 @@
             <span>Terminal TUI &amp; One-Shot CLI</span>
             <button type="button" class="copy-button" data-copy-target="#home-cmd-cli" data-eli-control disabled>Copy</button>
           </div>
-          <pre><code id="home-cmd-cli">git clone https://github.com/liuchong/che.git &amp;&amp; cd che
+          <pre><code id="home-cmd-cli">git clone https://github.com/femacs/che.git &amp;&amp; cd che
 ./bin/che tui
 # Or run one-shot: ./bin/che run --mode readonly "Inspect README.md"</code></pre>
         </div>
@@ -252,18 +252,18 @@
     <div class="shell footer-inner">
       <div class="footer-links">
         <a class="footer-brand brand-wordmark" href="index.html">CH<span class="brand-dot">.</span><span class="brand-e">E</span></a>
-        <a href="https://github.com/liuchong/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 License</a>
-        <a href="https://github.com/liuchong/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
-        <a href="https://github.com/liuchong/che" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/femacs/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 License</a>
+        <a href="https://github.com/femacs/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/femacs/che" target="_blank" rel="noopener">Repository</a>
       </div>
-      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.3 · loading</span>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.6 · loading</span>
     </div>
   </footer>
 
   <script type="text/eliscript" src="pages/site.eli"></script>
   <script type="module">
     try {
-      const base = "https://unpkg.com/eliscript@0.1.3";
+      const base = "https://unpkg.com/eliscript@0.1.6";
       const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
       await mountEliscriptScripts(document);
     } catch (error) {

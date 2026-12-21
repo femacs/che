@@ -4,8 +4,15 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 export LANG=en_US.UTF-8
+if [ -t 0 ]; then
+  export CHE_TTY_STDIN=1
+  if [ -z "${CHE_TTY_DEV:-}" ]; then
+    CHE_TTY_DEV=$(tty 2>/dev/null || true)
+    export CHE_TTY_DEV
+  fi
+fi
 
-RUNTIME="${CHE_HOST:-emacs}"
+RUNTIME="${CHE_HOST:-}"
 n=$#
 i=0
 skip=0
@@ -31,17 +38,31 @@ while [ "$i" -lt "$n" ]; do
   esac
 done
 
+find_emacs() {
+  if [ "$RUNTIME" = "femacs" ]; then
+    command -v femacs 2>/dev/null || printf '%s\n' "femacs"
+    return 0
+  fi
+  if [ "$RUNTIME" = "emacs" ]; then
+    printf '%s\n' "${EMACS:-emacs}"
+    return 0
+  fi
+  if [ -n "${EMACS:-}" ]; then
+    printf '%s\n' "$EMACS"
+    return 0
+  fi
+  if command -v femacs >/dev/null 2>&1; then
+    command -v femacs
+    return 0
+  fi
+  printf '%s\n' "emacs"
+}
+
 find_eliscript() {
   if [ -n "${ELISCRIPT:-}" ] && [ -x "${ELISCRIPT:-}" ]; then
     printf '%s\n' "$ELISCRIPT"
     return 0
   fi
-  for cand in "$ROOT_DIR/../eliscript/bin/eliscript" "$ROOT_DIR/../../eliscript/bin/eliscript"; do
-    if [ -x "$cand" ]; then
-      printf '%s\n' "$cand"
-      return 0
-    fi
-  done
   command -v eliscript 2>/dev/null || true
 }
 
@@ -57,9 +78,28 @@ if [ "${1:-}" = "acp" ]; then
       --load "$ROOT_DIR/lisp/assemblies/che-assembly-acp-stdio.el" \
       --eval "(che-base-acp-serve-stdio (che-assembly-acp-stdio-create))"
   fi
-  EMACS_BIN="${EMACS:-emacs}"
+  EMACS_BIN=$(find_emacs)
   exec "$EMACS_BIN" -Q --batch -L "$ROOT_DIR" -l che -l che-assembly-acp-stdio \
     --eval "(kill-emacs (che-base-acp-serve-stdio (che-assembly-acp-stdio-create)))"
+fi
+
+if [ "${1:-}" = "daemon" ]; then
+  shift
+  if [ "$RUNTIME" = "eliscript" ]; then
+    ELISCRIPT_BIN=$(find_eliscript)
+    if [ -z "$ELISCRIPT_BIN" ] || [ ! -x "$ELISCRIPT_BIN" ]; then
+      echo "che: eliscript binary not found (set ELISCRIPT=/path/to/eliscript)" >&2
+      exit 127
+    fi
+    exec "$ELISCRIPT_BIN" --load "$ROOT_DIR/che.el" \
+      --load "$ROOT_DIR/lisp/assemblies/che-assembly-daemon.el" \
+      --eval "(che-base-daemon-cli-main (cdr (member \"--\" command-line-args)))" \
+      -- "$@"
+  fi
+  EMACS_BIN=$(find_emacs)
+  exec "$EMACS_BIN" -Q --batch -L "$ROOT_DIR" -l che -l che-assembly-daemon \
+    --eval "(kill-emacs (che-base-daemon-cli-main (cdr (member \"--\" command-line-args))))" \
+    -- "$@"
 fi
 
 if [ "$RUNTIME" = "eliscript" ]; then
@@ -74,7 +114,7 @@ if [ "$RUNTIME" = "eliscript" ]; then
     -- "$@"
 fi
 
-EMACS_BIN="${EMACS:-emacs}"
+EMACS_BIN=$(find_emacs)
 exec "$EMACS_BIN" -Q --batch -L "$ROOT_DIR" -l che -l che-assembly-embedded \
   --eval "(kill-emacs (che-assembly-embedded-main (cdr (member \"--\" command-line-args))))" \
   -- "$@"

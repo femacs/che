@@ -1,5 +1,5 @@
-EMACS ?= emacs
-ELISCRIPT ?= $(firstword $(wildcard ../eliscript/bin/eliscript ../../eliscript/bin/eliscript) $(shell command -v eliscript 2>/dev/null))
+EMACS ?= $(or $(shell command -v femacs 2>/dev/null),emacs)
+ELISCRIPT ?= $(shell command -v eliscript 2>/dev/null)
 EMACS_BATCH := LANG=en_US.UTF-8 $(EMACS) -Q --batch -L . \
 	-L lisp/assemblies \
 	-L lisp/bases/cli -L lisp/bases/tui -L lisp/bases/emacs \
