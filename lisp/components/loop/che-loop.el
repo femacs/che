@@ -89,7 +89,7 @@
   "Return non-nil if stream error plist ERR warrants backoff retry."
   (let ((tp (plist-get err :type))
         (st (plist-get err :status)))
-    (or (memq tp '(timeout first-byte-timeout idle-timeout network-error))
+    (or (memq tp '(timeout first-byte idle first-byte-timeout idle-timeout network-error))
         (and (eq tp 'http-error) (integerp st)
              (or (= st 429) (>= st 500))))))
 
@@ -463,8 +463,13 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                          (if (and (not finished) (not aborted)
                                   (che-loop--transient-error-p err)
                                   (< consecutive-retries che-loop-max-sse-retries))
-                             (let ((delay (* che-loop-retry-base-sec
-                                             (expt 2 consecutive-retries))))
+                             (let* ((exp-delay (* che-loop-retry-base-sec
+                                                  (expt 2 consecutive-retries)))
+                                    (jitter (+ 0.8 (* 0.4 (/ (random 100) 100.0))))
+                                    (ra (plist-get err :retry-after))
+                                    (delay (min 30.0
+                                                (max (if (and (numberp ra) (>= ra 0)) ra 0.0)
+                                                     (* exp-delay jitter)))))
                                (setq consecutive-retries (1+ consecutive-retries)
                                      step-idx (1- step-idx))
                                (che-loop--emit opts (list :type 'stream_retry

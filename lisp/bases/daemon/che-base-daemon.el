@@ -62,13 +62,15 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
          (error nil))))
 
 (defun che-base-daemon--cleanup-stale-state (state-file)
-  "Delete STATE-FILE if it exists from a crashed or bogus previous daemon."
+  "Delete STATE-FILE if stale; error if owned by another live daemon process."
   (when (file-regular-p state-file)
     (let* ((raw (ignore-errors (che-host-read-file state-file 65536)))
            (obj (and raw (ignore-errors (che-host-json-decode raw))))
            (pid (and (listp obj) (che-types-alist-get obj 'pid))))
-      (unless (and (integerp pid) (che-base-daemon--process-alive-p pid)
-                   (= pid (che-base-daemon--pid)))
+      (if (and (integerp pid)
+               (/= pid (che-base-daemon--pid))
+               (che-base-daemon--process-alive-p pid))
+          (error "Daemon already running (pid %d): %s" pid state-file)
         (ignore-errors (delete-file state-file))))))
 
 (defun che-base-daemon--send-http (conn status ctype body &optional extra-hdrs)
@@ -85,7 +87,12 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                       (or extra-hdrs "")
                       "\r\n")))
     (funcall (plist-get conn :send) (concat hdr raw-body))
-    (funcall (plist-get conn :close))))
+    (when-let* ((p (plist-get conn :proc)))
+      (ignore-errors (process-send-eof p)))
+    (che-host-timer-after
+     0.05
+     (lambda ()
+       (ignore-errors (funcall (plist-get conn :close)))))))
 
 (defconst che-daemon-mutating-rpcs
   '("run.start" "run.steer" "run.queue" "run.cancel" "session.create"
@@ -390,13 +397,18 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                                                     "{\"error\":\"payload_too_large\"}"))
                        ((>= (string-bytes body) clen)
                         (remhash proc conns)
+                        (let ((req-body (if (> clen 0)
+                                            (decode-coding-string
+                                             (substring (encode-coding-string body 'utf-8) 0 clen)
+                                             'utf-8)
+                                          "")))
                         (cond
                          ((and (string-prefix-p "/hooks/" path)
                                (plist-get opts :extra-http-handler)
                                (funcall (plist-get opts :extra-http-handler)
-                                        conn method path hdr body))
+                                        conn method path hdr req-body))
                           nil)
-                         ((not (equal auth token))
+                         ((not (che-host-secure-equal-p auth token))
                           (che-base-daemon--send-http conn 401 "application/json"
                                                       "{\"error\":\"unauthorized\"}"))
                          ((and (string= method "GET")
@@ -412,7 +424,7 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                           (push conn sse-clients))
                          ((and (string= method "POST") (string= path "/rpc"))
                           (condition-case err
-                              (let* ((req (che-host-json-decode body))
+                              (let* ((req (che-host-json-decode req-body))
                                      (id (che-types-alist-get req 'id))
                                      (rpc-m (che-types-alist-get req 'method))
                                      (rpc-p (che-types-alist-get req 'params))
@@ -442,10 +454,10 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                               conn 400 "application/json"
                               (che-host-json-encode `((error . ((message . ,(error-message-string err))))))))))
                          ((when-let* ((eh (plist-get opts :extra-http-handler)))
-                            (funcall eh conn method path hdr body)))
+                            (funcall eh conn method path hdr req-body)))
                          (t
                           (che-base-daemon--send-http conn 404 "application/json"
-                                                      "{\"error\":\"not_found\"}")))))))))
+                                                      "{\"error\":\"not_found\"}"))))))))))
               :on-close
               (lambda (conn _reason)
                 (remhash (plist-get conn :proc) conns)
@@ -458,7 +470,8 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
        (che-host-json-encode `((host . ,host) (port . ,actual-port)
                                (pid . ,(che-base-daemon--pid)) (token . ,token)
                                (generation . ,generation)
-                               (profile . ,prof))))
+                               (profile . ,prof)))
+       #o600)
       (che-host-set-file-modes state-file #o600)
       (setq keepalive-tmr
             (che-host-timer-repeat
@@ -546,15 +559,28 @@ Reports `unknown' outcome honestly on disconnect/timeout without blind replay."
        (if (not (file-regular-p state-file))
            (progn (princ (che-host-json-encode '((running . :false)))) (princ "\n") 1)
          (let* ((raw (che-host-read-file state-file 65536))
-                (obj (ignore-errors (che-host-json-decode raw))))
-           (princ (concat (che-host-json-encode
-                           `((running . t)
-                             (host . ,(che-types-alist-get obj 'host))
-                             (port . ,(che-types-alist-get obj 'port))
-                             (pid . ,(che-types-alist-get obj 'pid))
-                             (profile . ,(or (che-types-alist-get obj 'profile) prof))))
-                          "\n"))
-           0)))
+                (obj (ignore-errors (che-host-json-decode raw)))
+                (pid (and (listp obj) (che-types-alist-get obj 'pid)))
+                (alive-p (if (fboundp 'signal-process)
+                             (and (integerp pid) (che-base-daemon--process-alive-p pid))
+                           t)))
+           (if (not alive-p)
+               (progn
+                 (princ (concat (che-host-json-encode
+                                 `((running . :false)
+                                   (stale . t)
+                                   (pid . ,(or pid :null))
+                                   (profile . ,(or (che-types-alist-get obj 'profile) prof))))
+                                "\n"))
+                 1)
+             (princ (concat (che-host-json-encode
+                             `((running . t)
+                               (host . ,(che-types-alist-get obj 'host))
+                               (port . ,(che-types-alist-get obj 'port))
+                               (pid . ,pid)
+                               (profile . ,(or (che-types-alist-get obj 'profile) prof))))
+                            "\n"))
+             0))))
       ("stop"
        (if (not (file-regular-p state-file))
            (progn (princ "Daemon not running.\n") 0)

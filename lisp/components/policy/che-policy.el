@@ -22,7 +22,9 @@
 
 (defconst che-policy-readonly-tools
   '("read" "glob" "grep" "todo" "skill_load" "history_search"
-    "self_inspect" "plan_enter")
+    "self_inspect" "plan_enter" "bash_status" "mcp_search"
+    "emacs_eval_read" "emacs_buffer_read" "emacs_diagnostics"
+    "emacs_diff_preview")
   "Tool names considered read-only or session-local planning.")
 
 (defconst che-policy-dangerous-bash-patterns
@@ -56,16 +58,23 @@
              (stringp workspace) (not (string-empty-p workspace)))
     (let* ((ws (file-name-as-directory (file-truename (expand-file-name workspace))))
            (abs (expand-file-name path ws))
-           (real (if (file-exists-p abs)
-                     (file-truename abs)
-                   (let ((parent (file-name-directory abs)))
-                     (if (and parent (file-exists-p parent))
-                         (expand-file-name (file-name-nondirectory abs)
-                                           (file-truename parent))
-                       abs)))))
-      (string-prefix-p ws (if (file-directory-p real)
-                              (file-name-as-directory real)
-                            real)))))
+           (tail nil)
+           (cur abs))
+      (while (and cur (not (file-exists-p cur)))
+        (let ((parent (directory-file-name (or (file-name-directory (directory-file-name cur)) "")))
+              (leaf (file-name-nondirectory (directory-file-name cur))))
+          (if (or (string-empty-p parent) (string= parent (directory-file-name cur)))
+              (setq cur nil)
+            (push leaf tail)
+            (setq cur parent))))
+      (let ((real (if cur
+                      (let ((base (file-truename cur)))
+                        (dolist (seg tail base)
+                          (setq base (expand-file-name seg base))))
+                    abs)))
+        (string-prefix-p ws (if (file-directory-p real)
+                                (file-name-as-directory real)
+                              real))))))
 
 (defun che-policy--secret-path-p (path)
   "Return non-nil when PATH points to a credential or private key location."
@@ -74,6 +83,10 @@
       (or (string-match-p "/\\.ssh/" norm)
           (string-match-p "/\\.gnupg/" norm)
           (string-match-p "/\\.aws/" norm)
+          (string-match-p "/\\.env\\(?:\\.[a-z0-9._-]+\\)?\\'" norm)
+          (string-match-p "/\\.che/profiles/[^/]+/daemon\\.json\\'" norm)
+          (string-match-p "/id_\\(?:rsa\\|ed25519\\|ecdsa\\)\\'" norm)
+          (string-match-p "/credentials\\.json\\'" norm)
           (string-suffix-p "/.authinfo" norm)
           (string-suffix-p "/.authinfo.gpg" norm)
           (string-suffix-p "/.netrc" norm)))))
@@ -108,6 +121,36 @@
                         (t tool-name))))
           (string-match-p r-pat subject))))))
 
+(defun che-policy--extract-patch-paths (patch-text cwd)
+  "Extract all target file paths from PATCH-TEXT resolved against CWD."
+  (let ((base (or cwd default-directory))
+        (paths nil))
+    (when (stringp patch-text)
+      (dolist (ln (split-string patch-text "\n"))
+        (let ((raw nil))
+          (cond
+           ((string-prefix-p "*** Add File: " ln)
+            (setq raw (string-trim (substring ln 14))))
+           ((string-prefix-p "*** Delete File: " ln)
+            (setq raw (string-trim (substring ln 17))))
+           ((string-prefix-p "*** Update File: " ln)
+            (setq raw (string-trim (substring ln 17))))
+           ((string-prefix-p "*** Move to: " ln)
+            (setq raw (string-trim (substring ln 13))))
+           ((string-prefix-p "+++ " ln)
+            (let ((p (string-trim (substring ln 4))))
+              (unless (string= p "/dev/null")
+                (when (string-prefix-p "b/" p) (setq p (substring p 2)))
+                (setq raw p))))
+           ((string-prefix-p "--- " ln)
+            (let ((p (string-trim (substring ln 4))))
+              (unless (string= p "/dev/null")
+                (when (string-prefix-p "a/" p) (setq p (substring p 2)))
+                (setq raw p)))))
+          (when (and raw (not (string-empty-p raw)))
+            (push (expand-file-name raw base) paths)))))
+    (delete-dups (nreverse paths))))
+
 (defun che-policy--extract-path (tool-name args)
   "Extract primary target path from ARGS alist for TOOL-NAME, if any."
   (or (che-types-alist-get args 'path)
@@ -115,6 +158,18 @@
       (che-types-alist-get args 'target)
       (when (string= tool-name "apply_patch")
         (che-types-alist-get args 'cwd))))
+
+(defun che-policy--extract-paths (tool-name args workspace)
+  "Return list of all target paths touched by TOOL-NAME with ARGS in WORKSPACE."
+  (if (string= tool-name "apply_patch")
+      (let* ((cwd (or (che-types-alist-get args 'cwd) workspace default-directory))
+             (patch (or (che-types-alist-get args 'patch)
+                        (che-types-alist-get args 'input)
+                        ""))
+             (parsed (che-policy--extract-patch-paths patch cwd)))
+        (or parsed (when cwd (list cwd))))
+    (when-let* ((p (che-policy--extract-path tool-name args)))
+      (list p))))
 
 (defun che-policy-allow-tool-for-session (session tool)
   "Grant session-scoped approval for TOOL on SESSION without full-auto."
@@ -137,8 +192,11 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
          (rules (plist-get req :rules))
          (session (plist-get req :session))
          (expected-gen (plist-get req :generation))
-         (path (che-policy--extract-path tool args))
+         (paths (che-policy--extract-paths tool args workspace))
+         (path (car paths))
          (cmd (che-types-alist-get args 'command))
+         (secret-hit nil)
+         (outside-hit nil)
          (matched-rule nil))
     (cond
      ;; Takeover fence: stale generation is denied immediately.
@@ -159,10 +217,10 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
                                 (che-permission-rule-id matched-rule)))
             :rule-id (che-permission-rule-id matched-rule)))
      ;; Secret locations are always blocked from unapproved access or edits.
-     ((and path (che-policy--secret-path-p path)
-           (member tool '("write" "edit" "apply_patch" "read")))
+     ((and (member tool '("write" "edit" "apply_patch" "read"))
+           (setq secret-hit (cl-find-if #'che-policy--secret-path-p paths)))
       (list :decision (if (eq mode 'full-auto) 'ask 'deny)
-            :reason (format "Sensitive credential path requires protection: %s" path)
+            :reason (format "Sensitive credential path requires protection: %s" secret-hit)
             :rule-id "secret-path-guard"))
      ;; Destructive shell commands require explicit ask or deny.
      ((and (string= tool "bash") (che-policy--dangerous-bash-p cmd))
@@ -195,21 +253,23 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
      ((eq mode 'auto-workspace)
       (cond
        ((member tool '("write" "edit" "apply_patch"))
-        (if (and path workspace (che-policy--inside-workspace-p path workspace))
+        (if (and paths workspace
+                 (null (setq outside-hit
+                             (cl-find-if-not
+                              (lambda (p) (che-policy--inside-workspace-p p workspace))
+                              paths))))
             (list :decision 'allow :reason "Workspace-scoped file mutation")
           (list :decision 'ask
                 :reason (format "File path outside workspace requires approval: %s"
-                                (or path "<unspecified>")))))
+                                (or outside-hit path "<unspecified>")))))
        ((string= tool "bash")
         (if (che-policy--readonly-bash-p cmd)
             (list :decision 'allow :reason "Read-only shell inspection")
           (list :decision 'ask :reason "Shell execution requires confirmation")))
        (t (list :decision 'ask :reason (format "Tool `%s' requires confirmation" tool)))))
-     ;; Default mode asks on any side-effecting tool.
+     ;; Default mode uses strict allowlist: everything non-readonly requires approval.
      (t
-      (if (member tool che-policy-mutating-tools)
-          (list :decision 'ask :reason (format "Default mode requires approval for `%s'" tool))
-        (list :decision 'allow :reason "Tool allowed by default policy"))))))
+      (list :decision 'ask :reason (format "Default mode requires approval for `%s'" tool))))))
 
 (defun che-policy-authorize (req approve-fn done-fn)
   "Authorize REQ asynchronously via APPROVE-FN, calling DONE-FN.

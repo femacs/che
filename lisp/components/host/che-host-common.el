@@ -15,6 +15,8 @@
 (require 'seq)
 (require 'url)
 
+(declare-function gnutls-negotiate "gnutls")
+
 (defvar url-request-method)
 (defvar url-request-extra-headers)
 (defvar url-request-data)
@@ -44,12 +46,43 @@
   (format-time-string "%Y-%m-%dT%H:%M:%SZ" time t))
 
 (defun che-host-random-hex (&optional nbytes)
-  "Return NBYTES (default 16) bytes encoded as lowercase hexadecimal."
+  "Return NBYTES (default 16) bytes encoded as lowercase hexadecimal.
+Uses `/dev/urandom' when available and falls back to PRNG if unreadable."
   (let* ((count (max 1 (or nbytes 16)))
+         (raw-bytes
+          (when (and (not che-host--eliscript-p)
+                     (file-readable-p "/dev/urandom"))
+            (condition-case nil
+                (with-temp-buffer
+                  (when (fboundp 'set-buffer-multibyte)
+                    (set-buffer-multibyte nil))
+                  (insert-file-contents-literally "/dev/urandom" nil 0 count)
+                  (let ((s (buffer-string)))
+                    (when (= (length s) count)
+                      s)))
+              (error nil))))
          (out nil))
-    (dotimes (_ count)
-      (push (format "%02x" (random 256)) out))
+    (if raw-bytes
+        (dotimes (i count)
+          (push (format "%02x" (aref raw-bytes i)) out))
+      (dotimes (_ count)
+        (push (format "%02x" (random 256)) out)))
     (apply #'concat (nreverse out))))
+
+(defun che-host-secure-equal-p (a b)
+  "Compare strings A and B in constant time over UTF-8 bytes."
+  (when (and (stringp a) (stringp b))
+    (let* ((ba (encode-coding-string a 'utf-8))
+           (bb (encode-coding-string b 'utf-8))
+           (la (length ba))
+           (lb (length bb))
+           (diff (logxor la lb))
+           (n (max la lb)))
+      (dotimes (i n)
+        (let ((ca (if (< i la) (aref ba i) 0))
+              (cb (if (< i lb) (aref bb i) 0)))
+          (setq diff (logior diff (logxor ca cb)))))
+      (= diff 0))))
 
 (defun che-host-uuid (&optional prefix)
   "Return a unique identifier string, optionally prefixed with PREFIX."
@@ -183,8 +216,10 @@
         (insert-file-contents abs)
         (buffer-string)))))
 
-(defun che-host-write-file (path content)
-  "Atomically write UTF-8 CONTENT to PATH via temp file and rename."
+(defun che-host-write-file (path content &optional mode)
+  "Atomically write UTF-8 CONTENT to PATH via temp file and rename.
+When optional integer MODE is provided (e.g. #o600), sets file modes on the
+temporary file before writing payload bytes to avoid a permission window."
   (let* ((abs (expand-file-name path))
          (dir (file-name-directory abs))
          (tmp (expand-file-name
@@ -194,9 +229,24 @@
                dir)))
     (che-host-ensure-parent-dir abs)
     (let ((coding-system-for-write 'utf-8-unix))
-      (with-temp-buffer
-        (insert (or content ""))
-        (write-region (point-min) (point-max) tmp nil 'silent)))
+      (if (integerp mode)
+          (let ((prev-modes (when (fboundp 'default-file-modes)
+                              (default-file-modes))))
+            (unwind-protect
+                (progn
+                  (when (fboundp 'set-default-file-modes)
+                    (set-default-file-modes mode))
+                  (with-temp-buffer
+                    (write-region (point-min) (point-max) tmp nil 'silent))
+                  (ignore-errors (set-file-modes tmp mode))
+                  (with-temp-buffer
+                    (insert (or content ""))
+                    (write-region (point-min) (point-max) tmp nil 'silent)))
+              (when (and prev-modes (fboundp 'set-default-file-modes))
+                (set-default-file-modes prev-modes))))
+        (with-temp-buffer
+          (insert (or content ""))
+          (write-region (point-min) (point-max) tmp nil 'silent))))
     (rename-file tmp abs t)
     t))
 
@@ -249,15 +299,18 @@
   "Best-effort terminate PROC and any descendants."
   (when (and proc (process-live-p proc))
     (let ((pid (ignore-errors (process-id proc))))
-      (when (and (integerp pid) (> pid 0) (che-host-executable-find "pkill"))
-        (let ((process-connection-type nil))
-          (ignore-errors
-            (make-process
-             :name "che-kill-tree"
-             :connection-type 'pipe
-             :command (list "pkill" "-TERM" "-P" (number-to-string pid))
-             :noquery t
-             :sentinel #'ignore)))))
+      (when (and (integerp pid) (> pid 0))
+        (if (che-host-executable-find "pkill")
+            (let ((process-connection-type nil))
+              (ignore-errors
+                (make-process
+                 :name "che-kill-tree"
+                 :connection-type 'pipe
+                 :command (list "pkill" "-TERM" "-P" (number-to-string pid))
+                 :noquery t
+                 :sentinel #'ignore)))
+          (when (fboundp 'signal-process)
+            (ignore-errors (signal-process pid 'SIGTERM))))))
     (ignore-errors (delete-process proc))))
 
 (cl-defun che-host-spawn (spec on-stdout on-stderr on-exit)
@@ -422,8 +475,78 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
         (cons (if (> cut 0) (decode-coding-string (substring bytes 0 cut) 'utf-8) "")
               (if (< cut len) (substring bytes cut) ""))))))
 
+(defun che-host--same-origin-p (url-a url-b)
+  "Return non-nil if URL-A and URL-B share scheme, host, and port."
+  (condition-case nil
+      (let ((pa (che-host--parse-http-url url-a))
+            (pb (che-host--parse-http-url url-b)))
+        (and (eq (plist-get pa :https-p) (plist-get pb :https-p))
+             (string= (downcase (plist-get pa :host))
+                      (downcase (plist-get pb :host)))
+             (= (plist-get pa :port) (plist-get pb :port))))
+    (error nil)))
+
+(defun che-host--strip-auth-headers (headers)
+  "Remove credential-bearing headers from HEADERS alist."
+  (cl-remove-if
+   (lambda (h)
+     (member (downcase (format "%s" (car h)))
+             '("authorization" "x-api-key" "cookie" "proxy-authorization")))
+   headers))
+
+(defun che-host--no-proxy-p (host)
+  "Return non-nil when HOST matches `NO_PROXY' / `no_proxy' exclusions."
+  (let ((raw (or (getenv "NO_PROXY") (getenv "no_proxy") ""))
+        (low-host (downcase (or host "")))
+        (skip nil))
+    (when (not (string-empty-p (string-trim raw)))
+      (dolist (entry (split-string raw "," t "[ \t\r\n]+"))
+        (let ((pat (downcase (string-trim entry))))
+          (cond
+           ((string= pat "*") (setq skip t))
+           ((string= pat low-host) (setq skip t))
+           ((string-prefix-p "." pat)
+            (when (or (string-suffix-p pat low-host)
+                      (string= low-host (substring pat 1)))
+              (setq skip t)))
+           ((string-suffix-p (concat "." pat) low-host)
+            (setq skip t))))))
+    skip))
+
+(defun che-host--resolve-proxy (parsed-url)
+  "Resolve HTTP/HTTPS proxy spec for PARSED-URL, or nil if bypassed."
+  (let ((https-p (plist-get parsed-url :https-p))
+        (host (plist-get parsed-url :host)))
+    (unless (che-host--no-proxy-p host)
+      (let ((raw (if https-p
+                     (or (getenv "HTTPS_PROXY") (getenv "https_proxy")
+                         (getenv "HTTP_PROXY") (getenv "http_proxy"))
+                   (or (getenv "HTTP_PROXY") (getenv "http_proxy")))))
+        (when (and (stringp raw) (not (string-empty-p (string-trim raw))))
+          (condition-case nil
+              (let* ((trimmed (string-trim raw))
+                     (auth-hdr nil)
+                     (clean-url trimmed))
+                (when (string-match "\\`\\(https?://\\)\\([^/@]+\\)@\\(.+\\)\\'" trimmed)
+                  (let ((creds (match-string 2 trimmed)))
+                    (setq auth-hdr
+                          (cons "Proxy-Authorization"
+                                (concat "Basic "
+                                        (base64-encode-string
+                                         (encode-coding-string creds 'utf-8) t)))
+                          clean-url (concat (match-string 1 trimmed)
+                                            (match-string 3 trimmed)))))
+                (let ((p (che-host--parse-http-url clean-url)))
+                  (list :host (plist-get p :host)
+                        :port (plist-get p :port)
+                        :https-p (plist-get p :https-p)
+                        :auth-header auth-hdr)))
+            (error nil)))))))
+
 (defun che-host--http-stream-native (spec on-headers on-chunk on-end on-error &optional redirects)
-  "Emacs native async HTTP/1.1 + TLS + chunked streamer for SPEC."
+  "Emacs native async HTTP/1.1 + TLS + chunked streamer for SPEC.
+Strips sensitive headers on cross-origin redirects and supports HTTP/HTTPS
+proxy routing via `HTTP_PROXY', `HTTPS_PROXY', and `NO_PROXY'."
   (let* ((url (plist-get spec :url))
          (parsed-url (che-host--parse-http-url url))
          (https-p (plist-get parsed-url :https-p))
@@ -431,6 +554,12 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
          (port (plist-get parsed-url :port))
          (host-hdr (plist-get parsed-url :host-hdr))
          (path (plist-get parsed-url :path))
+         (proxy (che-host--resolve-proxy parsed-url))
+         (proxy-http-p (and proxy (not https-p)))
+         (proxy-connect-p (and proxy https-p))
+         (connect-host (if proxy (plist-get proxy :host) host))
+         (connect-port (if proxy (plist-get proxy :port) port))
+         (req-target (if proxy-http-p url path))
          (method (or (plist-get spec :method) "GET"))
          (raw-headers (plist-get spec :headers))
          (raw-body (plist-get spec :body))
@@ -444,10 +573,12 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
          (has-hdr (lambda (name)
                     (cl-some (lambda (h) (string= (downcase (format "%s" (car h))) name))
                              raw-headers)))
-         (hdr-lines (list (format "%s %s HTTP/1.1" method path)))
+         (hdr-lines (list (format "%s %s HTTP/1.1" method req-target)))
          (done nil)
          (cancelled nil)
          (sent nil)
+         (tunnel-ready (not proxy-connect-p))
+         (tunnel-buf "")
          (headers-sent nil)
          (chunked-p nil)
          (skip-crlf nil)
@@ -465,6 +596,10 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
       (push "Accept-Encoding: identity" hdr-lines))
     (unless (funcall has-hdr "connection")
       (push "Connection: close" hdr-lines))
+    (when (and proxy-http-p (plist-get proxy :auth-header)
+               (not (funcall has-hdr "proxy-authorization")))
+      (let ((ah (plist-get proxy :auth-header)))
+        (push (format "%s: %s" (car ah) (cdr ah)) hdr-lines)))
     (when (and body-bytes (not (funcall has-hdr "content-length")))
       (push (format "Content-Length: %d" (length body-bytes)) hdr-lines))
     (dolist (h raw-headers)
@@ -472,11 +607,20 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
                     ": "
                     (encode-coding-string (format "%s" (cdr h)) 'utf-8))
             hdr-lines))
-    (let ((req-bytes (concat (encode-coding-string
-                              (concat (mapconcat #'identity (nreverse hdr-lines) "\r\n")
-                                      "\r\n\r\n")
-                              'utf-8)
-                             (or body-bytes ""))))
+    (let* ((req-bytes (concat (encode-coding-string
+                               (concat (mapconcat #'identity (nreverse hdr-lines) "\r\n")
+                                       "\r\n\r\n")
+                               'utf-8)
+                              (or body-bytes "")))
+           (connect-bytes
+            (when proxy-connect-p
+              (let ((ch (list (format "CONNECT %s:%d HTTP/1.1" host port)
+                              (format "Host: %s:%d" host port))))
+                (when-let* ((ah (plist-get proxy :auth-header)))
+                  (setq ch (append ch (list (format "%s: %s" (car ah) (cdr ah))))))
+                (encode-coding-string
+                 (concat (mapconcat #'identity ch "\r\n") "\r\n\r\n")
+                 'utf-8)))))
       (cl-labels
           ((cleanup ()
              (when timer
@@ -548,71 +692,115 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
            (handle-bytes (chunk)
              (unless (or done cancelled)
                (arm-timeout idle-timeout 'idle)
-               (if headers-sent
-                   (cond
-                    (chunked-p
-                     (setq chunk-buf (concat chunk-buf chunk))
-                     (drain-chunked))
-                    (t
-                     (setq body-seen (+ body-seen (length chunk)))
-                     (emit-decoded chunk)
-                     (when (and content-len (>= body-seen content-len))
-                       (finish-ok))))
-                 (setq raw-acc (concat raw-acc chunk))
-                 (let ((sep (string-search "\r\n\r\n" raw-acc))
-                       (sep-len 4))
-                   (unless sep
-                     (setq sep (string-search "\n\n" raw-acc)
-                           sep-len 2))
-                   (when sep
-                     (let* ((raw-hdr (decode-coding-string (substring raw-acc 0 sep) 'utf-8))
-                            (rest (substring raw-acc (+ sep sep-len)))
-                            (parsed (che-host--parse-raw-headers raw-hdr))
-                            (st (car parsed))
-                            (hdrs (cdr parsed))
-                            (loc (cdr (assoc "location" hdrs)))
-                            (te (or (cdr (assoc "transfer-encoding" hdrs)) ""))
-                            (cl (cdr (assoc "content-length" hdrs))))
-                       (setq raw-acc "")
-                       (if (and (memq st '(301 302 303 307 308)) loc (< redir-count 5))
-                           (let* ((next-url (if (string-prefix-p "http" loc)
-                                                loc
-                                              (format "%s://%s%s" (if https-p "https" "http")
-                                                      host-hdr loc)))
-                                  (next-method (if (memq st '(301 302 303)) "GET" method))
-                                  (next-body (if (memq st '(301 302 303)) nil raw-body)))
-                             (setq done t)
-                             (cleanup)
-                             (setq sub-cancel
-                                   (plist-get
-                                    (che-host--http-stream-native
-                                     (list :url next-url :method next-method
-                                           :headers raw-headers :body next-body
-                                           :first-byte-timeout first-timeout
-                                           :idle-timeout idle-timeout)
-                                     on-headers on-chunk on-end on-error (1+ redir-count))
-                                    :cancel)))
-                         (setq headers-sent t
-                               chunked-p (and (string-search "chunked" (downcase te)) t)
-                               content-len (when (and cl (string-match-p "\\`[0-9]+\\'" (string-trim cl)))
-                                             (string-to-number (string-trim cl))))
-                         (when on-headers (funcall on-headers st hdrs))
-                         (when (> (length rest) 0)
-                           (if chunked-p
+               (if (not tunnel-ready)
+                   (progn
+                     (setq tunnel-buf (concat tunnel-buf chunk))
+                     (let ((sep (string-search "\r\n\r\n" tunnel-buf))
+                           (sep-len 4))
+                       (unless sep
+                         (setq sep (string-search "\n\n" tunnel-buf)
+                               sep-len 2))
+                       (when sep
+                         (let* ((raw-hdr (decode-coding-string (substring tunnel-buf 0 sep) 'utf-8))
+                                (leftover (substring tunnel-buf (+ sep sep-len)))
+                                (st (car (che-host--parse-raw-headers raw-hdr))))
+                           (setq tunnel-buf "")
+                           (if (not (and (>= st 200) (< st 300)))
                                (progn
-                                 (setq chunk-buf (concat chunk-buf rest))
-                                 (drain-chunked))
-                             (setq body-seen (+ body-seen (length rest)))
-                             (emit-decoded rest)
-                             (when (and content-len (>= body-seen content-len))
-                               (finish-ok))))))))))))
+                                 (setq done t)
+                                 (cleanup)
+                                 (when on-error
+                                   (funcall on-error
+                                            (list :type 'http-error :status st
+                                                  :message (format "Proxy CONNECT failed: HTTP %s" st)))))
+                             (condition-case terr
+                                 (progn
+                                   (require 'gnutls)
+                                   (gnutls-negotiate :process proc :hostname host)
+                                   (setq tunnel-ready t)
+                                   (process-send-string proc req-bytes)
+                                   (when (> (length leftover) 0)
+                                     (handle-bytes leftover)))
+                               (error
+                                (setq done t)
+                                (cleanup)
+                                (when on-error
+                                  (funcall on-error
+                                           (list :type 'http-error :status nil
+                                                 :message (format "Proxy TLS handshake failed: %s"
+                                                                  (error-message-string terr))))))))))))
+                 (if headers-sent
+                     (cond
+                      (chunked-p
+                       (setq chunk-buf (concat chunk-buf chunk))
+                       (drain-chunked))
+                      (t
+                       (setq body-seen (+ body-seen (length chunk)))
+                       (emit-decoded chunk)
+                       (when (and content-len (>= body-seen content-len))
+                         (finish-ok))))
+                   (setq raw-acc (concat raw-acc chunk))
+                   (let ((sep (string-search "\r\n\r\n" raw-acc))
+                         (sep-len 4))
+                     (unless sep
+                       (setq sep (string-search "\n\n" raw-acc)
+                             sep-len 2))
+                     (when sep
+                       (let* ((raw-hdr (decode-coding-string (substring raw-acc 0 sep) 'utf-8))
+                              (rest (substring raw-acc (+ sep sep-len)))
+                              (parsed (che-host--parse-raw-headers raw-hdr))
+                              (st (car parsed))
+                              (hdrs (cdr parsed))
+                              (loc (cdr (assoc "location" hdrs)))
+                              (te (or (cdr (assoc "transfer-encoding" hdrs)) ""))
+                              (cl (cdr (assoc "content-length" hdrs))))
+                         (setq raw-acc "")
+                         (if (and (memq st '(301 302 303 307 308)) loc (< redir-count 5))
+                             (let* ((next-url (cond
+                                               ((string-prefix-p "http" loc) loc)
+                                               ((string-prefix-p "/" loc)
+                                                (format "%s://%s%s" (if https-p "https" "http")
+                                                        host-hdr loc))
+                                               (t
+                                                (format "%s://%s/%s" (if https-p "https" "http")
+                                                        host-hdr loc))))
+                                    (next-headers (if (che-host--same-origin-p url next-url)
+                                                      raw-headers
+                                                    (che-host--strip-auth-headers raw-headers)))
+                                    (next-method (if (memq st '(301 302 303)) "GET" method))
+                                    (next-body (if (memq st '(301 302 303)) nil raw-body)))
+                               (setq done t)
+                               (cleanup)
+                               (setq sub-cancel
+                                     (plist-get
+                                      (che-host--http-stream-native
+                                       (list :url next-url :method next-method
+                                             :headers next-headers :body next-body
+                                             :first-byte-timeout first-timeout
+                                             :idle-timeout idle-timeout)
+                                       on-headers on-chunk on-end on-error (1+ redir-count))
+                                      :cancel)))
+                           (setq headers-sent t
+                                 chunked-p (and (string-search "chunked" (downcase te)) t)
+                                 content-len (when (and cl (string-match-p "\\`[0-9]+\\'" (string-trim cl)))
+                                               (string-to-number (string-trim cl))))
+                           (when on-headers (funcall on-headers st hdrs))
+                           (when (> (length rest) 0)
+                             (if chunked-p
+                                 (progn
+                                   (setq chunk-buf (concat chunk-buf rest))
+                                   (drain-chunked))
+                               (setq body-seen (+ body-seen (length rest)))
+                               (emit-decoded rest)
+                               (when (and content-len (>= body-seen content-len))
+                                 (finish-ok)))))))))))))
         (arm-timeout first-timeout 'first-byte)
         (condition-case err
             (progn
               (setq proc
                     (open-network-stream
-                     "che-http" nil host port
-                     :type (if https-p 'tls 'plain)
+                     "che-http" nil connect-host connect-port
+                     :type (if (and https-p (not proxy-connect-p)) 'tls 'plain)
                      :nowait t
                      :coding 'binary))
               (set-process-query-on-exit-flag proc nil)
@@ -625,7 +813,7 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
                     ((and (not sent) (eq (process-status p) 'open))
                      (setq sent t)
                      (condition-case serr
-                         (process-send-string p req-bytes)
+                         (process-send-string p (if proxy-connect-p connect-bytes req-bytes))
                        (error
                         (setq done t)
                         (cleanup)
@@ -643,7 +831,7 @@ Returns plist (:pid n :live-p fn :send fn :eof fn :kill fn :process proc)."
                                                                   (string-trim ev)))))))))))
               (when (and proc (not sent) (eq (process-status proc) 'open))
                 (setq sent t)
-                (process-send-string proc req-bytes)))
+                (process-send-string proc (if proxy-connect-p connect-bytes req-bytes))))
           (error
            (unless done
              (setq done t)
@@ -811,9 +999,9 @@ Returns plist (:host h :port p :close fn)."
   "Connect asynchronously to HOST:PORT.
 CALLBACKS plist has :on-open, :on-data, and :on-close handlers.
 Returns client handle (:send fn :close fn)."
-  (let* ((handle nil)
-         (opened nil)
-         (proc
+  (let* ((handle (list :proc nil :send nil :close nil :opened nil))
+         (proc nil))
+    (setq proc
           (make-network-process
            :name "che-tcp-client"
            :host (or host "127.0.0.1")
@@ -825,23 +1013,34 @@ Returns client handle (:send fn :close fn)."
                      (when-let* ((on-data (plist-get callbacks :on-data)))
                        (funcall on-data handle (decode-coding-string chunk 'utf-8))))
            :sentinel (lambda (p event)
+                       (unless (plist-get handle :proc)
+                         (plist-put handle :proc p)
+                         (plist-put handle :send
+                                    (lambda (str)
+                                      (when (and p (process-live-p p))
+                                        (process-send-string p (encode-coding-string str 'utf-8)))))
+                         (plist-put handle :close
+                                    (lambda ()
+                                      (when p (ignore-errors (delete-process p))))))
                        (cond
-                        ((and (not opened) (eq (process-status p) 'open))
-                         (setq opened t)
+                        ((and (not (plist-get handle :opened)) (eq (process-status p) 'open))
+                         (plist-put handle :opened t)
                          (when-let* ((on-open (plist-get callbacks :on-open)))
                            (funcall on-open handle)))
                         ((not (process-live-p p))
                          (when-let* ((on-close (plist-get callbacks :on-close)))
-                           (funcall on-close handle event))))))))
-    (setq handle
-          (list :proc proc
-                :send (lambda (str)
-                        (when (and proc (process-live-p proc))
-                          (process-send-string proc (encode-coding-string str 'utf-8))))
-                :close (lambda ()
-                         (when proc (ignore-errors (delete-process proc))))))
-    (when (and (not opened) (eq (process-status proc) 'open))
-      (setq opened t)
+                           (funcall on-close handle event)))))))
+    (unless (plist-get handle :proc)
+      (plist-put handle :proc proc)
+      (plist-put handle :send
+                 (lambda (str)
+                   (when (and proc (process-live-p proc))
+                     (process-send-string proc (encode-coding-string str 'utf-8)))))
+      (plist-put handle :close
+                 (lambda ()
+                   (when proc (ignore-errors (delete-process proc))))))
+    (when (and (not (plist-get handle :opened)) (eq (process-status proc) 'open))
+      (plist-put handle :opened t)
       (when-let* ((on-open (plist-get callbacks :on-open)))
         (funcall on-open handle)))
     handle))

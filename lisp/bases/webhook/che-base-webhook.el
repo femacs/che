@@ -14,10 +14,21 @@
 (require 'che-config)
 (require 'che-telemetry)
 
+(defconst che-base-webhook-max-dedup-bytes (* 2 1024 1024)
+  "Rotate webhook delivery dedup log once it exceeds 2 MiB.")
+
 (defun che-base-webhook--dedup-path (profile &optional root)
   "Return path to persistent webhook `delivery_id' dedup log for PROFILE."
   (expand-file-name "webhook-deliveries.jsonl"
                     (che-config-profile-subdir profile "bot" root)))
+
+(defun che-base-webhook--rotate-if-needed (path)
+  "Rotate dedup log PATH when its size exceeds `che-base-webhook-max-dedup-bytes'."
+  (when (file-regular-p path)
+    (let* ((attrs (file-attributes path))
+           (size (and attrs (nth 7 attrs))))
+      (when (and (integerp size) (>= size che-base-webhook-max-dedup-bytes))
+        (ignore-errors (rename-file path (concat path ".1") t))))))
 
 (defun che-base-webhook-seen-p (profile delivery-id &optional root)
   "Return non-nil if DELIVERY-ID was already processed under PROFILE."
@@ -34,11 +45,13 @@
   "Persist processed DELIVERY-ID for HOOK-ID under PROFILE."
   (when (and delivery-id (not (string-empty-p delivery-id)))
     (che-config-ensure-profile profile root)
-    (che-host-append-line
-     (che-base-webhook--dedup-path profile root)
-     (che-host-json-encode `((hook_id . ,hook-id)
-                             (delivery_id . ,delivery-id)
-                             (ts . ,(che-host-iso8601)))))))
+    (let ((path (che-base-webhook--dedup-path profile root)))
+      (che-base-webhook--rotate-if-needed path)
+      (che-host-append-line
+       path
+       (che-host-json-encode `((hook_id . ,hook-id)
+                               (delivery_id . ,delivery-id)
+                               (ts . ,(che-host-iso8601))))))))
 
 (defun che-base-webhook-verify-hmac (secret body signature-header)
   "Return non-nil if SIGNATURE-HEADER matches HMAC-SHA256(SECRET, BODY)."
@@ -46,13 +59,21 @@
              (stringp signature-header))
     (let* ((expected (concat "sha256=" (che-host-hmac-sha256 secret (or body ""))))
            (given (downcase (string-trim signature-header))))
-      (string= given expected))))
+      (che-host-secure-equal-p given expected))))
+
+(defun che-base-webhook-verify-bearer (token auth-header)
+  "Return non-nil if AUTH-HEADER matches Bearer TOKEN in constant time."
+  (when (and (stringp token) (not (string-empty-p token))
+             (stringp auth-header))
+    (che-host-secure-equal-p (string-trim auth-header) token)))
 
 (defun che-base-webhook-handle-http (opts conn method path hdr body)
   "Process `/hooks/<id>' request returning non-nil if handled.
-OPTS keys: :profile :root-dir :hooks (alist hook-id -> plist :secret :on-event)."
+OPTS keys: :profile :root-dir :hooks (hook-id -> plist with :secret,
+:bearer-token, and :on-event)."
   (when (and (string= method "POST") (string-prefix-p "/hooks/" path))
-    (let* ((hook-id (substring path 7))
+    (let* ((clean-path (car (split-string path "?")))
+           (hook-id (substring clean-path 7))
            (prof (or (plist-get opts :profile) "default"))
            (root (plist-get opts :root-dir))
            (hooks (plist-get opts :hooks))
@@ -60,14 +81,26 @@ OPTS keys: :profile :root-dir :hooks (alist hook-id -> plist :secret :on-event).
            (sig (let ((case-fold-search t))
                   (when (string-match "X-Che-Signature-256:[ \t]*\\([^ \r\n]+\\)" hdr)
                     (match-string 1 hdr))))
+           (bearer (let ((case-fold-search t))
+                     (when (string-match "Authorization:[ \t]*Bearer[ \t]+\\([^ \r\n]+\\)" hdr)
+                       (match-string 1 hdr))))
            (did (let ((case-fold-search t))
                   (when (string-match "X-Che-Delivery-Id:[ \t]*\\([^ \r\n]+\\)" hdr)
-                    (match-string 1 hdr)))))
+                    (match-string 1 hdr))))
+           (secret (and cfg (plist-get cfg :secret)))
+           (btok (and cfg (plist-get cfg :bearer-token)))
+           (auth-ok (cond
+                     ((and (stringp secret) (not (string-empty-p secret))
+                           (stringp sig) (not (string-empty-p sig)))
+                      (che-base-webhook-verify-hmac secret body sig))
+                     ((and (stringp btok) (not (string-empty-p btok)))
+                      (che-base-webhook-verify-bearer btok bearer))
+                     (t nil))))
       (cond
        ((null cfg)
         (che-base-webhook--send conn 404 "{\"error\":\"unknown_hook\"}") t)
-       ((not (che-base-webhook-verify-hmac (plist-get cfg :secret) body sig))
-        (che-telemetry-log prof 'warn 'webhook "Invalid webhook signature"
+       ((not auth-ok)
+        (che-telemetry-log prof 'warn 'webhook "Invalid webhook credentials"
                            (list :hook hook-id))
         (che-base-webhook--send conn 401 "{\"error\":\"invalid_signature\"}") t)
        (t

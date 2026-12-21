@@ -187,8 +187,8 @@
                                                      ((or "allow" "allow_once" "selected")
                                                       (funcall reply t "approved by ACP client"))
                                                      ("allow_session"
-                                                      (setf (che-session-approve-mode sess) 'full-auto)
-                                                      (funcall reply t "approved for session by ACP client"))
+                                                      (che-policy-allow-tool-for-session sess tool)
+                                                      (funcall reply t (format "approved %s for session by ACP client" tool)))
                                                      (_
                                                       (funcall reply nil "denied by ACP client")))))
                                            perms)
@@ -307,7 +307,7 @@ Returns plist (:host :port :state :stop)."
                     (princ line)))
          (reader
           (che-host-spawn
-           (list :argv '("/bin/cat"))
+           (list :argv (list (or (che-host-executable-find "cat") "/bin/cat")))
            (lambda (chunk)
              (setq acc (concat acc chunk))
              (let ((pos 0))
