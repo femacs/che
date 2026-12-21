@@ -26,19 +26,39 @@
                     (list :model "gpt-4.1" :messages msgs) openai-spec))
          (req-ds (che-llm-openai-build-chat-request
                   (list :model "deepseek-chat" :messages msgs) deepseek-spec))
-         (routed-go (che-llm--resolve-spec-and-req
-                     (list :provider "custom-gateway" :model "go/claude-sonnet-4"
-                           :api-key "k" :cwd "."))))
-    ;; Must not emit `"max_tokens":null' or `"temperature":null'
-    (should-not (string-match-p "max_tokens" (plist-get req-open :body)))
-    (should-not (string-match-p "temperature" (plist-get req-open :body)))
-    ;; OpenAI skips reasoning_content replay; DeepSeek preserves it
-    (should-not (string-match-p "reasoning_content" (plist-get req-open :body)))
-    (should (string-match-p "reasoning_content" (plist-get req-ds :body)))
-    ;; custom-gateway /zen/go/v1 route + anthropic discrimination
-    (should (eq (plist-get (plist-get routed-go :spec) :protocol) 'anthropic))
-    (should (string-match-p "/zen/go/v1" (plist-get (plist-get routed-go :spec) :base-url)))
-    (should (equal (plist-get (plist-get routed-go :req) :model) "claude-sonnet-4"))))
+         (custom-id "test-custom-route")
+         (gemini-spec (che-llm-get-provider "gemini")))
+    (che-llm-register-provider
+     custom-id
+     (list :protocol 'openai
+           :base-url "https://example.invalid/v1"
+           :default-model "m1"
+           :route-fn (lambda (req spec)
+                       (let* ((model (or (plist-get req :model) ""))
+                              (clean (if (string-prefix-p "alt/" model) (substring model 4) model))
+                              (proto (if (string-match-p "^claude-" clean) 'anthropic 'openai)))
+                         (list :req (plist-put (copy-sequence req) :model clean)
+                               :spec (append (list :protocol proto
+                                                   :base-url (or (plist-get req :base-url)
+                                                                 "https://example.invalid/alt/v1"))
+                                             spec))))))
+    (let ((routed (che-llm--resolve-spec-and-req
+                   (list :provider custom-id :model "alt/claude-sonnet-4"
+                         :api-key "k" :cwd "."))))
+      ;; Must not emit `"max_tokens":null' or `"temperature":null'
+      (should-not (string-match-p "max_tokens" (plist-get req-open :body)))
+      (should-not (string-match-p "temperature" (plist-get req-open :body)))
+      ;; OpenAI skips reasoning_content replay; DeepSeek preserves it
+      (should-not (string-match-p "reasoning_content" (plist-get req-open :body)))
+      (should (string-match-p "reasoning_content" (plist-get req-ds :body)))
+      ;; Standard Gemini provider registered
+      (should gemini-spec)
+      (should (string-match-p "generativelanguage\\.googleapis\\.com"
+                              (plist-get gemini-spec :base-url)))
+      ;; Custom :route-fn discrimination
+      (should (eq (plist-get (plist-get routed :spec) :protocol) 'anthropic))
+      (should (string-match-p "/alt/v1" (plist-get (plist-get routed :spec) :base-url)))
+      (should (equal (plist-get (plist-get routed :req) :model) "claude-sonnet-4")))))
 
 (ert-deftest che-m0-unit-patch-atomicity-and-policy-rules ()
   "Patch failure leaves target files untouched; policy enforces secret, bash, and takeover guards."
@@ -82,8 +102,8 @@
   (should (= (che-base-tui-display-width "\033]8;;https://example.com\007Link\033]8;;\007") 4))
   (should (string= (che-base-tui-truncate-width "你好AB" 4) "你好")))
 
-(ert-deftest che-m0-unit-read-line-count-diff-stats-and-custom-gateway ()
-  "Read omits trailing EOF phantom line; edit feeds telemetry diff_stats; custom-gateway routes cleanly."
+(ert-deftest che-m0-unit-read-line-count-diff-stats-and-reasoning-replay ()
+  "Read omits trailing EOF phantom line; edit feeds telemetry diff_stats; DeepSeek replays reasoning."
   (let* ((tmp (make-temp-file "che-unit-fs-" t))
          (f (expand-file-name "lines.txt" tmp))
          (col (che-telemetry-new-collector "r-u" "s-u" 1))
@@ -107,9 +127,9 @@
             (should (= (che-types-alist-get (car files) 'added) 2))
             (should (= (che-types-alist-get (car files) 'removed) 1)))
           (let* ((resolved (che-llm--resolve-spec-and-req
-                            (list :provider "custom-gateway" :model "deepseek-v4.1-flash"
+                            (list :provider "deepseek" :model "deepseek-reasoner"
                                   :api-key "k" :cwd tmp))))
-            (should (string-match-p "/zen/go/v1" (plist-get (plist-get resolved :spec) :base-url)))
+            (should (string-match-p "api\\.deepseek\\.com" (plist-get (plist-get resolved :spec) :base-url)))
             (should (eq (plist-get (plist-get resolved :spec) :reasoning-replay) 'all-assistant))))
       (delete-directory tmp t))))
 

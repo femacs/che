@@ -73,8 +73,13 @@
             </tr>
             <tr>
               <td><code>./bin/che run "&lt;prompt&gt;"</code></td>
-              <td>Execute a headless one-shot agent task</td>
+              <td>Execute a headless one-shot agent task (supports piped stdin)</td>
               <td><code>--runtime</code>, <code>--provider</code>, <code>--model</code>, <code>--base-url</code>, <code>--api-key</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--context-window</code>, <code>--output-format json</code>, <code>--max-steps</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che doctor</code></td>
+              <td>Run offline runtime, tool, and credential readiness checks (no secrets printed)</td>
+              <td><code>--profile</code>, <code>--json</code></td>
             </tr>
             <tr>
               <td><code>./bin/che resume [id]</code></td>
@@ -178,7 +183,7 @@
         <article class="card" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="spill truncation config authinfo env profile">
           <span class="card-tag">sessions &amp; safety</span>
           <h3>Configuration, Credentials &amp; Spill Handling</h3>
-          <p>Layer settings from <code>~/.che/config.el</code> → <code>~/.che/profiles/&lt;p&gt;/config.el</code> → <code>.che/config.local.el</code> and inspect resolved values via <code>./bin/che config show</code>. Keys resolve from <code>--api-key</code>, env vars, <code>auth-source</code>, or <code>~/.authinfo</code>, and <code>--base-url</code> overrides any provider endpoint cleanly. Transient <code>429</code>/<code>5xx</code> errors and premature SSE drops retry automatically with backoff, while fatal errors render visibly as <code>[error]</code> in TUI and Emacs. Oversized command outputs automatically spill to disk with bounded head/tail summaries.</p>
+          <p>Layer settings from <code>~/.che/config.el</code> → <code>~/.che/profiles/&lt;p&gt;/config.el</code> → <code>.che/config.local.el</code> and inspect resolved values via <code>./bin/che config show</code> or <code>./bin/che doctor</code>. Keys resolve from <code>--api-key</code>, env vars, <code>auth-source</code>, or <code>~/.authinfo</code>; <code>--base-url</code> overrides any provider endpoint cleanly and standard <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>/<code>NO_PROXY</code> variables are honored. Transient <code>429</code>/<code>5xx</code> errors, timeouts, and premature SSE drops retry automatically with backoff and jitter, while fatal errors render visibly as <code>[error]</code> in TUI and Emacs. Oversized command outputs automatically spill to disk with bounded head/tail summaries.</p>
         </article>
 
         <article class="card" data-doc-item data-doc-category-tag="observability" data-doc-keywords="telemetry logs steps ttft thinking tokens cache diff filter">

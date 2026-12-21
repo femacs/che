@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dual-host:
+    name: Boundaries, Byte-Compile & Dual-Host Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup GNU Emacs
+        uses: purcell/setup-emacs@master
+        with:
+          version: snapshot
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Eliscript runtime
+        run: npm install -g eliscript@0.1.6
+
+      - name: Check architecture, async & hygiene boundaries
+        run: make check-boundaries
+
+      - name: Byte-compile with warnings as errors
+        run: make check-compile
+
+      - name: Run dual-host test suites (GNU Emacs + Eliscript)
+        run: ELISCRIPT="$(command -v eliscript)" make test
+
+      - name: Clean build artifacts and verify clean working tree
+        run: make clean && git diff --exit-code

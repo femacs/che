@@ -9,6 +9,7 @@
   <p><strong>AI-Native Dual-Host General Agent Engine &amp; Native Emacs Workbench</strong></p>
 
   <p>
+    <a href="https://github.com/femacs/che/actions/workflows/ci.yml"><img src="https://github.com/femacs/che/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://femacs.github.io/che/"><img src="https://img.shields.io/badge/Docs-femacs.github.io%2Fche-7F5AB6?style=flat-square" alt="Documentation"></a>
     <img src="https://img.shields.io/badge/Hosts-FEmacs%200.0.4%20%7C%20GNU%20Emacs%2031%2F32%20%7C%20Eliscript%200.1.6-5B4DF5?style=flat-square" alt="Dual Hosts">
     <img src="https://img.shields.io/badge/I%2FO-100%25%20Full--Async-0D9488?style=flat-square" alt="Full Async">
@@ -46,8 +47,12 @@ cd che
 # Launch the full-screen double-buffered UTF-8 TUI (raw PTY, /copy, /files, /steps, /logs, /compact, /branch, /model, /effort)
 ./bin/che tui
 
-# Run a one-shot task (supports --runtime, --base-url, --api-key, --reasoning-effort, --context-window, --output-format json)
+# Run a one-shot task (supports piped stdin, --runtime, --base-url, --api-key, --reasoning-effort, --context-window, --output-format json)
 ./bin/che run --mode readonly "Inspect the repository structure and summarize it."
+git diff | ./bin/che run --mode readonly -p "Summarize this diff."
+
+# Check local runtime, optional CLI tools, and credential readiness (no secrets printed)
+./bin/che doctor
 
 # Start, inspect, or stop the headless loopback daemon (0600 Bearer + seq SSE catch-up)
 ./bin/che daemon start
@@ -123,7 +128,7 @@ Settings layer in three scopes (project overrides profile, profile overrides glo
       che-default-approve-mode 'auto-workspace)
 ```
 
-Credentials resolve automatically from explicit `--api-key` / provider config, environment variables, GNU Emacs `auth-source`, or `~/.authinfo`—never stored in project files. Point `che` at any OpenAI-, Anthropic-, or DeepSeek-compatible gateway or local test simulator via `--base-url <url>` (honored across all providers, including `custom-gateway` and `custom-gateway`). Inspect resolved values anytime via `./bin/che config show`.
+Credentials resolve automatically from explicit `--api-key` / provider config, environment variables, GNU Emacs `auth-source`, or `~/.authinfo`—never stored in project files. Standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables are supported for corporate or sandboxed networks. Point `che` at any OpenAI-, Anthropic-, DeepSeek-, or Gemini-compatible gateway or local test simulator via `--base-url <url>`. Inspect resolved values anytime via `./bin/che config show` or `./bin/che doctor`.
 
 ---
 

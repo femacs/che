@@ -1,5 +1,9 @@
 ;;; che.el --- Root bootstrap and load-path initializer for che -*- lexical-binding: t; -*-
 
+;; URL: https://github.com/femacs/che
+;; Keywords: tools ai agent convenience
+;; Package-Requires: ((emacs "31.1"))
+
 ;;; Commentary:
 ;; Initializes relative `load-path' entries for components, bases, and
 ;; assemblies without embedding host-specific paths.

@@ -83,8 +83,8 @@
     (should (equal (plist-get ws :todos) '("[in_progress] fix-pty")))
     (should (equal (plist-get ws :errors) '("edit: not found")))))
 
-(ert-deftest che-p1-unit-json-array-todo-custom-gateway-baseurl-and-sse-eof ()
-  "Protect dogfood fixes: JSON array-of-objects encode, todo write, custom-gateway base-url, SSE EOF."
+(ert-deftest che-p1-unit-json-array-todo-custom-baseurl-and-sse-eof ()
+  "Protect dogfood fixes: JSON array-of-objects encode, todo write, custom base-url, SSE EOF."
   ;; 1. JSON encode handles decoded arrays of objects without symbolp crash
   (let* ((raw "{\"action\":\"write\",\"items\":[{\"id\":\"1\",\"content\":\"x\",\"status\":\"pending\"}]}")
          (dec (che-host-json-decode raw))
@@ -97,9 +97,19 @@
      nil (lambda (r) (setq res r)))
     (should (and res (che-tool-result-ok res)
                  (string-match-p "\\[~\\] a" (che-tool-result-content res)))))
-  ;; 3. custom-gateway :route-fn preserves caller-supplied :base-url
+  ;; 3. custom :route-fn preserves caller-supplied :base-url
+  (che-llm-register-provider
+   "custom-gw-test"
+   (list :protocol 'openai
+         :base-url "https://gw.example.invalid/v1"
+         :default-model "gpt-5"
+         :route-fn (lambda (req spec)
+                     (list :req req
+                           :spec (append (list :base-url (or (plist-get req :base-url)
+                                                             (plist-get spec :base-url)))
+                                         spec)))))
   (let* ((resolved (che-llm--resolve-spec-and-req
-                    (list :provider "custom-gateway" :model "gpt-5"
+                    (list :provider "custom-gw-test" :model "gpt-5"
                           :base-url "http://127.0.0.1:9999/v1" :api-key "sk-test")))
          (spec (plist-get resolved :spec)))
     (should (string= (plist-get spec :base-url) "http://127.0.0.1:9999/v1")))
