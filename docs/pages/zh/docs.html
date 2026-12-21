@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>用户文档 — CH.E</title>
+  <meta name="description" content="CH.E 完整用户参考：CLI 命令速查、Emacs 工作台、终端 TUI、会话管理、审批模式、统计日志、多档案、MCP、ACP 与定时调度。">
+  <link rel="icon" type="image/png" href="../assets/favicon.png">
+  <link rel="apple-touch-icon" href="../assets/logo.png">
+  <link rel="stylesheet" href="../assets/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.6/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.6/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到正文</a>
+  <header class="site-header">
+    <div class="shell site-header-inner">
+      <a class="brand" href="index.html" aria-label="CH.E 首页">
+        <img width="32" height="32" src="../assets/logo.png" alt="">
+        <span class="brand-wordmark">CH<span class="brand-dot">.</span><span class="brand-e">E</span></span>
+      </a>
+      <nav class="site-nav" aria-label="主导航">
+        <a href="index.html">概览</a>
+        <a href="guide.html">快速上手</a>
+        <a href="docs.html" aria-current="page">用户文档</a>
+        <a href="architecture.html">产品设计</a>
+      </nav>
+      <div class="header-actions">
+        <a class="source-link" href="../docs.html" lang="en">English</a>
+        <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main-content">
+    <section class="page-hero">
+      <p class="eyebrow">用户文档 · CLI 速查与功能参考</p>
+      <h1>用户文档与<em>核心功能参考</em>。</h1>
+      <p class="lede">面向日常使用的完整参考：CLI 命令速查表、工作台操作、安全审批模式、执行统计日志、多档案记忆与日历调度。</p>
+    </section>
+
+    <section class="section" aria-labelledby="cli-ref-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="cli-ref-title">CLI 命令速查表</h2>
+          <p class="section-sub">所有命令均支持 <code>--runtime femacs|emacs|eliscript</code>、<code>--profile &lt;name&gt;</code> 与 <code>--cwd &lt;dir&gt;</code>。</p>
+        </div>
+      </div>
+      <div class="ref-table-wrap">
+        <table class="ref-table">
+          <thead>
+            <tr>
+              <th>命令</th>
+              <th>用途</th>
+              <th>常用参数</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>./bin/che tui</code></td>
+              <td>启动全屏交互式终端界面</td>
+              <td><code>--runtime</code>, <code>--provider</code>, <code>--model</code>, <code>--base-url</code>, <code>--api-key</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--profile</code>, <code>--cwd</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che run "&lt;prompt&gt;"</code></td>
+              <td>执行单次命令行任务（支持管道 stdin 输入）</td>
+              <td><code>--runtime</code>, <code>--provider</code>, <code>--model</code>, <code>--base-url</code>, <code>--api-key</code>, <code>--mode</code>, <code>--reasoning-effort</code>, <code>--context-window</code>, <code>--output-format json</code>, <code>--max-steps</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che doctor</code></td>
+              <td>离线检查运行时、依赖工具与凭据就绪状态（不输出密钥明文）</td>
+              <td><code>--profile</code>, <code>--json</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che resume [id]</code></td>
+              <td>继续已有会话（支持进入 TUI 或单次 <code>-p</code> 执行）</td>
+              <td><code>-p "&lt;prompt&gt;"</code>, <code>--profile</code>, <code>--provider</code>, <code>--model</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che daemon</code></td>
+              <td>管理本地 JSON-RPC/SSE 后台服务</td>
+              <td><code>start|status|stop</code>, <code>--profile</code>, <code>--root</code>, <code>--port</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che sessions</code></td>
+              <td>列出已保存的分支会话</td>
+              <td><code>--profile</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che logs</code></td>
+              <td>离线筛选已脱敏的轮转统计日志</td>
+              <td><code>--level</code>, <code>--category</code>, <code>--limit</code>, <code>--json</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che self inspect|operate</code></td>
+              <td>只读状态检查与带审计记录的手动操作</td>
+              <td><code>--scope</code>, <code>--target</code>, <code>--params</code>, <code>--reason</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che schedule</code></td>
+              <td>管理与预览日历及条件公式定时任务</td>
+              <td><code>list|add|preview|remove</code>, <code>--expr</code>, <code>--count</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che config show</code></td>
+              <td>查看合并后的分层配置与当前档案目录</td>
+              <td><code>--profile</code></td>
+            </tr>
+            <tr>
+              <td><code>./bin/che acp</code></td>
+              <td>启动双向 stdio ACP 服务供外部编辑器接入</td>
+              <td><code>--runtime femacs|emacs|eliscript</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="topics-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="topics-title">按主题浏览</h2>
+          <p class="section-sub">点击分类筛选，或按 <code>/</code> 键快速搜索命令、参数与功能。</p>
+        </div>
+      </div>
+
+      <div class="filter-bar" data-eli-tools>
+        <div class="filter-chips" role="group" aria-label="按主题筛选用户文档">
+          <button type="button" class="filter-chip" data-doc-category="all" aria-pressed="true" data-eli-control disabled>全部 (12)</button>
+          <button type="button" class="filter-chip" data-doc-category="workbenches" aria-pressed="false" data-eli-control disabled>工作台 (3)</button>
+          <button type="button" class="filter-chip" data-doc-category="sessions" aria-pressed="false" data-eli-control disabled>会话与安全 (3)</button>
+          <button type="button" class="filter-chip" data-doc-category="observability" aria-pressed="false" data-eli-control disabled>可观测性 (2)</button>
+          <button type="button" class="filter-chip" data-doc-category="profiles" aria-pressed="false" data-eli-control disabled>多档案与 MCP (2)</button>
+          <button type="button" class="filter-chip" data-doc-category="automation" aria-pressed="false" data-eli-control disabled>自动化与 ACP (2)</button>
+        </div>
+        <div class="filter-controls">
+          <input type="search" class="search-input" placeholder="搜索文档（如 emacs、cron、档案）..." aria-label="搜索用户文档" data-doc-search data-eli-control disabled>
+          <span class="count-label" data-doc-count>12 / 12 项</span>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="emacs 工作台 m-x che markdown 复制 shelf 按钮 编辑器工具">
+          <span class="card-tag">工作台</span>
+          <h3>Emacs 工作台（<code>M-x che</code>）</h3>
+          <p>在 FEmacs 0.0.4 / GNU Emacs 31/32 内提供单缓冲统一对话流与底部可编辑输入区。流式输出时保持历史稳定、保留草稿光标与滚动锁定，内置无损原始 Markdown 复制、15+ 语言语法高亮、行内 <code>[Allow]/[Session]/[Deny]</code> 审批按钮、可折叠 Work Shelf（<code>[Open]/[Diff]</code>）、<code>che-log-view</code> 与 6 个反向编辑器工具（含 <code>emacs_apply_diff_review</code>）。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="tui 终端 utf8 copy files steps logs expand osc52 审批">
+          <span class="card-tag">工作台</span>
+          <h3>终端 TUI（<code>./bin/che tui</code>）</h3>
+          <p>全屏交互式终端界面，支持自动适应窗口尺寸、方向键/历史/多行输入编辑、实时工具输出尾部预览、交互式 <code>[y/a/n]</code> 审批条、CJK 对齐表格、系统剪贴板与 OSC-52 回退，以及 <code>/copy</code>、<code>/files</code>、<code>/steps</code>、<code>/logs</code>、<code>/expand</code>、<code>/compact</code>、<code>/branch</code>、<code>/model</code>、<code>/effort</code> 和 <code>/clear</code> 等斜杠命令。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="workbenches" data-doc-keywords="cli run 单次 json runtime eliscript emacs 参数">
+          <span class="card-tag">工作台</span>
+          <h3>单次 CLI（<code>./bin/che run</code>）</h3>
+          <p>适合在脚本或 CI 流水线中通过 <code>./bin/che run "&lt;prompt&gt;"</code> 直接调用。支持 <code>--provider</code>、<code>--model</code>、<code>--mode</code>、<code>--profile</code>、<code>--cwd</code>、<code>--max-steps</code>、<code>--output-format json</code>，并可通过 <code>--runtime eliscript</code> 在 GNU Emacs 与 Eliscript 之间自由切换。</p>
+        </article>
+
+        <article class="card" id="sessions" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="session jsonl 恢复 分支 resume branch fork rewind 压缩">
+          <span class="card-tag">会话与安全</span>
+          <h3>树状分支会话与自动压缩</h3>
+          <p>每段对话都以可崩溃恢复的只追加 JSONL 树状记录保存。使用 <code>./bin/che sessions</code> 查看历史、<code>./bin/che resume</code> 随时续接。长会话自动冻结稳定前缀以提升缓存命中率，并在接近上下文上限前自动总结较早轮次。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="安全 审批 策略 readonly default auto-workspace full-auto 接管">
+          <span class="card-tag">会话与安全</span>
+          <h3>审批模式与人工接管</h3>
+          <p>提供四种确定性审批模式：<code>readonly</code>（仅只读查看）、<code>default</code>（写入/命令/网络/外部工具前询问）、<code>auto-workspace</code>（自动放行当前工作区内编辑）与 <code>full-auto</code>。任何人工介入都会触发接管屏障，立即使过期的自动计划失效。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="sessions" data-doc-keywords="配置 凭据 溢写 config authinfo env proxy 代理 重试">
+          <span class="card-tag">会话与安全</span>
+          <h3>配置分层、凭据代理与大输出溢写</h3>
+          <p>配置按 <code>~/.che/config.el</code> → <code>~/.che/profiles/&lt;p&gt;/config.el</code> → <code>.che/config.local.el</code> 分层生效，可通过 <code>./bin/che config show</code> 或 <code>./bin/che doctor</code> 查看。密钥支持 <code>--api-key</code>、环境变量、<code>auth-source</code> 与 <code>~/.authinfo</code>；<code>--base-url</code> 可覆盖任意兼容网关并支持标准 <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>/<code>NO_PROXY</code>。遇到临时 <code>429</code>/<code>5xx</code>、超时或流中断会自动退避重试；超长命令输出自动溢写落盘并保留首尾摘要。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="observability" data-doc-keywords="统计 日志 telemetry logs 步数 ttft 思考 token 缓存 diff 筛选">
+          <span class="card-tag">可观测性</span>
+          <h3>执行统计与可筛选日志</h3>
+          <p>每轮对话完整记录步数、耗时、首字延迟、思考时长与深度、工具调用次数与种类、Token 与缓存复用以及文件改动统计。统计数据严格隔离在模型 Prompt 之外，写入脱敏轮转日志，可随时通过 <code>./bin/che logs --level ... --category ...</code> 离线查询。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="observability" data-doc-keywords="自检 自操作 离线 self inspect operate 手动接管">
+          <span class="card-tag">可观测性</span>
+          <h3>状态自检与离线手动控制</h3>
+          <p>即使在断网或无可用模型时，也可通过 <code>./bin/che self inspect</code> 查看各子系统健康状态，并用 <code>./bin/che self operate</code> 触发带审计记录的维护动作——与 Agent 共用同一份能力注册表。</p>
+        </article>
+
+        <article class="card" id="profiles" data-doc-item data-doc-category-tag="profiles" data-doc-keywords="档案 隔离 profile personal work team 记忆 sqlite fts5">
+          <span class="card-tag">多档案与 MCP</span>
+          <h3>多档案隔离与本地记忆</h3>
+          <p>通过 <code>--profile personal</code>、<code>--profile work</code> 或 <code>--profile team-&lt;name&gt;</code> 将会话、Skill、定时任务与记忆在磁盘和运行时完全隔开。记忆体系结合带衰减的情景记忆、可编辑 Markdown 笔记、只读知识挂载、敏感信息拦截与可重建的 SQLite FTS5 全文检索。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="profiles" data-doc-keywords="规则 agents skills mcp stdio http 搜索 延迟加载">
+          <span class="card-tag">多档案与 MCP</span>
+          <h3>项目规则、Skill 与 MCP 工具</h3>
+          <p>自动加载项目 <code>AGENTS.md</code> 指令链，按需索引 <code>SKILL.md</code> 技能包，并接入外部 stdio 或 HTTP/SSE MCP 服务；当外部工具数量超过阈值时自动切换为按需检索激活，避免占用上下文空间。</p>
+        </article>
+
+        <article class="card" id="automation" data-doc-item data-doc-category-tag="automation" data-doc-keywords="调度 定时 schedule cron 节假日 工作日 公式 dsl heartbeat webhook">
+          <span class="card-tag">自动化与 ACP</span>
+          <h3>日历公式调度与安静自动化</h3>
+          <p>通过 <code>./bin/che schedule</code> 定义灵活的定时任务：单次触发、固定周期、扩展 Cron（<code>L/W/#</code>）、可插拔节假日/调休规则与顺延策略，以及安全的无 <code>eval</code> 条件公式（如 <code>(and (workday?) (not (holiday?)))</code>）。搭配静默 Heartbeat 与 HMAC 鉴权 Webhook 实现低打扰自动化。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="automation" data-doc-keywords="acp daemon rpc sse 子代理 subagent fork mailbox 取消">
+          <span class="card-tag">自动化与 ACP</span>
+          <h3>本地后台服务、双向 ACP 与子代理</h3>
+          <p>通过 <code>./bin/che acp</code> 接入外部编辑器并支持流中即时取消，使用本地 JSON-RPC/SSE 后台服务（带 Bearer 鉴权与断线补帧），并通过持久邮箱与共享前缀缓存的 <code>prefix-fork</code> 子代理分派并行任务。</p>
+        </article>
+      </div>
+
+      <p class="section-sub" data-doc-empty hidden>没有匹配当前筛选条件的文档条目。</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-links">
+        <a class="footer-brand brand-wordmark" href="index.html">CH<span class="brand-dot">.</span><span class="brand-e">E</span></a>
+        <a href="https://github.com/femacs/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 协议</a>
+        <a href="https://github.com/femacs/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/femacs/che" target="_blank" rel="noopener">代码仓库</a>
+      </div>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.6 · 加载中</span>
+    </div>
+  </footer>
+
+  <script type="text/eliscript" src="../site.eli"></script>
+  <script type="module">
+    try {
+      const base = "https://unpkg.com/eliscript@0.1.6";
+      const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
+      await mountEliscriptScripts(document);
+    } catch (error) {
+      document.querySelector("[data-eli-status-text]").textContent = "静态预览 · Eliscript 暂不可用";
+      console.error("Eliscript site initialization failed", error);
+    }
+  </script>
+</body>
+</html>

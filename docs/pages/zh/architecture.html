@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>产品设计 — CH.E</title>
+  <meta name="description" content="CH.E 的宏观产品设计：清晰分层结构、纯 Lisp 双宿主运行时、模块化作用域能力、状态自省与离线控制、无损流式 Markdown 与多档案隔离。">
+  <link rel="icon" type="image/png" href="../assets/favicon.png">
+  <link rel="apple-touch-icon" href="../assets/logo.png">
+  <link rel="stylesheet" href="../assets/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.6/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.6/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到正文</a>
+  <header class="site-header">
+    <div class="shell site-header-inner">
+      <a class="brand" href="index.html" aria-label="CH.E 首页">
+        <img width="32" height="32" src="../assets/logo.png" alt="">
+        <span class="brand-wordmark">CH<span class="brand-dot">.</span><span class="brand-e">E</span></span>
+      </a>
+      <nav class="site-nav" aria-label="主导航">
+        <a href="index.html">概览</a>
+        <a href="guide.html">快速上手</a>
+        <a href="docs.html">用户文档</a>
+        <a href="architecture.html" aria-current="page">产品设计</a>
+      </nav>
+      <div class="header-actions">
+        <a class="source-link" href="../architecture.html" lang="en">English</a>
+        <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main-content">
+    <section class="page-hero">
+      <p class="eyebrow">产品设计 · 核心理念与结构</p>
+      <h1>一套纯 Lisp 内核，<em>多种工作方式</em>。</h1>
+      <p class="lede">CH.E 在设计上始终保持克制与清晰：明确的层次边界让每种交互界面保持轻量一致，模块化能力让状态在不同档案与宿主之间干净隔离。</p>
+    </section>
+
+    <section class="section" aria-labelledby="layers-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="layers-title">四层产品结构</h2>
+          <p class="section-sub">依赖方向严格从左到右：运行形态 → 交互界面 → 核心能力 → 双宿主运行时。</p>
+        </div>
+      </div>
+      <div class="flow-grid">
+        <div class="flow-step">
+          <span class="flow-label">01 · 运行形态</span>
+          <h3>随处可用</h3>
+          <p>同一组模块即可组装为终端 CLI/TUI、原生 Emacs 客户端、后台 RPC 服务或 stdio ACP 服务端。</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">02 · 交互界面</span>
+          <h3>统一入口</h3>
+          <p>为 CLI、终端界面、Emacs 工作台、HTTP/SSE 接口、ACP 协议与 Webhook 提供轻量一致的入口。</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">03 · 核心能力</span>
+          <h3>共享功能</h3>
+          <p>任务循环、树状分支会话、执行统计、流式 Markdown、本地记忆、Skill、MCP 与定时调度。</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">04 · 双宿主运行时</span>
+          <h3>Emacs 与 Eliscript</h3>
+          <p>一套纯 Lisp 代码同时覆盖 FEmacs 0.0.4、GNU Emacs 31/32 与独立 Eliscript 0.1.6。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="design-decisions-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="design-decisions-title">关键设计原则</h2>
+          <p class="section-sub">点击分类筛选核心设计维度，或按 <code>/</code> 键快速搜索。</p>
+        </div>
+      </div>
+
+      <div class="filter-bar" data-eli-tools>
+        <div class="filter-chips" role="group" aria-label="按维度筛选设计原则">
+          <button type="button" class="filter-chip" data-doc-category="all" aria-pressed="true" data-eli-control disabled>全部 (6)</button>
+          <button type="button" class="filter-chip" data-doc-category="runtime" aria-pressed="false" data-eli-control disabled>运行时与能力 (2)</button>
+          <button type="button" class="filter-chip" data-doc-category="control" aria-pressed="false" data-eli-control disabled>控制与上下文 (2)</button>
+          <button type="button" class="filter-chip" data-doc-category="scale" aria-pressed="false" data-eli-control disabled>渲染与隔离 (2)</button>
+        </div>
+        <div class="filter-controls">
+          <input type="search" class="search-input" placeholder="搜索设计原则..." aria-label="搜索设计原则" data-doc-search data-eli-control disabled>
+          <span class="count-label" data-doc-count>6 / 6 项</span>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <article class="card" data-doc-item data-doc-category-tag="runtime" data-doc-keywords="双宿主 emacs eliscript lisp 便携 统一">
+          <span class="card-tag">运行时</span>
+          <h3>1. 双宿主纯 Lisp 运行时</h3>
+          <p>全部功能基于 FEmacs 0.0.4 / GNU Emacs 31/32 与 Eliscript 0.1.6 的公共词法作用域子集编写，无需分别维护编辑器版与命令行版两套代码，在 Emacs 内与终端中拥有完全一致的体验。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="runtime" data-doc-keywords="模块化 作用域 插件 生命周期 替换 代理">
+          <span class="card-tag">能力体系</span>
+          <h3>2. 模块化作用域能力</h3>
+          <p>工具、模型服务与外部集成通过明确的作用域与接口契约注册，避免隐藏全局状态。能力停用时自动完成资源回收，支持安全替换，并在本地直连与远程 RPC 之间透明切换。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="control" data-doc-keywords="自省 自操作 离线 手动接管 审计">
+          <span class="card-tag">自省与控制</span>
+          <h3>3. 状态自省与离线控制</h3>
+          <p>每个子系统都暴露清晰的元信息、实时健康状态与带审计记录的操作入口。状态变更经过结构化校验，断网时依然可以通过命令行和 Emacs 命令由人工完全掌控。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="control" data-doc-keywords="会话 jsonl 缓存 前缀 压缩 统计 隔离">
+          <span class="card-tag">上下文与统计</span>
+          <h3>4. 树状分支会话与纯净 Prompt 统计</h3>
+          <p>只追加的对话日志让分支、恢复与回溯轻而易举。系统前缀保持稳定以最大化缓存复用，丰富的执行耗时、思考与工具统计严格隔绝在模型 Prompt 之外。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="scale" data-doc-keywords="markdown ansi emacs 无损 复制 表格 公式">
+          <span class="card-tag">渲染体验</span>
+          <h3>5. 无损流式 Markdown 渲染</h3>
+          <p>同一套增量 Markdown 引擎同时服务于终端着色输出与原生 GNU Emacs 缓冲区，在视觉排版底层完整保留原始 Markdown 源码，复制或保存永远不会丢失格式。</p>
+        </article>
+
+        <article class="card" data-doc-item data-doc-category-tag="scale" data-doc-keywords="档案 隔离 记忆 fts5 acp 子代理 调度 公式">
+          <span class="card-tag">隔离与自动化</span>
+          <h3>6. 多档案物理隔离与安全公式调度</h3>
+          <p>工作、个人与团队档案在磁盘目录与运行时作用域双重隔开，避免跨场景记忆串扰。自动化将扩展日历、可插拔节假日规则与无 <code>eval</code> 安全条件公式组合为可预期的定时任务与安静心跳。</p>
+        </article>
+      </div>
+
+      <p class="section-sub" data-doc-empty hidden>没有匹配当前筛选条件的设计原则。</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-links">
+        <a class="footer-brand brand-wordmark" href="index.html">CH<span class="brand-dot">.</span><span class="brand-e">E</span></a>
+        <a href="https://github.com/femacs/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 协议</a>
+        <a href="https://github.com/femacs/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/femacs/che" target="_blank" rel="noopener">代码仓库</a>
+      </div>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.6 · 加载中</span>
+    </div>
+  </footer>
+
+  <script type="text/eliscript" src="../site.eli"></script>
+  <script type="module">
+    try {
+      const base = "https://unpkg.com/eliscript@0.1.6";
+      const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
+      await mountEliscriptScripts(document);
+    } catch (error) {
+      document.querySelector("[data-eli-status-text]").textContent = "静态预览 · Eliscript 暂不可用";
+      console.error("Eliscript site initialization failed", error);
+    }
+  </script>
+</body>
+</html>

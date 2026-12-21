@@ -76,6 +76,9 @@
   (defun lowered (value)
     (js-call (js-call (str value) :trim) :toLowerCase))
 
+  (defun zh-page? ()
+    (js-call (lowered (attr (field page "documentElement") "lang")) :startsWith "zh"))
+
   ;; --------------------------------------------------- workflow command tabs
 
   (defun choose-workflow (button tabs panels)
@@ -146,11 +149,11 @@
                            (js-call (copy-to-clipboard (text-of source)) :then
                                     (lambda (unused)
                                       (set-attr button "data-copied" "true")
-                                      (set-text button "Copied")
+                                      (set-text button (if (zh-page?) "已复制" "Copied"))
                                       (restore-copy-label button initial-label))
                                     (lambda (error)
                                       (set-attr button "data-copied" "false")
-                                      (set-text button "Select text")
+                                      (set-text button (if (zh-page?) "手动复制" "Select text"))
                                       (restore-copy-label button initial-label)))))))))))
 
   ;; --------------------------------------------- component & spec filter hub
@@ -174,7 +177,7 @@
                 (when matches
                   (setq visible (1+ visible))))))
       (when (present? counter)
-        (set-text counter (str visible " / " total " items")))
+        (set-text counter (str visible " / " total (if (zh-page?) " 项" " items"))))
       (when (present? empty)
         (set-hidden empty (not (= visible 0))))))
 
@@ -238,7 +241,7 @@
             (set-attr pill "data-eli-ready" "true")))
     (each (nodes "[data-eli-status-text]")
           (lambda (label)
-            (set-text label "Eliscript 0.1.6 · live"))))
+            (set-text label (if (zh-page?) "Eliscript 0.1.6 · 实时运行" "Eliscript 0.1.6 · live")))))
 
   (defun start ()
     (bind-workflow-tabs)

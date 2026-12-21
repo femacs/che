@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>快速上手 — CH.E</title>
+  <meta name="description" content="安装 CH.E、配置模型密钥、启动终端 TUI 或 GNU Emacs 工作台、查看脱敏日志并预览公式化定时任务。">
+  <link rel="icon" type="image/png" href="../assets/favicon.png">
+  <link rel="apple-touch-icon" href="../assets/logo.png">
+  <link rel="stylesheet" href="../assets/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.6/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.6/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到正文</a>
+  <header class="site-header">
+    <div class="shell site-header-inner">
+      <a class="brand" href="index.html" aria-label="CH.E 首页">
+        <img width="32" height="32" src="../assets/logo.png" alt="">
+        <span class="brand-wordmark">CH<span class="brand-dot">.</span><span class="brand-e">E</span></span>
+      </a>
+      <nav class="site-nav" aria-label="主导航">
+        <a href="index.html">概览</a>
+        <a href="guide.html" aria-current="page">快速上手</a>
+        <a href="docs.html">用户文档</a>
+        <a href="architecture.html">产品设计</a>
+      </nav>
+      <div class="header-actions">
+        <a class="source-link" href="../guide.html" lang="en">English</a>
+        <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main-content">
+    <section class="page-hero">
+      <p class="eyebrow">快速上手 · 终端与 GNU Emacs</p>
+      <h1>两分钟启动并上手 <em>CH.E</em>。</h1>
+      <p class="lede">克隆仓库并配置模型 API 密钥，即可在终端交互界面、脚本命令行或 GNU Emacs 31/32 中直接运行。</p>
+    </section>
+
+    <section class="section" aria-labelledby="setup-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="setup-title">1. 克隆与配置</h2>
+          <p class="section-sub">需要 FEmacs 0.0.4 / GNU Emacs 31/32（默认 CLI 宿主）或 Eliscript 0.1.6（通过 <code>--runtime eliscript</code> 切换）。密钥自动从 <code>--api-key</code>、环境变量、<code>auth-source</code> 或 <code>~/.authinfo</code> 解析；自定义接口地址使用 <code>--base-url</code>。</p>
+        </div>
+      </div>
+      <div class="quick-strip">
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>克隆仓库并自检环境</span>
+            <button type="button" class="copy-button" data-copy-target="#cmd-setup" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="cmd-setup">git clone https://github.com/femacs/che.git
+cd che
+./bin/che doctor
+./bin/che config show</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>可选默认配置 <code>~/.che/config.el</code></span>
+            <button type="button" class="copy-button" data-copy-target="#cmd-config" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="cmd-config">;; ~/.che/config.el（或 ~/.che/profiles/work/config.el）
+(setq che-default-provider 'openai
+      che-default-model "gpt-5"
+      che-default-approve-mode 'auto-workspace)</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="workbench" aria-labelledby="workflow-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="workflow-title">2. 选择你的工作界面</h2>
+          <p class="section-sub">点击下方标签切换终端 TUI、单次 CLI、GNU Emacs 工作台以及 ACP 与定时调度示例。</p>
+        </div>
+      </div>
+
+      <div class="workflow-panel-card" data-workflow-group>
+        <div class="workflow-tabs-bar" role="tablist" aria-label="工作流标签">
+          <button type="button" class="filter-chip" role="tab" aria-selected="true" data-workflow-tab="tui">终端 TUI</button>
+          <button type="button" class="filter-chip" role="tab" aria-selected="false" data-workflow-tab="cli">单次 CLI</button>
+          <button type="button" class="filter-chip" role="tab" aria-selected="false" data-workflow-tab="emacs">GNU Emacs</button>
+          <button type="button" class="filter-chip" role="tab" aria-selected="false" data-workflow-tab="acp">ACP 与调度</button>
+        </div>
+
+        <div class="code-card" data-workflow-panel="tui">
+          <div class="code-card-head">
+            <span>全屏交互式终端界面（UTF-8）</span>
+            <button type="button" class="copy-button" data-copy-target="#wf-tui" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="wf-tui">./bin/che tui --profile default
+# 常用斜杠命令：
+#   /copy   复制最新 Markdown 回复（支持系统剪贴板与 OSC-52）
+#   /files  查看本轮改动文件与增删统计
+#   /steps  查看步数与各阶段耗时
+#   /logs   实时筛选运行日志</code></pre>
+        </div>
+
+        <div class="code-card" data-workflow-panel="cli" hidden>
+          <div class="code-card-head">
+            <span>适合脚本与管道的单次命令执行</span>
+            <button type="button" class="copy-button" data-copy-target="#wf-cli" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="wf-cli"># 默认 GNU Emacs 宿主，只读分析仓库
+./bin/che run --mode readonly "Inspect README.md and summarize the layout."
+
+# 切换为 Eliscript 宿主，并输出结构化 JSON 结果与统计
+./bin/che run --runtime eliscript --output-format json "Summarize recent changes."</code></pre>
+        </div>
+
+        <div class="code-card" data-workflow-panel="emacs" hidden>
+          <div class="code-card-head">
+            <span>原生 FEmacs 0.0.4 / GNU Emacs 31/32 工作台（<code>init.el</code>）</span>
+            <button type="button" class="copy-button" data-copy-target="#wf-emacs" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="wf-emacs">(add-to-list 'load-path "/path/to/che")
+(require 'che)
+
+;; M-x che            打开统一对话工作台与可折叠 Work Shelf
+;; M-x che-log-view   打开结构化实时日志筛选界面
+;; 每轮操作按钮：      [Copy] [耗时/步数] [工具] [文件] [Raw]</code></pre>
+        </div>
+
+        <div class="code-card" data-workflow-panel="acp" hidden>
+          <div class="code-card-head">
+            <span>双向 ACP 服务与公式化定时预览</span>
+            <button type="button" class="copy-button" data-copy-target="#wf-acp" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="wf-acp"># 启动双向 stdio ACP 服务供外部编辑器接入
+./bin/che acp
+
+# 预览未来 5 个工作日（排除节假日）的触发时间
+./bin/che schedule preview --expr '(and (workday?) (not (holiday?)))' --count 5
+
+# 查看指定档案下已保存的定时任务
+./bin/che schedule list --profile work</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="logs" aria-labelledby="logs-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="logs-title">3. 会话续接、日志筛选与离线自控</h2>
+          <p class="section-sub">随时恢复历史分支会话、按级别检索脱敏日志，或在无网环境下执行系统健康检查与手动维护操作。</p>
+        </div>
+      </div>
+
+      <div class="code-card">
+        <div class="code-card-head">
+          <span>会话管理、结构化日志与手动检查</span>
+          <button type="button" class="copy-button" data-copy-target="#cmd-logs" data-eli-control disabled>复制</button>
+        </div>
+        <pre><code id="cmd-logs">./bin/che sessions
+./bin/che resume
+./bin/che logs --level warn --limit 30 --json
+./bin/che self inspect --scope assembly
+./bin/che self operate health_check --reason "Manual verification"</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-links">
+        <a class="footer-brand brand-wordmark" href="index.html">CH<span class="brand-dot">.</span><span class="brand-e">E</span></a>
+        <a href="https://github.com/femacs/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 协议</a>
+        <a href="https://github.com/femacs/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/femacs/che" target="_blank" rel="noopener">代码仓库</a>
+      </div>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.6 · 加载中</span>
+    </div>
+  </footer>
+
+  <script type="text/eliscript" src="../site.eli"></script>
+  <script type="module">
+    try {
+      const base = "https://unpkg.com/eliscript@0.1.6";
+      const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
+      await mountEliscriptScripts(document);
+    } catch (error) {
+      document.querySelector("[data-eli-status-text]").textContent = "静态预览 · Eliscript 暂不可用";
+      console.error("Eliscript site initialization failed", error);
+    }
+  </script>
+</body>
+</html>

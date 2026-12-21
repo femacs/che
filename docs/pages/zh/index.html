@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>CH.E — 原生 Emacs 工作台与通用 AI Agent 引擎</title>
+  <meta name="description" content="CH.E (che) 是一款纯 Lisp 编写的 AI-Native 通用 Agent 引擎与原生 GNU Emacs 工作台，同时运行于 FEmacs/GNU Emacs 与 Eliscript。">
+  <link rel="icon" type="image/png" href="../assets/favicon.png">
+  <link rel="apple-touch-icon" href="../assets/logo.png">
+  <link rel="stylesheet" href="../assets/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "eliscript/platform/browser": "https://unpkg.com/eliscript@0.1.6/platform/browser.mjs",
+        "eliscript/": "https://unpkg.com/eliscript@0.1.6/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到正文</a>
+  <header class="site-header">
+    <div class="shell site-header-inner">
+      <a class="brand" href="index.html" aria-label="CH.E 首页">
+        <img width="32" height="32" src="../assets/logo.png" alt="">
+        <span class="brand-wordmark">CH<span class="brand-dot">.</span><span class="brand-e">E</span></span>
+      </a>
+      <nav class="site-nav" aria-label="主导航">
+        <a href="index.html" aria-current="page">概览</a>
+        <a href="guide.html">快速上手</a>
+        <a href="docs.html">用户文档</a>
+        <a href="architecture.html">产品设计</a>
+      </nav>
+      <div class="header-actions">
+        <a class="source-link" href="../../index.html" lang="en">English</a>
+        <a class="source-link" href="https://github.com/femacs/che" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main-content">
+    <section class="hero" aria-labelledby="hero-heading">
+      <div>
+        <p class="eyebrow"><span class="dot-live" aria-hidden="true"></span> FEmacs 0.0.4 · GNU Emacs 31/32 · Eliscript 0.1.6</p>
+        <h1 id="hero-heading">AI-Native 通用 <em>Agent 引擎</em>与原生 Emacs 工作台。</h1>
+        <p class="lede">
+          一套纯 Lisp 代码同时驱动交互式 GNU Emacs 工作台、全屏终端界面、可脚本化命令行、后台 RPC 服务、ACP 编辑器接入、多档案隔离记忆与公式化定时调度。
+        </p>
+        <div class="hero-actions">
+          <a class="primary-button" href="#quick-start-strip">快速开始 <span aria-hidden="true">↓</span></a>
+          <a class="secondary-button" href="docs.html">用户文档</a>
+          <a class="secondary-button" href="architecture.html">产品设计</a>
+        </div>
+        <p class="system-note">1PL-1.0 开源协议 · 纯 Lisp 实现 · 原生 Emacs 工作台与独立 CLI / TUI</p>
+      </div>
+
+      <div class="workbench-card" data-workflow-group>
+        <div class="workbench-bar">
+          <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>CH.E · 交互形态</span>
+        </div>
+        <div class="workbench-tabs" role="tablist" aria-label="CH.E 运行模式">
+          <button type="button" class="workbench-tab" role="tab" aria-selected="true" data-workflow-tab="cli">终端 CLI / TUI</button>
+          <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-workflow-tab="emacs">Emacs 工作台</button>
+          <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-workflow-tab="schedule">定时调度</button>
+        </div>
+        <div class="workbench-panel" data-workflow-panel="cli">
+          <pre><code><span class="tk-muted">$</span> ./bin/che run --mode readonly "Summarize the repository layout."
+<span class="tk-accent">◆ glob</span> lisp/**/*.el
+<span class="tk-accent">◆ read</span> README.md
+<span class="tk-ok">✓ Summarized project layout cleanly without editing files.</span></code></pre>
+          <div class="telemetry-strip">
+            <span>步数 3</span>
+            <span>首字 310ms</span>
+            <span>思考 420ms</span>
+            <span>工具 2（2 类）</span>
+            <span>缓存 88%</span>
+            <span>变更 +0 -0</span>
+          </div>
+        </div>
+        <div class="workbench-panel" data-workflow-panel="emacs" hidden>
+          <pre><code><span class="tk-accent">M-x che</span>  <span class="tk-muted">;; 原生 GNU Emacs 工作台</span>
+<span class="tk-ok">[Work Shelf]</span> session/active  mode: auto-workspace  profile: work
+<span class="tk-muted">流式 Markdown 渲染，支持无损复制原文与折叠代码块</span>
+<span class="tk-pink">[Copy]</span>  <span class="tk-pink">[⏱ 1.8s]</span>  <span class="tk-pink">[⚙ 4 tools]</span>  <span class="tk-pink">[📁 2 files]</span>  <span class="tk-pink">[Raw]</span></code></pre>
+          <div class="telemetry-strip">
+            <span>实时流式输出</span>
+            <span>编辑器缓冲区工具</span>
+            <span>结构化日志筛选</span>
+          </div>
+        </div>
+        <div class="workbench-panel" data-workflow-panel="schedule" hidden>
+          <pre><code><span class="tk-muted">$</span> ./bin/che schedule preview \
+    --expr '(and (workday?) (not (holiday?)))' --count 3
+<span class="tk-ok">["2026-11-26T09:00:00Z",</span>
+<span class="tk-ok"> "2026-11-27T09:00:00Z",</span>
+<span class="tk-ok"> "2026-11-30T09:00:00Z"]</span></code></pre>
+          <div class="telemetry-strip">
+            <span>6 种触发模式</span>
+            <span>扩展 Cron L/W/#</span>
+            <span>节假日日历</span>
+            <span>安全条件公式</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quick-start-strip" aria-labelledby="qs-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="qs-title">快速开始</h2>
+          <p class="section-sub">直接在终端或 GNU Emacs 中启动；如需环境配置与更多命令，请查看 <a href="guide.html">快速上手指南</a>。</p>
+        </div>
+      </div>
+      <div class="quick-strip">
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>终端 TUI 与单次 CLI</span>
+            <button type="button" class="copy-button" data-copy-target="#home-cmd-cli" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="home-cmd-cli">git clone https://github.com/femacs/che.git &amp;&amp; cd che
+./bin/che tui
+# 或单次执行：./bin/che run --mode readonly "Inspect README.md"</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>FEmacs 0.0.4 / GNU Emacs 31/32 工作台</span>
+            <button type="button" class="copy-button" data-copy-target="#home-cmd-emacs" data-eli-control disabled>复制</button>
+          </div>
+          <pre><code id="home-cmd-emacs">(add-to-list 'load-path "/path/to/che")
+(require 'che)
+;; M-x che   （交互式工作台 + Work Shelf + 实时日志）</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="pillars-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="pillars-title">核心能力一览</h2>
+          <p class="section-sub">无论在 Emacs、终端还是后台自动化服务中，都共享同一套会话、安全策略与执行统计。</p>
+        </div>
+      </div>
+      <div class="grid-3">
+        <article class="card">
+          <span class="card-tag">工作台</span>
+          <h3>Emacs 与终端双栖</h3>
+          <p>既可在 GNU Emacs 中使用 <code>M-x che</code>、Work Shelf、无损 Markdown 复制与缓冲区工具协同，也可直接在终端运行全屏 TUI 与单次 CLI。</p>
+          <a class="card-link" href="guide.html">查看工作流 →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">会话与缓存</span>
+          <h3>树状分支会话与高命中前缀</h3>
+          <p>只追加（Append-Only）的 JSONL 对话树支持随时分支、恢复与自动压缩，结合大输出溢写保护与稳定系统前缀缓存，长时间协作依然流畅。</p>
+          <a class="card-link" href="docs.html#sessions">阅读用户文档 →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">可观测与控制</span>
+          <h3>全维度统计与离线手动接管</h3>
+          <p>精确记录每轮耗时、思考时长与深度、工具调用分布、缓存命中与文件改动，且绝不混入模型 Prompt；支持脱敏日志筛选与断网 <code>che self</code> 控制。</p>
+          <a class="card-link" href="guide.html#logs">日志与自控 →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">扩展机制</span>
+          <h3>模块化作用域能力</h3>
+          <p>工具、模型服务与外部集成按显式作用域注册与回收，支持安全替换，并可在本地直连或后台 RPC 服务间透明切换。</p>
+          <a class="card-link" href="architecture.html">了解产品设计 →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">档案与 MCP</span>
+          <h3>多档案隔离、Skill 与 MCP</h3>
+          <p><code>personal</code>、<code>work</code> 与 <code>team-*</code> 档案在磁盘与运行时完全隔离，各自拥有独立的记忆、全文检索索引、项目规则、Skill 与 MCP 服务。</p>
+          <a class="card-link" href="docs.html#profiles">配置多档案 →</a>
+        </article>
+        <article class="card">
+          <span class="card-tag">自动化</span>
+          <h3>ACP、后台服务与公式调度</h3>
+          <p>通过双向 ACP 协议接入其他编辑器，部署本地 RPC/SSE 后台服务，或用节假日、扩展 Cron 与安全条件公式编排灵活的定时任务。</p>
+          <a class="card-link" href="docs.html#automation">查看自动化 →</a>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="macro-strip-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="macro-strip-title">四层产品结构</h2>
+          <p class="section-sub">所有使用入口共用同一套会话、安全策略与核心能力，底层统一运行于纯 Lisp 双宿主环境。</p>
+        </div>
+        <a class="secondary-button" href="architecture.html">深入查看产品设计 →</a>
+      </div>
+      <div class="flow-grid">
+        <div class="flow-step">
+          <span class="flow-label">01 · 运行形态</span>
+          <h3>随处可用</h3>
+          <p>可作为终端 CLI/TUI、原生 Emacs 客户端、后台 RPC 服务或 ACP 编辑器服务端运行。</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">02 · 交互界面</span>
+          <h3>统一入口</h3>
+          <p>提供 Emacs 工作台、全屏终端界面、HTTP/SSE 接口、ACP 协议与 Webhook 接入。</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">03 · 核心能力</span>
+          <h3>共享功能</h3>
+          <p>任务循环、树状会话、执行统计、流式 Markdown、本地记忆、Skill、MCP 与调度器。</p>
+        </div>
+        <div class="flow-step">
+          <span class="flow-label">04 · 双宿主运行时</span>
+          <h3>Emacs 与 Eliscript</h3>
+          <p>同一套纯 Lisp 代码同时支持 FEmacs 0.0.4、GNU Emacs 31/32 与独立 Eliscript 0.1.6。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-links">
+        <a class="footer-brand brand-wordmark" href="index.html">CH<span class="brand-dot">.</span><span class="brand-e">E</span></a>
+        <a href="https://github.com/femacs/che/blob/master/LICENSE" target="_blank" rel="noopener">1PL-1.0 协议</a>
+        <a href="https://github.com/femacs/che/blob/master/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/femacs/che" target="_blank" rel="noopener">代码仓库</a>
+      </div>
+      <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.6 · 加载中</span>
+    </div>
+  </footer>
+
+  <script type="text/eliscript" src="../site.eli"></script>
+  <script type="module">
+    try {
+      const base = "https://unpkg.com/eliscript@0.1.6";
+      const { mountEliscriptScripts } = await import(`${base}/dist/browser/host.mjs`);
+      await mountEliscriptScripts(document);
+    } catch (error) {
+      document.querySelector("[data-eli-status-text]").textContent = "静态预览 · Eliscript 暂不可用";
+      console.error("Eliscript site initialization failed", error);
+    }
+  </script>
+</body>
+</html>
