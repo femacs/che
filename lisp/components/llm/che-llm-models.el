@@ -78,6 +78,12 @@ INFO keys: :context-window :max-output :capabilities :cost-in :cost-out
                                   :capabilities (vision tools caching)
                                   :cost-in 0.8 :cost-out 4.0 :cache-read-cost 0.08))
            ;; DeepSeek
+           ("deepseek-flash" . (:context-window 1048576 :max-output 393216
+                                :capabilities (vision thinking tools caching)
+                                :default-effort "high"))
+           ("deepseek-v4-pro" . (:context-window 1048576 :max-output 393216
+                                 :capabilities (vision thinking tools caching)
+                                 :default-effort "high"))
            ("deepseek-v4.1-flash" . (:context-window 128000 :max-output 16384
                                      :capabilities (thinking tools caching)
                                      :cost-in 0.2 :cost-out 0.6 :cache-read-cost 0.05

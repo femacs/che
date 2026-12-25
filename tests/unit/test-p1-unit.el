@@ -36,6 +36,18 @@
                                (che-usage-create :input 1000000 :cache-read 0 :output 1000000 :known-p t))))
     (should (and (numberp c) (> c 1.0) (< c 2.0)))))
 
+(ert-deftest che-p1-unit-current-deepseek-models-and-defaults ()
+  "Current DeepSeek model metadata and official provider default."
+  (should (= (che-llm-model-context-window "deepseek-flash") 1048576))
+  (should (= (che-llm-model-max-output "deepseek-flash") 393216))
+  (should (string= (che-llm-model-default-effort "deepseek-flash") "high"))
+  (should (memq 'vision (che-llm-model-capabilities "deepseek-flash")))
+  (should (= (che-llm-model-context-window "deepseek-v4-pro") 1048576))
+  (should (string= (plist-get (che-llm-get-provider "deepseek") :default-model)
+                   "deepseek-flash"))
+  (should (string= (plist-get (che-llm-get-provider "deepseek-intl") :default-model)
+                   "deepseek-flash")))
+
 (ert-deftest che-p1-unit-calibrated-tokens-and-working-set ()
   "Calibrated estimator weights CJK denser than ASCII; extracts active files."
   (let ((ascii-tok (che-context-compact--string-tokens (make-string 100 ?a)))

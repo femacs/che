@@ -56,7 +56,7 @@ SPEC supports `:protocol' (`openai', `openai-responses', `anthropic'),
    "deepseek"
    (list :protocol 'openai
          :base-url "https://api.deepseek.com/v1"
-         :default-model "deepseek-chat"
+         :default-model "deepseek-flash"
          :env-vars '("DEEPSEEK_API_KEY")
          :auth-hosts '("api.deepseek.com")
          :reasoning-replay 'all-assistant))
@@ -64,7 +64,7 @@ SPEC supports `:protocol' (`openai', `openai-responses', `anthropic'),
    "deepseek-intl"
    (list :protocol 'openai
          :base-url "https://api.deepseek.com/v1"
-         :default-model "deepseek-chat"
+         :default-model "deepseek-flash"
          :env-vars '("DEEPSEEK_INTL_API_KEY" "DEEPSEEK_API_KEY")
          :auth-hosts '("api.deepseek.com")
          :reasoning-replay 'all-assistant))
