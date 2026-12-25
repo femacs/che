@@ -1,11 +1,11 @@
-;;; che-base-emacs-ui.el --- Five-region incremental Emacs workbench UI -*- lexical-binding: t; -*-
+;;; che-base-emacs-ui.el --- Incremental Emacs workbench UI -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Implements 60ms coalesced O(tail) incremental stream rendering across five
-;; explicit Marker regions inside a single unified buffer:
+;; logical regions inside a single unified buffer:
 ;;   1. Header badge & profile strip (read-only)
 ;;   2. History transcript of committed turns (read-only, never rewritten)
-;;   3. Active streaming turn + stable Markdown prefix lock (read-only)
+;;   3. Active streaming turn: pending prompt echo, thinking, stable Markdown prefix lock (read-only)
 ;;   4. Collapsible input-adjacent Work Shelf (files, tools, approvals, staged)
 ;;   5. Editable bottom input draft page (native editing, cursor preserved)
 
@@ -25,7 +25,7 @@
   "Buffer-local workbench state plist.")
 
 (defvar-local che-base-emacs--regions nil
-  "Buffer-local plist of five Markers bounding the unified workbench layout.")
+  "Buffer-local plist of Markers bounding the unified workbench layout.")
 
 (defun che-base-emacs-ui--status-badge (status)
   "Render status badge using optional Emacs SVG or Dingbats fallback."
@@ -53,6 +53,18 @@
     (add-text-properties beg end
                          '(read-only t front-sticky (read-only) rear-nonsticky (read-only)))))
 
+(defun che-base-emacs-ui--pending-prompt-text (prompt)
+  "Return transcript text for a pending PROMPT, or an empty string."
+  (if (and (stringp prompt) (not (string-empty-p prompt)))
+      (format "> %s\n\n" prompt)
+    ""))
+
+(defun che-base-emacs-ui--insert-pending-prompt (prompt)
+  "Insert the active PROMPT echo into the current buffer."
+  (let ((txt (che-base-emacs-ui--pending-prompt-text prompt)))
+    (unless (string-empty-p txt)
+      (insert (propertize txt 'face 'bold)))))
+
 (defun che-base-emacs-ui-input-start ()
   "Return character position where the editable input area begins."
   (let ((m (plist-get che-base-emacs--regions :input-beg)))
@@ -72,6 +84,8 @@
   "Replace draft text inside editable input area of BUF with TEXT."
   (with-current-buffer (or buf (current-buffer))
     (let ((inhibit-read-only t)
+          (inhibit-modification-hooks t)
+          (buffer-undo-list t)
           (beg (che-base-emacs-ui-input-start)))
       (delete-region beg (point-max))
       (goto-char beg)
@@ -288,16 +302,18 @@
       (che-base-emacs-ui--ro beg (point)))))
 
 (defun che-base-emacs-ui--init-layout (buf st &optional preserved-input preserved-offset)
-  "Initialize all five Marker regions cleanly inside BUF for state ST."
+  "Initialize the workbench Marker regions cleanly inside BUF for state ST."
   (with-current-buffer buf
     (let ((inhibit-read-only t)
+          (inhibit-modification-hooks t)
+          (buffer-undo-list t)
           (raw-p (plist-get st :raw-mode))
           (prof (plist-get st :profile))
           (root-dir (plist-get st :root-dir))
           (turns (reverse (plist-get st :turns))))
       (erase-buffer)
       (let ((hb (copy-marker (point) nil)) he
-            tb te sb sth sse stail shelf-b shelf-e pb ib)
+            tb te pending-b pending-e sb sth sse stail shelf-b shelf-e pb ib)
         (che-base-emacs-ui--insert-header-content st)
         (setq he (copy-marker (point) nil))
         (che-base-emacs-ui--ro (marker-position hb) (marker-position he))
@@ -312,6 +328,10 @@
         (let ((sep-p (point)))
           (insert "\n")
           (che-base-emacs-ui--ro sep-p (point)))
+        (setq pending-b (copy-marker (point) nil))
+        (che-base-emacs-ui--insert-pending-prompt (plist-get st :pending-prompt))
+        (setq pending-e (copy-marker (point) nil))
+        (che-base-emacs-ui--ro (marker-position pending-b) (marker-position pending-e))
         (setq sb (copy-marker (point) nil))
         ;; Dedicated thinking zone marker before finalized Markdown stream blocks
         (let ((live-th (plist-get st :stream-thinking))
@@ -352,6 +372,7 @@
         (setq che-base-emacs--regions
               (list :header-beg hb :header-end he
                     :history-beg tb :history-end te
+                    :pending-beg pending-b :pending-end pending-e
                     :stream-beg sb :stream-think-end sth
                     :stream-stable-end sse :stream-end stail
                     :shelf-beg shelf-b :shelf-end shelf-e
@@ -362,7 +383,7 @@
         (goto-char (min (point-max) (+ (marker-position ib) (or preserved-offset 0))))))))
 
 (defun che-base-emacs-ui-render-now (buf &optional force-full)
-  "Update workbench BUF incrementally across five Marker regions.
+  "Update workbench BUF incrementally across its Marker regions.
 Never rewrites committed history turns unless FORCE-FULL is non-nil.
 Preserves bottom input draft, cursor offset, history point, and scroll lock."
   (when (buffer-live-p buf)
@@ -371,6 +392,10 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
              (regs che-base-emacs--regions)
              (old-in-beg (and regs (plist-get regs :input-beg)))
              (in-live (and (markerp old-in-beg) (marker-buffer old-in-beg)))
+             (pending-live (and (markerp (plist-get regs :pending-beg))
+                                (marker-buffer (plist-get regs :pending-beg))
+                                (markerp (plist-get regs :pending-end))
+                                (marker-buffer (plist-get regs :pending-end))))
              (cur-input (if in-live (buffer-substring-no-properties old-in-beg (point-max)) ""))
              (cur-pt (point))
              (in-input-p (or (not in-live) (>= cur-pt (marker-position old-in-beg))))
@@ -385,9 +410,11 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                       (get-buffer-window-list buf nil t))))
         (unwind-protect
             (progn
-              (if (or force-full (not in-live) (= (buffer-size) 0))
+              (if (or force-full (not in-live) (not pending-live) (= (buffer-size) 0))
                   (che-base-emacs-ui--init-layout buf st cur-input cur-offset)
                 (let* ((inhibit-read-only t)
+                       (inhibit-modification-hooks t)
+                       (buffer-undo-list t)
                        (raw-p (plist-get st :raw-mode))
                        (prof (plist-get st :profile))
                        (root-dir (plist-get st :root-dir))
@@ -396,6 +423,8 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                        (hb (plist-get regs :header-beg))
                        (he (plist-get regs :header-end))
                        (te (plist-get regs :history-end))
+                       (pbeg (plist-get regs :pending-beg))
+                       (pend (plist-get regs :pending-end))
                        (sb (plist-get regs :stream-beg))
                        (sth (or (plist-get regs :stream-think-end)
                                 (plist-get regs :stream-beg)))
@@ -425,6 +454,18 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                       (set-marker sth (marker-position sb))
                       (set-marker sse (marker-position sb))
                       (setq st (plist-put st :stream-stable-len 0))))
+                  ;; 2b. Keep the active prompt echo in sync with the run state.
+                  (let ((cur-pend (buffer-substring-no-properties
+                                   (marker-position pbeg) (marker-position pend)))
+                        (want-pend (che-base-emacs-ui--pending-prompt-text
+                                    (plist-get st :pending-prompt))))
+                    (unless (string= cur-pend want-pend)
+                      (che-base-emacs-ui--replace-region
+                       pbeg pend
+                       (lambda ()
+                         (che-base-emacs-ui--insert-pending-prompt
+                          (plist-get st :pending-prompt)))
+                       t)))
                   ;; 3. Incremental O(tail) streaming region update (isolated thinking zone)
                   (let ((live-th (or (plist-get st :stream-thinking) ""))
                         (live-txt (or (plist-get st :stream-text) "")))

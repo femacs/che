@@ -4,6 +4,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'che)
 (require 'che-host)
 (require 'che-types)
@@ -80,6 +81,74 @@
       (when (buffer-live-p buf) (kill-buffer buf))
       (when-let* ((d (plist-get rt :dispose))) (funcall d))
       (delete-directory tmp t))))
+
+(ert-deftest che-m1-emacs-workbench-echo-isolation-and-errors ()
+  "Pending prompt, sync failures, workbench isolation, and runtime cwd."
+  (let* ((tmp (make-temp-file "che-em-" t))
+         (other (make-temp-file "che-caller-" t))
+         (rt (che-assembly-emacs-client-create
+              (list :profile "em-ui" :cwd tmp :root-dir tmp)))
+         (buf nil)
+         captured)
+    (unwind-protect
+        (progn
+          (let ((default-directory other))
+            (setq buf (che-emacs-open rt "*che-test-echo*")))
+          (should (buffer-live-p buf))
+          (with-current-buffer buf
+            (should (string= default-directory
+                             (file-name-as-directory (expand-file-name tmp))))
+            ;; Workbench owns its faces and keeps global font-lock out.
+            (font-lock-mode 1)
+            (should-not font-lock-mode)
+            (should (get-text-property 1 'face))
+            ;; Internal UI writes must not fan out through after-change hooks.
+            (let ((hits 0))
+              (add-hook 'after-change-functions
+                        (lambda (&rest _) (setq hits (1+ hits))) nil t)
+              (setq che-base-emacs--state
+                    (plist-put che-base-emacs--state :status 'running))
+              (che-base-emacs-ui-render-now buf)
+              (should (= hits 0))))
+          ;;; A pending prompt is visible before the fake run completes.
+          (cl-letf (((symbol-function 'che-loop-run)
+                     (lambda (opts)
+                       (setq captured opts)
+                       (list :abort #'ignore :steer #'ignore
+                             :status (lambda () 'running)))))
+            (with-current-buffer buf
+              (che-emacs-send "pending test" (current-buffer))))
+          (with-current-buffer buf
+            (should (string-match-p (regexp-quote "> pending test")
+                                    (buffer-string)))
+            (should (eq (plist-get che-base-emacs--state :status) 'running)))
+          (let ((on-done (plist-get captured :on-done)))
+            (should (functionp on-done))
+            (funcall on-done (list :status 'done :answer "OK" :summary nil)))
+          (with-current-buffer buf
+            (should (eq (plist-get che-base-emacs--state :status) 'done))
+            (should-not (plist-get che-base-emacs--state :pending-prompt))
+            (should (= (length (plist-get che-base-emacs--state :turns)) 1))
+            (should (= (how-many (regexp-quote "> pending test")
+                                 (point-min) (point-max))
+                       1)))
+          ;;; Synchronous run-creation failures still finish the UI state.
+          (cl-letf (((symbol-function 'che-loop-run)
+                     (lambda (_opts) (error "mock send failure"))))
+            (with-current-buffer buf
+              (che-emacs-send "sync failure" (current-buffer))))
+          (with-current-buffer buf
+            (should (eq (plist-get che-base-emacs--state :status) 'error))
+            (should-not (plist-get che-base-emacs--state :pending-prompt))
+            (should (= (length (plist-get che-base-emacs--state :turns)) 2))
+            (should (string-match-p (regexp-quote "> sync failure")
+                                    (buffer-string)))
+            (should (string-match-p (regexp-quote "[error] mock send failure")
+                                    (buffer-string)))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (when-let* ((d (plist-get rt :dispose))) (funcall d))
+      (delete-directory tmp t)
+      (delete-directory other t))))
 
 (provide 'test-m1-emacs-workbench)
 ;;; test-m1-emacs-workbench.el ends here

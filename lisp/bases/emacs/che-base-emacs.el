@@ -37,9 +37,23 @@
     map)
   "Keymap for `che-workbench-mode'.")
 
+(defun che-workbench--suppress-font-lock ()
+  "Keep the CH.E workbench buffer free of global font-lock refontification.
+CH.E owns its text faces; font-lock unfontification would remove them."
+  (when (derived-mode-p 'che-workbench-mode)
+    (when (and (fboundp 'font-lock-mode)
+               (bound-and-true-p font-lock-mode))
+      (font-lock-mode -1))
+    (when (and (fboundp 'jit-lock-mode)
+               (bound-and-true-p jit-lock-mode))
+      (jit-lock-mode -1))))
+
 (define-derived-mode che-workbench-mode text-mode "CH.E"
   "Major mode for the unified `che' Emacs AI workbench."
-  (setq-local buffer-read-only nil))
+  (setq-local buffer-read-only nil)
+  (setq-local font-lock-defaults nil)
+  (add-hook 'font-lock-mode-hook #'che-workbench--suppress-font-lock nil t)
+  (che-workbench--suppress-font-lock))
 
 (defun che-emacs--tool-detail (args)
   "Return short human-readable detail from tool call ARGS alist."
@@ -70,6 +84,8 @@
                                    (or (che-types-alist-get cfg 'approve_mode) 'auto-workspace))
                     :root root-dir))))
     (with-current-buffer buf
+      (when (and (stringp cwd) (not (string-empty-p cwd)))
+        (setq default-directory (file-name-as-directory (expand-file-name cwd))))
       (che-workbench-mode)
       (setq che-base-emacs--state
             (list :runtime runtime
@@ -83,6 +99,7 @@
                   :stream-text ""
                   :stream-thinking ""
                   :stream-stable-len 0
+                  :pending-prompt nil
                   :active-tools nil
                   :pending-approval nil
                   :staged-attachments nil
@@ -278,6 +295,41 @@
                     (plist-put che-base-emacs--state :staged-attachments nil))
               (che-emacs-send prompt target)))))))))
 
+(defun che-emacs--commit-turn (target prompt res)
+  "Commit completed run RES for PROMPT into workbench TARGET."
+  (when (buffer-live-p target)
+    (with-current-buffer target
+      (let* ((st2 che-base-emacs--state)
+             (sum (plist-get res :summary))
+             (files (let ((fv (and sum (che-types-alist-get sum 'files_changed))))
+                      (if (vectorp fv) (append fv nil) fv)))
+             (err-str (plist-get res :error))
+             (raw-ans (or (plist-get res :answer) ""))
+             (display-ans (if (and (stringp err-str) (not (string-empty-p err-str)))
+                              (if (string-empty-p raw-ans)
+                                  (concat "[error] " err-str)
+                                (concat raw-ans "\n\n[error] " err-str))
+                            raw-ans))
+             (turn (list :prompt prompt
+                         :answer display-ans
+                         :summary sum)))
+        (when-let* ((tmr (plist-get st2 :render-timer)))
+          (che-host-timer-cancel tmr))
+        (setq st2 (plist-put st2 :turns (cons turn (plist-get st2 :turns))))
+        (when files
+          (setq st2 (plist-put st2 :recent-files files)))
+        (setq st2 (plist-put st2 :status (or (plist-get res :status) 'done)))
+        (setq st2 (plist-put st2 :stream-text ""))
+        (setq st2 (plist-put st2 :stream-thinking ""))
+        (setq st2 (plist-put st2 :stream-stable-len 0))
+        (setq st2 (plist-put st2 :active-tools nil))
+        (setq st2 (plist-put st2 :pending-approval nil))
+        (setq st2 (plist-put st2 :active-run nil))
+        (setq st2 (plist-put st2 :pending-prompt nil))
+        (setq st2 (plist-put st2 :render-timer nil))
+        (setq che-base-emacs--state st2))
+      (che-base-emacs-ui-render-now target))))
+
 (defun che-emacs-send (prompt &optional buf override-opts)
   "Submit PROMPT into `che' workbench BUF asynchronously."
   (interactive "sCH.E Prompt: ")
@@ -309,14 +361,16 @@
         (setq st (plist-put st :stream-text ""))
         (setq st (plist-put st :stream-thinking ""))
         (setq st (plist-put st :stream-stable-len 0))
+        (setq st (plist-put st :pending-prompt prompt))
         (setq st (plist-put st :active-tools nil))
         (setq st (plist-put st :pending-approval nil))
         (setq che-base-emacs--state st)
         (che-base-emacs-ui-render-now target)
         (let ((run-handle
-               (che-loop-run
-                (append
-                 (list :kernel (plist-get rt :kernel)
+               (condition-case err
+                   (che-loop-run
+                    (append
+                     (list :kernel (plist-get rt :kernel)
                        :self-registry (plist-get rt :self-registry)
                        :session sess
                        :prompt prompt
@@ -412,37 +466,20 @@
                                 (che-base-emacs-ui-schedule-render target))))))
                        :on-done
                        (lambda (res)
-                         (when (buffer-live-p target)
-                           (with-current-buffer target
-                             (let* ((st2 che-base-emacs--state)
-                                    (sum (plist-get res :summary))
-                                    (files (let ((fv (and sum (che-types-alist-get sum 'files_changed))))
-                                             (if (vectorp fv) (append fv nil) fv)))
-                                    (err-str (plist-get res :error))
-                                    (raw-ans (or (plist-get res :answer) ""))
-                                    (display-ans (if (and (stringp err-str) (not (string-empty-p err-str)))
-                                                     (if (string-empty-p raw-ans)
-                                                         (concat "[error] " err-str)
-                                                       (concat raw-ans "\n\n[error] " err-str))
-                                                   raw-ans))
-                                    (turn (list :prompt prompt
-                                                :answer display-ans
-                                                :summary sum)))
-                               (setq st2 (plist-put st2 :turns (cons turn (plist-get st2 :turns))))
-                               (when files
-                                 (setq st2 (plist-put st2 :recent-files files)))
-                               (setq st2 (plist-put st2 :status (or (plist-get res :status) 'done)))
-                               (setq st2 (plist-put st2 :stream-text ""))
-                               (setq st2 (plist-put st2 :stream-thinking ""))
-                               (setq st2 (plist-put st2 :stream-stable-len 0))
-                               (setq st2 (plist-put st2 :active-tools nil))
-                               (setq st2 (plist-put st2 :pending-approval nil))
-                               (setq st2 (plist-put st2 :active-run nil))
-                               (setq che-base-emacs--state st2))
-                             (che-base-emacs-ui-render-now target)))))
-                 override-opts))))
-          (setq che-base-emacs--state
-                (plist-put che-base-emacs--state :active-run run-handle))
+                         (che-emacs--commit-turn target prompt res)))
+                     override-opts))
+                 (error
+                  (when (buffer-live-p target)
+                    (che-emacs--commit-turn
+                     target prompt
+                     (list :status 'error :answer "" :summary nil
+                           :error (error-message-string err))))
+                  nil))))
+          (when (and run-handle
+                     (buffer-live-p target)
+                     (eq (plist-get che-base-emacs--state :status) 'running))
+            (setq che-base-emacs--state
+                  (plist-put che-base-emacs--state :active-run run-handle)))
           run-handle)))))
 
 (defun che-emacs-abort ()
