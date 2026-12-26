@@ -45,15 +45,16 @@
                 i (1+ i))))))
     (concat "\\`" rx "\\'")))
 
-(defun che-tools-search--collect-files (root &optional filter-fn cap)
-  "Collect bounded list of non-.git files under ROOT matching FILTER-FN."
+(defun che-tools-search--collect-files (root &optional filter-fn cap hidden)
+  "Collect up to CAP files under ROOT matching FILTER-FN.
+Include dotfiles if HIDDEN is non-nil."
   (let ((queue (list (directory-file-name (expand-file-name root))))
         (out nil)
         (limit (or cap 2000)))
     (while (and queue (< (length out) limit))
       (let ((dir (pop queue)))
         (when (file-directory-p dir)
-          (dolist (entry (sort (directory-files dir t "^[^.]\\|^\\.che\\'") #'string<))
+          (dolist (entry (sort (directory-files dir t (unless hidden "^[^.]\\|^\\.che\\'")) #'string<))
             (let ((base (file-name-nondirectory entry)))
               (unless (or (file-symlink-p entry) (member base '("." ".." ".git" "node_modules")))
                 (cond
@@ -71,6 +72,7 @@
                        (substring raw-pat 2)
                      raw-pat))
          (has-slash (and (string-search "/" norm-pat) t))
+         (hidden (or (string-prefix-p "." norm-pat) (string-search "/." norm-pat)))
          (anchored-slash (and has-slash (not (string-prefix-p "**/" norm-pat))))
          (base (expand-file-name
                 (or (che-types-alist-get args 'path) ".")
@@ -89,16 +91,12 @@
                 (finished nil)
                 (proc nil)
                 (rx (and anchored-slash (che-tools-search--glob-to-regexp norm-pat)))
-                (fd-argv (if has-slash
-                             (let ((fd-pat (if (string-prefix-p "**/" norm-pat)
-                                               norm-pat
-                                             (concat "**/" norm-pat))))
-                               (list fd "--type" "f" "--max-results"
-                                     (number-to-string (* 4 che-tools-search-max-matches))
-                                     "--full-path" "--glob" "--" fd-pat "."))
-                           (list fd "--type" "f" "--max-results"
-                                 (number-to-string che-tools-search-max-matches)
-                                 "--glob" "--" norm-pat "."))))
+                (fd-argv
+                 (append (list fd "--type" "f" "--max-results"
+                               (number-to-string (* (if has-slash 4 1) che-tools-search-max-matches)))
+                         (when hidden '("--hidden" "--exclude" ".git" "--exclude" "node_modules"))
+                         (when has-slash '("--full-path"))
+                         (list "--glob" "--" (if anchored-slash (concat "**/" norm-pat) norm-pat) "."))))
             (cl-labels
                 ((finish (code)
                    (unless finished
@@ -156,7 +154,7 @@
                                             (string-match-p rx rel)
                                           (or (string-match-p rx rel)
                                               (string-match-p rx (file-name-nondirectory f))))))
-                                    che-tools-search-max-matches)))
+                                    che-tools-search-max-matches hidden)))
                        (funcall done-fn
                                 (che-tool-result-create
                                  :call-id call-id :name "glob" :ok t

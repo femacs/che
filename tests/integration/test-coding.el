@@ -72,6 +72,31 @@
                                            (che-coding--run ctx "bash" '((cwd . "src") (command . "grep -F passed check")))))))
       (delete-directory root t))))
 
+(ert-deftest che-coding-explicit-dotfiles ()
+  "Dot-prefixed globs opt in to hidden paths without traversing Git metadata."
+  (let* ((root (make-temp-file "che-dotfiles-" t))
+         (ctx (list :cwd root))
+         (find (symbol-function 'che-host-executable-find)))
+    (unwind-protect
+        (progn
+          (dolist (name '(".gitignore" ".github/workflows/build.yml" ".git/.internal"))
+            (che-host-write-file (expand-file-name name root) "fixture\n"))
+          (dolist (fallback '(nil t))
+            (cl-letf (((symbol-function 'che-host-executable-find)
+                       (lambda (exe) (unless fallback (funcall find exe)))))
+              (cl-labels ((files (pat)
+                            (che-tool-result-content
+                             (che-coding--run ctx "glob" (list (cons 'pattern pat))))))
+                (should (equal ".gitignore" (files ".*")))
+                (should (equal ".github/workflows/build.yml" (files ".github/**/*.yml")))
+                (should (string-search
+                         "workflows/build.yml"
+                         (che-tool-result-content
+                          (che-coding--run ctx "grep" '((path . ".github") (glob . "*.yml")
+                                                         (pattern . "fixture"))))))
+                (should (equal "No matching files" (files "**/*")))))))
+      (delete-directory root t))))
+
 (ert-deftest che-coding-multifile-unified-and-rollback ()
   "Keep file boundaries and restore previous writes if the second commit fails."
   (let* ((root (make-temp-file "che-multi-" t))

@@ -131,7 +131,7 @@
            :fn #'che-tools-bash-kill-tool)
           (che-tool-create
            :name "glob" :concurrency 'parallel :read-only-p t :risk 'safe
-           :description "Find files matching a glob pattern."
+           :description "Find files matching a glob pattern. Use an explicit dot component such as .* or .github/** to include hidden paths."
            :parameters-schema (che-tools--schema
                                '(("pattern" . ((type . "string")))
                                  ("path" . ((type . "string"))))
@@ -139,7 +139,7 @@
            :fn #'che-tools-search-glob)
           (che-tool-create
            :name "grep" :concurrency 'parallel :read-only-p t :risk 'safe
-           :description "Search workspace files with a regex, or set literal=true for exact text."
+           :description "Search workspace files with a regex, or set literal=true for exact text. For hidden folders, set path to that folder and glob relative to it."
            :parameters-schema (che-tools--schema
                                '(("pattern" . ((type . "string")))
                                  ("path" . ((type . "string")))

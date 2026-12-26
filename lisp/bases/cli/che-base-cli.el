@@ -408,8 +408,6 @@
              :context-window context-window
              :base-url base-url
              :api-key api-key
-             :approve-fn (lambda (_req reply)
-                           (funcall reply nil "Non-interactive CLI requires --mode full-auto or auto-workspace"))
              :on-event (lambda (ev)
                          (unless json-out
                            (pcase (plist-get ev :type)
