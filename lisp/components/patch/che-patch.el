@@ -95,12 +95,26 @@ Unified hunk counts delimit content, including lines resembling file headers."
     (unless ops (error "No patch operations"))
     (nreverse ops)))
 
-(defun che-patch-from-args (args workspace)
-  "Resolve patch ARGS from WORKSPACE for both authorization and execution."
-  (let ((cwd (expand-file-name (or (che-types-alist-get args 'cwd) ".")
-                               (or workspace default-directory))))
-    (che-patch-parse (or (che-types-alist-get args 'patch)
-                         (che-types-alist-get args 'input) "") cwd)))
+(defun che-patch-preview (session id)
+  "Find the last reviewed replacement in SESSION matching ID."
+  (let ((plan (and session (plist-get (che-session-runtime-meta session) :replace-preview))))
+    (unless (and plan (stringp id) (equal (plist-get plan :id) id))
+      (error "Unknown or expired preview_id. Run replace_preview again"))
+    plan))
+
+(defun che-patch-from-args (args workspace &optional session)
+  "Resolve patch ARGS from WORKSPACE and SESSION for policy and execution."
+  (let ((id (che-types-alist-get args 'preview_id))
+        (text (or (che-types-alist-get args 'patch) (che-types-alist-get args 'input)))
+        (base (or workspace default-directory)))
+    (if id
+        (let ((plan (che-patch-preview session id)))
+          (when (or text (che-types-alist-get args 'cwd))
+            (error "Use preview_id alone, without patch or cwd"))
+          (unless (equal (file-truename (file-name-as-directory base)) (plist-get plan :root))
+            (error "Workspace changed since preview"))
+          (plist-get plan :ops))
+      (che-patch-parse (or text "") (expand-file-name (or (che-types-alist-get args 'cwd) ".") base)))))
 
 (defun che-patch-paths (ops)
   "Collect every source and destination in OPS, rejecting duplicate targets."

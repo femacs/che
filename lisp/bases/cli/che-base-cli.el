@@ -120,9 +120,10 @@
      (format "tokens in=%d out=%d cache=%s (%d read) | file tools +%d -%d (%d files)"
              in-tok out-tok cache-str cr-tok added removed (length fpaths))
      (if (member "bash" kinds) " (shell changes excluded)" "")
-     (if fpaths
-         (concat "\nfiles: " (string-join fpaths ", "))
-       "")
+     (when-let* ((report (che-telemetry-workspace-report summary 20))) (concat "\n" report))
+     (when fpaths
+       (concat "\nfiles: " (string-join (cl-subseq fpaths 0 (min 8 (length fpaths))) ", ")
+               (when (> (length fpaths) 8) (format " ... %d more" (- (length fpaths) 8)))))
      "\n----------------------------------------\n")))
 
 (defun che-base-cli--print-help ()
@@ -138,7 +139,8 @@
     "                   (reads piped stdin automatically when non-TTY)\n"
     "  che tui [--provider P] [--model M] [--base-url URL] [--api-key KEY]\n"
     "          [--profile P] [--cwd DIR] [--runtime femacs|emacs|eliscript]\n"
-    "  che resume [session-id] [--profile P] [-p PROMPT]\n"
+    "  che resume [session-id] [--profile P] [--cwd DIR] [-p PROMPT]\n"
+    "  run / resume -p: --tools NAME,NAME limits this invocation to the named tools\n"
     "  che daemon start|status|stop [--profile P] [--root DIR] [--host H] [--port N]\n"
     "  che acp [--runtime femacs|emacs|eliscript]\n"
     "  che doctor [--profile P] [--json]\n"
@@ -386,16 +388,31 @@
                                           :provider (if (symbolp provider) provider (intern provider))
                                           :model model
                                           :approve-mode mode :root root-dir)))
+         (selection (alist-get "tools" flags nil nil #'string=))
+         (selected (when selection
+                     (condition-case err
+                         (let ((registry (if-let* ((kernel (plist-get rt :kernel)))
+                                             (che-kernel-call kernel 'tools 'registry)
+                                           (che-tools-default-registry))))
+                           (unless (stringp selection) (error "Expected --tools NAME,NAME"))
+                           (che-loop-select-tools registry session
+                                                  (split-string selection "," t "[ \t]+")))
+                       (error (error-message-string err)))))
          (rules (che-rules-load cwd profile nil root-dir))
          (skills (che-skills-discover cwd profile nil root-dir))
          (done nil)
          (final-res nil))
-    (if (string-empty-p (string-trim prompt))
-        (progn (princ "Error: missing prompt.\n") 2)
+    (cond
+     ((stringp selected) (princ (format "Error: %s\n" selected)) 2)
+     ((string-empty-p (string-trim prompt)) (princ "Error: missing prompt.\n") 2)
+     (t
+      (setf (che-session-approve-mode session) mode
+            (che-session-cwd session) cwd)
       (che-loop-run
        (list :kernel (plist-get rt :kernel)
              :self-registry (plist-get rt :self-registry)
              :session session
+             :selected-tools selected
              :prompt prompt
              :provider provider
              :model model
@@ -447,13 +464,18 @@
                            (cons 'answer answer)
                            (cons 'steps (and summary (che-types-alist-get summary 'steps)))
                            (cons 'elapsed_ms (and summary (che-types-alist-get summary 'total_duration_ms)))
+                           (cons 'summary summary)
                            (cons 'error (or err :null))))
                     "\n"))
           (when (and err (not (string-empty-p err)))
             (princ (format "\n[error] %s\n" err)))
           (when summary
             (princ (che-base-cli-format-summary-card summary))))
-        (if (memq status '(done max-steps)) 0 1)))))
+        (unless (or json-out (eq status 'done))
+          (princ (format "Session %s retained. Resume with che resume %s%s -p PROMPT\n"
+                         (che-session-id session) (che-session-id session)
+                         (if selected (concat " --tools " (string-join (che-tools-names selected) ",")) ""))))
+        (if (eq status 'done) 0 1))))))
 
 (defun che-base-cli--enrich-tui-runtime (rt flags)
   "Return RT plist enriched with CLI FLAGS for TUI sessions."
@@ -482,13 +504,26 @@
          (pos (plist-get parsed :positionals))
          (flags (plist-get parsed :flags))
          (profile (or (alist-get "profile" flags nil nil #'string=) "default"))
-         (cwd (or (alist-get "cwd" flags nil nil #'string=) default-directory))
          (root-dir (alist-get "root" flags nil nil #'string=))
-         (rt (or runtime
-                 (che-assembly-core-create
-                  (list :profile profile :cwd cwd :root-dir root-dir)))))
+         (target (when (equal cmd "resume")
+                   (if-let* ((sid (car pos)))
+                       (let ((dir (expand-file-name sid (che-config-profile-subdir profile "sessions" root-dir))))
+                         (when (file-directory-p dir) (che-session-open dir root-dir)))
+                     (che-session-latest profile root-dir))))
+         (cwd (expand-file-name (or (alist-get "cwd" flags nil nil #'string=)
+                                    (and target (che-session-cwd target))
+                                    default-directory)))
+         (rt (if runtime
+                 (if target (plist-put (copy-sequence runtime) :cwd cwd) runtime)
+               (che-assembly-core-create
+                (list :profile profile :cwd cwd :root-dir root-dir)))))
     (unwind-protect
         (pcase cmd
+          ((guard (and (alist-get "tools" flags nil nil #'string=)
+                       (not (or (equal cmd "run")
+                                (and (equal cmd "resume") (alist-get "prompt" flags nil nil #'string=))))))
+           (princ "--tools requires run or resume with a prompt.\n")
+           2)
           ("version"
            (princ (format "che 0.1.0 (%s)\n" (che-host-kind)))
            0)
@@ -535,16 +570,13 @@
           ("run"
            (che-base-cli--cmd-run rt pos flags))
           ("resume"
-           (let* ((sid (car pos))
-                  (target (if sid
-                              (let ((d (expand-file-name
-                                        sid (che-config-profile-subdir profile "sessions" root-dir))))
-                                (when (file-directory-p d) (che-session-open d root-dir)))
-                            (che-session-latest profile root-dir)))
-                  (followup-prompt (alist-get "prompt" flags nil nil #'string=)))
+           (let ((followup-prompt (alist-get "prompt" flags nil nil #'string=)))
              (cond
               ((null target)
                (princ "No session found to resume.\n")
+               1)
+              ((not (file-directory-p cwd))
+               (princ "Session directory missing. Specify the new workspace with --cwd.\n")
                1)
               (followup-prompt
                (che-base-cli--cmd-run

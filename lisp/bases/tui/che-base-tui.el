@@ -255,7 +255,10 @@
               (added (cl-loop for f in files sum (or (che-types-alist-get f 'added) 0)))
               (removed (cl-loop for f in files sum (or (che-types-alist-get f 'removed) 0))))
          (push (cons 'system
-                     (if files
+                     (concat
+                      (when-let* ((report (che-telemetry-workspace-report sum)))
+                        (concat report "\n"))
+                      (if files
                          (format "File tools (+%d -%d, excluding shell changes):\n- %s"
                                  added removed
                                  (mapconcat (lambda (f)
@@ -265,7 +268,7 @@
                                                       (or (che-types-alist-get f 'removed) 0)
                                                       (che-types-alist-get f 'path)))
                                             files "\n- "))
-                       "No file tool edits recorded. Shell changes are excluded."))
+                       "No file tool edits recorded. Shell changes are excluded.")))
                (che-tui-state-messages state))
          (setf (che-tui-state-dirty-p state) t))
        t)

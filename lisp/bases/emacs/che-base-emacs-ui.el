@@ -122,7 +122,10 @@
   (let* ((files (let ((fv (che-types-alist-get summary 'files_changed)))
                   (if (vectorp fv) (append fv nil) fv))))
     (insert-text-button
-     (format "[📁 %d files]" (length files))
+     (if-let* ((ws (che-types-alist-get summary 'workspace))
+               (rows (che-types-alist-get ws 'changes)))
+         (format "[📁 %d Git paths · %d file tool paths]" (length rows) (length files))
+       (format "[📁 %d files]" (length files)))
      'face 'button
      'action (lambda (_btn)
                (let ((wbuf (get-buffer-create "*che-work-shelf*")))
@@ -130,6 +133,8 @@
                    (let ((inhibit-read-only t))
                      (erase-buffer)
                      (insert (propertize "CH.E Work Shelf\n\n" 'face 'bold))
+                     (when-let* ((report (che-telemetry-workspace-report summary)))
+                       (insert report "\n\n"))
                      (when-let* ((report (che-telemetry-command-report summary)))
                        (insert report "\n\nFile totals exclude shell changes.\n\n"))
                      (dolist (f files)

@@ -407,7 +407,7 @@ CH.E owns its text faces; font-lock unfontification would remove them."
                                      (plist-put che-base-emacs--state :pending-approval
                                                 (list :tool tool :detail det :resolve-fn resolver
                                                       :proposal (when (member tool '("apply_patch" "edit" "write"))
-                                                                  (plist-get req :args)))))
+                                                                  (che-tools-review-args (plist-get req :args) sess)))))
                                (che-base-emacs-ui-render-now target)))))
                        :on-event
                        (lambda (ev)

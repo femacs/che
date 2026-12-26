@@ -13,9 +13,12 @@
 (require 'che-types)
 (require 'che-kernel)
 (require 'che-spill)
+(require 'che-patch)
 (require 'che-skills)
 (require 'che-session)
+(require 'che-tools-git)
 (require 'che-tools-fs)
+(require 'che-tools-replace)
 (require 'che-tools-bash)
 (require 'che-tools-search)
 (require 'che-tools-todo)
@@ -23,6 +26,19 @@
 (require 'che-tools-web)
 (require 'che-tools-agent)
 (require 'che-tools-memory)
+
+(defun che-tools-workspace-snapshot (cwd before done)
+  "Capture the initial Git state in CWD or compare it with BEFORE via DONE."
+  (let ((root (or (plist-get before :root)
+                  (and (not (file-remote-p cwd))
+                       (locate-dominating-file cwd ".git")))))
+    (if (not root)
+        (progn (funcall done '(:unavailable t)) nil)
+      (che-tools-git-snapshot
+       cwd root
+       (lambda (snapshot)
+         (funcall done (if before (che-tools-git-delta before snapshot)
+                         (plist-put snapshot :root root))))))))
 
 (defun che-tools--schema (props required)
   "Build compact JSON Schema object for PROPS alist and REQUIRED name list."
@@ -32,6 +48,14 @@
     (list (cons 'type "object")
           (cons 'properties prop-obj)
           (cons 'required (vconcat required)))))
+
+(defun che-tools-review-args (args session)
+  "Expand a pending replacement in ARGS for human review in SESSION."
+  (if-let* ((id (che-types-alist-get args 'preview_id))
+            (plan (che-patch-preview session id)))
+      (list (cons 'patch (concat (che-host-json-encode (plist-get plan :args))
+                                "\n\n" (plist-get plan :report))))
+    args))
 
 (defun che-tools-apply-review (call-id path old new ctx done-fn)
   "Apply an editor review via the same locked edits as the model tools."
@@ -97,13 +121,34 @@
               '("path")))
            :fn #'che-tools-fs-edit)
           (che-tool-create
+           :name "git_check" :concurrency 'serial :read-only-p t :risk 'safe
+           :description "Run git diff --check on unstaged tracked changes in the workspace. Set cached=true to check staged changes instead. Excludes untracked files."
+           :parameters-schema (che-tools--schema '(("cached" . ((type . "boolean")))) nil)
+           :fn #'che-tools-git-check)
+          (che-tool-create
+           :name "replace_preview" :concurrency 'serial :read-only-p t :risk 'safe
+           :description "Preview literal replacements across Git-tracked text files without writes. Longest match wins, no cascading. Optional paths selects relative files/directories. rename_files=true changes basenames too. Pass the returned preview_id alone to apply_patch to apply the latest preview without staging."
+           :parameters-schema
+           (che-tools--schema
+            (list (cons "edits" (list '(type . "array") '(minItems . 1) '(maxItems . 32)
+                                      (cons 'items
+                                            (che-tools--schema
+                                             '(("old_string" . ((type . "string") (minLength . 1)))
+                                               ("new_string" . ((type . "string"))))
+                                             '("old_string" "new_string")))))
+                  '("paths" . ((type . "array") (items . ((type . "string")))))
+                  '("rename_files" . ((type . "boolean"))))
+            '("edits"))
+           :fn #'che-tools-replace-preview)
+          (che-tool-create
            :name "apply_patch" :concurrency 'serial :read-only-p nil :risk 'normal
-           :description "Apply a unified diff or *** Begin Patch, *** Update File: path, optional *** Move to: path, @@ with context, -old and +new lines, *** End Patch. Add File uses +lines. Delete File removes a file. Use dry_run=true to preview without writes."
+           :description "Use preview_id alone for a reviewed replacement, or patch for a unified diff or *** Begin Patch, *** Update File: path, optional *** Move to: path, @@ with context, -old and +new lines, *** End Patch. Add File uses +lines. Delete File removes a file. Use dry_run=true to preview without writes."
            :parameters-schema (che-tools--schema
                                '(("patch" . ((type . "string")))
+                                 ("preview_id" . ((type . "string")))
                                  ("dry_run" . ((type . "boolean")))
                                  ("cwd" . ((type . "string"))))
-                               '("patch"))
+                               nil)
            :fn #'che-tools-fs-apply-patch)
           (che-tool-create
            :name "bash" :concurrency 'serial :read-only-p nil :risk 'dangerous
@@ -267,7 +312,7 @@
 
 (defun che-tools-dispatch (registry tool-call ctx-plist done-fn)
   "Execute TOOL-CALL against REGISTRY with CTX-PLIST and invoke DONE-FN.
-Spills oversized results (`> 16384' chars) when :session-dir is set."
+Spill large results, using shorter previews for shell and search output."
   (let* ((call-id (che-tool-call-id tool-call))
          (name (che-tool-call-name tool-call))
          (args (che-tool-call-arguments tool-call))
@@ -287,7 +332,9 @@ Spills oversized results (`> 16384' chars) when :session-dir is set."
                (lambda (res)
                  (let ((spilled (che-spill-process
                                  (che-tool-result-content res)
-                                 session-dir call-id)))
+                                 session-dir call-id
+                                 (when (and session-dir (member name '("bash" "grep" "glob")))
+                                   2048))))
                    (setf (che-tool-result-content res) (plist-get spilled :text))
                    (setf (che-tool-result-spill-path res) (plist-get spilled :path))
                    (when (plist-get spilled :spilled)

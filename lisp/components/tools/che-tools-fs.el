@@ -101,16 +101,25 @@ FN receives a single `release-all' callback."
                                    (error (expand-file-name p))))
                                paths))
                       #'string<)))
-    (cl-labels
-        ((acquire (remaining releases)
-           (if (null remaining)
+    (let (releases waiting)
+      (cl-labels
+          ((advance ()
+             ;; An uncontended lock invokes its callback inline. Trampoline
+             ;; those callbacks so a large patch does not grow the stack.
+             (while (and canon (not waiting))
+               (setq waiting t)
+               (let ((inline t))
+                 (che-tools-fs--with-file-lock
+                  (pop canon)
+                  (lambda (release)
+                    (push release releases)
+                    (setq waiting nil)
+                    (unless inline (advance))))
+                 (setq inline nil)))
+             (unless waiting
                (funcall fn (lambda ()
-                             (dolist (rel releases) (ignore-errors (funcall rel)))))
-             (che-tools-fs--with-file-lock
-              (car remaining)
-              (lambda (rel)
-                (acquire (cdr remaining) (cons rel releases)))))))
-      (acquire canon nil))))
+                             (dolist (rel releases) (ignore-errors (funcall rel))))))))
+        (advance)))))
 
 (defun che-tools-fs--crlf-p (text)
   "Return non-nil when TEXT predominantly uses CRLF line endings."
@@ -196,6 +205,13 @@ linear list traversal on large files."
   (when-let* ((table (che-tools-fs--snapshots ctx)))
     (puthash (file-truename path) (if text (che-host-sha256 text) 'absent) table)))
 
+(defun che-tools-fs--check-observed (ctx path digest)
+  "Reject a changed DIGEST for an observed PATH in CTX."
+  (let* ((table (che-tools-fs--snapshots ctx))
+         (seen (and table (gethash (file-truename path) table))))
+    (when (and seen (not (equal seen digest)))
+      (error "File changed since last read: %s. Read it again before editing" path))))
+
 (defun che-tools-fs--original (ctx path)
   "Read PATH for mutation, rejecting changes since the session observed it."
   (when (che-host-unsaved-file-p path)
@@ -203,11 +219,8 @@ linear list traversal on large files."
   (when (or (file-symlink-p path)
             (and (file-exists-p path) (not (file-regular-p path))))
     (error "Expected a regular file: %s" path))
-  (let* ((text (when (file-exists-p path) (che-host-read-file path)))
-         (table (che-tools-fs--snapshots ctx))
-         (seen (and table (gethash (file-truename path) table))))
-    (when (and seen (not (equal seen (if text (che-host-sha256 text) 'absent))))
-      (error "File changed since last read: %s. Read it again before editing" path))
+  (let ((text (when (file-exists-p path) (che-host-read-file path))))
+    (che-tools-fs--check-observed ctx path (if text (che-host-sha256 text) 'absent))
     (when (and text (string-search "\0" text)) (error "Binary file: %s" path))
     text))
 
@@ -464,9 +477,15 @@ linear list traversal on large files."
     (if (eq kind 'add)
         (when old (error "Cannot add existing file: %s" path))
       (unless old (error "Missing file: %s" path)))
+    (when-let* ((digest (plist-get op :original-hash)))
+      (unless (and (equal digest (che-host-sha256 old))
+                   (equal (file-truename path) (plist-get op :original-path))
+                   (or (not move) (equal (file-truename move) (plist-get op :destination))))
+        (error "File changed since preview: %s. Preview again" path)))
     (when (and move (che-tools-fs--original ctx move))
       (error "Move destination already exists: %s" move))
-    (let ((new (cond (hunks (che-tools-fs--apply-hunks (or old "") hunks))
+    (let ((new (cond ((plist-get op :original-hash) (plist-get op :content))
+                     (hunks (che-tools-fs--apply-hunks (or old "") hunks))
                      ((eq kind 'delete) nil)
                      ((eq kind 'add) (plist-get op :content))
                      (t old))))
@@ -510,7 +529,7 @@ linear list traversal on large files."
     (dolist (change changes)
       (che-tools-fs--observe ctx (plist-get change :path) (plist-get change :new)))))
 
-(defun che-tools-fs--patch-result (call-id ops ctx preview)
+(defun che-tools-fs--patch-result (call-id ops ctx preview &optional compact)
   "Prepare OPS for CALL-ID in CTX, returning proposed diffs only for PREVIEW."
   (let* ((changes (apply #'append (mapcar (lambda (op) (che-tools-fs--stage op ctx)) ops)))
          (added 0) (removed 0) files)
@@ -531,9 +550,11 @@ linear list traversal on large files."
      :content (format "%s %d file(s) (+%d -%d lines):\n%s"
                       (if preview "Preview only, no writes:" "Applied patch to")
                       (length changes) added removed
-                      (mapconcat (lambda (f) (format "%s %s\n%s" (plist-get f :op)
-                                                     (plist-get f :path) (plist-get f :diff)))
-                                 files "\n")))))
+                      (if compact
+                          "Applied the reviewed replacement. Check the workspace diff and remaining matches."
+                        (mapconcat (lambda (f) (format "%s %s\n%s" (plist-get f :op)
+                                                       (plist-get f :path) (plist-get f :diff)))
+                                   files "\n"))))))
 
 (defun che-tools-fs-apply-patch (call-id args ctx done-fn)
   "Validate and apply patch ARGS for CALL-ID in CTX, calling DONE-FN once."
@@ -541,14 +562,20 @@ linear list traversal on large files."
     (condition-case err
         (progn
           (unless (memq preview '(t :false nil)) (error "dry_run must be a boolean"))
-          (setq ops (che-patch-from-args args (plist-get ctx :cwd))
+          (setq ops (che-patch-from-args args (plist-get ctx :cwd) (plist-get ctx :session))
                 paths (che-patch-paths ops)))
       (error (funcall done-fn (che-tool-result-create
                                :call-id call-id :name "apply_patch" :ok nil
                                :content (format "apply_patch error: %s" (error-message-string err))))))
     (when paths
       (che-tools-fs--locked "apply_patch" call-id paths
-                            (lambda () (che-tools-fs--patch-result call-id ops ctx (eq preview t)))
+                            (lambda ()
+                              (let ((id (che-types-alist-get args 'preview_id)))
+                                (when id (che-patch-preview (plist-get ctx :session) id))
+                                (prog1 (che-tools-fs--patch-result call-id ops ctx (eq preview t) (and id (not (eq preview t))))
+                                  (when (and id (not (eq preview t)))
+                                    (plist-put (che-session-runtime-meta (plist-get ctx :session))
+                                               :replace-preview nil)))))
                             done-fn))))
 
 (provide 'che-tools-fs)

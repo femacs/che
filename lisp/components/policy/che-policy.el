@@ -22,7 +22,7 @@
   "Tool names considered side-effecting.")
 
 (defconst che-policy-readonly-tools
-  '("read" "glob" "grep" "todo" "skill_load" "history_search"
+  '("read" "glob" "grep" "git_check" "replace_preview" "todo" "skill_load" "history_search"
     "self_inspect" "plan_enter" "bash_status" "mcp_search"
     "emacs_eval_read" "emacs_buffer_read" "emacs_diagnostics"
     "emacs_diff_preview")
@@ -130,10 +130,10 @@
       (when (string= tool-name "apply_patch")
         (che-types-alist-get args 'cwd))))
 
-(defun che-policy--extract-paths (tool-name args workspace)
+(defun che-policy--extract-paths (tool-name args workspace &optional session)
   "Return list of all target paths touched by TOOL-NAME with ARGS in WORKSPACE."
   (if (string= tool-name "apply_patch")
-      (che-patch-paths (che-patch-from-args args workspace))
+      (che-patch-paths (che-patch-from-args args workspace session))
     (when-let* ((p (che-policy--extract-path tool-name args)))
       (list p))))
 
@@ -159,7 +159,7 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
          (session (plist-get req :session))
          (expected-gen (plist-get req :generation))
          (invalid nil)
-         (paths (condition-case err (che-policy--extract-paths tool args workspace)
+         (paths (condition-case err (che-policy--extract-paths tool args workspace session)
                   (error (setq invalid (error-message-string err)) nil)))
          (path (car paths))
          (cmd (che-types-alist-get args 'command))

@@ -68,6 +68,18 @@
                                  (che-host-json-encode (vconcat hits))
                                "No matching history entries.")))))))))
 
+(defun che-loop-select-tools (registry session names)
+  "Create a private registry for SESSION with only NAMES from REGISTRY."
+  (unless names (error "Select at least one tool"))
+  (let ((selected (make-hash-table :test 'equal)))
+    (dolist (name names)
+      (if (equal name "history_search")
+          (che-loop--ensure-history-tool selected session)
+        (che-tools-register-tool selected
+                                 (or (che-tools-get registry name)
+                                     (error "Unknown tool: %s" name)))))
+    selected))
+
 (defun che-loop--partition-calls (calls registry)
   "Partition CALLS into parallel-safe groups vs single serial batches."
   (let ((batches nil)
@@ -96,8 +108,8 @@
 (defun che-loop-run (opts)
   "Start an asynchronous agent run configured by OPTS.
 OPTS keys: :session :prompt :kernel :self-registry :provider :model :api-key
-:base-url :protocol :profile :cwd :rules :skills :tools-registry :max-steps
-:approve-fn :on-event :on-done :context-window.
+:base-url :protocol :profile :cwd :rules :skills :tools-registry :selected-tools
+:max-steps :approve-fn :on-event :on-done :context-window.
 Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
   (let* ((session (plist-get opts :session))
          (prompt (or (plist-get opts :prompt) ""))
@@ -112,7 +124,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                        "openai"))
          (model (or (plist-get opts :model)
                     (and session (che-session-model session))))
-         (registry (or (plist-get opts :tools-registry)
+         (registry (or (plist-get opts :selected-tools)
+                       (plist-get opts :tools-registry)
                        (when-let* ((k (plist-get opts :kernel))
                                    (b (che-kernel-get-binding k 'tools)))
                          (ignore b)
@@ -143,6 +156,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                            (che-port-binding-owner-fiber b))))
          (retry-timer nil)
          (batch-timer nil)
+         (baseline nil)
+         (inspecting nil)
+         (workspace nil)
          (finished nil)
          (aborted nil)
          (last-answer "")
@@ -162,7 +178,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
             (plist-put (che-session-runtime-meta session) :turn turn))
       (when (not (string-empty-p prompt))
         (che-session-append session 'user (list (cons 'text prompt)))))
-    (che-loop--ensure-history-tool registry session)
+    (unless (plist-get opts :selected-tools)
+      (che-loop--ensure-history-tool registry session))
     (che-telemetry-log profile 'info 'loop
                        (format "Run started step-limit=%d" max-steps)
                        (list :run-id run-id
@@ -176,6 +193,20 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                  (che-session-append session 'user (list (cons 'text st))))
                (che-loop--emit opts (list :type 'steering_applied :text st)))))
          (finish-run (status &optional err-msg)
+           (unless (or finished inspecting)
+             (if (and (plist-get baseline :root) (not aborted)
+                      (not (and (eq status 'done) (che-run-followup-queue run))))
+                 (progn
+                   (setq inspecting t)
+                   (push (che-tools-workspace-snapshot
+                          cwd baseline
+                          (lambda (report)
+                            (setq workspace report inspecting nil)
+                            (if aborted (complete-run 'cancelled "Aborted by user")
+                              (complete-run status err-msg))))
+                         active-tool-cancels))
+               (complete-run status err-msg))))
+         (complete-run (status err-msg)
            (unless finished
              (setq finished t)
              (when retry-timer
@@ -187,6 +218,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
              (setf (che-run-status run) status
                    (che-run-error-message run) err-msg)
              (let ((summary (che-telemetry-finalize collector status last-answer)))
+               (when workspace (push (cons 'workspace workspace) summary))
                (if (and session (eq status 'done) (che-run-followup-queue run))
                    (let ((fq (che-run-followup-queue run)))
                      (setf (che-run-followup-queue run) (cdr fq))
@@ -234,12 +266,14 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                          :ok nil
                          :content "Tool execution cancelled"))
              (let ((t0 (che-host-now-ms))
+                   (generation (and session (che-session-takeover-generation session)))
                    (cb-fired nil)
                    (ctx-p (list :cwd cwd
                                 :profile profile
                                 :root-dir (plist-get opts :root-dir)
                                 :allow-self-evolve (plist-get opts :allow-self-evolve)
                                 :session session
+                                :policy-rules (plist-get opts :policy-rules)
                                 :session-dir (and session (che-session-dir session))
                                 :skills (plist-get opts :skills)
                                 :kernel (plist-get opts :kernel)
@@ -265,7 +299,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                         :workspace cwd
                         :rules (plist-get opts :policy-rules)
                         :session session
-                        :generation (and session (che-session-takeover-generation session)))
+                        :generation generation)
                   (plist-get opts :approve-fn)
                   (lambda (dec)
                     (if (not (eq (plist-get dec :decision) 'allow))
@@ -277,14 +311,28 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                           :duration-ms (- (che-host-now-ms) t0)
                           :content (format "Policy denied: %s"
                                            (or (plist-get dec :reason) "denied"))))
-                      (let ((handle
-                             (che-tools-dispatch
-                              registry tc ctx-p
-                              (lambda (res)
-                                (setf (che-tool-result-duration-ms res)
-                                      (- (che-host-now-ms) t0))
-                                (finish-tool res)))))
-                        (when handle (push handle active-tool-cancels))))))))))
+                      (cl-labels
+                          ((dispatch ()
+                             (unless (or aborted finished)
+                               (if (and session (not (equal generation (che-session-takeover-generation session))))
+                                   (finish-tool (che-tool-result-create
+                                                 :call-id (che-tool-call-id tc) :name (che-tool-call-name tc)
+                                                 :ok nil :content "Session control taken over"))
+                                 (let ((handle
+                                        (che-tools-dispatch
+                                         registry tc ctx-p
+                                         (lambda (res)
+                                           (setf (che-tool-result-duration-ms res)
+                                                 (- (che-host-now-ms) t0))
+                                           (finish-tool res)))))
+                                   (when handle (push handle active-tool-cancels)))))))
+                        (if (and (null baseline)
+                                 (member (che-tool-call-name tc)
+                                         '("bash" "write" "edit" "apply_patch" "emacs_apply_diff_review")))
+                            (push (che-tools-workspace-snapshot
+                                   cwd nil (lambda (snap) (setq baseline snap) (dispatch)))
+                                  active-tool-cancels)
+                          (dispatch))))))))))
          (run-batches (batches all-results on-batches-done)
            (if (or finished aborted (null batches))
                (funcall on-batches-done (nreverse all-results))
@@ -371,7 +419,12 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                     :skills (plist-get opts :skills)
                                     :tools tools
                                     :memory-snapshot epoch-memory-snapshot
-                                    :custom-system (plist-get opts :custom-system)
+                                    :custom-system
+                                    (if (plist-get opts :selected-tools)
+                                        (concat (plist-get opts :custom-system)
+                                                "\nUse only these tools for this run: "
+                                                (string-join (che-tools-names registry) ", "))
+                                      (plist-get opts :custom-system))
                                     :git-branch (plist-get opts :git-branch)))
                     (messages (if session
                                   (che-context-assemble-messages session ctx-opts)

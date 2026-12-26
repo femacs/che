@@ -116,6 +116,15 @@ make test
 
 Use `grep` with `literal` or `ignore_case` for source searches. For several independent changes to one file, `edit` accepts an `edits` array of `old_string` and `new_string` pairs. All pairs refer to the same original. If another writer changed an observed file, read it again before retrying.
 
+For literal changes across tracked files, use `replace_preview` to inspect matches and optional filename changes. Pass its `preview_id` to `apply_patch` after reviewing the paths. If any input has changed, generate a fresh preview. To run a focused migration without offering a shell, try
+
+```sh
+che run --mode auto-workspace --tools replace_preview,apply_patch,grep,git_check \
+  -p 'Rename GreenWidget to BlueWidget in tracked sources and filenames. Preview, apply and verify.'
+```
+
+`--tools` limits the tools advertised and dispatched for **one invocation**. Supply it again on `che resume ID -p PROMPT`. It does not isolate the filesystem or restrict what an allowed tool can do. Resume uses the recorded working directory unless you specify `--cwd`. An unfinished run returns a nonzero exit code.
+
 For a multi-file change, ask for an `apply_patch` preview with `dry_run: true`. During approval, **Review** shows the proposed arguments without accepting them. After a run, open the file count in the workbench to inspect changes and command outcomes, or use `/files` and `/steps` in the terminal. See the [file tool contract](specs/04-harness-tools-markdown-and-ui.md) for supported patch forms and recovery limits.
 
 <h2 id="configuration">Configuration</h2>

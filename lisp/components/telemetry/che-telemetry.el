@@ -283,6 +283,26 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
       (code_blocks_count . ,code-blocks)
       (spill_paths . ,(vconcat (plist-get collector :spill-paths))))))
 
+(defun che-telemetry-workspace-report (summary &optional limit)
+  "Format observed Git path changes in SUMMARY, showing at most LIMIT paths."
+  (when-let* ((ws (che-types-alist-get summary 'workspace)))
+    (if-let* ((err (che-types-alist-get ws 'error)))
+        (format "Workspace inspection unavailable: %s" err)
+      (let* ((rows (che-types-alist-get ws 'changes))
+             (count (length rows)) (n (min count (or limit 200))))
+        (concat
+         (format "Git workspace: %d paths changed during run (%d pending before, %d now)"
+                 count (che-types-alist-get ws 'before_count) (che-types-alist-get ws 'after_count))
+         (when (> n 0)
+           (concat "\n"
+                   (mapconcat (lambda (row)
+                                (let ((path (che-types-alist-get row 'path)))
+                                  (format "%s  %s" (che-types-alist-get row 'status)
+                                          (if (string-match-p "[\n\r\t]" path)
+                                              (che-host-json-encode path) path))))
+                              (cl-subseq rows 0 n) "\n")))
+         (when (< n count) (format "\n... %d more paths" (- count n))))))))
+
 (defun che-telemetry-command-report (summary)
   "Format observed command statuses for SUMMARY, including unfinished jobs."
   (let ((rows (che-types-alist-get summary 'command_results)) (num 0))
