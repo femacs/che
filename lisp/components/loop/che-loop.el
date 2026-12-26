@@ -37,10 +37,16 @@
   (vconcat
    (mapcar
     (lambda (tc)
-      (list (cons 'id (che-tool-call-id tc))
-            (cons 'name (che-tool-call-name tc))
-            (cons 'arguments (or (che-tool-call-arguments tc)
-                                 (che-host-empty-object)))))
+      (let* ((raw (che-tool-call-raw-arguments tc))
+             (args (or (che-tool-call-arguments tc) (che-host-empty-object)))
+             (item (list (cons 'id (che-tool-call-id tc))
+                         (cons 'name (che-tool-call-name tc))
+                         (cons 'arguments args))))
+        ;; Preserve model formatting and empty arrays for exact replay.
+        (when (and (stringp raw) (not (string-empty-p raw))
+                   (not (equal raw (che-host-json-encode args))))
+          (push (cons 'raw_arguments raw) item))
+        item))
     tool-calls)))
 
 (defun che-loop--ensure-history-tool (registry session)
@@ -105,6 +111,24 @@
         (and (eq tp 'http-error) (integerp st)
              (or (= st 429) (>= st 500))))))
 
+(defun che-loop--note-failure (failures call result)
+  "Annotate repeated failures for CALL in RESULT, keeping only hashes in FAILURES.
+A successful retry clears the record. Never skip or retry a tool on its own."
+  (let* ((name (che-tool-call-name call))
+         (key (che-host-sha256 (concat name "\n" (che-host-json-encode (che-tool-call-arguments call))))))
+    (if (che-tool-result-ok result)
+        (progn (remhash key failures) nil)
+      (let* ((text (or (che-tool-result-content result) ""))
+             (digest (che-host-sha256 text))
+             (old (gethash key failures))
+             (count (if (equal digest (car old)) (1+ (cdr old)) 1)))
+        (puthash key (cons digest count) failures)
+        (when (> count 1)
+          (setf (che-tool-result-content result)
+                (format "%s\n[Same call failed %d times. Check the cause or change approach before retrying.]"
+                        text count))
+          t)))))
+
 (defun che-loop-run (opts)
   "Start an asynchronous agent run configured by OPTS.
 OPTS keys: :session :prompt :kernel :self-registry :provider :model :api-key
@@ -147,6 +171,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                      turn context-window))
          (step-idx 0)
          (consecutive-retries 0)
+         (failures (make-hash-table :test 'equal))
+         (repeat-failures 0)
          (active-stream nil)
          (active-tool-cancels nil)
          (run-bg-cancels nil)
@@ -219,6 +245,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                    (che-run-error-message run) err-msg)
              (let ((summary (che-telemetry-finalize collector status last-answer)))
                (when workspace (push (cons 'workspace workspace) summary))
+               (when (> repeat-failures 0)
+                 (push (cons 'repeated_failures repeat-failures) summary))
                (if (and session (eq status 'done) (che-run-followup-queue run))
                    (let ((fq (che-run-followup-queue run)))
                      (setf (che-run-followup-queue run) (cdr fq))
@@ -285,6 +313,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                    ((finish-tool (res)
                       (unless cb-fired
                         (setq cb-fired t)
+                        (when (and (or (not (che-tool-result-ok res)) (> (hash-table-count failures) 0))
+                                   (che-loop--note-failure failures tc res))
+                          (cl-incf repeat-failures))
                         (che-telemetry-record-tool collector (che-tool-call-name tc) res)
                         (che-loop--emit opts (list :type 'tool_done :result res))
                         (funcall done-cb res))))

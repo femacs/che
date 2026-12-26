@@ -150,13 +150,11 @@ Calibrates with LATEST-INPUT-TOKENS plus delta entries since last reply."
          (local-est (che-context-compact--estimate-tokens active))
          (calibrated
           (if (and (integerp latest-input-tokens) (> latest-input-tokens 0))
-              (let ((delta nil))
-                (dolist (e (reverse active))
-                  (if (eq (che-session-entry-type e) 'assistant)
-                      (setq delta (or delta :stop))
-                    (unless (eq delta :stop)
-                      (push e delta))))
-                (setq delta (if (eq delta :stop) nil delta))
+              (let ((tail (reverse active)) delta)
+                ;; The last reported input already includes all earlier turns.
+                (while (and tail (not (eq (che-session-entry-type (car tail)) 'assistant)))
+                  (push (pop tail) delta))
+                (when tail (push (car tail) delta))
                 (+ latest-input-tokens (che-context-compact--estimate-tokens delta)))
             0))
          (est (max calibrated local-est)))

@@ -167,12 +167,12 @@
                     (or (plist-get pend :detail) ""))
             body-lines))
     (when-let* ((sum (che-tui-state-last-summary state)))
-      (let ((cpct (che-types-alist-get sum 'cache_hit_pct)))
-        (push (format "\033[2m[steps=%d elapsed=%.2fs tools=%d cache=%s]\033[0m"
+      (let ((input (che-telemetry-input-report sum)))
+        (push (format "\033[2m[steps=%d elapsed=%.2fs tools=%d %s]\033[0m"
                       (or (che-types-alist-get sum 'steps) 0)
                       (/ (or (che-types-alist-get sum 'total_duration_ms) 0) 1000.0)
                       (or (che-types-alist-get sum 'tool_call_count) 0)
-                      (if (integerp cpct) (format "%d%%" cpct) "n/a"))
+                      input)
               body-lines)))
     (let* ((wrapped
             (apply #'append
@@ -256,6 +256,8 @@
               (removed (cl-loop for f in files sum (or (che-types-alist-get f 'removed) 0))))
          (push (cons 'system
                      (concat
+                      (when-let* ((report (che-telemetry-diff-report sum)))
+                        (concat report "\n"))
                       (when-let* ((report (che-telemetry-workspace-report sum)))
                         (concat report "\n"))
                       (if files

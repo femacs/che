@@ -250,25 +250,27 @@
 (defun che-llm-openai--parse-usage (u)
   "Decode OpenAI usage alist U into `che-usage' struct."
   (when (listp u)
-    (let* ((pt-details (che-types-alist-get u 'prompt_tokens_details))
-           (comp-details (che-types-alist-get u 'completion_tokens_details))
-           (in-tok (or (che-types-alist-get u 'prompt_tokens)
-                       (che-types-alist-get u 'input_tokens)
-                       0))
-           (out-tok (or (che-types-alist-get u 'completion_tokens)
-                        (che-types-alist-get u 'output_tokens)
-                        0))
+    (let* ((pt-details (or (che-types-alist-get u 'prompt_tokens_details)
+                           (che-types-alist-get u 'input_tokens_details)))
+           (comp-details (or (che-types-alist-get u 'completion_tokens_details)
+                             (che-types-alist-get u 'output_tokens_details)))
            (cached (or (and (listp pt-details) (che-types-alist-get pt-details 'cached_tokens))
-                       0))
-           (reasoning (or (and (listp comp-details)
-                               (che-types-alist-get comp-details 'reasoning_tokens))
-                          0)))
+                       (che-types-alist-get u 'prompt_cache_hit_tokens)))
+           (miss (che-types-alist-get u 'prompt_cache_miss_tokens))
+           (total (or (che-types-alist-get u 'prompt_tokens)
+                      (che-types-alist-get u 'input_tokens)
+                      (and (integerp cached) (integerp miss) (+ cached miss))))
+           (out (or (che-types-alist-get u 'completion_tokens)
+                    (che-types-alist-get u 'output_tokens)))
+           (reasoning (and (listp comp-details) (che-types-alist-get comp-details 'reasoning_tokens)))
+           (reported (and (integerp total) (integerp cached) (<= 0 cached total))))
       (che-usage-create
-       :input in-tok
-       :output out-tok
-       :cache-read cached
-       :reasoning reasoning
-       :known-p t))))
+       :input (if (integerp total) total 0)
+       :output (if (integerp out) out 0)
+       :cache-read (if reported cached 0)
+       :cache-reported-p reported
+       :reasoning (if (integerp reasoning) reasoning 0)
+       :known-p (or (integerp total) (integerp out))))))
 
 (defun che-llm-openai-make-stream-parser (callbacks)
   "Create stateful incremental SSE parser function calling CALLBACKS.

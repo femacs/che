@@ -21,28 +21,34 @@
               (unless (and (stringp old) (<= 1 (length old) 1024)
                            (stringp new) (<= (length new) 4096)
                            (not (string-search "\0" old)) (not (string-search "\0" new))
-                           (not (equal old new))
                            (not (assoc old pairs)))
-                (error "Each edit needs a unique nonempty old_string and distinct new_string"))
+                (error "Each edit needs a unique nonempty old_string and a string new_string"))
               (push (cons old new) pairs)))
           edits)
     (setq pairs (sort pairs (lambda (a b) (> (length (car a)) (length (car b))))))
     (cons (mapconcat (lambda (pair) (regexp-quote (car pair))) pairs "\\|") pairs)))
 
-(defun che-tools-replace--text (text rules)
-  "Apply RULES once to the original TEXT. Return (TEXT . COUNT)."
-  (let ((case-fold-search nil) (pos 0) (count 0) (size (length text)) chunks)
+(cl-defun che-tools-replace--text (text rules &optional counts probe)
+  "Apply RULES to TEXT, updating COUNTS. Return (TEXT . CHANGES).
+For PROBE, stop on the first non-identity match without constructing output."
+  (let ((case-fold-search nil) (pos 0) (count 0) (size (length text)) (changes 0) chunks)
     (while (string-match (car rules) text pos)
       (let* ((start (match-beginning 0)) (end (match-end 0))
-             (new (cdr (assoc (match-string 0 text) (cdr rules)))))
+             (key (match-string 0 text))
+             (new (cdr (assoc key (cdr rules)))))
+        (when counts (puthash key (1+ (gethash key counts 0)) counts))
         (cl-incf count)
+        (unless (equal key new)
+          (when probe (cl-return-from che-tools-replace--text (cons text 1)))
+          (cl-incf changes))
         (cl-incf size (- (length new) (- end start)))
         (when (or (> count 50000) (> size (* 2 1024 1024)))
           (error "Replacement too large. Narrow the selected paths"))
-        (push (substring text pos start) chunks)
-        (push new chunks)
+        (unless probe
+          (push (substring text pos start) chunks)
+          (push new chunks))
         (setq pos end)))
-    (cons (if chunks (string-join (nreverse (cons (substring text pos) chunks)) "") text) count)))
+    (cons (if chunks (string-join (nreverse (cons (substring text pos) chunks)) "") text) changes)))
 
 (defun che-tools-replace--readable (path root ctx)
   "Restrict inspection to allowed regular files below ROOT for CTX."
@@ -60,13 +66,14 @@
               :workspace root :rules (plist-get ctx :policy-rules)))
        :decision)))
 
-(defun che-tools-replace--op (file path rules rename root ctx)
-  "Prepare a single update to FILE at PATH using RULES and RENAME under ROOT."
+(defun che-tools-replace--op (file path rules rename root ctx counts)
+  "Prepare an update to FILE at PATH under ROOT, counting RULES in COUNTS.
+Use RENAME for filename changes and CTX for file access."
   (let* ((text (che-host-read-file path (* 2 1024 1024)))
          (name (file-name-nondirectory file))
          (new-name (if rename (car (che-tools-replace--text name rules)) name)))
     (if (string-search "\0" text) 'binary
-      (let* ((result (che-tools-replace--text text rules))
+      (let* ((result (che-tools-replace--text text rules counts))
              (move (unless (equal name new-name)
                      (when (or (member (downcase new-name) '("" "." ".." ".git"))
                                (string-match-p "[/\n\r]" new-name)
@@ -85,6 +92,8 @@
             (list :op 'update :path path :content (car result) :move move
                   :original-hash digest :original-path (file-truename path)
                   :destination (and move (file-truename move))
+                  :residual (or (> (cdr (che-tools-replace--text (car result) rules nil t)) 0)
+                                (and rename (> (cdr (che-tools-replace--text new-name rules nil t)) 0)))
                   :hits (cdr result))))))))
 
 (defun che-tools-replace-preview (call-id args ctx done)
@@ -94,6 +103,7 @@
          (root (file-truename cwd))
          (rename (che-types-alist-get args 'rename_files :false))
          (paths (che-types-alist-get args 'paths '(".")))
+         (counts (make-hash-table :test 'equal))
          (scanned 0) (skipped 0) (bytes 0) (total 0) (hits 0)
          rules ops lines timer task closed)
     (cl-labels
@@ -106,13 +116,23 @@
            (setq ops (nreverse ops))
            (che-patch-paths ops)
            (let* ((id (che-host-uuid "preview"))
-                  (report (format "%d tracked files to change, %d text matches (%d scanned, %d skipped).\n%s"
-                                  (length ops) hits scanned skipped (string-join (nreverse lines) "\n"))))
+                  (totals (mapconcat
+                           (lambda (edit)
+                             (let* ((key (che-types-alist-get edit 'old_string))
+                                    (label (if (> (length key) 48)
+                                               (concat (substring key 0 48) "...") key)))
+                               (format "%s=%d" (che-host-json-encode label) (gethash key counts 0))))
+                           (che-types-alist-get args 'edits) ", "))
+                  (report (format "%d tracked files to change, %d text replacements (%d scanned, %d skipped).\nText hits by rule: %s\n%s"
+                                  (length ops) hits scanned skipped totals (string-join (nreverse lines) "\n"))))
              (setf (che-session-runtime-meta session)
                    (plist-put (che-session-runtime-meta session) :replace-preview
                               (and ops (list :id id :root root :ops ops :report report :args args))))
              (finish t (concat "Preview only. "
-                               (if ops (format "Apply with apply_patch preview_id=%s\n" id) "")
+                               (if ops (format "Apply with apply_patch preview_id=%s before the next preview.\n" id)
+                                 "Previous preview expired. ")
+                               (when (= scanned 0)
+                                 "No eligible tracked files were scanned. Cannot verify these paths.\n")
                                report))))
          (scan (files)
            (unless closed
@@ -129,7 +149,7 @@
                          (cl-incf bytes size)
                          (when (> bytes (* 32 1024 1024)) (error "Scan exceeds 32 MiB. Narrow paths"))
                          (cl-incf scanned)
-                         (when-let* ((op (che-tools-replace--op file path rules (eq rename t) root ctx)))
+                         (when-let* ((op (che-tools-replace--op file path rules (eq rename t) root ctx counts)))
                            (if (eq op 'binary)
                                (progn (cl-decf scanned) (cl-incf skipped))
                              (cl-incf total (string-bytes (plist-get op :content)))

@@ -510,13 +510,20 @@ linear list traversal on large files."
     (if after (che-host-write-file path after (plist-get change :mode))
       (delete-file path))))
 
-(defun che-tools-fs--commit-changes (changes ctx)
-  "Commit CHANGES for CTX, compensating completed writes on an I/O error."
+(defun che-tools-fs--commit-changes (changes ctx &optional verify)
+  "Commit CHANGES for CTX and optionally VERIFY on disk before releasing locks.
+Compensate completed writes on an I/O error."
   (let (applied failures)
     (condition-case err
-        (dolist (change changes)
-          (che-tools-fs--install change nil)
-          (push change applied))
+        (progn
+          (dolist (change changes)
+            (che-tools-fs--install change nil)
+            (push change applied))
+          (when verify
+            (dolist (change changes)
+              (let ((path (plist-get change :path)))
+                (unless (equal (che-tools-fs--original nil path) (plist-get change :new))
+                  (error "Read-back differs from preview: %s" path))))))
       ((error quit)
        (dolist (change applied)
          (condition-case rollback
@@ -529,8 +536,9 @@ linear list traversal on large files."
     (dolist (change changes)
       (che-tools-fs--observe ctx (plist-get change :path) (plist-get change :new)))))
 
-(defun che-tools-fs--patch-result (call-id ops ctx preview &optional compact)
-  "Prepare OPS for CALL-ID in CTX, returning proposed diffs only for PREVIEW."
+(defun che-tools-fs--patch-result (call-id ops ctx preview &optional reviewed)
+  "Prepare OPS for CALL-ID in CTX, previewing diffs when PREVIEW is set.
+For a REVIEWED replacement, verify the writes and return a short receipt."
   (let* ((changes (apply #'append (mapcar (lambda (op) (che-tools-fs--stage op ctx)) ops)))
          (added 0) (removed 0) files)
     (dolist (c changes)
@@ -543,15 +551,17 @@ linear list traversal on large files."
     (if preview
         (dolist (change changes)
           (che-tools-fs--observe ctx (plist-get change :path) (plist-get change :old)))
-      (che-tools-fs--commit-changes changes ctx))
+      (che-tools-fs--commit-changes changes ctx reviewed))
     (che-tool-result-create
      :call-id call-id :name "apply_patch" :ok t
      :diff-stats (unless preview (list :added added :removed removed :files files))
      :content (format "%s %d file(s) (+%d -%d lines):\n%s"
                       (if preview "Preview only, no writes:" "Applied patch to")
                       (length changes) added removed
-                      (if compact
-                          "Applied the reviewed replacement. Check the workspace diff and remaining matches."
+                      (if reviewed
+                          (format "Read-back matches the preview on all changed paths. %d of %d changed files still match an old literal (case-sensitive, including basenames if requested)."
+                                  (cl-count-if (lambda (op) (plist-get op :residual)) ops)
+                                  (length ops))
                         (mapconcat (lambda (f) (format "%s %s\n%s" (plist-get f :op)
                                                        (plist-get f :path) (plist-get f :diff)))
                                    files "\n"))))))
@@ -572,7 +582,8 @@ linear list traversal on large files."
                             (lambda ()
                               (let ((id (che-types-alist-get args 'preview_id)))
                                 (when id (che-patch-preview (plist-get ctx :session) id))
-                                (prog1 (che-tools-fs--patch-result call-id ops ctx (eq preview t) (and id (not (eq preview t))))
+                                (prog1 (che-tools-fs--patch-result
+                                        call-id ops ctx (eq preview t) (and id (not (eq preview t))))
                                   (when (and id (not (eq preview t)))
                                     (plist-put (che-session-runtime-meta (plist-get ctx :session))
                                                :replace-preview nil)))))

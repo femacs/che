@@ -96,9 +96,6 @@
          (u (che-types-alist-get summary 'usage))
          (in-tok (or (che-types-alist-get u 'input) 0))
          (out-tok (or (che-types-alist-get u 'output) 0))
-         (cr-tok (or (che-types-alist-get u 'cache_read) 0))
-         (cpct (che-types-alist-get summary 'cache_hit_pct))
-         (cache-str (if (integerp cpct) (format "%d%%" cpct) "n/a"))
          (files (let ((v (che-types-alist-get summary 'files_changed)))
                   (if (vectorp v) (append v nil) v)))
          (added (cl-loop for f in files sum (or (che-types-alist-get f 'added) 0)))
@@ -117,9 +114,10 @@
              tools
              (length kinds)
              (if kinds (concat ": " (string-join kinds ",")) ""))
-     (format "tokens in=%d out=%d cache=%s (%d read) | file tools +%d -%d (%d files)"
-             in-tok out-tok cache-str cr-tok added removed (length fpaths))
+     (format "tokens in=%d out=%d %s | file tools +%d -%d (%d files)"
+             in-tok out-tok (che-telemetry-input-report summary) added removed (length fpaths))
      (if (member "bash" kinds) " (shell changes excluded)" "")
+     (when-let* ((report (che-telemetry-diff-report summary))) (concat "\n" report))
      (when-let* ((report (che-telemetry-workspace-report summary 20))) (concat "\n" report))
      (when fpaths
        (concat "\nfiles: " (string-join (cl-subseq fpaths 0 (min 8 (length fpaths))) ", ")

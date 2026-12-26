@@ -45,6 +45,7 @@ Call DONE once with records and an optional error. Never return partial data."
        (funcall done
                 (che-tool-result-create
                  :call-id call-id :name "git_check" :ok (not err)
+                 :metadata (list (cons 'cached (if cached t :false)))
                  :content (format "git diff --check%s %s"
                                   (if cached " --cached" "")
                                   (if err (concat "failed: " err) "passed"))))))))

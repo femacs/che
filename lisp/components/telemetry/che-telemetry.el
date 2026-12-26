@@ -134,6 +134,7 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
         :files (make-hash-table :test 'equal)      ; path -> plist
         :spill-paths nil
         :commands nil
+        :diff-checks nil
         :subagents nil
         :usage (che-usage-create)
         :code-blocks-count 0))
@@ -157,6 +158,17 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
     (when sp
       (plist-put collector :spill-paths
                  (append (plist-get collector :spill-paths) (list sp))))
+    ;; Scope checks to the most recent file-tool edit. Shell commands can
+    ;; change the same paths, so expire prior checks conservatively.
+    (when (or (and ok (che-tool-result-diff-stats result))
+              (member tool-name '("bash" "bash_status" "bash_kill")))
+      (plist-put collector :diff-checks nil))
+    (when (and (equal tool-name "git_check") (che-tool-result-metadata result))
+      (let ((scope (if (eq t (che-types-alist-get (che-tool-result-metadata result) 'cached))
+                       'staged 'unstaged)))
+        (plist-put collector :diff-checks
+                   (cons (cons scope (if ok "passed" "failed"))
+                         (assq-delete-all scope (plist-get collector :diff-checks))))))
     ;; Keep observed outcomes, without copying commands or output into summaries.
     (when (and (member tool-name '("bash" "bash_status")) (che-tool-result-metadata result))
       (let* ((meta (che-tool-result-metadata result))
@@ -220,11 +232,16 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
          (usage (plist-get collector :usage))
          (in-tok (che-usage-input usage))
          (cr-tok (che-usage-cache-read usage))
-         (cache-pct (when (and (che-usage-known-p usage) (> in-tok 0))
+         (measured (and steps (cl-every (lambda (s)
+                                          (che-types-cache-reported-p (che-step-metrics-usage s)))
+                                        steps)))
+         (recent (and steps (che-step-metrics-usage (car (last steps)))))
+         (latest (and recent (che-usage-known-p recent) (che-usage-input recent)))
+         (cache-pct (when (and measured (> in-tok 0))
                       (round (/ (* 100.0 cr-tok) in-tok))))
          (ctx-win (plist-get collector :context-window))
-         (ctx-pct (when (and ctx-win (> ctx-win 0) (che-usage-known-p usage))
-                    (round (/ (* 100.0 in-tok) ctx-win))))
+         (ctx-pct (when (and ctx-win (> ctx-win 0) latest)
+                    (round (/ (* 100.0 latest) ctx-win))))
          (code-blocks 0))
     (maphash (lambda (_k v)
                (setq tool-calls (+ tool-calls (plist-get v :count))
@@ -277,11 +294,36 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
       (per_tool_stats . ,(vconcat per-tool))
       (usage . ,(che-types-usage-to-alist usage))
       (cache_hit_pct . ,(or cache-pct :null))
+      (uncached_input . ,(if measured (- in-tok cr-tok) :null))
+      (last_input . ,(or latest :null))
+      (diff_checks . ,(or (plist-get collector :diff-checks) (che-host-empty-object)))
       (context_pct . ,(or ctx-pct :null))
       (command_results . ,(vconcat (reverse (plist-get collector :commands))))
       (files_changed . ,(vconcat files))
       (code_blocks_count . ,code-blocks)
       (spill_paths . ,(vconcat (plist-get collector :spill-paths))))))
+
+(defun che-telemetry-input-report (summary)
+  "Describe cache and latest input metrics reported in SUMMARY."
+  (let ((pct (che-types-alist-get summary 'cache_hit_pct))
+        (uncached (che-types-alist-get summary 'uncached_input))
+        (last-in (che-types-alist-get summary 'last_input))
+        (window (che-types-alist-get summary 'context_pct))
+        (repeats (che-types-alist-get summary 'repeated_failures)))
+    (concat (if (integerp pct) (format "cache=%d%%" pct) "cache=n/a")
+            (when (integerp uncached) (format " uncached=%d" uncached))
+            (when (integerp last-in) (format " last input=%d" last-in))
+            (when (integerp window) (format " (%d%% of context)" window))
+            (when (integerp repeats) (format " repeated failures=%d" repeats)))))
+
+(defun che-telemetry-diff-report (summary)
+  "Describe only observed Git whitespace checks in SUMMARY."
+  (let ((checks (che-types-alist-get summary 'diff_checks)) lines)
+    (when (consp checks)
+      (dolist (key '(unstaged staged))
+        (when-let* ((state (che-types-alist-get checks key)))
+          (push (format "%s %s" key state) lines)))
+      (when lines (concat "git diff --check: " (string-join (nreverse lines) ", "))))))
 
 (defun che-telemetry-workspace-report (summary &optional limit)
   "Format observed Git path changes in SUMMARY, showing at most LIMIT paths."

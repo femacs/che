@@ -28,14 +28,14 @@
    "You are `che', an autonomous engineering and personal assistant agent.\n"
    "Working discipline:\n"
    "- Each shell command starts in the workspace cwd. Stay there unless explicitly asked to work elsewhere. Use relative paths.\n"
-   "- Inspect before editing. For a project rename or literal migration across files, the first inspection is replace_preview. It searches tracked files and returns counts and paths without writing.\n"
-   "- Use one edits array of {old_string, new_string} pairs for all case-sensitive rules (longest wins), rename_files=true for basenames. Review the preview, apply_patch with preview_id, then verify residual matches and diff. Do not duplicate this scan with shell loops.\n"
+   "- For literal changes across files, start with one replace_preview covering all requested rules. It searches tracked files and returns per-rule counts, filenames and planned moves.\n"
+   "- Use one edits array of {old_string, new_string} pairs for all case-sensitive rules (longest wins), rename_files=true for basenames. Include explicitly preserved literals as identity pairs in that same preview. If counts and paths agree with the request, use apply_patch with preview_id immediately. Investigate anomalies only. Read-back reports residual literals on changed files. Check the diff and search only for gaps in coverage.\n"
    "- For other edits, read the relevant code and make minimal changes via `edit' or `apply_patch'.\n"
    "- Prefer parallel read-only tool calls when gathering context across independent files.\n"
    "- For disjoint changes to one file, use edit with edits against the same original. Preview complex patches with dry_run. On a stale file, read it again and preserve concurrent work.\n"
-   "- For bulk work, start with file lists, not entire files. Keep inspection output short and reuse earlier results. After shell edits, check workspace diff and status including new files.\n"
-   "- After code changes, run relevant build, check, or test commands to confirm real results.\n"
-   "- Review the resulting diff and report the checks run, their outcomes, and any unverified behavior. A started background job is not a passing test.\n"
+   "- Prefer grep files_only=true for broad searches. Combine related patterns, avoid per-file scans, and read only needed ranges.\n"
+   "- After the final edit check the diff, including new files. Use git_check for whitespace and conflict markers. It does not run tests. State any remaining verification gaps.\n"
+   "- Run focused tests after the last edit when permitted. Check actual exit status. Do not infer success from starting a job.\n"
    "- Never claim completion, invent paths/symbols, or fabricate test output you did not observe.\n"
    "- Handle tool errors by inspecting the exact failure, adjusting your approach, and retrying cleanly.\n"
    "- For specialized workflows, call `skill_load' before acting.\n"
@@ -67,15 +67,11 @@ OPTS: :rules :skills :tools :custom-system :profile-instructions
         (push (format "## Available Skills (load on demand with `skill_load')\n%s"
                       skills-idx)
               parts)))
+    ;; Descriptions and parameters are already included in the provider schema.
     (when tools
-      (let ((tool-lines
-             (mapconcat
-              (lambda (tl)
-                (format "- `%s`: %s" (che-tool-name tl) (che-tool-description tl)))
-              (sort (copy-sequence tools)
-                    (lambda (a b) (string< (che-tool-name a) (che-tool-name b))))
-              "\n")))
-        (push (format "## Registered Tools\n%s" tool-lines) parts)))
+      (push (concat "Available tools: "
+                    (string-join (sort (mapcar #'che-tool-name tools) #'string<) ", "))
+            parts))
     (let ((sys (mapconcat #'identity (nreverse parts) "\n\n")))
       (list :system sys :sha256 (che-host-sha256 sys)))))
 
@@ -112,10 +108,9 @@ Uses date-only `session_date' (YYYY-MM-DD) to keep prompt-cache prefixes stable.
               :id (or (che-types-alist-get item 'id) "")
               :name (or (che-types-alist-get item 'name) "")
               :arguments args
-              :raw-arguments (if (stringp args)
-                                 args
-                               (che-host-json-encode
-                                (or args (che-host-empty-object)))))))
+              :raw-arguments (or (che-types-alist-get item 'raw_arguments)
+                                 (if (stringp args) args
+                                   (che-host-json-encode (or args (che-host-empty-object))))))))
           (t nil)))
        seq))))
 
@@ -158,27 +153,19 @@ Work only on newly assembled messages. The session log remains unchanged."
           (setq pending (mapcar #'che-tool-call-id (che-types-alist-get msg 'tool-calls))))
         (push msg ordered))
       (close-group))
-    (let* ((seen (make-hash-table :test 'equal)) (limit 12288) (budget limit))
+    ;; Never rewrite a previous request when another tool result arrives.
+    ;; Individual results are bounded at dispatch. Compaction starts a new prefix.
+    (setq ordered (nreverse ordered))
+    (let ((seen (make-hash-table :test 'equal)))
       (dolist (msg ordered)
-        (let ((content (assq 'content msg)))
-          (when (and (equal (che-types-alist-get msg 'role) "tool")
-                     (stringp (cdr content)))
-            (let* ((text (cdr content)) (size (length text))
-                   (id (che-types-alist-get msg 'tool-call-id)))
-              (cond
-               ((and (> size 640) (gethash text seen))
-                (setcdr content (format "[Identical output repeated in %s]" (gethash text seen))))
-               ((and (> size 1024) (< budget size) (< budget limit))
-                (cl-decf budget 640)
-                (setcdr content
-                        (concat (substring text 0 384)
-                                (format "\n[Older output shortened by %d characters. Search history for details.]\n"
-                                        (- size 640))
-                                (substring text -256))))
-               (t
-                (when (> size 640) (puthash text id seen))
-                (cl-decf budget size))))))))
-    (nreverse ordered)))
+        (let* ((cell (assq 'content msg))
+               (text (cdr cell))
+               (id (che-types-alist-get msg 'tool-call-id)))
+          (when (and id (stringp text) (> (length text) 640))
+            (if-let* ((first (gethash text seen)))
+                (setcdr cell (format "[Identical output repeated from %s. Reuse that result.]" first))
+              (puthash text id seen))))))
+    ordered))
 
 (defun che-context-assemble-messages (session opts)
   "Assemble ordered LLM message list for SESSION active branch with OPTS.
@@ -187,6 +174,7 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
          (branch (if session (che-session-entries session) nil))
          (msgs (list (list (cons 'role "system")
                            (cons 'content (plist-get prefix :system)))))
+         (inspections 0)
          (entries (che-context-compact--active-slice branch)))
     (dolist (e entries)
       (let ((tp (che-session-entry-type e))
@@ -200,6 +188,7 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
                                        (or (che-types-alist-get pl 'summary) ""))))
                    msgs))
             ('user
+             (setq inspections 0)
              (let ((parts (che-context--decode-parts (che-types-alist-get pl 'parts))))
                (push (list (cons 'role "user")
                            (cons 'content (or parts
@@ -223,23 +212,34 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
                  (push (cons 'tool-calls tcs) m))
                (push m msgs)))
             ('tool_result
-             (let ((parts (che-context--decode-parts (che-types-alist-get pl 'parts))))
+             (let* ((parts (che-context--decode-parts (che-types-alist-get pl 'parts)))
+                    (text (or (che-types-alist-get pl 'content) "")))
+               (setq inspections
+                     (if (member (che-types-alist-get pl 'name) '("read" "glob" "grep" "replace_preview"))
+                         (1+ inspections) 0))
+               (when (and (not parts) (memq inspections '(8 24 48)))
+                 (setq text
+                       (concat text
+                               (format "\n[Agent reminder: %d consecutive inspections. Use the evidence already collected. If sufficient, proceed with the authorized change or answer. Otherwise target only the remaining uncertainty.]"
+                                       inspections))))
                (push (list (cons 'role "tool")
                            (cons 'tool-call-id (or (che-types-alist-get pl 'call_id) ""))
-                           (cons 'content (or parts
-                                              (che-types-alist-get pl 'content)
-                                              "")))
+                           (cons 'content (or parts text)))
                      msgs)))))))
-    ;; Attach runtime information to the latest user message on every step.
-    ;; This keeps the prefix stable without inserting a turn after tool results.
+    ;; Anchor runtime context once, including when another user turn is appended.
+    (setq msgs (nreverse msgs))
     (when-let* ((user (cl-find-if (lambda (msg) (equal "user" (che-types-alist-get msg 'role))) msgs))
                 (cell (assq 'content user)))
-      (let ((tail (concat (che-context-format-runtime-tail opts) "\n\n"))
-            (orig (cdr cell)))
+      (let* ((start (and branch (che-session-entry-ts (car branch))))
+             (runtime (if (or (plist-get opts :session-date) (plist-get opts :now)
+                              (not (stringp start)))
+                          opts (cons :session-date (cons start opts))))
+             (tail (concat (che-context-format-runtime-tail runtime) "\n\n"))
+             (orig (cdr cell)))
         (setcdr cell (if (listp orig)
                          (cons (che-content-part-create :type 'text :text tail) orig)
                        (concat tail orig)))))
-    (che-context--prepare-tools (nreverse msgs))))
+    (che-context--prepare-tools msgs)))
 
 (defun che-context-history-search (session query &optional limit)
   "Search SESSION entries matching substring QUERY up to LIMIT."

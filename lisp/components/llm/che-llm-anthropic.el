@@ -249,6 +249,7 @@ When CACHE-P is non-nil, marks cache breakpoints on the penultimate user turn."
         (blocks (make-hash-table :test 'eql))
         (finish-reason nil)
         (usage (che-usage-create))
+        (fresh-input 0)
         (stream-completed nil)
         (done-sent nil))
     (cl-labels
@@ -256,16 +257,22 @@ When CACHE-P is non-nil, marks cache breakpoints on the penultimate user turn."
            (unless ttft-ms
              (setq ttft-ms (- (che-host-now-ms) started-ms))))
          (merge-usage (u)
-           (when (listp u)
-             (setf (che-usage-known-p usage) t)
-             (when-let* ((v (che-types-alist-get u 'input_tokens)))
-               (setf (che-usage-input usage) v))
-             (when-let* ((v (che-types-alist-get u 'output_tokens)))
-               (setf (che-usage-output usage) v))
-             (when-let* ((v (che-types-alist-get u 'cache_read_input_tokens)))
-               (setf (che-usage-cache-read usage) v))
-             (when-let* ((v (che-types-alist-get u 'cache_creation_input_tokens)))
-               (setf (che-usage-cache-write usage) v))
+           (when (consp u)
+             ;; Input, cache creation and cache reads are disjoint counters.
+             ;; SSE deltas can repeat counters or omit all but output tokens.
+             (let ((fresh (che-types-alist-get u 'input_tokens))
+                   (out (che-types-alist-get u 'output_tokens))
+                   (read (che-types-alist-get u 'cache_read_input_tokens))
+                   (write (che-types-alist-get u 'cache_creation_input_tokens)))
+               (when (integerp fresh) (setq fresh-input fresh))
+               (when (integerp out) (setf (che-usage-output usage) out))
+               (when (integerp read)
+                 (setf (che-usage-cache-read usage) read
+                       (che-usage-cache-reported-p usage) t))
+               (when (integerp write) (setf (che-usage-cache-write usage) write))
+               (setf (che-usage-known-p usage) t
+                     (che-usage-input usage) (+ fresh-input (che-usage-cache-read usage)
+                                                (che-usage-cache-write usage))))
              (when-let* ((cb (plist-get callbacks :on-usage)))
                (funcall cb usage))))
          (handle-event (json)

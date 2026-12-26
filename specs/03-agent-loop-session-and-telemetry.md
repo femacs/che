@@ -37,5 +37,8 @@ flowchart LR
     S1 -. "che-context-active-messages<br/>剔除遥测与 UI 节点" .-> P["LLM Context (零污染)"]
 ```
 
+- `usage.input` 是各步输入总和，包含缓存读取和写入。仅当每步均有缓存数据时计算 `cache_hit_pct` 和 `uncached_input`，后者含缓存写入。`last_input` 和 `context_pct` 取最后一步的输入量和窗口占比。缺失数据用空值表示。
+- 组装请求时，工作目录、权限模式和会话日期放在当前上下文第一条用户消息。工具描述随协议参数发送。后续重复的大段输出可引用首次结果。新增消息不回改已发出的内容，压缩、切换工作目录和权限变化会重新构建前缀。达到压缩阈值时，上一请求已经包含的历史不再重复累加。
+- 最近一次文件工具修改或 Shell 操作之后的 `git_check` 按暂存区和工作区分别展示。相同参数再次出现相同错误时，工具结果提示检查原因，摘要 `repeated_failures` 记录重复失败次数。连续检查的提示只参与请求组装。
 - **采集维度**：总步数、每步耗时、TTFT、思考时长 / 字符数 / 思考深度、工具调用总次数 / 种类数与分项计数、Token 与 KV Cache 命中率、改动/生成文件列表（含 `+added/-removed`）。
 - **日志治理**：`logs/events.log.jsonl` 按 `20MB × 5` 秘钥脱敏轮转，支持 CLI（`./bin/che logs --level ... --min-ms ... --since ...`）与 Emacs `che-log-view` 实时筛选。

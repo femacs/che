@@ -127,7 +127,7 @@
            :fn #'che-tools-git-check)
           (che-tool-create
            :name "replace_preview" :concurrency 'serial :read-only-p t :risk 'safe
-           :description "Preview literal replacements across Git-tracked text files without writes. Longest match wins, no cascading. Optional paths selects relative files/directories. rename_files=true changes basenames too. Pass the returned preview_id alone to apply_patch to apply the latest preview without staging."
+           :description "Preview all literal rules together on Git-tracked files. Returns counts per rule and planned paths. Longest match wins without cascading. For exceptions use identical old_string and new_string in the same request to count and preserve a literal. Optional paths: relative files/directories. rename_files=true includes basenames. Only the latest preview_id is valid. Pass it alone to apply_patch for read-back and residual counts."
            :parameters-schema
            (che-tools--schema
             (list (cons "edits" (list '(type . "array") '(minItems . 1) '(maxItems . 32)
@@ -184,13 +184,14 @@
            :fn #'che-tools-search-glob)
           (che-tool-create
            :name "grep" :concurrency 'parallel :read-only-p t :risk 'safe
-           :description "Search workspace files with a regex, or set literal=true for exact text. For hidden folders, set path to that folder and glob relative to it."
+           :description "Search a regex or literal=true text. Use files_only=true for a compact list of matching paths. For hidden folders set path to that folder."
            :parameters-schema (che-tools--schema
                                '(("pattern" . ((type . "string")))
                                  ("path" . ((type . "string")))
                                  ("glob" . ((type . "string")))
                                  ("literal" . ((type . "boolean")))
-                                 ("ignore_case" . ((type . "boolean"))))
+                                 ("ignore_case" . ((type . "boolean")))
+                                 ("files_only" . ((type . "boolean"))))
                                '("pattern"))
            :fn #'che-tools-search-grep)
           (che-tool-create
@@ -333,8 +334,9 @@ Spill large results, using shorter previews for shell and search output."
                  (let ((spilled (che-spill-process
                                  (che-tool-result-content res)
                                  session-dir call-id
-                                 (when (and session-dir (member name '("bash" "grep" "glob")))
-                                   2048))))
+                                 (when session-dir
+                                   (cond ((member name '("bash" "grep" "glob")) 2048)
+                                         ((equal name "read") 8192))))))
                    (setf (che-tool-result-content res) (plist-get spilled :text))
                    (setf (che-tool-result-spill-path res) (plist-get spilled :path))
                    (when (plist-get spilled :spilled)

@@ -58,11 +58,25 @@
           (che-workspace--run ctx "git_check" nil t)
           (che-host-write-file other "OLD\n")
           (che-workspace--run ctx "replace_preview" (cons '(paths . []) args) t)
+          (let* ((guard '((edits . [((old_string . "OLD_CODE") (new_string . "OLD_CODE"))
+                                    ((old_string . "OLD") (new_string . "blue"))])))
+                 (result (che-workspace--run ctx "replace_preview" guard))
+                 (plan (plist-get (che-session-runtime-meta session) :replace-preview))
+                 (op (car (plist-get plan :ops))))
+            (should (string-search "\"OLD_CODE\"=1" (che-tool-result-content result)))
+            (should (equal "OLD_CODE blue new Old\r\n" (plist-get op :content)))
+            (should-not (plist-get op :residual)))
+          (should (string-search
+                   "Cannot verify"
+                   (che-tool-result-content
+                    (che-workspace--run ctx "replace_preview" (cons '(paths . ["missing"]) args)))))
           (setq before (che-workspace--snapshot root))
           (should (plist-get before :files))
           (che-workspace--run ctx "bash" '((command . "printf OLD > '新 file'")))
-          (should (string-search "2 tracked files" (che-tool-result-content
-                                                   (che-workspace--run ctx "replace_preview" args))))
+          (let ((report (che-tool-result-content (che-workspace--run ctx "replace_preview" args))))
+            (should (string-search "2 tracked files" report))
+            (should (string-search "\"OLD_\"=1" report))
+            (should (string-search "\"OLD\"=2" report)))
           (should (file-exists-p src))
           (should-not (file-exists-p dst))
           (setq patch (list (cons 'preview_id
@@ -84,7 +98,10 @@
           (che-workspace--run ctx "replace_preview" args)
           (setq patch (list (cons 'preview_id
                                   (plist-get (plist-get (che-session-runtime-meta session) :replace-preview) :id))))
-          (che-workspace--run ctx "apply_patch" patch)
+          (let ((receipt (che-tool-result-content (che-workspace--run ctx "apply_patch" patch))))
+            (should (string-search "Read-back matches" receipt))
+            ;; OLD -> new, and new is itself a source literal. Do not cascade.
+            (should (string-search "2 of 2 changed files" receipt)))
           (che-workspace--run ctx "apply_patch" patch t)
           (should-not (file-exists-p src))
           (should (equal "NEW_CODE new end Old\r\n" (che-host-read-file dst)))
@@ -110,8 +127,8 @@
                       (list '(role . "tool") '(tool-call-id . "c") (cons 'content output))
                       '((role . "user") (content . "continue"))))))
     (should (= 5 (length msgs)))
-    (should (string-search "repeated" (che-types-alist-get (nth 1 msgs) 'content)))
-    (should (equal output (che-types-alist-get (nth 2 msgs) 'content)))
+    (should (equal output (che-types-alist-get (nth 1 msgs) 'content)))
+    (should (string-search "repeated from a" (che-types-alist-get (nth 2 msgs) 'content)))
     (should (equal "b" (che-types-alist-get (nth 3 msgs) 'tool-call-id)))
     (should (string-search "unknown" (che-types-alist-get (nth 3 msgs) 'content)))))
 

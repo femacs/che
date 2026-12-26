@@ -131,7 +131,7 @@ Include dotfiles if HIDDEN is non-nil."
                            :max-output-bytes che-tools-search-max-bytes)
                      (lambda (c) (push c out-acc))
                      (lambda (c) (push c errors))
-                     (lambda (code _st) (finish code))))
+                     (lambda (code sig) (finish (if sig 130 code)))))
               (list :cancel
                     (lambda ()
                       (unless finished
@@ -166,6 +166,16 @@ Include dotfiles if HIDDEN is non-nil."
                           (setq cancelled t)
                           (when timer (che-host-timer-cancel timer)))))))))
 
+(defun che-tools-search--matches (matches files-only)
+  "Render MATCHES as lines or one safely quoted path per file for FILES-ONLY."
+  (concat
+   (mapconcat (lambda (item)
+                (if (and files-only (string-match-p "[\n\r\t]" item))
+                    (che-host-json-encode item) item))
+              matches "\n")
+   (when (>= (length matches) che-tools-search-max-matches)
+     "\n[Result limit reached. Narrow the search.]")))
+
 (defun che-tools-search-grep (call-id args ctx-plist done-fn)
   "Execute `grep' tool for CALL-ID with ARGS and CTX-PLIST."
   (let* ((pattern (or (che-types-alist-get args 'pattern) ""))
@@ -175,6 +185,7 @@ Include dotfiles if HIDDEN is non-nil."
          (glob (che-types-alist-get args 'glob))
          (literal (eq t (che-types-alist-get args 'literal)))
          (fold (eq t (che-types-alist-get args 'ignore_case)))
+         (files-only (eq t (che-types-alist-get args 'files_only)))
          (rg (che-host-executable-find "rg"))
          (cancelled nil))
     (cond
@@ -197,8 +208,9 @@ Include dotfiles if HIDDEN is non-nil."
                 :content (format "Path not found: %s" base)))
       (list :cancel #'ignore))
      (rg
-      (let* ((argv (append (list rg "--line-number" "--no-heading" "--color" "never"
-                                 "--max-count" "50" "--with-filename")
+      (let* ((argv (append (list rg "--no-heading" "--color" "never")
+                           (if files-only '("--files-with-matches" "--null")
+                             '("--line-number" "--max-count" "50" "--with-filename"))
                            (when literal '("--fixed-strings"))
                            (when fold '("--ignore-case"))
                            (when (and (stringp glob) (not (string-empty-p glob)))
@@ -217,7 +229,7 @@ Include dotfiles if HIDDEN is non-nil."
                (unless finished
                  (setq finished t)
                  (let* ((raw (apply #'concat (nreverse out-acc)))
-                        (lines (delq nil (split-string raw "\n" t)))
+                        (lines (split-string raw (if files-only "\0" "\n") t))
                         (capped (if (> (length lines) che-tools-search-max-matches)
                                     (cl-subseq lines 0 che-tools-search-max-matches)
                                   lines)))
@@ -228,7 +240,7 @@ Include dotfiles if HIDDEN is non-nil."
                                        ((not (memq code '(0 1)))
                                         (format "grep failed (%s): %s" code
                                                 (apply #'concat (nreverse errors))))
-                                       (capped (mapconcat #'identity capped "\n"))
+                                       (capped (che-tools-search--matches capped files-only))
                                        (t "No matches found"))))))))
           (setq proc
                 (che-host-spawn
@@ -237,7 +249,7 @@ Include dotfiles if HIDDEN is non-nil."
                        :max-output-bytes che-tools-search-max-bytes)
                  (lambda (c) (push c out-acc))
                  (lambda (c) (push c errors))
-                 (lambda (code _st) (finish code))))
+                 (lambda (code sig) (finish (if sig 130 code)))))
           (list :cancel
                 (lambda ()
                   (unless finished
@@ -271,23 +283,23 @@ Include dotfiles if HIDDEN is non-nil."
                          (condition-case nil
                              (let ((txt (che-host-read-file f (* 256 1024)))
                                    (lnum 1))
-                               (dolist (ln (split-string txt "\n"))
-                                 (when (string-match-p pattern ln)
-                                   (push (format "%s:%d:%s"
-                                                 (if (file-directory-p base)
-                                                     (file-relative-name f base)
-                                                   f)
-                                                 lnum ln)
-                                         matches)
-                                   (when (>= (length matches) che-tools-search-max-matches)
-                                     (cl-return-from scan nil)))
-                                 (setq lnum (1+ lnum))))
+                               (catch 'next-file
+                                 (dolist (ln (split-string txt "\n"))
+                                   (when (string-match-p pattern ln)
+                                     (let ((name (if (file-directory-p base)
+                                                     (file-relative-name f base) f)))
+                                       (push (if files-only name (format "%s:%d:%s" name lnum ln))
+                                             matches))
+                                     (when (>= (length matches) che-tools-search-max-matches)
+                                       (cl-return-from scan nil))
+                                     (when files-only (throw 'next-file t)))
+                                   (setq lnum (1+ lnum)))))
                            (error nil))))
                      (funcall done-fn
                               (che-tool-result-create
                                :call-id call-id :name "grep" :ok t
                                :content (if matches
-                                            (mapconcat #'identity (nreverse matches) "\n")
+                                            (che-tools-search--matches (nreverse matches) files-only)
                                           "No matches found"))))))))
         (list :cancel (lambda ()
                         (setq cancelled t)
