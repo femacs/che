@@ -58,7 +58,11 @@
                          "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"f1.txt\\\"}\"}},{\"index\":1,\"id\":\"call_2\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"f2.txt\\\"}\"}}]}}]}"
                          "{\"choices\":[{\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":85}}}")))
                       (funcall (plist-get conn :close)))
-                     ;; Step 2: return final answer
+                     ;; Drop the connection before headers after the tool calls.
+                     ;; Retrying this model request must not repeat either read.
+                     ((= req-count 3)
+                      (funcall (plist-get conn :close)))
+                     ;; Step 2 retry: return final answer.
                      (t
                       (funcall
                        (plist-get conn :send)
@@ -89,6 +93,7 @@
                 (che-host-drain-events 0.02)))
             (should done)
             (should (eq (plist-get final :status) 'done))
+            (should (= req-count 4))
             (should (string-match-p "ALPHA and BETA" (plist-get final :answer)))
             (let ((sum (plist-get final :summary)))
               (should (eql (che-types-alist-get sum 'steps) 2))

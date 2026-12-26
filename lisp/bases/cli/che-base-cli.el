@@ -117,8 +117,9 @@
              tools
              (length kinds)
              (if kinds (concat ": " (string-join kinds ",")) ""))
-     (format "tokens in=%d out=%d cache=%s (%d read) | diff +%d -%d (%d files)"
+     (format "tokens in=%d out=%d cache=%s (%d read) | file tools +%d -%d (%d files)"
              in-tok out-tok cache-str cr-tok added removed (length fpaths))
+     (if (member "bash" kinds) " (shell changes excluded)" "")
      (if fpaths
          (concat "\nfiles: " (string-join fpaths ", "))
        "")
@@ -153,6 +154,8 @@
 (defun che-base-cli--cmd-doctor (rt flags)
   "Print offline runtime diagnostics (zero secret values leaked)."
   (let* ((prof (plist-get rt :profile))
+         (cfg (plist-get rt :config))
+         (default-provider (che-types-alist-get cfg 'default_provider))
          (root (plist-get rt :root-dir))
          (pdir (che-config-profile-dir prof root))
          (host-ver (cond
@@ -168,7 +171,8 @@
           (mapcar (lambda (pid)
                     (let* ((spec (che-llm-get-provider pid))
                            (key (che-config-resolve-api-key
-                                 pid nil
+                                 pid (when (equal pid default-provider)
+                                       (che-types-alist-get cfg 'default_api_key))
                                  (plist-get spec :env-vars)
                                  (plist-get spec :auth-hosts))))
                       (cons (intern pid) (if (and (stringp key) (not (string-empty-p key))) t :false))))
@@ -410,6 +414,9 @@
                          (unless json-out
                            (pcase (plist-get ev :type)
                              ('text_delta (princ (plist-get ev :text)))
+                             ('stream_retry
+                              (princ (format "\n[retry %d] reconnecting in %.1fs\n"
+                                             (plist-get ev :attempt) (plist-get ev :delay))))
                              ('tool_start
                               (let* ((nm (plist-get ev :name))
                                      (a (plist-get ev :arguments))
@@ -493,7 +500,13 @@
           ("doctor"
            (che-base-cli--cmd-doctor rt flags))
           ("config"
-           (princ (concat (che-host-json-encode (plist-get rt :config)) "\n"))
+           ;; Only display non-secret fields. Endpoints, MCP arguments and
+           ;; environment variables can also contain credentials.
+           (let ((cfg (plist-get rt :config)))
+             (princ (concat (che-host-json-encode
+                             (mapcar (lambda (key) (cons key (che-types-alist-get cfg key)))
+                                     '(profile profile_dir default_provider default_model approve_mode)))
+                            "\n")))
            0)
           ("sessions"
            (let ((sessions (che-session-list profile root-dir)))

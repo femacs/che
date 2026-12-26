@@ -131,7 +131,7 @@
                      (erase-buffer)
                      (insert (propertize "CH.E Work Shelf\n\n" 'face 'bold))
                      (when-let* ((report (che-telemetry-command-report summary)))
-                       (insert report "\n\n"))
+                       (insert report "\n\nFile totals exclude shell changes.\n\n"))
                      (dolist (f files)
                        (let ((fp (or (che-types-alist-get f 'path) "")))
                          (insert (format "%-8s +%d -%d  "

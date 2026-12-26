@@ -30,6 +30,7 @@
    "- Read and search files before editing; make minimal, precise changes via `edit' or `apply_patch'.\n"
    "- Prefer parallel read-only tool calls when gathering context across independent files.\n"
    "- For disjoint changes to one file, use edit with edits against the same original. Preview complex patches with dry_run. On a stale file, read it again and preserve concurrent work.\n"
+   "- After shell edits, check the actual workspace diff and status, including new files. File tool statistics exclude shell changes. Keep inspection output short, especially for generated files.\n"
    "- After code changes, run relevant build, check, or test commands to confirm real results.\n"
    "- Review the resulting diff and report the checks run, their outcomes, and any unverified behavior. A started background job is not a passing test.\n"
    "- Never claim completion, invent paths/symbols, or fabricate test output you did not observe.\n"

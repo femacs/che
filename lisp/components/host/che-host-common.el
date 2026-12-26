@@ -815,7 +815,7 @@ proxy routing via `HTTP_PROXY', `HTTPS_PROXY', and `NO_PROXY'."
                         (setq done t)
                         (cleanup)
                         (when on-error
-                          (funcall on-error (list :type 'http-error :status nil
+                          (funcall on-error (list :type 'network-error :status nil
                                                   :message (error-message-string serr)))))))
                     ((not (process-live-p p))
                      (if headers-sent
@@ -823,7 +823,7 @@ proxy routing via `HTTP_PROXY', `HTTPS_PROXY', and `NO_PROXY'."
                        (setq done t)
                        (cleanup)
                        (when on-error
-                         (funcall on-error (list :type 'http-error :status nil
+                         (funcall on-error (list :type 'network-error :status nil
                                                  :message (format "HTTP connection closed: %s"
                                                                   (string-trim ev)))))))))))
               (when (and proc (not sent) (eq (process-status proc) 'open))
@@ -922,7 +922,8 @@ Returns (:cancel fn)."
                      (cleanup)
                      (if err
                          (when on-error
-                           (funcall on-error (list :type 'http-error
+                           (funcall on-error (list :type (if (and (integerp http-code) (> http-code 0))
+                                                             'http-error 'network-error)
                                                    :status http-code
                                                    :detail err
                                                    :message (format "%S" err))))

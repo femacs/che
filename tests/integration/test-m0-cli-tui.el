@@ -24,6 +24,26 @@
       (when-let* ((d (plist-get rt :dispose))) (funcall d))
       (delete-directory tmp t))))
 
+(ert-deftest che-m0-cli-configured-credentials ()
+  "Report the configured provider only, without exposing runtime secrets."
+  (let* ((tmp (make-temp-file "che-cli-config-" t))
+         (rt (list :profile "test" :root-dir tmp
+                   :config '((default_provider . "deepseek")
+                             (default_api_key . "private-value")
+                             (default_base_url . "private-endpoint")
+                             (mcp_servers . [((args . ["private-argument"]))])))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'che-config-resolve-api-key)
+                   (lambda (_provider explicit &rest _) explicit)))
+          (let* ((doc (with-output-to-string (che-base-cli-main '("doctor" "--json") rt)))
+                 (shown (with-output-to-string (che-base-cli-main '("config" "show") rt)))
+                 (providers (che-types-alist-get (che-host-json-decode doc) 'provider_credentials)))
+            (should (eq t (che-types-alist-get providers 'deepseek)))
+            (should (eq :false (che-types-alist-get providers 'openai)))
+            (should (equal "deepseek" (che-types-alist-get (che-host-json-decode shown) 'default_provider)))
+            (should-not (string-search "private-" (concat doc shown)))))
+      (delete-directory tmp t))))
+
 (ert-deftest che-m0-tui-cjk-width-diff-and-slash-commands ()
   "TUI measures CJK column width, diffs double-buffered frames, and executes slash commands."
   (should (= (che-base-tui-display-width "\033[1m中文AB\033[0m") 6))
@@ -40,6 +60,10 @@
           (che-base-tui-handle-slash-command st "/expand")
           (should (che-tui-state-expanded-p st))
           (che-base-tui-handle-slash-command st "/files")
+          (should (string-search "excluding shell" (cdar (che-tui-state-messages st))))
+          (should (string-search
+                   "shell changes excluded"
+                   (che-base-cli-format-summary-card '((per_tool_stats . [((tool . "bash"))])))))
           (should (string-match-p "x\\.el" (cdar (che-tui-state-messages st))))
           (let* ((f1 (che-base-tui-render-lines st))
                  (_ (setf (che-tui-state-input st) "abc"))
