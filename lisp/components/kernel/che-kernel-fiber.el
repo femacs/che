@@ -29,6 +29,7 @@
   raw-config
   effective-config
   descriptor
+  purpose     ; public component intent, no configuration values
   provides    ; list of port symbols
   requires    ; list of required port symbols
   optional    ; list of optional port symbols
@@ -89,6 +90,7 @@
                   :raw-config (plist-get spec :config)
                   :effective-config (plist-get spec :config)
                   :descriptor (plist-get spec :descriptor)
+                  :purpose (plist-get spec :purpose)
                   :provides provides
                   :requires requires
                   :optional optional
@@ -140,16 +142,20 @@
          (eq (che-fiber-state owner) 'active)))
      (che-fiber-requires fiber))))
 
-(defun che-kernel-fiber--consumers-of (ctx ports)
-  "Return active or activating fibers in CTX tree requiring any port in PORTS."
+(defun che-kernel-fiber--consumers-of (ctx owner)
+  "Return consumers actually bound to OWNER, respecting child overrides."
   (let ((out nil))
     (maphash (lambda (_k f)
                (when (and (memq (che-fiber-state f) '(activating active))
-                          (cl-intersection ports (che-fiber-requires f)))
+                          (cl-some
+                           (lambda (port)
+                             (when-let* ((b (che-kernel-ctx-lookup-binding ctx port)))
+                               (eq owner (che-port-binding-owner-fiber b))))
+                           (che-fiber-requires f)))
                  (push f out)))
              (che-kernel-context-fibers ctx))
     (dolist (child (che-kernel-context-children ctx))
-      (setq out (append out (che-kernel-fiber--consumers-of child ports))))
+      (setq out (append out (che-kernel-fiber--consumers-of child owner))))
     out))
 
 (defun che-kernel-fiber-deactivate (fiber &optional dispose-p)
@@ -158,7 +164,7 @@
     (when (memq (che-fiber-state fiber) '(activating active deactivating))
       (setf (che-fiber-state fiber) 'deactivating)
       ;; 1. Cascade stop consumers first
-      (dolist (consumer (che-kernel-fiber--consumers-of ctx (che-fiber-provides fiber)))
+      (dolist (consumer (che-kernel-fiber--consumers-of ctx fiber))
         (unless (eq consumer fiber)
           (che-kernel-fiber-deactivate consumer nil)))
       ;; 2. Unpublish provided bindings immediately so no new calls arrive
@@ -186,10 +192,13 @@
           (che-fiber-error fiber) nil
           (che-fiber-generation fiber) (1+ (che-fiber-generation fiber)))
     (condition-case err
-        (let ((provided (if (che-fiber-activate-fn fiber)
-                            (funcall (che-fiber-activate-fn fiber) fiber)
-                          nil))
-              (bindings nil))
+        (let* ((provided (when (che-fiber-activate-fn fiber)
+                           (funcall (che-fiber-activate-fn fiber) fiber)))
+               (ports (mapcar #'car provided)))
+          (unless (and (= (length ports) (length (delete-dups (copy-sequence ports))))
+                       (not (cl-set-difference (che-fiber-provides fiber) ports))
+                       (not (cl-set-difference ports (che-fiber-provides fiber))))
+            (error "Published ports do not match declaration for %s" (che-fiber-name fiber)))
           (dolist (entry provided)
             (let* ((port (car entry))
                    (val (cdr entry))
@@ -203,10 +212,14 @@
                                :dispatch-fn (if (plistp val) (plist-get val :dispatch) val)
                                :healthy-fn (and (plistp val) (plist-get val :healthy-fn))
                                :owner-fiber fiber))))
+              (unless (and (eq port (che-port-binding-port binding))
+                           (functionp (che-port-binding-dispatch-fn binding)))
+                (error "Invalid binding for %s" port))
               (setf (che-port-binding-owner-fiber binding) fiber)
               (che-kernel-ctx-provide-binding ctx port binding)
-              (push binding bindings)))
-          (setf (che-fiber-bound-ports fiber) (nreverse bindings))
+              ;; Record each successful publication before the next can fail.
+              (push binding (che-fiber-bound-ports fiber))))
+          (setf (che-fiber-bound-ports fiber) (nreverse (che-fiber-bound-ports fiber)))
           (setf (che-fiber-state fiber) 'active)
           t)
       (error

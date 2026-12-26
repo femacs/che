@@ -109,6 +109,7 @@
   (che-kernel-register
    ctx
    (list :name 'config
+         :purpose "Resolve profile and workspace settings."
          :provides '(config)
          :activate (lambda (_f)
                      (list (cons 'config
@@ -120,6 +121,7 @@
   (che-kernel-register
    ctx
    (list :name 'session
+         :purpose "Persist and branch conversation events."
          :provides '(session)
          :requires '(config)
          :activate (lambda (_f)
@@ -134,6 +136,7 @@
   (che-kernel-register
    ctx
    (list :name 'telemetry
+         :purpose "Record run metrics and local logs."
          :provides '(telemetry)
          :requires '(config)
          :activate (lambda (_f)
@@ -146,6 +149,7 @@
   (che-kernel-register
    ctx
    (list :name 'markdown
+         :purpose "Render structured text for client views."
          :provides '(markdown)
          :activate (lambda (_f)
                      (list (cons 'markdown
@@ -157,6 +161,7 @@
   (che-kernel-register
    ctx
    (list :name 'self-model
+         :purpose "Inspect live components and mediate controlled actions."
          :provides '(self-model)
          :activate (lambda (_f)
                      (list (cons 'self-model

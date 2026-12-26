@@ -11,8 +11,6 @@
 (require 'che-host)
 (require 'che-types)
 (require 'che-session)
-(require 'che-rules)
-(require 'che-skills)
 (require 'che-policy)
 (require 'che-context)
 (require 'che-llm)
@@ -381,8 +379,7 @@ CH.E owns its text faces; font-lock unfontification would remove them."
                        :reasoning-effort effort
                        :profile prof
                        :cwd cwd
-                       :rules (che-rules-load cwd prof nil root-dir)
-                       :skills (che-skills-discover cwd prof nil root-dir)
+                       :root-dir root-dir
                        :approve-fn
                        (lambda (req reply)
                          (when (buffer-live-p target)

@@ -273,12 +273,14 @@ Registers cleanup on optional kernel FIBER and calls DONE-FN with SRV."
                           :call-id call-id :name full-name
                           :ok (not is-err) :content txt)))))))))
 
-(defun che-mcp-sync-tools (servers tool-registry)
-  "Register discovered MCP tools from SERVERS into TOOL-REGISTRY.
+(defun che-mcp-sync-tools (servers registry &optional publisher)
+  "Register discovered MCP tools from SERVERS into REGISTRY via PUBLISHER.
 Above `che-mcp-progressive-threshold' (15), defers concrete tools and
 registers only `mcp_search' and `mcp_activate'.
 Returns the total number of discovered MCP tools."
-  (let ((all-entries nil)
+  (let ((tool-registry (make-hash-table :test 'equal))
+        (publish (or publisher (che-tools-publisher registry nil)))
+        (all-entries nil)
         (deferred-map (make-hash-table :test 'equal)))
     (dolist (srv servers)
       (let ((sname (che-mcp-server-name srv)))
@@ -289,6 +291,8 @@ Returns the total number of discovered MCP tools."
                  (schema (or (che-types-alist-get td 'inputSchema)
                              (che-host-empty-object)))
                  (tool-obj (che-mcp--make-tool-struct srv sname tname full-name desc schema)))
+            (when (gethash full-name deferred-map)
+              (error "Duplicate server tool: %s" full-name))
             (push (list :name full-name :server sname :tool tname
                         :description desc :schema schema)
                   all-entries)
@@ -335,7 +339,7 @@ Returns the total number of discovered MCP tools."
                               '(("name" . ((type . "string")))
                                 ("names" . ((type . "array"))))
                               '())
-          :fn (lambda (call-id args _ctx done-fn)
+          :fn (lambda (call-id args ctx done-fn)
                 (let* ((single (che-types-alist-get args 'name))
                        (raw-many (che-types-alist-get args 'names))
                        (many (cond ((vectorp raw-many) (append raw-many nil))
@@ -345,11 +349,13 @@ Returns the total number of discovered MCP tools."
                        (activated nil)
                        (missing nil))
                   (dolist (nm targets)
-                    (if-let* ((tl (gethash nm deferred-map)))
-                        (progn
-                          (che-tools-register-tool tool-registry tl)
-                          (push nm activated))
+                    (if (and (gethash nm deferred-map)
+                             (not (plist-get ctx :restricted-tools)))
+                        (push nm activated)
                       (push nm missing)))
+                  (when (and activated (not missing))
+                    (funcall publish (mapcar (lambda (nm) (gethash nm deferred-map)) activated) t))
+                  (when missing (setq activated nil))
                   (funcall done-fn
                            (che-tool-result-create
                             :call-id call-id :name "mcp_activate"
@@ -359,14 +365,17 @@ Returns the total number of discovered MCP tools."
                                              (if missing
                                                  (format " | Missing: %s" (string-join (nreverse missing) ", "))
                                                ""))))))))))
+    (funcall publish (che-tools-list tool-registry))
     (length all-entries)))
 
 (defun che-mcp-register (ctx)
   "Register the MCP client manager component on kernel context CTX."
-  (let ((servers nil))
+  (let ((servers nil)
+        (publishers (make-hash-table :test 'eq)))
     (che-kernel-register
      ctx
      (list :name 'mcp
+           :purpose "Connect external tool servers and publish their tools."
            :provides '(mcp)
            :requires '(tools)
            :activate
@@ -374,6 +383,7 @@ Returns the total number of discovered MCP tools."
              (che-kernel-effect fiber "mcp:all"
                                 (lambda ()
                                   (dolist (s servers) (che-mcp-close-server s))
+                                  (clrhash publishers)
                                   (setq servers nil)))
              (list
               (cons 'mcp
@@ -388,7 +398,9 @@ Returns the total number of discovered MCP tools."
                            srv))
                         ('sync
                          (let ((reg (or (car args) (che-kernel-call ctx 'tools 'registry))))
-                           (che-mcp-sync-tools servers reg)))
+                           (unless (gethash reg publishers)
+                             (puthash reg (che-tools-publisher reg fiber) publishers))
+                           (che-mcp-sync-tools servers reg (gethash reg publishers))))
                         ('servers servers)
                         (_ (error "Unknown mcp op: %S" op)))))))))))
 

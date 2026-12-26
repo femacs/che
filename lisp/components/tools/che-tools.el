@@ -216,9 +216,12 @@
            :fn #'che-tools-plan-exit)
           (che-tool-create
            :name "self_inspect" :concurrency 'parallel :read-only-p t :risk 'safe
-           :description "Inspect runtime kernel topology, capabilities, actions, or config."
+           :description "Inspect run constraints, modules, or tool interfaces. Use target for explain_capability."
            :parameters-schema (che-tools--schema
-                               '(("scope" . ((type . "string")))
+                               '(("scope" . ((type . "string")
+                                             (enum . ["run" "assembly" "modules" "bindings"
+                                                      "capabilities" "interfaces" "explain_capability"
+                                                      "session" "traces" "reflect"])))
                                  ("target" . ((type . "string")))
                                  ("limit" . ((type . "integer")))
                                  ("offset" . ((type . "integer"))))
@@ -259,7 +262,7 @@
            :fn #'che-tools-web-search)
           (che-tool-create
            :name "subagent" :concurrency 'serial :read-only-p nil :risk 'normal
-           :description "Spawn a fresh or prefix-fork child subagent."
+           :description "Delegate a bounded task with inherited rules and tools. Use fresh for independent work or prefix-fork for shared history."
            :parameters-schema (che-tools--schema
                                '(("prompt" . ((type . "string")))
                                  ("mode" . ((type . "string"))))
@@ -292,10 +295,51 @@
       (puthash (che-tool-name tl) tl reg))
     reg))
 
+(defun che-tools-publisher (registry owner)
+  "Return a publisher for OWNER's tools in REGISTRY.
+Validate a whole contribution before replacement.  With incremental
+publication, retain other tools from this owner.  Withdraw only our
+exact instances on cleanup, including tools in private selections."
+  (let ((owned (make-hash-table :test 'equal))
+        (closed nil))
+    (cl-labels
+        ((withdraw ()
+           (maphash (lambda (name tool)
+                      (setf (che-tool-revoked-p tool) t)
+                      (when (eq (gethash name registry) tool)
+                        (remhash name registry)))
+                    owned)
+           (clrhash owned)))
+      (when owner
+        (che-kernel-effect owner "tools:withdraw"
+                           (lambda () (setq closed t) (withdraw) t)))
+      (lambda (tools &optional incremental)
+        (when closed (error "Tool publisher is closed"))
+        (let ((batch (make-hash-table :test 'equal)))
+          (dolist (tool tools)
+            (let* ((name (che-tool-name tool))
+                   (current (gethash name registry)))
+              (unless (and (stringp name) (not (string-empty-p name))
+                           (functionp (che-tool-fn tool)))
+                (error "Invalid tool contribution"))
+              (when (or (gethash name batch)
+                        (and current (not (eq current (gethash name owned)))))
+                (error "Tool name conflict: %s" name))
+              (puthash name tool batch)))
+          (unless incremental (withdraw))
+          (maphash
+           (lambda (name tool)
+             (unless (and incremental (gethash name owned))
+               (let ((entry (copy-che-tool tool)))
+                 (setf (che-tool-owner entry) owner)
+                 (puthash name entry owned)
+                 (puthash name entry registry))))
+           batch))))))
+
 (defun che-tools-list (registry)
   "Return deterministically sorted list of `che-tool' structs from REGISTRY."
   (let ((acc nil))
-    (maphash (lambda (_k v) (push v acc)) registry)
+    (maphash (lambda (_k v) (unless (che-tool-revoked-p v) (push v acc))) registry)
     (sort acc (lambda (a b) (string< (che-tool-name a) (che-tool-name b))))))
 
 (defun che-tools-names (registry)
@@ -309,7 +353,8 @@
 
 (defun che-tools-get (registry name)
   "Fetch `che-tool' named NAME from REGISTRY."
-  (gethash name registry))
+  (let ((tool (gethash name registry)))
+    (and tool (not (che-tool-revoked-p tool)) tool)))
 
 (defun che-tools-dispatch (registry tool-call ctx-plist done-fn)
   "Execute TOOL-CALL against REGISTRY with CTX-PLIST and invoke DONE-FN.
@@ -349,6 +394,7 @@ Spill large results, using shorter previews for shell and search output."
     (che-kernel-register
      ctx
      (list :name 'tools
+           :purpose "Publish and dispatch tools and limit result size."
            :provides '(tools)
            :requires '(spill skills session self-model)
            :activate
@@ -360,6 +406,7 @@ Spill large results, using shorter previews for shell and search output."
                         ('list (che-tools-list registry))
                         ('names (che-tools-names registry))
                         ('get (apply #'che-tools-get registry args))
+                        ('publisher (apply #'che-tools-publisher registry args))
                         ('register (apply #'che-tools-register-tool registry args))
                         ('dispatch (apply #'che-tools-dispatch registry args))
                         ('registry registry)

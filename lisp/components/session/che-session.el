@@ -133,6 +133,14 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
     (che-session--update-index session root)
     session))
 
+(defun che-session--branch-todos (entries)
+  "Return the last explicit task list on the active branch ENTRIES."
+  (let (items)
+    (dolist (entry entries)
+      (when (eq (che-session-entry-type entry) 'todos)
+        (setq items (che-types-alist-get (che-session-entry-payload entry) 'items))))
+    (append items nil)))
+
 (defun che-session-append (session type payload &optional explicit-parent-id)
   "Append one immutable entry of TYPE with PAYLOAD onto SESSION in O(1)."
   (let* ((parent (if (plist-member (list :p explicit-parent-id) :p)
@@ -158,6 +166,11 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
             (che-session--rebuild-active-branch
              (che-session-all-entries session)
              (che-session-entry-id entry))))
+    (cond
+     (explicit-parent-id
+      (setf (che-session-todos session) (che-session--branch-todos (che-session-entries session))))
+     ((eq type 'todos)
+      (setf (che-session-todos session) (che-session--branch-todos (list entry)))))
     (when (eq type 'assistant)
       (when-let* ((u-alist (che-types-alist-get payload 'usage)))
         (che-types-usage-add (che-session-usage-total session)
@@ -241,6 +254,7 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
        :approve-mode (if (stringp app-str) (intern app-str) 'default)
        :head-id head-id
        :entries active
+       :todos (che-session--branch-todos active)
        :all-entries all-table
        :usage-total usage
        :last-summary last-sum

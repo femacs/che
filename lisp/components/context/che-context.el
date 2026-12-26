@@ -22,24 +22,30 @@
   '(run_summary telemetry mode_change todos header meta label action_trace)
   "Session entry types excluded from model context reconstruction.")
 
-(defun che-context--base-instructions ()
-  "Return static core operating instructions for the agent."
-  (concat
-   "You are `che', an autonomous engineering and personal assistant agent.\n"
-   "Working discipline:\n"
-   "- Each shell command starts in the workspace cwd. Stay there unless explicitly asked to work elsewhere. Use relative paths.\n"
-   "- For literal changes across files, start with one replace_preview covering all requested rules. It searches tracked files and returns per-rule counts, filenames and planned moves.\n"
-   "- Use one edits array of {old_string, new_string} pairs for all case-sensitive rules (longest wins), rename_files=true for basenames. Include explicitly preserved literals as identity pairs in that same preview. If counts and paths agree with the request, use apply_patch with preview_id immediately. Investigate anomalies only. Read-back reports residual literals on changed files. Check the diff and search only for gaps in coverage.\n"
-   "- For other edits, read the relevant code and make minimal changes via `edit' or `apply_patch'.\n"
-   "- Prefer parallel read-only tool calls when gathering context across independent files.\n"
-   "- For disjoint changes to one file, use edit with edits against the same original. Preview complex patches with dry_run. On a stale file, read it again and preserve concurrent work.\n"
-   "- Prefer grep files_only=true for broad searches. Combine related patterns, avoid per-file scans, and read only needed ranges.\n"
-   "- After the final edit check the diff, including new files. Use git_check for whitespace and conflict markers. It does not run tests. State any remaining verification gaps.\n"
-   "- Run focused tests after the last edit when permitted. Check actual exit status. Do not infer success from starting a job.\n"
-   "- Never claim completion, invent paths/symbols, or fabricate test output you did not observe.\n"
-   "- Handle tool errors by inspecting the exact failure, adjusting your approach, and retrying cleanly.\n"
-   "- For specialized workflows, call `skill_load' before acting.\n"
-   "- Never fabricate credentials, secrets, or external state."))
+(defun che-context--base-instructions (names)
+  "Describe only workflows available with tool NAMES."
+  (string-join
+   (delq nil
+         (list
+          "You are che, an engineering and personal assistant. Use only supplied tools. Work relative to cwd unless directed otherwise."
+          "Inspect relevant evidence, preserve concurrent work, and make minimal changes. On failure diagnose before retrying. Never invent results, credentials or external state."
+          (when (member "grep" names)
+            "Combine searches, use grep files_only=true for broad queries and read narrow ranges.")
+          (when (member "read" names)
+            "Batch independent reads. Re-read stale files before editing.")
+          (when (and (member "replace_preview" names) (member "apply_patch" names))
+            "For cross-file literal changes start with one replace_preview. Include all case-sensitive {old_string,new_string} edits (identity pairs for preserved literals, longest wins), rename_files=true for basenames. Check counts and paths, then apply_patch with preview_id immediately if correct. Inspect residuals and gaps in tracked coverage.")
+          (when (member "edit" names)
+            "Batch disjoint edit operations against one original with edits.")
+          (when (member "apply_patch" names)
+            "Use dry_run for complex patches.")
+          (when (cl-intersection names '("edit" "write" "apply_patch" "bash") :test #'equal)
+            "Check the final diff including new files. Run focused tests when permitted, verify exit status and disclose verification gaps.")
+          (when (member "git_check" names)
+            "git_check checks whitespace and conflict markers only.")
+          (when (member "self_inspect" names)
+            "Use self_inspect for live capabilities and constraints.")))
+   "\n"))
 
 (defun che-context-build-prefix (&optional opts)
   "Build frozen system prompt and SHA-256 hash from OPTS plist.
@@ -49,10 +55,10 @@ OPTS: :rules :skills :tools :custom-system :profile-instructions
          (custom (plist-get opts :custom-system))
          (prof-inst (plist-get opts :profile-instructions))
          (rules (plist-get opts :rules))
-         (skills (plist-get opts :skills))
-         (tools (plist-get opts :tools))
+         (names (mapcar #'che-tool-name (plist-get opts :tools)))
+         (skills (and (member "skill_load" names) (plist-get opts :skills)))
          (mem-snap (plist-get opts :memory-snapshot)))
-    (push (che-context--base-instructions) parts)
+    (push (che-context--base-instructions names) parts)
     (when (and (stringp custom) (not (string-empty-p custom)))
       (push custom parts))
     (when (and (stringp prof-inst) (not (string-empty-p prof-inst)))
@@ -67,13 +73,10 @@ OPTS: :rules :skills :tools :custom-system :profile-instructions
         (push (format "## Available Skills (load on demand with `skill_load')\n%s"
                       skills-idx)
               parts)))
-    ;; Descriptions and parameters are already included in the provider schema.
-    (when tools
-      (push (concat "Available tools: "
-                    (string-join (sort (mapcar #'che-tool-name tools) #'string<) ", "))
-            parts))
     (let ((sys (mapconcat #'identity (nreverse parts) "\n\n")))
-      (list :system sys :sha256 (che-host-sha256 sys)))))
+      (list :system sys :sha256 (che-host-sha256 sys)
+            :rule-count (length rules) :skill-count (length skills)
+            :bytes (string-bytes sys)))))
 
 (defun che-context-format-runtime-tail (opts)
   "Build dynamic `<runtime_context>' block for trailing user turn.
@@ -170,7 +173,7 @@ Work only on newly assembled messages. The session log remains unchanged."
 (defun che-context-assemble-messages (session opts)
   "Assemble ordered LLM message list for SESSION active branch with OPTS.
 Resolves latest compaction via `first_kept_id' with zero entry duplication."
-  (let* ((prefix (che-context-build-prefix opts))
+  (let* ((prefix (or (plist-get opts :prefix) (che-context-build-prefix opts)))
          (branch (if session (che-session-entries session) nil))
          (msgs (list (list (cons 'role "system")
                            (cons 'content (plist-get prefix :system)))))
@@ -279,6 +282,7 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
   (che-kernel-register
    ctx
    (list :name 'context
+         :purpose "Assemble instructions and history within the context budget."
          :provides '(context)
          :requires '(session rules skills)
          :activate

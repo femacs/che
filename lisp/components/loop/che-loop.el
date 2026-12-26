@@ -13,6 +13,8 @@
 (require 'che-types)
 (require 'che-session)
 (require 'che-context)
+(require 'che-rules)
+(require 'che-skills)
 (require 'che-telemetry)
 (require 'che-llm)
 (require 'che-policy)
@@ -155,6 +157,13 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                          (ignore b)
                          (che-kernel-call k 'tools 'registry))
                        (che-tools-default-registry)))
+         (root-dir (or (plist-get opts :root-dir)
+                       (and session (plist-get (che-session-runtime-meta session) :root))))
+         (rules (if (plist-member opts :rules) (plist-get opts :rules)
+                  (che-rules-load cwd profile nil root-dir)))
+         (skills (when (che-tools-get registry "skill_load")
+                   (if (plist-member opts :skills) (plist-get opts :skills)
+                     (che-skills-discover cwd profile nil root-dir))))
          (max-steps (or (plist-get opts :max-steps) 32))
          (run-id (che-host-uuid "run"))
          (turn (1+ (or (and session (plist-get (che-session-runtime-meta session) :turn)) 0)))
@@ -192,11 +201,14 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
          (total-thinking-chars 0)
          (latest-input-tokens 0)
          (epoch-memory-snapshot
-          (or (plist-get opts :memory-snapshot)
-              (ignore-errors
-                (when-let* ((k (plist-get opts :kernel)))
-                  (when (che-kernel-get-binding k 'memory)
-                    (che-kernel-call k 'memory 'snapshot))))))
+          (if (plist-member opts :memory-snapshot)
+              (plist-get opts :memory-snapshot)
+            (ignore-errors
+              (when-let* ((k (plist-get opts :kernel)))
+                (when (che-kernel-get-binding k 'memory)
+                  (che-kernel-call k 'memory 'snapshot))))))
+         (prefix nil)
+         (prefix-names nil)
          (finish-run-fn nil)
          (step-runner nil))
     (when session
@@ -283,6 +295,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                             (list :status status
                                   :answer last-answer
                                   :summary summary
+                                  :prefix-hash (plist-get prefix :sha256)
                                   :run run
                                   :error err-msg)))))))
          (run-single-tool (tc done-cb)
@@ -298,12 +311,45 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                    (cb-fired nil)
                    (ctx-p (list :cwd cwd
                                 :profile profile
-                                :root-dir (plist-get opts :root-dir)
+                                :root-dir root-dir
+                                :inspection
+                                (when (equal (che-tool-call-name tc) "self_inspect")
+                                  (list :tools (che-tools-list registry)
+                                        :run run :prefix prefix
+                                        :context-window context-window
+                                        :input-tokens latest-input-tokens
+                                        :repeat-failures repeat-failures
+                                        :mode (or (plist-get opts :mode) 'primary)
+                                        :policy-eval-fn
+                                        (lambda (request sess)
+                                          (che-policy-assess-tool
+                                           (if (eq (plist-get request :kind) 'action)
+                                               "self_operate"
+                                             (plist-get request :name))
+                                           sess cwd (plist-get opts :policy-rules)))))
+                                :restricted-tools (and (plist-get opts :selected-tools) t)
+                                :child-options
+                                (when (equal (che-tool-call-name tc) "subagent")
+                                  (list :selected-tools (plist-get opts :selected-tools)
+                                        :tools-registry registry
+                                        :provider provider :model model
+                                        :api-key (plist-get opts :api-key)
+                                        :base-url (plist-get opts :base-url)
+                                        :protocol (plist-get opts :protocol)
+                                        :context-window context-window
+                                        :max-steps max-steps
+                                        :self-registry (plist-get opts :self-registry)
+                                        :approve-fn (plist-get opts :approve-fn)
+                                        :policy-rules (plist-get opts :policy-rules)
+                                        :rules rules :skills skills
+                                        :memory-snapshot epoch-memory-snapshot
+                                        :profile-instructions (plist-get opts :profile-instructions)
+                                        :custom-system (plist-get opts :custom-system)))
                                 :allow-self-evolve (plist-get opts :allow-self-evolve)
                                 :session session
                                 :policy-rules (plist-get opts :policy-rules)
                                 :session-dir (and session (che-session-dir session))
-                                :skills (plist-get opts :skills)
+                                :skills skills
                                 :kernel (plist-get opts :kernel)
                                 :fiber loop-fiber
                                 :on-bg-job (lambda (kill-fn) (push kill-fn run-bg-cancels))
@@ -443,28 +489,31 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
          (dispatch-step ()
            (condition-case step-err
                (let* ((tools (che-tools-list registry))
-                    (ctx-opts (list :cwd cwd
-                                    :profile profile
-                                    :mode (if session (che-session-approve-mode session) 'default)
-                                    :rules (plist-get opts :rules)
-                                    :skills (plist-get opts :skills)
-                                    :tools tools
-                                    :memory-snapshot epoch-memory-snapshot
-                                    :custom-system
-                                    (if (plist-get opts :selected-tools)
-                                        (concat (plist-get opts :custom-system)
-                                                "\nUse only these tools for this run: "
-                                                (string-join (che-tools-names registry) ", "))
-                                      (plist-get opts :custom-system))
-                                    :git-branch (plist-get opts :git-branch)))
-                    (messages (if session
-                                  (che-context-assemble-messages session ctx-opts)
-                                (let ((pref (che-context-build-prefix ctx-opts)))
-                                  (list (list (cons 'role "system")
-                                              (cons 'content (plist-get pref :system)))
-                                        (list (cons 'role "user")
-                                              (cons 'content prompt))))))
-                    (req (list :provider provider
+                      (names (mapcar #'che-tool-name tools))
+                      (ctx-opts (list :cwd cwd :profile profile
+                                      :mode (if session (che-session-approve-mode session) 'default)
+                                      :git-branch (plist-get opts :git-branch)))
+                      (messages
+                       (progn
+                         (unless (and prefix (equal names prefix-names))
+                           (setq prefix
+                                 (che-context-build-prefix
+                                  (list :rules rules
+                                        :skills skills
+                                        :tools tools
+                                        :memory-snapshot epoch-memory-snapshot
+                                        :profile-instructions (plist-get opts :profile-instructions)
+                                        :custom-system (plist-get opts :custom-system)))
+                                 prefix-names names)
+                           (setf (che-run-frozen-prefix-hash run) (plist-get prefix :sha256)))
+                         (if session
+                             (che-context-assemble-messages
+                              session (plist-put ctx-opts :prefix prefix))
+                           (list (list (cons 'role "system")
+                                       (cons 'content (plist-get prefix :system)))
+                                 (list (cons 'role "user")
+                                       (cons 'content prompt))))))
+                      (req (list :provider provider
                                :model model
                                :api-key (plist-get opts :api-key)
                                :base-url (plist-get opts :base-url)
@@ -624,8 +673,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
   (che-kernel-register
    ctx
    (list :name 'loop
+         :purpose "Coordinate model turns, approval, execution and cancellation."
          :provides '(loop)
-         :requires '(session context telemetry llm policy tools)
+         :requires '(session context telemetry llm policy tools rules skills)
          :activate
          (lambda (_fiber)
            (list

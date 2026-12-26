@@ -1,0 +1,228 @@
+;;; -*- lexical-binding: t; -*-
+;;; test-runtime-contract.el --- Run isolation and component lifecycle
+
+(require 'ert)
+(require 'cl-lib)
+(require 'che-assembly-core)
+(require 'che-mailbox)
+(require 'che-loop)
+(require 'che-mcp)
+
+(ert-deftest che-runtime-prompt-scope ()
+  (let* ((root (make-temp-file "che-scope-" t))
+         (sub (expand-file-name "lib" root))
+         (reg (che-tools-default-registry)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name ".git" root))
+          (make-directory (expand-file-name ".che/rules" sub) t)
+          (che-host-write-file (expand-file-name "AGENTS.md" root) "keep-root")
+          (che-host-write-file (expand-file-name ".che/rules/local.md" sub) "keep-local")
+          (let* ((rules (che-rules-load sub "test" nil root))
+                 (skills (list (che-skill-entry-create :name "demo" :description "special-task")))
+                 (args (list :rules rules :skills skills :tools (list (che-tools-get reg "read"))))
+                 (pref (che-context-build-prefix args))
+                 (sys (plist-get pref :system)))
+            (should (= 2 (plist-get pref :rule-count)))
+            (should (< (string-search "keep-root" sys) (string-search "keep-local" sys)))
+            (should-not (string-match-p "skill_load\\|special-task\\|replace_preview\\|git_check" sys))
+            (should-error (che-rules-load root "test" sub root))
+            (let ((full (che-context-build-prefix (plist-put args :tools (che-tools-list reg)))))
+              (should (string-search "special-task" (plist-get full :system)))
+              (should (string-search "replace_preview" (plist-get full :system))))))
+      (delete-directory root t))))
+
+(ert-deftest che-runtime-contribution-is-atomic-and-revocable ()
+  (let* ((ctx (che-kernel-create-context "fixture"))
+         (reg (che-tools-default-registry))
+         (tool (che-tool-create :name "inspect_demo" :fn #'ignore))
+         (owner (che-kernel-register ctx '(:name provider)))
+         (publish (che-tools-publisher reg owner)))
+    (unwind-protect
+        (progn
+          (funcall publish (list tool))
+          (let* ((selected (che-loop-select-tools reg nil '("inspect_demo")))
+                 (active (che-tools-get selected "inspect_demo")))
+            (should (eq owner (che-tool-owner active)))
+            (should-error (funcall publish (list tool (che-tools-get reg "read"))))
+            (should (eq active (che-tools-get reg "inspect_demo")))
+            (funcall publish nil)
+            (should-not (che-tools-get selected "inspect_demo"))
+            (should-not (che-tools-names selected))
+            (funcall publish (list tool))
+            (che-tools-register-tool reg tool)
+            (che-kernel-deactivate owner t)
+            (should (eq tool (che-tools-get reg "inspect_demo")))
+            (should-error (funcall publish (list tool)))))
+      (che-kernel-dispose-context ctx))))
+
+(ert-deftest che-runtime-port-failure-rolls-back ()
+  (let* ((ctx (che-kernel-create-context "rollback"))
+         (reg (che-self-make-registry)))
+    (unwind-protect
+        (progn
+          (che-kernel-register ctx (list :name 'one :provides '(busy)
+                                         :activate (lambda (_) (list (cons 'busy #'ignore)))))
+          (should-error (che-kernel-register ctx '(:name duplicate :provides (busy))))
+          (let ((bad (che-kernel-register
+                      ctx (list :name 'two :provides '(free broken)
+                                :activate (lambda (_) (list (cons 'free #'ignore)
+                                                            (cons 'broken nil)))))))
+            (should (eq (che-fiber-state bad) 'failed))
+            (should (che-kernel-get-binding ctx 'busy))
+            (should-not (che-kernel-get-binding ctx 'free)))
+          (che-kernel-register ctx '(:name consumer :purpose "Read demo" :requires (free)))
+          (let* ((view (che-self-inspect ctx reg 'modules '(:target "consumer")))
+                 (row (aref (alist-get 'modules view) 0)))
+            (should (equal "Read demo" (alist-get 'purpose row)))
+            (should (equal ["free"] (alist-get 'missing row)))
+            (should (equal "pending" (alist-get 'lifecycle row))))
+          (let ((page (che-self-inspect ctx reg 'modules '(:limit 1 :offset 1))))
+            (should (equal "one" (alist-get 'component (aref (alist-get 'modules page) 0))))
+            (should (eq t (alist-get 'truncated page)))))
+      (che-kernel-dispose-context ctx))))
+
+(ert-deftest che-runtime-child-inherits-effective-contract ()
+  "Drive both child modes through the actual loop with a scripted transport."
+  (dolist (mode '("fresh" "prefix-fork"))
+    (let* ((root (make-temp-file "che-child-" t))
+           (rt (che-assembly-core-create (list :cwd root :root-dir root)))
+           (ctx (plist-get rt :kernel))
+           (parent (che-session-create :cwd root :root root :model "sample"
+                                       :provider 'openai :approve-mode 'full-auto))
+           (names '("read" "self_inspect" "subagent"))
+           (selected (che-loop-select-tools (che-kernel-call ctx 'tools 'registry) parent names))
+           (count 0) (requests nil) (result nil))
+      (unwind-protect
+          (progn
+            (che-host-write-file (expand-file-name "AGENTS.md" root) "fixture-rule")
+            (cl-letf (((symbol-function 'che-llm-stream)
+                       (lambda (req cbs)
+                         (push req requests)
+                         (cl-incf count)
+                         (let ((calls
+                                (pcase count
+                                  (1 (list (che-tool-call-create
+                                            :id "delegate" :name "subagent"
+                                            :arguments (list (cons 'mode mode) '(prompt . "child")))))
+                                  (2 (list (che-tool-call-create
+                                            :id "run" :name "self_inspect" :arguments '((scope . "run")))
+                                           (che-tool-call-create
+                                            :id "denied" :name "self_inspect"
+                                            :arguments '((scope . "explain_capability") (target . "bash")))
+                                           (che-tool-call-create
+                                            :id "blocked" :name "read" :arguments '((path . "AGENTS.md"))))))))
+                           (funcall (plist-get cbs :on-done)
+                                    (list :text (if calls "" "ok") :tool-calls calls
+                                          :usage (che-usage-create :input 42 :known-p t))))
+                         (list :cancel #'ignore))))
+              (che-loop-run
+               (list :kernel ctx :session parent :prompt "only-parent" :provider "openai"
+                     :selected-tools selected :max-steps 5 :custom-system "fixture-instruction"
+                     :self-registry (plist-get rt :self-registry)
+                     :policy-rules (list (che-permission-rule-create :tool "read" :decision 'deny))
+                     :on-done (lambda (r) (setq result r))))
+              (let ((deadline (+ 5 (float-time))))
+                (while (and (not result) (< (float-time) deadline))
+                  (che-host-drain-events 0.01))))
+            (should (eq (plist-get result :status) 'done))
+            (should (= count 4))
+            (dolist (req requests)
+              (should (equal names (mapcar #'che-tool-name (plist-get req :tools))))
+              (let ((sys (alist-get 'content (car (plist-get req :messages)))))
+                (should (string-search "fixture-rule" sys))
+                (should (string-search "fixture-instruction" sys))
+                (should (equal (che-host-sha256 sys) (plist-get result :prefix-hash)))))
+            (let* ((msgs (plist-get (nth 1 requests) :messages))
+                   (text (mapconcat (lambda (m) (alist-get 'content m)) msgs "\n")))
+              (should (eq (and (string-search "only-parent" text) t) (equal mode "prefix-fork")))
+              (should (string-search "Policy denied" text))
+              (should (string-search "Outside the current tool selection" text))
+              (should (string-search "system_sha256" text))
+              (should (string-match-p "\"depth\"[ ]*:[ ]*1" text))
+              (should (string-match-p "\"tool_count\"[ ]*:[ ]*3" text)))
+            (should-not (gethash 'run_aborted (che-kernel-context-listeners ctx))))
+        (funcall (plist-get rt :dispose))
+        (delete-directory root t)))))
+
+(ert-deftest che-runtime-task-state-follows-branch ()
+  (let* ((root (make-temp-file "che-tasks-" t))
+         (session (che-session-create :root root :cwd root))
+         (task '((status . "in_progress") (content . "private-item")))
+         (request (che-session-append session 'user '((text . "private-prompt"))))
+         (entry (che-session-append session 'todos (list (cons 'items (vector task))))))
+    (unwind-protect
+        (let* ((reopened (che-session-open (che-session-dir session) root))
+               (fork (che-session-fork session (che-session-entry-id entry)))
+               (ctx (che-kernel-create-context "tasks"))
+               (view (che-self-inspect ctx (che-self-make-registry) 'run
+                                       (list :run (che-run-create) :session reopened))))
+          (should (equal (list task) (che-session-todos reopened)))
+          (should (equal (che-session-todos reopened) (che-session-todos fork)))
+          (should (equal (alist-get 'request_entry view) (che-session-entry-id request)))
+          (should (equal [1] (alist-get 'in_progress view)))
+          (should-not (string-search "private-" (che-host-json-encode view)))
+          (che-session-rewind reopened (che-session-entry-id request))
+          (should-not (che-session-todos reopened))
+          (should (che-session-todos fork))
+          (che-kernel-dispose-context ctx))
+      (delete-directory root t))))
+
+(ert-deftest che-runtime-interfaces-use-current-selection ()
+  (let* ((ctx (che-kernel-create-context "view"))
+         (registry (che-self-make-registry))
+         (read-tool (che-tools-get (che-tools-default-registry) "read"))
+         (opts (list :tools (list read-tool)))
+         (view (che-self-inspect ctx registry 'interfaces opts))
+         (row (aref (alist-get 'interfaces view) 0))
+         (caps (che-self-inspect ctx registry 'capabilities opts)))
+    (unwind-protect
+        (progn
+          (should (equal ["read"] (alist-get 'tools caps)))
+          (should (equal [] (alist-get 'actions caps)))
+          (should (equal "read" (alist-get 'name row)))
+          (should (member "path" (append (alist-get 'required row) nil)))
+          (should (eq 'unknown (plist-get (che-policy-assess-tool "read" nil nil nil) :decision)))
+          (should (eq 'deny (plist-get (che-policy-assess-tool
+                                        "edit" (che-session-create-record :approve-mode 'readonly)
+                                        nil nil) :decision))))
+      (che-kernel-dispose-context ctx))))
+
+(ert-deftest che-runtime-unload-respects-local-bindings ()
+  (let* ((ctx (che-kernel-create-context "root"))
+         (child (che-kernel-isolate ctx "isolated"))
+         (spec (list :name 'source :provides '(data)
+                     :activate (lambda (_) (list (cons 'data #'ignore)))))
+         (outer (che-kernel-register ctx spec))
+         (inner (che-kernel-register child spec))
+         (reader (che-kernel-register child '(:name reader :requires (data)))))
+    (unwind-protect
+        (progn
+          (che-kernel-deactivate outer t)
+          (should (eq 'active (che-fiber-state reader)))
+          (che-kernel-deactivate inner t)
+          (should (eq 'pending (che-fiber-state reader)))
+          (che-kernel-register child spec)
+          (should (eq 'active (che-fiber-state reader))))
+      (che-kernel-dispose-context ctx))))
+
+(ert-deftest che-runtime-server-refresh ()
+  (let* ((ctx (che-kernel-create-context "server"))
+         (owner (che-kernel-register ctx '(:name external)))
+         (reg (che-tools-default-registry))
+         (publish (che-tools-publisher reg owner))
+         (srv (che-mcp-server-create :name "demo" :tools '(((name . "query"))))))
+    (unwind-protect
+        (progn
+          (che-mcp-sync-tools (list srv) reg publish)
+          (should (eq owner (che-tool-owner (che-tools-get reg "mcp__demo__query"))))
+          (setf (che-mcp-server-tools srv) '(((name . "scan"))))
+          (che-mcp-sync-tools (list srv) reg publish)
+          (should-not (che-tools-get reg "mcp__demo__query"))
+          (should (che-tools-get reg "mcp__demo__scan"))
+          (che-kernel-deactivate owner t)
+          (should-not (che-tools-get reg "mcp__demo__scan"))
+          (should (che-tools-get reg "read")))
+      (che-kernel-dispose-context ctx))))
+
+(provide 'test-runtime-contract)

@@ -17,8 +17,6 @@
 (require 'che-telemetry)
 (require 'che-markdown)
 (require 'che-policy)
-(require 'che-rules)
-(require 'che-skills)
 (require 'che-tools)
 (require 'che-llm)
 (require 'che-loop)
@@ -145,7 +143,7 @@
     "  che sessions [--profile P]\n"
     "  che logs [--level L] [--category C] [--limit N] [--json]\n"
     "  che schedule list|add|preview|remove [--profile P] [--json]\n"
-    "  che self inspect [--scope S] [--target T] [--limit N]\n"
+    "  che self inspect [--scope S] [--target T] [--limit N] [--offset N]\n"
     "  che self operate <action> [--target T] [--params JSON] [--reason R]\n"
     "  che config show [--profile P]\n"
     "  che version | -V | --version\n"
@@ -285,8 +283,9 @@
              (limit (if-let* ((l (alist-get "limit" flags nil nil #'string=)))
                         (string-to-number l)
                       50))
+             (offset (string-to-number (or (alist-get "offset" flags nil nil #'string=) "0")))
              (res (che-self-inspect kernel reg scope
-                                    (list :target target :limit limit))))
+                                    (list :target target :limit limit :offset offset))))
         (princ (concat (che-host-json-encode res) "\n"))
         0))
      ((string= sub "operate")
@@ -396,8 +395,6 @@
                            (che-loop-select-tools registry session
                                                   (split-string selection "," t "[ \t]+")))
                        (error (error-message-string err)))))
-         (rules (che-rules-load cwd profile nil root-dir))
-         (skills (che-skills-discover cwd profile nil root-dir))
          (done nil)
          (final-res nil))
     (cond
@@ -416,8 +413,7 @@
              :model model
              :profile profile
              :cwd cwd
-             :rules rules
-             :skills skills
+             :root-dir root-dir
              :max-steps max-steps
              :reasoning-effort reasoning-effort
              :context-window context-window

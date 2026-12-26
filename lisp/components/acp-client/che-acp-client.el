@@ -138,6 +138,7 @@ OPTS keys: :cwd :fiber :on-notify. Invokes DONE-FN with CONN after initialize."
     (che-kernel-register
      ctx
      (list :name 'acp-client
+           :purpose "Connect to external agent sessions."
            :provides '(acp-client)
            :requires '()
            :activate

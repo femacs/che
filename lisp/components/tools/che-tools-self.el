@@ -17,18 +17,16 @@
   (condition-case err
       (let* ((kernel (plist-get ctx-plist :kernel))
              (registry (plist-get ctx-plist :self-registry))
-             (scope-raw (or (che-types-alist-get args 'scope) "assembly"))
-             (scope (if (symbolp scope-raw) scope-raw (intern scope-raw)))
+             (scope (or (che-types-alist-get args 'scope) "assembly"))
              (target (che-types-alist-get args 'target))
              (limit (che-types-alist-get args 'limit))
              (offset (che-types-alist-get args 'offset))
              (res (che-self-inspect
                    kernel registry scope
-                   (list :target target
-                         :limit limit
-                         :offset offset
-                         :session (plist-get ctx-plist :session)
-                         :policy-eval-fn (plist-get ctx-plist :policy-eval-fn)))))
+                   (append (plist-get ctx-plist :inspection)
+                           (list :target target :limit limit :offset offset
+                                 :session (plist-get ctx-plist :session)
+                                 :policy-eval-fn (plist-get ctx-plist :policy-eval-fn))))))
         (funcall done-fn
                  (che-tool-result-create
                   :call-id call-id :name "self_inspect" :ok t

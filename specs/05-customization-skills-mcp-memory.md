@@ -5,9 +5,9 @@
 ## 1. KV Cache 冻结前缀与 80%/30% 自动压缩（`components/context`）
 
 > [!TIP]
-> 同一 Epoch 内保持前缀字节级完全稳定，可使支持前缀缓存的模型达到 80%+ 命中率。
+> 相同历史应保持前缀稳定。实际缓存命中率取决于服务端策略、任务长度和请求间隔。
 
-- **冻结前缀结构**：`System Core (<2,000 字) + Sorted Tool Schemas + Rules + Skill Index + Resident Memory Snapshot`；动态 `<runtime_context>` 仅使用按日冻结的 `session_date`（`YYYY-MM-DD`），且绝不在 `tool_result` 后伪造 `user` 消息。
+- **冻结前缀结构**。统一由执行循环加载。系统正文按内建指引、自定义要求、个人指令、记忆快照、分层规则和技能索引排列。内建指引取决于有效工具集合，工具定义通过模型接口单独传递。工具名不变时复用本轮系统正文，`system_sha256` 仅覆盖该正文。动态 `<runtime_context>` 放在第一条用户消息，不在工具结果后伪造消息。
 - **校准型 80%/30% 自动压缩**：按 CJK/ASCII 差异化估算 token；当上下文占用触及窗口 `80%` 时触发压缩，仅追加一条记录 `first_kept_id`、`active_files` 与摘要的 `compaction` 节点（**零重复写盘**），保留最近约 `30%` 原文且**严禁拆散成对的 `tool_call` / `tool_result`**；提供 `che-context-branch-summary` 支持切分支摘要；若摘要模型调用失败则确定性降级兜底。
 
 ---
@@ -16,9 +16,9 @@
 
 | 模块 | 职责与行为 |
 | --- | --- |
-| **`che-rules`** | 自动按层级发现并加载 Profile / 全局 / 祖先链 `AGENTS.md`，锁定进冻结前缀。 |
-| **`che-skills`** | 扫描标准 `SKILL.md` 的 YAML frontmatter 建立轻量索引，按需由 `skill_load` 加载正文。 |
-| **`che-mcp`** | 全异步 stdio NDJSON 与 Streamable HTTP/SSE 客户端；每个 Server 托管为独立 `Fiber`；接入工具总数 `> 15` 时启用真 Deferred 延迟索引，初始仅注册 `mcp_search` + `mcp_activate`（`<= 2` 工具），按需激活后方可调用。 |
+| **`che-rules`** | 先加载 Profile 的 `AGENTS.md` 与 `rules/*.md`，再从最近的仓库根到工作目录逐层加载 `AGENTS.md` 和 `.che/rules/*.md`，同一文件只读取一次。 |
+| **`che-skills`** | 仅在开放 `skill_load` 时扫描标准 `SKILL.md` 的 YAML frontmatter 建立轻量索引，按需由 `skill_load` 加载正文。 |
+| **`che-mcp`** | 全异步 stdio NDJSON 与 Streamable HTTP/SSE 客户端；服务连接和动态工具由管理组件统一回收；接入工具总数 `> 15` 时启用真 Deferred 延迟索引，初始仅注册 `mcp_search` + `mcp_activate`（`<= 2` 工具），按需激活后方可调用。 |
 
 ---
 

@@ -252,6 +252,28 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
      (t
       (list :decision 'ask :reason (format "Default mode requires approval for `%s'" tool))))))
 
+(defun che-policy-assess-tool (name session cwd rules)
+  "Assess NAME for SESSION at CWD without fabricating arguments or approval.
+If RULES or the operation need concrete inputs, report uncertainty."
+  (let* ((mode (if session (che-session-approve-mode session) 'default))
+         (conditional
+          (cl-some (lambda (r)
+                     (and (member (che-permission-rule-tool r) (list nil "*" name))
+                          (not (member (che-permission-rule-pattern r) '(nil "*")))))
+                   rules))
+         (decision
+          (unless (or conditional (equal name "apply_patch"))
+            (plist-get (che-policy-evaluate
+                        (list :tool name :mode mode :workspace cwd :session session
+                              :rules rules))
+                       :decision))))
+    (cond
+     ((eq decision 'deny) '(:decision deny :reason "Denied by current policy"))
+     ((or (null decision)
+          (member name '("read" "write" "edit" "bash" "emacs_apply_diff_review")))
+      '(:decision unknown :reason "Requires concrete arguments at dispatch"))
+     (t (list :decision decision)))))
+
 (defun che-policy-authorize (req approve-fn done-fn)
   "Authorize REQ asynchronously via APPROVE-FN, calling DONE-FN.
 Checks takeover-generation before and after interactive approval so stale
@@ -294,6 +316,7 @@ continuations are cleanly fenced."
   (che-kernel-register
    ctx
    (list :name 'policy
+         :purpose "Evaluate tool requests against rules and approval mode."
          :provides '(policy)
          :requires '()
          :activate

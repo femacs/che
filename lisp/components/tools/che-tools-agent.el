@@ -28,6 +28,12 @@
                 :call-id call-id :name "subagent" :ok nil
                 :content "subagent requires active kernel context"))
       (list :cancel #'ignore))
+     ((not (member mode '("fresh" "prefix-fork")))
+      (funcall done-fn
+               (che-tool-result-create
+                :call-id call-id :name "subagent" :ok nil
+                :content "Expected fresh or prefix-fork mode"))
+      (list :cancel #'ignore))
      ((string-empty-p (string-trim prompt))
       (funcall done-fn
                (che-tool-result-create
@@ -38,17 +44,12 @@
       (let ((h
              (che-mailbox-spawn-subagent
               kernel
-              (list :parent-session parent-sess
-                    :prompt prompt
-                    :mode mode
-                    :depth depth
-                    :cwd (plist-get ctx-plist :cwd)
-                    :profile (plist-get ctx-plist :profile)
-                    :skills (plist-get ctx-plist :skills)
-                    :rules (plist-get ctx-plist :rules)
-                    :api-key (plist-get ctx-plist :api-key)
-                    :base-url (plist-get ctx-plist :base-url)
-                    :protocol (plist-get ctx-plist :protocol))
+              (append (list :parent-session parent-sess
+                            :prompt prompt :mode mode :depth depth
+                            :cwd (plist-get ctx-plist :cwd)
+                            :profile (plist-get ctx-plist :profile)
+                            :root-dir (plist-get ctx-plist :root-dir))
+                      (plist-get ctx-plist :child-options))
               (lambda (res)
                 (funcall done-fn
                          (che-tool-result-create

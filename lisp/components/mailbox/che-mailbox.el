@@ -116,6 +116,7 @@ Returns plist (:id ID :delivered BOOL :mode MODE)."
   (che-kernel-register
    ctx
    (list :name 'mailbox
+         :purpose "Deliver session messages and coordinate child runs."
          :provides '(mailbox)
          :requires '(config)
          :activate

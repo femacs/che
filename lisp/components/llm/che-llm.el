@@ -219,6 +219,7 @@ Returns cancel handle plist `(:cancel fn)'."
   (che-kernel-register
    ctx
    (list :name 'llm
+         :purpose "Stream model requests through provider adapters."
          :provides '(llm)
          :requires '()
          :activate

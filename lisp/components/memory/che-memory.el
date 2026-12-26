@@ -263,6 +263,7 @@ OPTS keys: :root :id :tags :importance :decay-lambda :created-at-ms."
     (che-kernel-register
      ctx
      (list :name 'memory
+           :purpose "Store and retrieve profile memory."
            :provides '(memory)
            :requires '(config)
            :activate

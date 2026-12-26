@@ -154,6 +154,8 @@
 (cl-defstruct (che-tool (:constructor che-tool-create))
   name
   description
+  owner            ; contributing fiber, if dynamically published
+  revoked-p        ; invalidates outstanding selections on withdrawal
   parameters-schema ; alist representing JSON Schema object
   (concurrency 'serial) ; 'parallel | 'serial
   (read-only-p nil)

@@ -187,7 +187,9 @@
           (che-kernel-reconcile ctx)
           (che-kernel-call
            ctx 'tools 'register
-           (che-tool-create :name "mcp_ping" :concurrency 'parallel :read-only-p t
+           (che-tool-create :name "mcp_ping"
+                            :owner (gethash 'mcp (che-kernel-context-fibers ctx))
+                            :concurrency 'parallel :read-only-p t
                             :risk 'safe :description "Ping MCP." :fn #'ignore))
           (let ((exp (che-self-inspect ctx reg 'explain_capability '(:target "mcp_ping"))))
             (should (equal (alist-get 'capability exp) "mcp_ping"))

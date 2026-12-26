@@ -14,16 +14,16 @@
 
 (defun che-rules--ancestor-chain (root-dir cwd)
   "Return directory list from ROOT-DIR down to CWD inclusive.
-When ROOT-DIR is nil or not an ancestor of CWD, walks from filesystem root
-or `project-root' boundaries down to CWD."
+Signal if the explicit root is outside the ancestor chain."
   (let* ((abs-cwd (directory-file-name (file-truename (expand-file-name cwd))))
          (abs-root (when (and (stringp root-dir) (file-directory-p root-dir))
                      (directory-file-name (file-truename (expand-file-name root-dir)))))
          (cur abs-cwd)
-         (acc nil)
-         (guard 0))
-    (while (and cur (< guard 64))
-      (setq guard (1+ guard))
+         (acc nil))
+    (unless (or (equal abs-cwd abs-root)
+                (and abs-root (file-in-directory-p abs-cwd abs-root)))
+      (error "Rule root must contain the working directory"))
+    (while cur
       (push cur acc)
       (let ((parent (directory-file-name (file-name-directory cur))))
         (cond
@@ -55,7 +55,9 @@ or `project-root' boundaries down to CWD."
 ROOT-DIR overrides config profile storage root for isolated tests.
 Returns list of alists with `path', `scope', `sha256', and `content'."
   (let* ((pdir (che-config-profile-dir (or profile "default") root-dir))
-         (proj (or project-root (che-config-find-project-root cwd)))
+         ;; A nested rules directory must not shadow the repository policy.
+         (proj (or project-root (locate-dominating-file cwd ".git")
+                   (che-config-find-project-root cwd)))
          (dirs (che-rules--ancestor-chain (or proj cwd) cwd))
          (seen nil)
          (acc nil))
@@ -99,6 +101,7 @@ Returns list of alists with `path', `scope', `sha256', and `content'."
   (che-kernel-register
    ctx
    (list :name 'rules
+         :purpose "Resolve ordered profile and workspace instructions."
          :provides '(rules)
          :requires '()
          :activate

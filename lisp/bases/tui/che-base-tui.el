@@ -14,8 +14,6 @@
 (require 'che-telemetry)
 (require 'che-markdown)
 (require 'che-policy)
-(require 'che-rules)
-(require 'che-skills)
 (require 'che-context)
 (require 'che-llm)
 (require 'che-loop)
@@ -441,8 +439,7 @@
                    :context-window (plist-get rt :context-window)
                    :profile prof
                    :cwd cwd
-                   :rules (che-rules-load cwd prof nil root-dir)
-                   :skills (che-skills-discover cwd prof nil root-dir)
+                   :root-dir root-dir
                    :approve-fn (lambda (req reply)
                                  (let* ((tool (or (plist-get req :tool) "tool"))
                                         (detail (che-base-tui--tool-detail (plist-get req :args))))

@@ -140,6 +140,7 @@ Returns a list of `che-skill-entry' structs with metadata only."
   (che-kernel-register
    ctx
    (list :name 'skills
+         :purpose "Discover workflow metadata and load selected bodies."
          :provides '(skills)
          :requires '()
          :activate

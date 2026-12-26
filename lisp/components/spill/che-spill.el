@@ -70,6 +70,7 @@ Returns plist `(:spilled BOOL :path PATH-OR-NIL :total-chars N :text STRING)'."
   (che-kernel-register
    ctx
    (list :name 'spill
+         :purpose "Store oversized results outside model context."
          :provides '(spill)
          :requires '()
          :activate

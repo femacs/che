@@ -63,8 +63,7 @@
 (cl-defstruct (che-self-registry (:constructor che-self-registry-create))
   (descriptors (make-hash-table :test 'eq))  ; component-id -> che-module-descriptor
   (actions (make-hash-table :test 'equal))   ; action-name -> che-action-descriptor
-  (traces nil)                               ; newest-first bounded ring (max 200)
-  (reflect-candidates nil))
+  (traces nil))                              ; newest-first bounded ring (max 200)
 
 (defun che-self-secret-key-p (key schema)
   "Return non-nil when KEY is sensitive according to SCHEMA or naming."
@@ -161,12 +160,12 @@
     (sort out (lambda (a b) (string< (symbol-name (che-fiber-name a))
                                      (symbol-name (che-fiber-name b)))))))
 
-(defun che-self-explain-capability (ctx registry target &optional policy-eval-fn session)
+(defun che-self-explain-capability (ctx registry target &optional policy-eval-fn session selected-tool)
   "Produce 8-dimension `che-capability-assessment' for action or tool TARGET."
   (let* ((act (gethash target (che-self-registry-actions registry)))
          (tools-b (che-kernel-get-binding ctx 'tools))
-         (tool-obj (when tools-b
-                     (ignore-errors (che-kernel-call ctx 'tools 'get target))))
+         (tool-obj (or selected-tool
+                       (and tools-b (che-kernel-call ctx 'tools 'get target))))
          (declared-p (or (and act t) (and tool-obj t)))
          (implemented-p (or (and act (functionp (che-action-descriptor-execute-fn act)))
                             (and tool-obj (functionp (che-tool-fn tool-obj)))))
@@ -194,20 +193,16 @@
                       (setq healthy nil)))
                 (error (setq healthy 'unknown) (push (error-message-string err) reasons))))))))
      (tool-obj
-      (let* ((comp-fib (seq-find
-                        (lambda (f)
-                          (let ((nm (symbol-name (che-fiber-name f))))
-                            (or (string= target nm)
-                                (string-prefix-p (concat nm "_") target)
-                                (string-prefix-p (concat nm ".") target))))
-                        (che-self-collect-fibers ctx)))
+      (let* ((comp-fib (or (che-tool-owner tool-obj)
+                           (and tools-b (che-port-binding-owner-fiber tools-b))))
              (obs (and comp-fib (che-self-observe-fiber comp-fib))))
         (if obs
             (setq bound-p (eq (che-module-observation-lifecycle obs) 'active)
                   healthy (che-module-observation-healthy obs)
-                  transport (if bound-p (che-port-binding-transport tools-b) 'none)
+                  transport (if (and bound-p tools-b) (che-port-binding-transport tools-b) 'none)
                   reasons (append reasons (che-module-observation-reasons obs)))
-          (setq bound-p t healthy t transport (che-port-binding-transport tools-b)))))
+          (setq bound-p (and tools-b t) healthy (and tools-b t)
+                transport (if tools-b (che-port-binding-transport tools-b) 'none)))))
      (t
       (setq healthy nil)
       (push "capability not declared" reasons)))
@@ -218,12 +213,14 @@
                                    :scope (and act (che-action-descriptor-policy-scope act))
                                    :tool tool-obj)
                              session)
-                  (list :decision 'allow :reason nil)))
+                  (if act (list :decision 'allow)
+                    (list :decision 'unknown :reason "No run policy available"))))
            (dec (plist-get pol :decision))
            (auth-p (cond ((eq dec 'deny) nil)
-                         ((memq dec '(allow ask)) t)
+                         ((eq dec 'allow) t)
+                         ((eq dec 'ask) nil)
                          (t 'unknown)))
-           (conf (if (eq dec 'ask) 'ask (if (eq dec 'deny) 'deny 'none))))
+           (conf (pcase dec ('ask 'ask) ('deny 'deny) ('allow 'none) (_ 'unknown))))
       (when (plist-get pol :reason)
         (push (plist-get pol :reason) reasons))
       (che-capability-assessment-create
