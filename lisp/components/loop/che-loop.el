@@ -51,8 +51,8 @@
         item))
     tool-calls)))
 
-(defun che-loop--ensure-history-tool (registry session)
-  "Ensure `history_search' tool is available in REGISTRY for SESSION."
+(defun che-loop--ensure-history-tool (registry _session)
+  "Ensure `history_search' tool resolves its session at dispatch in REGISTRY."
   (unless (che-tools-get registry "history_search")
     (che-tools-register-tool
      registry
@@ -65,7 +65,7 @@
                           '("query"))
       :fn
       (lambda (call-id args ctx-p done-fn)
-        (let* ((sess (or (plist-get ctx-p :session) session))
+        (let* ((sess (plist-get ctx-p :session))
                (q (or (che-types-alist-get args 'query) ""))
                (lim (or (che-types-alist-get args 'limit) 15))
                (hits (che-context-history-search sess q lim)))
@@ -96,7 +96,11 @@
       (let* ((tl (che-tools-get registry (che-tool-call-name tc)))
              (par-p (and tl (eq (che-tool-concurrency tl) 'parallel))))
         (if par-p
-            (push tc par-buf)
+            (progn
+              (push tc par-buf)
+              (when (= (length par-buf) 8)
+                (push (cons 'parallel (nreverse par-buf)) batches)
+                (setq par-buf nil)))
           (when par-buf
             (push (cons 'parallel (nreverse par-buf)) batches)
             (setq par-buf nil))
@@ -209,6 +213,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                   (che-kernel-call k 'memory 'snapshot))))))
          (prefix nil)
          (prefix-names nil)
+         (compact-handle nil)
+         (prefix-cost 0)
+         (inline-limit nil)
          (finish-run-fn nil)
          (step-runner nil))
     (when session
@@ -348,6 +355,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                 :allow-self-evolve (plist-get opts :allow-self-evolve)
                                 :session session
                                 :policy-rules (plist-get opts :policy-rules)
+                                :inline-limit inline-limit
                                 :session-dir (and session (che-session-dir session))
                                 :skills skills
                                 :kernel (plist-get opts :kernel)
@@ -402,7 +410,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                            (setf (che-tool-result-duration-ms res)
                                                  (- (che-host-now-ms) t0))
                                            (finish-tool res)))))
-                                   (when handle (push handle active-tool-cancels)))))))
+                                   (when (and handle (not cb-fired))
+                                     (push handle active-tool-cancels)))))))
                         (if (and (null baseline)
                                  (member (che-tool-call-name tc)
                                          '("bash" "write" "edit" "apply_patch" "emacs_apply_diff_review")))
@@ -410,102 +419,73 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                    cwd nil (lambda (snap) (setq baseline snap) (dispatch)))
                                   active-tool-cancels)
                           (dispatch))))))))))
-         (run-batches (batches all-results on-batches-done)
-           (if (or finished aborted (null batches))
-               (funcall on-batches-done (nreverse all-results))
-             (let* ((batch (car batches))
-                    (kind (car batch))
-                    (calls (cdr batch)))
-               (if (eq kind 'serial)
-                   (run-single-tool
-                    (car calls)
-                    (lambda (res)
-                      (when session
-                        (let ((pl (list (cons 'call_id (che-tool-result-call-id res))
-                                        (cons 'name (che-tool-result-name res))
-                                        (cons 'ok (if (che-tool-result-ok res) t :false))
-                                        (cons 'content (che-tool-result-content res)))))
-                          (when-let* ((pts (che-tool-result-parts res)))
-                            (push (cons 'parts
-                                        (vconcat
-                                         (mapcar (lambda (p)
-                                                   (list (cons 'type (symbol-name (che-content-part-type p)))
-                                                         (cons 'text (or (che-content-part-text p) :null))
-                                                         (cons 'mime (or (che-content-part-mime p) :null))
-                                                         (cons 'path (or (che-content-part-path p) :null))
-                                                         (cons 'data (or (che-content-part-data p) :null))))
-                                                 pts)))
-                                  pl))
-                          (che-session-append session 'tool_result pl)))
-                      (let ((next-batches (cdr batches))
-                            (next-results (cons res all-results)))
-                        (setq batch-timer
-                              (che-host-timer-after
-                               0
-                               (lambda ()
-                                 (setq batch-timer nil)
-                                 (run-batches next-batches next-results on-batches-done)))))))
-                 (let* ((n (length calls))
-                        (vec (make-vector n nil))
-                        (done-count 0)
-                        (idx 0))
-                   (dolist (tc calls)
-                     (let ((my-idx idx))
-                       (setq idx (1+ idx))
-                       (run-single-tool
-                        tc
-                        (lambda (res)
-                          (aset vec my-idx res)
-                          (setq done-count (1+ done-count))
-                          (when (= done-count n)
-                            (let ((ordered (append vec nil)))
-                              (dolist (r ordered)
-                                (when session
-                                  (let ((pl (list (cons 'call_id (che-tool-result-call-id r))
-                                                  (cons 'name (che-tool-result-name r))
-                                                  (cons 'ok (if (che-tool-result-ok r) t :false))
-                                                  (cons 'content (che-tool-result-content r)))))
-                                    (when-let* ((pts (che-tool-result-parts r)))
-                                      (push (cons 'parts
-                                                  (vconcat
-                                                   (mapcar (lambda (p)
-                                                             (list (cons 'type (symbol-name (che-content-part-type p)))
-                                                                   (cons 'text (or (che-content-part-text p) :null))
-                                                                   (cons 'mime (or (che-content-part-mime p) :null))
-                                                                   (cons 'path (or (che-content-part-path p) :null))
-                                                                   (cons 'data (or (che-content-part-data p) :null))))
-                                                           pts)))
-                                            pl))
-                                    (che-session-append session 'tool_result pl)))
-                                (push r all-results))
-                              (let ((next-batches (cdr batches))
-                                    (next-results all-results))
-                                (setq batch-timer
-                                      (che-host-timer-after
-                                       0
-                                       (lambda ()
-                                         (setq batch-timer nil)
-                                         (run-batches next-batches next-results on-batches-done))))))))))))))))
+         (record-result (res)
+           (when session
+             (let ((pl (list (cons 'call_id (che-tool-result-call-id res))
+                             (cons 'name (che-tool-result-name res))
+                             (cons 'ok (if (che-tool-result-ok res) t :false))
+                             (cons 'content (che-tool-result-content res)))))
+               (when-let* ((pts (che-tool-result-parts res)))
+                 (push (cons 'parts
+                             (vconcat
+                              (mapcar (lambda (p)
+                                        (list (cons 'type (symbol-name (che-content-part-type p)))
+                                              (cons 'text (or (che-content-part-text p) :null))
+                                              (cons 'mime (or (che-content-part-mime p) :null))
+                                              (cons 'path (or (che-content-part-path p) :null))
+                                              (cons 'data (or (che-content-part-data p) :null))))
+                                      pts)))
+                       pl))
+               (che-session-append session 'tool_result pl))))
+         (run-batches (batches)
+           (unless (or finished aborted)
+             (if (null batches)
+                 (funcall step-runner)
+               ;; Serial operations are singleton batches.  Publish results
+               ;; in request order, regardless of callback completion order.
+               (let* ((calls (cdar batches))
+                      (pending (length calls))
+                      (results (make-vector pending nil))
+                      (pos 0))
+                 (setq active-tool-cancels nil)
+                 (dolist (tc calls)
+                   (let ((idx pos))
+                     (cl-incf pos)
+                     (run-single-tool
+                      tc
+                      (lambda (res)
+                        (unless (or finished aborted)
+                          (aset results idx res)
+                          (when (zerop (cl-decf pending))
+                            (mapc #'record-result results)
+                            (setq active-tool-cancels nil
+                                  batch-timer
+                                  (che-host-timer-after
+                                   0 (lambda ()
+                                       (setq batch-timer nil)
+                                       (run-batches (cdr batches)))))))))))))))
+         (prepare-prefix (tools)
+           (let ((names (mapcar #'che-tool-name tools)))
+             (unless (and prefix (equal names prefix-names))
+               (setq prefix
+                     (che-context-build-prefix
+                      (list :rules rules :skills skills :tools tools
+                            :memory-snapshot epoch-memory-snapshot
+                            :profile-instructions (plist-get opts :profile-instructions)
+                            :custom-system (plist-get opts :custom-system)))
+                     prefix-names names
+                     prefix-cost (che-context-prefix-cost prefix tools))
+               (setf (che-run-frozen-prefix-hash run) (plist-get prefix :sha256)))))
          (dispatch-step ()
            (condition-case step-err
                (let* ((tools (che-tools-list registry))
-                      (names (mapcar #'che-tool-name tools))
                       (ctx-opts (list :cwd cwd :profile profile
                                       :mode (if session (che-session-approve-mode session) 'default)
                                       :git-branch (plist-get opts :git-branch)))
                       (messages
                        (progn
-                         (unless (and prefix (equal names prefix-names))
-                           (setq prefix
-                                 (che-context-build-prefix
-                                  (list :rules rules
-                                        :skills skills
-                                        :tools tools
-                                        :memory-snapshot epoch-memory-snapshot
-                                        :profile-instructions (plist-get opts :profile-instructions)
-                                        :custom-system (plist-get opts :custom-system)))
-                                 prefix-names names)
-                           (setf (che-run-frozen-prefix-hash run) (plist-get prefix :sha256)))
+                         ;; Plugins may have changed while a summary was pending.
+                         (prepare-prefix tools)
                          (if session
                              (che-context-assemble-messages
                               session (plist-put ctx-opts :prefix prefix))
@@ -582,13 +562,11 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                            (che-loop--emit opts (list :type 'step_done :step step-idx :metrics sm))
                            (if (and tcs (not finished) (not aborted))
                                (progn
-                                 (setq active-tool-cancels nil)
-                                 (run-batches
-                                  (che-loop--partition-calls tcs registry)
-                                  nil
-                                  (lambda (_results)
-                                    (unless (or finished aborted)
-                                      (funcall step-runner)))))
+                                 ;; Budget at first publication, never rewrite older turns.
+                                 (setq inline-limit
+                                       (max 512 (/ (max 0 (- context-window prefix-cost))
+                                                   (* 3 (length tcs)))))
+                                 (run-batches (che-loop--partition-calls tcs registry)))
                              (funcall finish-run-fn 'done))))
                        :on-error
                        (lambda (err)
@@ -623,21 +601,31 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
              (flush-steering)
              (setq step-idx (1+ step-idx))
              (setf (che-run-step run) step-idx)
-             (che-context-maybe-compact
-              session
-              (list :context-window context-window
-                    :latest-input-tokens latest-input-tokens
-                    :provider provider :model model
-                    :api-key (plist-get opts :api-key)
-                    :base-url (plist-get opts :base-url)
-                    :protocol (plist-get opts :protocol)
-                    :summarize-fn (plist-get opts :compact-summarize-fn))
-              (lambda (cres)
-                (when (plist-get cres :compacted)
-                  (che-loop--emit opts (list :type 'context_compacted
-                                             :dropped (plist-get cres :dropped)
-                                             :kept (plist-get cres :kept))))
-                (dispatch-step)))))))
+             (condition-case err
+                 (progn
+                   (prepare-prefix (che-tools-list registry))
+                   (setq compact-handle
+                         (che-context-maybe-compact
+                          session
+                          (list :context-window context-window :overhead prefix-cost
+                                :latest-input-tokens latest-input-tokens
+                                :provider provider :model model
+                                :api-key (plist-get opts :api-key)
+                                :base-url (plist-get opts :base-url)
+                                :protocol (plist-get opts :protocol)
+                                :summarize-fn (plist-get opts :compact-summarize-fn))
+                          (lambda (cres)
+                            (setq compact-handle nil)
+                            (unless (or aborted finished)
+                              (if (plist-get cres :stale)
+                                  (funcall finish-run-fn 'cancelled "Session changed during compaction")
+                                (when (plist-get cres :compacted)
+                                  (setq latest-input-tokens 0)
+                                  (che-loop--emit opts (list :type 'context_compacted
+                                                             :dropped (plist-get cres :dropped)
+                                                             :kept (plist-get cres :kept))))
+                                (dispatch-step)))))))
+               (error (funcall finish-run-fn 'error (error-message-string err))))))))
       (setq finish-run-fn #'finish-run
             step-runner #'run-step)
       (run-step)
@@ -651,6 +639,8 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                        (when batch-timer
                          (che-host-timer-cancel batch-timer)
                          (setq batch-timer nil))
+                       (when-let* ((cancel (plist-get compact-handle :cancel)))
+                         (funcall cancel))
                        (when active-stream
                          (funcall (plist-get active-stream :cancel)))
                        (dolist (h active-tool-cancels)

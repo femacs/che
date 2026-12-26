@@ -86,6 +86,7 @@
                     (unless (gethash id by-id) (push id order))
                     (puthash id job by-id)))
                  ((equal op "remove")
+                  (setq order (delete id order))
                   (remhash id by-id)))))))))
     (let ((out nil))
       (dolist (id (nreverse order))
@@ -155,12 +156,22 @@
                 (iso . ,(che-scheduler-cal-iso8601 s))))
             (nreverse filtered))))
 
-(defun che-scheduler-tick (profile now-ts on-fire &optional root cal-override)
-  "Evaluate all active jobs for PROFILE at NOW-TS and fire due non-duplicate slots."
+(defun che-scheduler-tick (profile now-ts on-fire &optional root cal-override running)
+  "Fire due slots in PROFILE.  RUNNING is owned by the scheduler instance.
+ON-FIRE may return a run handle with :status and :abort callbacks."
   (let* ((ts (or (che-scheduler-cal-parse-date now-ts) (floor (float-time))))
          (jobs (che-scheduler-list profile root))
          (fired nil)
-         (running-map (make-hash-table :test 'equal)))
+         (running-map (or running (make-hash-table :test 'equal))))
+    (maphash
+     (lambda (key state)
+       (let ((status (plist-get state :status)))
+         (when (and status (memq (funcall status) '(done failed cancelled aborted error max-steps)))
+           (if (and (plist-get state :pending)
+                    (cl-find key jobs :test #'equal :key (lambda (j) (che-types-alist-get j 'id))))
+               (puthash key (list :pending (plist-get state :pending)) running-map)
+             (remhash key running-map)))))
+     running-map)
     (dolist (job jobs)
       (let* ((id (che-types-alist-get job 'id))
              (paused (eq (che-types-alist-get job 'paused) t))
@@ -193,19 +204,31 @@
                    (t
                     (let ((next (car (che-scheduler-expr-next-slots spec ts 1 cal))))
                       (when (and next (= next ts)) next))))))
-            (when (and due-slot
-                       (not (eql due-slot last-slot))
-                       (not (and (equal overlap "skip") (gethash id running-map))))
-              (when (equal overlap "coalesce_one")
-                (puthash id t running-map))
-              (let ((updated (copy-alist job)))
-                (setq updated (assq-delete-all 'last_fired_slot updated))
-                (setq updated (assq-delete-all 'runs_count updated))
-                (push (cons 'last_fired_slot due-slot) updated)
-                (push (cons 'runs_count (1+ rcnt)) updated)
-                (che-scheduler--append-event profile `((op . "upsert") (id . ,id) (job . ,updated)) root))
-              (when on-fire (funcall on-fire job due-slot))
-              (push (list :id id :slot due-slot) fired))))))
+            (let* ((state (gethash id running-map))
+                   (pending (plist-get state :pending))
+                   (slot (if (and pending (or (not due-slot) (> pending due-slot)))
+                             pending due-slot)))
+              (when (and slot (or (not (integerp last-slot)) (> slot last-slot)))
+                (cond
+                 ((and (plist-get state :status) (equal overlap "coalesce_one"))
+                  (plist-put state :pending slot))
+                 (t
+                  (let* ((skip (and (plist-get state :status)
+                                    (member overlap '("skip" "skip_if_running"))))
+                         (updated (copy-alist job)))
+                    (setf (alist-get 'last_fired_slot updated) slot)
+                    (unless skip (setf (alist-get 'runs_count updated) (1+ rcnt)))
+                    (che-scheduler--append-event
+                     profile `((op . "upsert") (id . ,id) (job . ,updated)) root)
+                    (unless skip
+                      (remhash id running-map)
+                      (let ((h (and on-fire (funcall on-fire job slot))))
+                        (when (and (not (equal overlap "allow"))
+                                   (listp h) (functionp (plist-get h :status)))
+                          (puthash id (list :status (plist-get h :status)
+                                            :abort (plist-get h :abort) :pending nil)
+                                   running-map)))
+                      (push (list :id id :slot slot) fired)))))))))))
     (nreverse fired)))
 
 (defun che-scheduler-start-timer (fiber interval-sec fn)
@@ -230,9 +253,17 @@
          :requires '(config self-model telemetry)
          :activate
          (lambda (f)
-           (ignore f)
-           (list
-            (cons 'scheduler
+           (let ((running (make-hash-table :test 'equal)))
+             (che-kernel-effect
+              f "scheduler:runs"
+              (lambda ()
+                (maphash (lambda (_id state)
+                           (when-let* ((abort (plist-get state :abort)))
+                             (funcall abort)))
+                         running)
+                (clrhash running)))
+             (list
+              (cons 'scheduler
                   (lambda (op &rest args)
                     (pcase op
                       ('add (che-scheduler-add profile (car args) root))
@@ -242,9 +273,10 @@
                       ('resume (che-scheduler-set-paused profile (car args) nil root))
                       ('preview (che-scheduler-preview
                                  profile (nth 0 args) (nth 1 args) (nth 2 args) root (nth 3 args)))
-                      ('tick (che-scheduler-tick profile (nth 0 args) (nth 1 args) root (nth 2 args)))
+                      ('tick (che-scheduler-tick profile (nth 0 args) (nth 1 args)
+                                                 root (nth 2 args) running))
                       ('start-timer (che-scheduler-start-timer f (nth 0 args) (nth 1 args)))
-                      (_ (error "Unknown scheduler op: %S" op)))))))))
+                      (_ (error "Unknown scheduler op: %S" op))))))))))
   (when self-reg
     (che-self-register
      self-reg

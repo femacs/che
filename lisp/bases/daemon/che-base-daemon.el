@@ -45,6 +45,17 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
       (setq ring (cl-subseq ring 0 cap)))
     (cons last-seq ring)))
 
+(defun che-base-daemon--checkpoint-events (file ring)
+  "Atomically persist the current replay RING to FILE, oldest event first."
+  (che-host-write-file
+   file
+   (concat (mapconcat (lambda (item)
+                        (che-host-json-encode
+                         `((seq . ,(car item)) (frame . ,(cdr item)))))
+                      (reverse ring) "\n")
+           "\n")
+   #o600))
+
 (defun che-base-daemon--state-file (profile &optional root)
   "Return path to `daemon.json' for PROFILE under ROOT."
   (expand-file-name "daemon.json" (che-config-profile-dir profile root)))
@@ -99,11 +110,37 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
     "self.operate" "schedule.add" "schedule.remove" "schedule.pause" "schedule.resume")
   "RPC methods subject to `expected_generation' fencing checks.")
 
+(defun che-base-daemon--remember (table key value &optional limit)
+  "Remember VALUE for KEY in TABLE, evicting the oldest beyond LIMIT."
+  (let* ((cap (or limit 4096))
+         (ring (or (gethash :fifo table)
+                   (puthash :fifo (cons 0 (make-vector cap nil)) table)))
+         (pos (car ring))
+         (slots (cdr ring)))
+    (unless (gethash key table)
+      (when-let* ((old (aref slots pos))) (remhash old table))
+      (aset slots pos key)
+      (setcar ring (% (1+ pos) (length slots))))
+    (puthash key value table)))
+
+(defun che-base-daemon--retire (runtime sid result)
+  "Release active handles for SID in RUNTIME and retain only RESULT status."
+  (let* ((rid (che-run-id (plist-get result :run)))
+         (runs (plist-get runtime :runs-table))
+         (sessions (plist-get runtime :session-runs))
+         (finished (plist-get runtime :finished-runs))
+         (handle (and runs (gethash rid runs))))
+    (when (and sessions handle (eq handle (gethash sid sessions)))
+      (remhash sid sessions))
+    (when runs (remhash rid runs))
+    (when finished
+      (che-base-daemon--remember finished rid (plist-get result :status) 256))))
+
 (defun che-base-daemon--run-busy-p (h)
   "Return non-nil when run handle H is currently running."
   (and h
        (let ((st (ignore-errors (funcall (plist-get h :status)))))
-         (not (memq st '(done failed cancelled error aborted))))))
+         (not (memq st '(done failed cancelled error aborted max-steps))))))
 
 (defun che-base-daemon--session-info (runtime sid &optional row)
   "Build normalized session metadata alist for SID using optional index ROW."
@@ -195,6 +232,8 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
        `((ok . t) (host . ,(symbol-name (che-host-kind)))
          (pid . ,(che-base-daemon--pid))
          (cwd . ,(or cwd ""))
+         (active_runs . ,(if-let* ((runs (plist-get runtime :runs-table)))
+                                (hash-table-count runs) 0))
          (version . "0.1.0")
          (profile . ,prof)
          (generation . ,(or (plist-get runtime :generation) ""))))
@@ -223,7 +262,7 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                            (provider . ,(if (che-session-provider s) (symbol-name (che-session-provider s)) ""))
                            (model . ,(or (che-session-model s) ""))
                            (updated_at . ,(che-host-iso8601))))))
-             (when (and ckey icache) (puthash ckey info icache))
+             (when (and ckey icache) (che-base-daemon--remember icache ckey info))
              info))))
       ("session.get"
        (let* ((sid (che-types-alist-get params 'session_id))
@@ -324,6 +363,7 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
        (let ((sc (intern (or (che-types-alist-get params 'scope) "assembly"))))
          (che-self-inspect kernel self-reg sc
                            (list :target (che-types-alist-get params 'target)
+                                 :offset (or (che-types-alist-get params 'offset) 0)
                                  :limit (or (che-types-alist-get params 'limit) 50)))))
       ("self.operate"
        (let ((res (che-self-operate
@@ -371,9 +411,13 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                    (sid (che-types-alist-get params 'session_id))
                    (sdir (and sid (expand-file-name
                                    sid (che-config-profile-subdir prof "sessions" root))))
-                   (sess (if (and sdir (file-directory-p sdir))
-                             (che-session-open sdir root)
-                           (che-session-create :profile prof :cwd cwd :root root)))
+                   (sess (cond
+                          ((and sid (plist-get runtime :session-runs)
+                                (gethash sid (plist-get runtime :session-runs)))
+                           (error "Session is busy, use run.queue or run.steer"))
+                          ((and sdir (file-directory-p sdir)) (che-session-open sdir root))
+                          (sid (error "Session not found: %s" sid))
+                          (t (che-session-create :profile prof :cwd cwd :root root))))
                    (runs-tbl (plist-get runtime :runs-table))
                    (sruns (plist-get runtime :session-runs))
                    (bcast (plist-get runtime :sse-broadcast))
@@ -391,7 +435,9 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                                            (che-types-alist-get cfg 'default_base_url))
                              :api-key (or (che-types-alist-get params 'api_key)
                                           (che-types-alist-get cfg 'default_api_key))
-                             :profile prof :cwd cwd
+                             :profile prof :cwd (che-session-cwd sess)
+                             :on-done (lambda (result)
+                                        (che-base-daemon--retire runtime (che-session-id sess) result))
                              :on-event (lambda (ev)
                                          (when bcast
                                            (funcall bcast
@@ -402,9 +448,10 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                          (session_id . ,(che-session-id sess))
                          (status . ,(symbol-name (funcall (plist-get h :status))))
                          (generation . ,(or (plist-get runtime :generation) "")))))
-             (when runs-tbl (puthash rid h runs-tbl))
-             (when sruns (puthash (che-session-id sess) h sruns))
-             (when (and ckey icache) (puthash ckey res icache))
+             (when (che-base-daemon--run-busy-p h)
+               (when runs-tbl (puthash rid h runs-tbl))
+               (when sruns (puthash (che-session-id sess) h sruns)))
+             (when (and ckey icache) (che-base-daemon--remember icache ckey res))
              res))))
       ("run.steer"
        (let* ((ikey (che-types-alist-get params 'idempotency_key))
@@ -420,7 +467,7 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                  (error "Unknown run_id or session_id")
                (funcall (plist-get h :steer) txt)
                (let ((res `((ok . t) (run_id . ,rid) (action . "steered"))))
-                 (when (and ckey icache) (puthash ckey res icache))
+                 (when (and ckey icache) (che-base-daemon--remember icache ckey res))
                  res))))))
       ("run.queue"
        (let* ((ikey (che-types-alist-get params 'idempotency_key))
@@ -436,7 +483,7 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
                  (error "Unknown run_id or session_id")
                (funcall (plist-get h :follow-up) txt)
                (let ((res `((ok . t) (run_id . ,rid) (action . "queued"))))
-                 (when (and ckey icache) (puthash ckey res icache))
+                 (when (and ckey icache) (che-base-daemon--remember icache ckey res))
                  res))))))
       ("run.cancel"
        (let* ((rid (che-types-alist-get params 'run_id))
@@ -449,12 +496,13 @@ Returns cons `(LAST-SEQ . RING-LIST)' (newest first)."
       ("run.status"
        (let* ((rid (che-types-alist-get params 'run_id))
               (h (and (plist-get runtime :runs-table)
-                      (gethash rid (plist-get runtime :runs-table)))))
-         (if (null h)
-             (error "Unknown run_id: %s" rid)
-           `((run_id . ,rid)
-             (status . ,(symbol-name (funcall (plist-get h :status))))
-             (generation . ,(or (plist-get runtime :generation) ""))))))
+                      (gethash rid (plist-get runtime :runs-table))))
+              (status (if h (funcall (plist-get h :status))
+                        (and (stringp rid) (plist-get runtime :finished-runs)
+                             (gethash rid (plist-get runtime :finished-runs))))))
+         (unless status (error "Unknown run_id: %s" rid))
+         `((run_id . ,rid) (status . ,(symbol-name status))
+           (generation . ,(or (plist-get runtime :generation) "")))))
       (_
        (error "Unknown RPC method: %s" method)))))
 
@@ -490,17 +538,19 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
             (setq seq (1+ seq))
             (let ((frame (che-base-daemon--serialize-event seq generation ev)))
               (setq event-ring (cons (cons seq frame) event-ring))
-              (when (> (length event-ring) ring-cap)
-                (setq event-ring (cl-subseq event-ring 0 ring-cap)))
+              (when-let* ((end (nthcdr (1- ring-cap) event-ring))) (setcdr end nil))
               (ignore-errors
-                (che-host-append-line
-                 events-file
-                 (che-host-json-encode `((seq . ,seq) (generation . ,generation) (frame . ,frame)))))
+                (if (zerop (% seq ring-cap))
+                    (che-base-daemon--checkpoint-events events-file event-ring)
+                  (che-host-append-line
+                   events-file
+                   (che-host-json-encode `((seq . ,seq) (frame . ,frame))))))
               (dolist (c sse-clients)
                 (ignore-errors (funcall (plist-get c :send) frame))))))
     (let ((rt (append (list :sse-broadcast broadcast-fn
                             :generation generation
                             :current-seq-fn (lambda () seq)
+                            :finished-runs (make-hash-table :test 'equal)
                             :runs-table runs-tbl
                             :session-runs session-runs
                             :idempotency-cache idempotency-cache)
@@ -631,6 +681,9 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                     (when keepalive-tmr
                       (che-host-timer-cancel keepalive-tmr)
                       (setq keepalive-tmr nil))
+                    (let (active)
+                      (maphash (lambda (_id handle) (push handle active)) runs-tbl)
+                      (dolist (handle active) (funcall (plist-get handle :abort))))
                     (dolist (c sse-clients)
                       (ignore-errors (funcall (plist-get c :close))))
                     (setq sse-clients nil)

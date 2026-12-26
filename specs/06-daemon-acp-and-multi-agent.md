@@ -5,7 +5,7 @@
 ## 1. Headless Daemon 与位置透明代理（`bases/daemon`）
 
 - 绑定回环地址 `127.0.0.1:0`，以 `0600` 权限落盘 `~/.che/profiles/<p>/daemon.json`（含随机 256-bit Bearer Token 与 PID/端口元数据）。
-- 启动时自动核查并回收僵尸 `daemon.json`，退出时等待进行中请求优雅排空；远程 Port 调用通过位置透明绑定转发，**诚实区分“提交成功”、“明确拒绝”与“断连状态未知 (`unknown`)”**。
+- 启动时自动核查并回收僵尸 `daemon.json`，停止服务时取消仍在执行的任务；远程 Port 调用通过位置透明绑定转发，**诚实区分“提交成功”、“明确拒绝”与“断连状态未知 (`unknown`)”**。
 
 | 端点 | 方法与安全约束 | 功能 |
 | --- | --- | --- |
@@ -14,6 +14,10 @@
 | `GET /events` | Bearer 鉴权 + `?after=<seq>` / `Last-Event-ID` 断线补帧 + 15s keepalive `Effect` | 持续推送带 `seq`、`generation`、`run_id`、`session_id` 与完整负载的结构化 SSE 事件环 |
 
 ---
+
+同一会话只允许一个活动运行。忙时使用 `run.queue` 排队或 `run.steer` 补充指令。`health` 报告 `active_runs`。结束后释放运行句柄，进程内最多保留最近 256 个结束状态和 4096 个幂等结果。重启或淘汰后，重试前需核对任务状态。
+
+SSE 仅回放最近 1024 帧。每累计 1024 帧将最近窗口原子写回，重启后从文件恢复序号。若客户端错过了窗口内最早的事件，需重新读取会话状态再接续。
 
 ## 2. 双向 ACP 协同（`bases/acp-server` & `components/acp-client`）
 

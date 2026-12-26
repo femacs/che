@@ -56,7 +56,7 @@
                 (model . ,(or (che-session-model session) ""))
                 (title . ,(or (che-session-title session) :null))
                 (head_id . ,(or (che-session-head-id session) :null))
-                (entry_count . ,(length (che-session-entries session)))
+                (entry_count . ,(che-session-entry-count session))
                 (updated_at . ,(che-host-iso8601)))))
     (che-host-append-line idx-path (che-host-json-encode row))))
 
@@ -143,11 +143,7 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
 
 (defun che-session-append (session type payload &optional explicit-parent-id)
   "Append one immutable entry of TYPE with PAYLOAD onto SESSION in O(1)."
-  (let* ((parent (if (plist-member (list :p explicit-parent-id) :p)
-                     explicit-parent-id
-                   (che-session-head-id session)))
-         ;; explicit-parent-id non-nil overrides head-id; nil uses head-id unless meta root
-         (pid (or explicit-parent-id (che-session-head-id session)))
+  (let* ((pid (or explicit-parent-id (che-session-head-id session)))
          (entry (che-session-entry-create
                  :id (che-host-uuid "e")
                  :parent-id (if (and (eq type 'meta) (null (che-session-head-id session))) nil pid)
@@ -155,20 +151,28 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
                  :type type
                  :payload payload))
          (line (che-session--entry-to-json-line entry)))
-    (ignore parent)
     (che-host-append-line (che-session--events-path session) line)
     (puthash (che-session-entry-id entry) entry (che-session-all-entries session))
     (setf (che-session-head-id session) (che-session-entry-id entry))
-    (if (null explicit-parent-id)
-        (setf (che-session-entries session)
-              (append (che-session-entries session) (list entry)))
-      (setf (che-session-entries session)
-            (che-session--rebuild-active-branch
-             (che-session-all-entries session)
-             (che-session-entry-id entry))))
+    (if explicit-parent-id
+        (let ((branch (che-session--rebuild-active-branch
+                       (che-session-all-entries session) (che-session-entry-id entry))))
+          (setf (che-session-entries session) branch
+                (che-session-entry-tail session) (last branch)
+                (che-session-entry-count session) (length branch)))
+      (let ((cell (list entry)))
+        (if-let* ((tail (che-session-entry-tail session)))
+            (setcdr tail cell)
+          (setf (che-session-entries session) cell))
+        (setf (che-session-entry-tail session) cell)
+        (cl-incf (che-session-entry-count session))))
     (cond
      (explicit-parent-id
-      (setf (che-session-todos session) (che-session--branch-todos (che-session-entries session))))
+      (setf (che-session-last-compaction session)
+            (cl-find 'compaction (che-session-entries session)
+                     :from-end t :key #'che-session-entry-type)
+            (che-session-todos session) (che-session--branch-todos (che-session-entries session))))
+     ((eq type 'compaction) (setf (che-session-last-compaction session) entry))
      ((eq type 'todos)
       (setf (che-session-todos session) (che-session--branch-todos (list entry)))))
     (when (eq type 'assistant)
@@ -253,7 +257,8 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
                     (unless (eq tl :null) tl)))
        :approve-mode (if (stringp app-str) (intern app-str) 'default)
        :head-id head-id
-       :entries active
+       :entries active :entry-tail (last active) :entry-count (length active)
+       :last-compaction (cl-find 'compaction active :from-end t :key #'che-session-entry-type)
        :todos (che-session--branch-todos active)
        :all-entries all-table
        :usage-total usage
@@ -293,9 +298,18 @@ OPTS: :id :profile :cwd :project-root :provider :model :title
                  :title (or new-title (che-session-title session))
                  :approve-mode (che-session-approve-mode session)
                  :root (plist-get (che-session-runtime-meta session) :root))))
-    (dolist (e prefix)
-      (unless (memq (che-session-entry-type e) '(meta label))
-        (che-session-append child (che-session-entry-type e) (che-session-entry-payload e))))
+    (let ((ids (make-hash-table :test 'equal)))
+      (dolist (e prefix)
+        (let ((type (che-session-entry-type e))
+              (payload (che-session-entry-payload e)))
+          (unless (memq type '(meta label))
+            (when (eq type 'compaction)
+              (setq payload (copy-alist payload))
+              (dolist (key '(first_kept_id kept_from_id anchor_id))
+                (when-let* ((pair (assq key payload)))
+                  (setcdr pair (or (gethash (cdr pair) ids) :null)))))
+            (puthash (che-session-entry-id e)
+                     (che-session-entry-id (che-session-append child type payload)) ids)))))
     child))
 
 (defun che-session-branch (session entry-id user-prompt)

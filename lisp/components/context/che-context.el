@@ -78,6 +78,14 @@ OPTS: :rules :skills :tools :custom-system :profile-instructions
             :rule-count (length rules) :skill-count (length skills)
             :bytes (string-bytes sys)))))
 
+(defun che-context-prefix-cost (prefix tools)
+  "Estimate fixed PREFIX and TOOLS overhead once per capability set."
+  (let ((cost (che-context-compact--string-tokens (plist-get prefix :system))))
+    (dolist (tool tools cost)
+      (cl-incf cost (+ 12 (che-context-compact--string-tokens
+                           (concat (che-tool-name tool) (che-tool-description tool)
+                                   (che-host-json-encode (che-tool-parameters-schema tool)))))))))
+
 (defun che-context-format-runtime-tail (opts)
   "Build dynamic `<runtime_context>' block for trailing user turn.
 Uses date-only `session_date' (YYYY-MM-DD) to keep prompt-cache prefixes stable."
@@ -178,7 +186,7 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
          (msgs (list (list (cons 'role "system")
                            (cons 'content (plist-get prefix :system)))))
          (inspections 0)
-         (entries (che-context-compact--active-slice branch)))
+         (entries (che-context-compact--window session)))
     (dolist (e entries)
       (let ((tp (che-session-entry-type e))
             (pl (che-session-entry-payload e)))
@@ -244,38 +252,53 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
                        (concat tail orig)))))
     (che-context--prepare-tools msgs)))
 
+(defun che-context--search-text (entry)
+  "Project ENTRY to searchable text, omitting media, reasoning and usage."
+  (let* ((type (che-session-entry-type entry))
+         (pl (che-session-entry-payload entry))
+         (calls (and (eq type 'assistant) (che-types-alist-get pl 'tool_calls))))
+    (unless (memq type che-context-excluded-entry-types)
+      (concat (symbol-name type) " "
+              (pcase type
+                ('compaction (che-types-alist-get pl 'summary))
+                ('tool_result (concat (che-types-alist-get pl 'name) " "
+                                      (che-context-compact--visible-text pl)))
+                (_ (che-context-compact--visible-text pl)))
+              (when calls (concat " " (che-host-json-encode (vconcat calls))))))))
+
 (defun che-context-history-search (session query &optional limit)
-  "Search SESSION entries matching substring QUERY up to LIMIT."
-  (let* ((q (downcase (or query "")))
-         (cap (max 1 (or limit 20)))
-         (entries (if session (che-session-entries session) nil))
-         (hits nil))
-    (dolist (e (reverse entries))
-      (when (< (length hits) cap)
-        (let* ((tp (che-session-entry-type e))
-               (pl (che-session-entry-payload e))
-               (txt (format "%s %s" tp (che-host-json-encode (or pl (che-host-empty-object))))))
-          (unless (memq tp che-context-excluded-entry-types)
-            (when-let* ((pos (if (string-empty-p q) 0 (string-search q (downcase txt)))))
-              (push (list (cons 'id (che-session-entry-id e))
-                          (cons 'type (symbol-name tp))
-                          (cons 'timestamp (che-session-entry-ts e))
-                          (cons 'snippet (if (> (length txt) 320)
-                                             (let ((start (max 0 (- pos 96))))
-                                               (concat (if (> start 0) "..." "")
-                                                       (substring txt start (min (length txt) (+ start 320)))
-                                                       (if (< (+ start 320) (length txt)) "..." "")))
-                                           txt)))
-                    hits))))))
+  "Search the current branch of SESSION newest first, stopping at LIMIT hits."
+  (let ((q (downcase (or query "")))
+        (left (min 50 (max 1 (or limit 20))))
+        (id (and session (che-session-head-id session)))
+        (remaining (and session (che-session-entry-count session)))
+        hits)
+    (while (and id (> remaining 0) (> left 0))
+      (cl-decf remaining)
+      (let ((e (gethash id (che-session-all-entries session))))
+        (setq id (and e (che-session-entry-parent-id e)))
+        (when-let* ((txt (and e (che-context--search-text e)))
+                    (pos (if (string-empty-p q) 0 (string-search q (downcase txt)))))
+          (let* ((start (max 0 (min (- pos 96) (- (length txt) 320))))
+                 (end (min (length txt) (+ start 320))))
+            (push `((id . ,(che-session-entry-id e))
+                    (type . ,(symbol-name (che-session-entry-type e)))
+                    (timestamp . ,(che-session-entry-ts e))
+                    (snippet . ,(concat (when (> start 0) "...")
+                                        (substring txt start end)
+                                        (when (< end (length txt)) "..."))))
+                  hits)
+            (cl-decf left)))))
     (nreverse hits)))
 
 (defun che-context-maybe-compact (session opts done-fn)
   "Compact SESSION when estimated usage hits 80%, then invoke DONE-FN."
   (let ((win (plist-get opts :context-window))
         (latest-in (plist-get opts :latest-input-tokens)))
-    (if (and session (che-context-compact-needed-p session win latest-in))
+    (if (and session (che-context-compact-needed-p session win latest-in (plist-get opts :overhead)))
         (che-context-compact-run session opts done-fn)
-      (funcall done-fn (list :compacted nil)))))
+      (funcall done-fn (list :compacted nil))
+      nil)))
 
 (defun che-context-register (ctx)
   "Register context assembler service on kernel context CTX."

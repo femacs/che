@@ -516,7 +516,7 @@
                 (che-session-append nsess 'compaction
                                     '((summary . "sum") (first_kept_id . :null)))
                 (che-session-append nsess 'user '((text . "fresh-after-null")))
-                (let ((slice (che-context-compact--active-slice (che-session-entries nsess))))
+                (let ((slice (che-context-compact--window nsess)))
                   (should (= (length slice) 2))
                   (should (string= (che-types-alist-get (che-session-entry-payload (nth 1 slice)) 'text)
                                    "fresh-after-null"))))

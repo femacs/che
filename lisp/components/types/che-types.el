@@ -115,6 +115,7 @@
   parent-id
   ts
   type    ; 'meta | 'user | 'assistant | 'tool_result | 'compaction | 'action_trace | 'run_summary | 'label
+  token-cost    ; in-memory estimate for this immutable event
   payload)
 
 (cl-defstruct (che-session (:constructor che-session-create-record))
@@ -129,6 +130,9 @@
   (approve-mode 'default) ; 'readonly | 'default | 'auto-workspace | 'full-auto
   (takeover-generation 0)
   head-id
+  last-compaction ; active branch only
+  entry-tail      ; last cons cell of the live branch
+  (entry-count 0)
   entries       ; active branch list of che-session-entry
   all-entries   ; hash-table id -> che-session-entry
   todos

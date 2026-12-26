@@ -22,7 +22,8 @@ flowchart LR
 | **5. 可插拔节假日与顺延** | 可组合周末、法定节假日与调休补班日历；支持 5 种顺延规则：`strict`、`skip`、`following`、`preceding`、`modified_following` |
 | **6. 集合代数与安全公式 DSL** | `union` / `intersect` / `exclude` 组合；**零 `eval` 声明式公式与运行时条件 DSL**（如 `(and (workday?) (not (holiday?)))`）及确定性 `preview` |
 
-- **幂等与统一暴露**：持久化至 `bot/jobs.jsonl`，凭 `last_fired_slot` 防止进程重启重复触发；通过内部 `Port`、`self_inspect`/`self_operate`、CLI `./bin/che schedule`、Daemon RPC/SSE 与 Emacs 面板对内对外一致暴露。
+- 调度状态写入 `bot/jobs.jsonl`。`last_fired_slot` 防止时钟回拨或重启重复触发已处理的时段。
+- 通过同一内核调度端口调用 `tick` 时，异步任务返回带 `:status` 查询函数和可选 `:abort` 函数的运行句柄。上次运行未结束时，`skip_if_running` 跳过到期时段，`coalesce_one` 仅保留最近一个待执行时段。运行句柄及合并中的时段只在内存中有效。
 
 ---
 
@@ -30,7 +31,24 @@ flowchart LR
 
 - **静默 Heartbeat**：条件不满足时产生 **0 条外发消息**，支持 `quiet_hours` 静默时段与 `cooldown_sec` 冷却窗口。
 - **Webhook 路由**：`/hooks/<route-id>` 校验 HMAC-SHA256 / Bearer 凭据，并基于 `delivery_id` 实现幂等去重。
-- **可插拔 `channel` Port**：提供抽象通讯端口与本地 / HTTP 回环参考适配器，支撑离线多群并发、断连自愈与长稳无泄漏压测。
+- 默认本地通道按 Profile 和适配器隔离，按群复用稳定会话 ID。每个适配器在内存中缓存最近 32 个群会话及 32 条已投递消息。待发队列默认上限为 256 条，持久化文件上限为 4 MiB，超限拒绝新消息。
+- 持久化通道使用单写者，先保存消息和冷却状态，再按入队顺序发送。发送函数须在接收端确认后正常返回，失败时抛错或返回 `:false`。失败项和后续消息仍在队列中。`queued` 仅表示入队，`delivered` 表示适配器确认。进程可能在发送后、写回前退出，接收方应按消息 `id` 去重。重启时若有积压，先恢复传输，再调用 `(che-kernel-call ctx 'channel 'reconnect)`。
+
+### 周期检查
+
+由可信宿主在启动时按需注册。`probe` 接受一个回调，异步完成时调用 `(funcall callback value)` 或 `(funcall callback nil error)`，可返回取消函数。返回给回调的字符串作为提醒正文，空值表示无需提醒。
+
+```elisp
+(che-kernel-call ctx 'bot 'watch
+                 (list :id "queue" :probe probe :group_id "alerts"
+                       :interval_sec 60 :timeout_sec 15
+                       :quiet_hours '(22 . 7) :cooldown_sec 600))
+(che-kernel-call ctx 'bot 'status)
+;; 停止时调用
+(che-kernel-call ctx 'bot 'unwatch "queue")
+```
+
+首次检查在一个间隔后开始。静默时间使用 UTC。静默、冷却或已有同组同一检查的待发消息时跳过探测。每项检查只允许一个未完成请求，超时或失败后按两倍逐次延长间隔，最多为原间隔的 32 倍。停止或卸载时取消定时器和在途探测，忽略迟到的回调。重启需重新注册函数。
 
 ---
 

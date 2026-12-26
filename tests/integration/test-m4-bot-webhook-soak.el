@@ -30,7 +30,6 @@
          (srv nil))
     (unwind-protect
         (progn
-          (clrhash che-bot--cooldown-map)
           (let* ((sent-msgs nil)
                  (adapter (che-bot-channel-make-local
                            (list :profile prof :root tmp

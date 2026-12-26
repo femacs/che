@@ -380,8 +380,11 @@ Spill large results, using shorter previews for shell and search output."
                                  (che-tool-result-content res)
                                  session-dir call-id
                                  (when session-dir
-                                   (cond ((member name '("bash" "grep" "glob")) 2048)
-                                         ((equal name "read") 8192))))))
+                                   (min (or (plist-get ctx-plist :inline-limit)
+                                            che-spill-threshold-chars)
+                                        (cond ((member name '("bash" "grep" "glob")) 2048)
+                                              ((equal name "read") 8192)
+                                              (t che-spill-threshold-chars)))))))
                    (setf (che-tool-result-content res) (plist-get spilled :text))
                    (setf (che-tool-result-spill-path res) (plist-get spilled :path))
                    (when (plist-get spilled :spilled)
