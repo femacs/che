@@ -8,20 +8,20 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'che-host)
 (require 'che-kernel-context)
 (require 'che-kernel-fiber)
 
 (defun che-kernel-bus-on (ctx event fn &optional priority owner-fiber)
   "Subscribe FN to EVENT on CTX with numeric PRIORITY. Return disposer fn.
 If OWNER-FIBER is supplied, automatically attach disposal as an Effect."
+  (che-kernel-ctx-open ctx)
   (let* ((table (che-kernel-context-listeners ctx))
-         (entry (list :id (che-host-uuid "lst")
+         (entry (list :id (che-kernel-ctx-id "lst")
                       :priority (or priority 50)
                       :fn fn
                       :active t))
          (cur (gethash event table))
-         (next (sort (cons entry cur)
+         (next (sort (cons entry (copy-sequence cur))
                      (lambda (a b) (< (plist-get a :priority) (plist-get b :priority)))))
          (disposer (lambda ()
                      (plist-put entry :active nil)
@@ -30,9 +30,9 @@ If OWNER-FIBER is supplied, automatically attach disposal as an Effect."
                                             (gethash event table))
                               table)
                      t)))
-    (puthash event next table)
     (when owner-fiber
       (che-kernel-fiber-add-effect owner-fiber (format "listener:%s" event) disposer 'reversible))
+    (puthash event next table)
     disposer))
 
 (defun che-kernel-bus--snapshot (ctx event)

@@ -300,24 +300,24 @@ Resolves latest compaction via `first_kept_id' with zero entry duplication."
       (funcall done-fn (list :compacted nil))
       nil)))
 
-(defun che-context-register (ctx)
-  "Register context assembler service on kernel context CTX."
-  (che-kernel-register
-   ctx
-   (list :name 'context
-         :purpose "Assemble instructions and history within the context budget."
-         :provides '(context)
-         :requires '(session rules skills)
-         :activate
-         (lambda (_fiber)
-           (list
-            (cons 'context
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('build-prefix (apply #'che-context-build-prefix args))
-                      ('assemble (apply #'che-context-assemble-messages args))
-                      ('history-search (apply #'che-context-history-search args))
-                      (_ (error "Unknown context op: %S" op))))))))))
+(defun che-context-entry ()
+  "Return the context service declaration for the assembly loader."
+  (list :name 'context
+        :purpose "Assemble instructions and history within the context budget."
+        :provides '(context)
+        :requires '(session rules skills)
+        :activate
+        (lambda (_fiber)
+          (list
+           (cons 'context
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('build-prefix (apply #'che-context-build-prefix args))
+                     ('compact (apply #'che-context-maybe-compact args))
+                     ('prefix-cost (apply #'che-context-prefix-cost args))
+                     ('assemble (apply #'che-context-assemble-messages args))
+                     ('history-search (apply #'che-context-history-search args))
+                     (_ (error "Unknown context op: %S" op)))))))))
 
 (provide 'che-context)
 ;;; che-context.el ends here

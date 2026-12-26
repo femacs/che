@@ -135,13 +135,25 @@ A successful retry clears the record. Never skip or retry a tool on its own."
                         text count))
           t)))))
 
+(defun che-loop--call (kernel port op standalone &rest args)
+  "Resolve PORT at call time.  Only a standalone run uses STANDALONE."
+  (if kernel (apply #'che-kernel-call kernel port op args)
+    (apply standalone args)))
+
 (defun che-loop-run (opts)
+  "Start a run through the live loop service, or directly without a kernel."
+  (if-let* ((kernel (plist-get opts :kernel)))
+      (che-kernel-call kernel 'loop 'run opts)
+    (che-loop--execute opts)))
+
+(defun che-loop--execute (opts)
   "Start an asynchronous agent run configured by OPTS.
 OPTS keys: :session :prompt :kernel :self-registry :provider :model :api-key
 :base-url :protocol :profile :cwd :rules :skills :tools-registry :selected-tools
 :max-steps :approve-fn :on-event :on-done :context-window.
 Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
-  (let* ((session (plist-get opts :session))
+  (let* ((kernel (plist-get opts :kernel))
+         (session (plist-get opts :session))
          (prompt (or (plist-get opts :prompt) ""))
          (profile (or (plist-get opts :profile)
                       (and session (che-session-profile session))
@@ -156,18 +168,15 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                     (and session (che-session-model session))))
          (registry (or (plist-get opts :selected-tools)
                        (plist-get opts :tools-registry)
-                       (when-let* ((k (plist-get opts :kernel))
-                                   (b (che-kernel-get-binding k 'tools)))
-                         (ignore b)
-                         (che-kernel-call k 'tools 'registry))
-                       (che-tools-default-registry)))
+                       (if kernel (che-kernel-call kernel 'tools 'registry)
+                         (che-tools-default-registry))))
          (root-dir (or (plist-get opts :root-dir)
                        (and session (plist-get (che-session-runtime-meta session) :root))))
          (rules (if (plist-member opts :rules) (plist-get opts :rules)
-                  (che-rules-load cwd profile nil root-dir)))
+                  (che-loop--call kernel 'rules 'load #'che-rules-load cwd profile nil root-dir)))
          (skills (when (che-tools-get registry "skill_load")
                    (if (plist-member opts :skills) (plist-get opts :skills)
-                     (che-skills-discover cwd profile nil root-dir))))
+                     (che-loop--call kernel 'skills 'discover #'che-skills-discover cwd profile nil root-dir))))
          (max-steps (or (plist-get opts :max-steps) 32))
          (run-id (che-host-uuid "run"))
          (turn (1+ (or (and session (plist-get (che-session-runtime-meta session) :turn)) 0)))
@@ -222,10 +231,10 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
       (setf (che-session-runtime-meta session)
             (plist-put (che-session-runtime-meta session) :turn turn))
       (when (not (string-empty-p prompt))
-        (che-session-append session 'user (list (cons 'text prompt)))))
+        (che-loop--call kernel 'session 'append #'che-session-append session 'user (list (cons 'text prompt)))))
     (unless (plist-get opts :selected-tools)
       (che-loop--ensure-history-tool registry session))
-    (che-telemetry-log profile 'info 'loop
+    (che-loop--call kernel 'telemetry 'log #'che-telemetry-log profile 'info 'loop
                        (format "Run started step-limit=%d" max-steps)
                        (list :run-id run-id
                              :session-id (and session (che-session-id session))))
@@ -235,7 +244,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
              (setf (che-run-steer-queue run) nil)
              (dolist (st sq)
                (when session
-                 (che-session-append session 'user (list (cons 'text st))))
+                 (che-loop--call kernel 'session 'append #'che-session-append session 'user (list (cons 'text st))))
                (che-loop--emit opts (list :type 'steering_applied :text st)))))
          (finish-run (status &optional err-msg)
            (unless (or finished inspecting)
@@ -269,18 +278,18 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                (if (and session (eq status 'done) (che-run-followup-queue run))
                    (let ((fq (che-run-followup-queue run)))
                      (setf (che-run-followup-queue run) (cdr fq))
-                     (che-session-append session 'user (list (cons 'text (car fq))))
+                     (che-loop--call kernel 'session 'append #'che-session-append session 'user (list (cons 'text (car fq))))
                      (setq finished nil
                            step-idx 0)
                      (funcall step-runner))
                  (when session
                    (setf (che-session-last-summary session) summary)
-                   (che-session-append
+                   (che-loop--call kernel 'session 'append #'che-session-append
                     session 'run_summary
                     (if err-msg
                         (cons (cons 'error err-msg) summary)
                       summary)))
-                 (che-telemetry-log
+                 (che-loop--call kernel 'telemetry 'log #'che-telemetry-log
                   profile (if (eq status 'error) 'error 'info) 'loop
                   (format "Run finished (%s) steps=%d tools=%d elapsed=%dms"
                           status
@@ -329,7 +338,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                         :mode (or (plist-get opts :mode) 'primary)
                                         :policy-eval-fn
                                         (lambda (request sess)
-                                          (che-policy-assess-tool
+                                          (che-loop--call kernel 'policy 'assess-tool #'che-policy-assess-tool
                                            (if (eq (plist-get request :kind) 'action)
                                                "self_operate"
                                              (plist-get request :name))
@@ -377,7 +386,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                             :call-id (che-tool-call-id tc)
                                             :name (che-tool-call-name tc)
                                             :arguments (che-tool-call-arguments tc)))
-                 (che-policy-authorize
+                 (che-loop--call kernel 'policy 'authorize #'che-policy-authorize
                   (list :tool (che-tool-call-name tc)
                         :args (che-tool-call-arguments tc)
                         :mode (if session (che-session-approve-mode session) 'default)
@@ -404,7 +413,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                                  :call-id (che-tool-call-id tc) :name (che-tool-call-name tc)
                                                  :ok nil :content "Session control taken over"))
                                  (let ((handle
-                                        (che-tools-dispatch
+                                        (che-loop--call kernel 'tools 'dispatch-in #'che-tools-dispatch
                                          registry tc ctx-p
                                          (lambda (res)
                                            (setf (che-tool-result-duration-ms res)
@@ -436,7 +445,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                               (cons 'data (or (che-content-part-data p) :null))))
                                       pts)))
                        pl))
-               (che-session-append session 'tool_result pl))))
+               (che-loop--call kernel 'session 'append #'che-session-append session 'tool_result pl))))
          (run-batches (batches)
            (unless (or finished aborted)
              (if (null batches)
@@ -468,13 +477,13 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
            (let ((names (mapcar #'che-tool-name tools)))
              (unless (and prefix (equal names prefix-names))
                (setq prefix
-                     (che-context-build-prefix
+                     (che-loop--call kernel 'context 'build-prefix #'che-context-build-prefix
                       (list :rules rules :skills skills :tools tools
                             :memory-snapshot epoch-memory-snapshot
                             :profile-instructions (plist-get opts :profile-instructions)
                             :custom-system (plist-get opts :custom-system)))
                      prefix-names names
-                     prefix-cost (che-context-prefix-cost prefix tools))
+                     prefix-cost (che-loop--call kernel 'context 'prefix-cost #'che-context-prefix-cost prefix tools))
                (setf (che-run-frozen-prefix-hash run) (plist-get prefix :sha256)))))
          (dispatch-step ()
            (condition-case step-err
@@ -487,7 +496,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                          ;; Plugins may have changed while a summary was pending.
                          (prepare-prefix tools)
                          (if session
-                             (che-context-assemble-messages
+                             (che-loop--call kernel 'context 'assemble #'che-context-assemble-messages
                               session (plist-put ctx-opts :prefix prefix))
                            (list (list (cons 'role "system")
                                        (cons 'content (plist-get prefix :system)))
@@ -511,7 +520,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                :idle-timeout (plist-get opts :idle-timeout))))
                (che-loop--emit opts (list :type 'step_start :step step-idx))
                (setq active-stream
-                     (che-llm-stream
+                     (che-loop--call kernel 'llm 'stream #'che-llm-stream
                       req
                       (list
                        :on-thinking (lambda (chunk)
@@ -558,7 +567,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                  (push (cons 'thinking_signature th-sig) pl))
                                (when tcs
                                  (push (cons 'tool_calls (che-loop--encode-tool-calls tcs)) pl))
-                               (che-session-append session 'assistant pl)))
+                               (che-loop--call kernel 'session 'append #'che-session-append session 'assistant pl)))
                            (che-loop--emit opts (list :type 'step_done :step step-idx :metrics sm))
                            (if (and tcs (not finished) (not aborted))
                                (progn
@@ -605,7 +614,7 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                  (progn
                    (prepare-prefix (che-tools-list registry))
                    (setq compact-handle
-                         (che-context-maybe-compact
+                         (che-loop--call kernel 'context 'compact #'che-context-maybe-compact
                           session
                           (list :context-window context-window :overhead prefix-cost
                                 :latest-input-tokens latest-input-tokens
@@ -613,6 +622,9 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                 :api-key (plist-get opts :api-key)
                                 :base-url (plist-get opts :base-url)
                                 :protocol (plist-get opts :protocol)
+                                :stream-fn (when kernel
+                                             (lambda (req callbacks)
+                                               (che-kernel-call kernel 'llm 'stream req callbacks)))
                                 :summarize-fn (plist-get opts :compact-summarize-fn))
                           (lambda (cres)
                             (setq compact-handle nil)
@@ -658,22 +670,24 @@ Returns handle plist (:abort fn :steer fn :follow-up fn :status fn :run run)."
                                (append (che-run-followup-queue run) (list text))))
             :status (lambda () (che-run-status run))))))
 
-(defun che-loop-register (ctx)
-  "Register agent loop engine on kernel context CTX."
-  (che-kernel-register
-   ctx
-   (list :name 'loop
-         :purpose "Coordinate model turns, approval, execution and cancellation."
-         :provides '(loop)
-         :requires '(session context telemetry llm policy tools rules skills)
-         :activate
-         (lambda (_fiber)
-           (list
-            (cons 'loop
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('run (apply #'che-loop-run args))
-                      (_ (error "Unknown loop op: %S" op))))))))))
+(defun che-loop-entry ()
+  "Return the loop service declaration for the assembly loader."
+  (list :name 'loop
+        :purpose "Coordinate model turns, approval, execution and cancellation."
+        :provides '(loop)
+        :requires '(session context telemetry llm policy tools rules skills)
+        :activate
+        (lambda (fiber)
+          (list
+           (cons 'loop
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('run
+                      (let ((opts (car args)))
+                        (che-loop--execute
+                         (if (plist-get opts :kernel) opts
+                           (cons :kernel (cons (che-fiber-ctx fiber) opts))))))
+                     (_ (error "Unknown loop op: %S" op)))))))))
 
 (provide 'che-loop)
 ;;; che-loop.el ends here

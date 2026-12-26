@@ -144,6 +144,7 @@ Appends violations to ERRORS list symbol."
   (let ((banned '("url-retrieve-synchronously"
                   "call-process"
                   "call-process-region"
+                  "shell-command"
                   "shell-command-to-string"
                   "sleep-for"
                   "accept-process-output")))
@@ -152,6 +153,21 @@ Appends violations to ERRORS list symbol."
         (unless (string-equal rel "lisp/components/host/che-host-common.el")
           (let ((code (che-check--strip-elisp-comments-and-strings
                        (che-check--read-file file))))
+            (when (string-match-p "\\_<che-host-drain-events\\_>" code)
+              (with-temp-buffer
+                (insert (che-check--read-file file))
+                (goto-char (point-min))
+                (condition-case nil
+                    (while t
+                      (let ((form (read (current-buffer))))
+                        (when (and (consp form) (memq 'che-host-drain-events (flatten-tree form))
+                                   (not (and (eq (car form) 'defun)
+                                             (memq (cadr form)
+                                                   '(che-base-tui-start che-base-acp-serve-stdio
+                                                     che-base-cli--cmd-run che-base-daemon-cli-main)))))
+                          (push (format "[SYNC-BAN] %s spins the host event loop" rel)
+                                (symbol-value errors)))))
+                  (end-of-file nil))))
             (dolist (fn banned)
               (when (string-match-p (format "\\_<%s\\_>" (regexp-quote fn)) code)
                 (push (format "[SYNC-BAN] %s references forbidden blocking primitive `%s'" rel fn)

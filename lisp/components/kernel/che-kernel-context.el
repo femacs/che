@@ -8,7 +8,12 @@
 
 (require 'cl-lib)
 (require 'subr-x)
-(require 'che-host)
+
+(defvar che-kernel--serial 0)
+
+(defun che-kernel-ctx-id (prefix)
+  "Return a process-local identity with PREFIX, independent of the host."
+  (format "%s-%x-%x" prefix (emacs-pid) (cl-incf che-kernel--serial)))
 
 (cl-defstruct (che-port-binding (:constructor che-port-binding-create))
   port
@@ -27,13 +32,21 @@
   bindings      ; hash-table: port-sym -> che-port-binding
   fibers        ; hash-table: component-sym -> che-fiber
   listeners     ; hash-table: event-sym -> list of listener plists
+  pending-swaps ; cancellation functions for preparations owned by this scope
+  closing-p
   disposed-p
   (generation 0))
 
+(defun che-kernel-ctx-open (ctx)
+  "Reject mutation of a closed CTX."
+  (when (or (che-kernel-context-disposed-p ctx) (che-kernel-context-closing-p ctx))
+    (error "Context is closed")))
+
 (defun che-kernel-ctx-make (&optional name parent)
   "Create a Context named NAME with optional PARENT context."
+  (when parent (che-kernel-ctx-open parent))
   (let ((ctx (che-kernel-context-create-record
-              :id (che-host-uuid "ctx")
+              :id (che-kernel-ctx-id "ctx")
               :name (or name 'root)
               :parent parent
               :bindings (make-hash-table :test 'eq)
@@ -50,7 +63,7 @@
 
 (defun che-kernel-ctx-lookup-binding (ctx port &optional local-only)
   "Resolve binding for PORT starting in CTX (ancestors unless LOCAL-ONLY)."
-  (let ((cur ctx)
+  (let ((cur (unless (che-kernel-context-disposed-p ctx) ctx))
         (found nil))
     (while (and cur (null found))
       (setq found (gethash port (che-kernel-context-bindings cur)))
@@ -76,29 +89,6 @@
                    (eq (che-port-binding-owner-fiber existing) owner-fiber)))
       (remhash port (che-kernel-context-bindings ctx))
       t)))
-
-(defun che-kernel-ctx-swap (ctx port make-new-binding-fn drain-old-fn)
-  "Atomically replace PORT in CTX, preserving old binding on failure."
-  (let* ((old (gethash port (che-kernel-context-bindings ctx)))
-         (next-gen (if old (1+ (che-port-binding-generation old)) 1))
-         (new-binding nil))
-    (condition-case err
-        (progn
-          (setq new-binding (funcall make-new-binding-fn next-gen))
-          (unless (che-port-binding-p new-binding)
-            (error "Swap prepare did not return a che-port-binding for %S" port))
-          (setf (che-port-binding-generation new-binding) next-gen)
-          (puthash port new-binding (che-kernel-context-bindings ctx))
-          (setf (che-kernel-context-generation ctx)
-                (1+ (che-kernel-context-generation ctx)))
-          (when (and old drain-old-fn)
-            (funcall drain-old-fn old))
-          (list :ok t :generation next-gen :binding new-binding))
-      (error
-       ;; Preserve old binding untouched if prepare failed
-       (when old
-         (puthash port old (che-kernel-context-bindings ctx)))
-       (list :ok nil :error (error-message-string err) :kept-old (and old t))))))
 
 (defun che-kernel-ctx-call (ctx port op &rest args)
   "Invoke OP on PORT resolved in CTX with ARGS (transparent direct vs proxy)."

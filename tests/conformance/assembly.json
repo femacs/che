@@ -1,0 +1,20 @@
+{
+  "plans": [
+    {"entries":[{"id":"a"},{"id":"c"}],"patches":[{"insert":{"id":"b"},"before":"c"},{"id":"b","config":42},{"id":"a","remove":true}],"order":["b","c"],"config":42},
+    {"entries":[{"id":"a"}],"patches":[{"insert":[{"id":"b"},{"id":"c"}],"after":"a"},{"insert":{"id":"d"},"after":"b"}],"order":["a","b","d","c"]},
+    {"entries":[],"patches":[{"insert":{"id":"a"}}],"order":["a"]},
+    {"entries":[{"id":"a"}],"patches":[{"id":"a","disabled":true}],"order":["a"],"disabled":true},
+    {"entries":[{"id":"a"},{"id":"a","disabled":true}],"patches":[],"reject":true},
+    {"entries":[{"id":"a"}],"patches":[{"insert":{"id":"a"}}],"reject":true},
+    {"entries":[{"id":"a"}],"patches":[{"insert":{"id":"b"},"before":"a","after":"a"}],"reject":true},
+    {"entries":[{"id":"a"}],"patches":[{"insert":[] }],"reject":true},
+    {"entries":[{"id":"a"}],"patches":[{"insert":{"id":"b"},"after":"missing"}],"reject":true},
+    {"entries":[{"id":"a"}],"patches":[{"id":"a","remove":true},{"id":"a","config":2}],"reject":true}
+  ],
+  "service": {"initial":1,"steps":[
+    {"value":-1,"reject":true,"visible":1},
+    {"value":7,"generation":2,"visible":7},
+    {"value":0,"reject":true,"visible":7},
+    {"value":9,"generation":3,"visible":9}
+  ]}
+}

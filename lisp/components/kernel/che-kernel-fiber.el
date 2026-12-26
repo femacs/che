@@ -10,7 +10,6 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
-(require 'che-host)
 (require 'che-kernel-context)
 
 (cl-defstruct (che-effect (:constructor che-effect-create))
@@ -41,6 +40,54 @@
   (cleanup-state 'none) ; 'none | 'clean | 'incomplete
   error)
 
+(defun che-kernel-fiber-swap (ctx port make-new-binding-fn drain-old-fn)
+  "Prepare and check a replacement for PORT before publishing it in CTX.
+MAKE-NEW-BINDING-FN takes the next generation.  DRAIN-OLD-FN runs after
+commit.  A drain error cannot make a partially drained service usable."
+  (let* ((table (che-kernel-context-bindings ctx))
+         (old (gethash port table))
+         (next (if old (1+ (che-port-binding-generation old)) 1)))
+    (condition-case err
+        (let ((candidate (progn (che-kernel-ctx-open ctx)
+                                (funcall make-new-binding-fn next))))
+          (unless (and (che-port-binding-p candidate)
+                       (not (eq candidate old))
+                       (eq port (che-port-binding-port candidate))
+                       (functionp (che-port-binding-dispatch-fn candidate)))
+            (error "Invalid replacement for %S" port))
+          (when-let* ((check (che-port-binding-healthy-fn candidate)))
+            (unless (eq t (plist-get (funcall check) :healthy))
+              (error "Replacement for %S failed health check" port)))
+          (che-kernel-ctx-open ctx)
+          (unless (eq old (gethash port table))
+            (error "Concurrent replacement of %S" port))
+          (when old
+            (let ((owner (che-port-binding-owner-fiber old)))
+              (when (and (che-port-binding-owner-fiber candidate)
+                         (not (eq owner (che-port-binding-owner-fiber candidate))))
+                (error "Cannot transfer ownership of %S" port))
+              (setf (che-port-binding-owner-fiber candidate) owner)))
+          (setf (che-port-binding-generation candidate) next)
+          (when-let* ((owner (che-port-binding-owner-fiber candidate)))
+            (unless (and (eq ctx (che-fiber-ctx owner))
+                         (eq 'active (che-fiber-state owner))
+                         (memq old (che-fiber-bound-ports owner)))
+              (error "Invalid owner of %S" port))
+            (setf (che-fiber-bound-ports owner)
+                  (mapcar (lambda (b) (if (eq b old) candidate b))
+                          (che-fiber-bound-ports owner))))
+          (puthash port candidate table)
+          (cl-incf (che-kernel-context-generation ctx))
+          (let ((result (list :ok t :generation next :binding candidate)))
+            (when (and old drain-old-fn)
+              (condition-case drain
+                  (funcall drain-old-fn old)
+                (error (setq result (plist-put result :drain-error
+                                               (error-message-string drain))))))
+            result))
+      (error (list :ok nil :error (error-message-string err)
+                   :kept-old (and old (eq old (gethash port table))))))))
+
 (defun che-kernel-fiber--check-cycles (ctx new-name provides requires)
   "Signal if registering NEW-NAME with PROVIDES/REQUIRES adds a cycle."
   (when (cl-intersection provides requires)
@@ -48,9 +95,10 @@
   (let ((provider-of (make-hash-table :test 'eq))
         (reqs-of (make-hash-table :test 'eq)))
     (maphash (lambda (cname f)
-               (puthash cname (che-fiber-requires f) reqs-of)
-               (dolist (p (che-fiber-provides f))
-                 (puthash p cname provider-of)))
+               (unless (eq cname new-name)
+                 (puthash cname (che-fiber-requires f) reqs-of)
+                 (dolist (p (che-fiber-provides f))
+                   (puthash p cname provider-of))))
              (che-kernel-context-fibers ctx))
     (puthash new-name requires reqs-of)
     (dolist (p provides)
@@ -72,19 +120,28 @@
                         (puthash comp 'done visited))))))
         (dfs new-name nil)))))
 
-(defun che-kernel-fiber-register (ctx spec)
-  "Register component SPEC on CTX as a Fiber and reconcile dependencies."
+(defun che-kernel-fiber-register (ctx spec &optional defer)
+  "Declare SPEC in CTX.  DEFER postpones activation until the batch is ready."
   (let* ((name (plist-get spec :name))
          (provides (plist-get spec :provides))
          (requires (plist-get spec :requires))
          (optional (plist-get spec :optional))
          (fibers (che-kernel-context-fibers ctx)))
-    (unless name (error "Plugin fiber requires :name"))
+    (che-kernel-ctx-open ctx)
+    (unless (and name (symbolp name)) (error "Plugin fiber requires a symbolic :name"))
+    (dolist (ports (list provides requires optional))
+      (unless (and (proper-list-p ports)
+                   (cl-every (lambda (p) (and p (symbolp p))) ports)
+                   (= (length ports) (length (delete-dups (copy-sequence ports)))))
+        (error "Invalid port declaration on %S" name)))
+    (when (and (plist-get spec :activate) (not (functionp (plist-get spec :activate))))
+      (error "Invalid activation for %S" name))
     (che-kernel-fiber--check-cycles ctx name provides requires)
     (when-let* ((old (gethash name fibers)))
+      (when defer (error "Already mounted: %S" name))
       (che-kernel-fiber-deactivate old t))
     (let ((fiber (che-fiber-create
-                  :uid (che-host-uuid (format "fib-%s" name))
+                  :uid (che-kernel-ctx-id (format "fib-%s" name))
                   :name name
                   :ctx ctx
                   :raw-config (plist-get spec :config)
@@ -97,16 +154,17 @@
                   :activate-fn (plist-get spec :activate)
                   :state 'pending)))
       (puthash name fiber fibers)
-      (che-kernel-fiber-reconcile ctx)
+      (unless defer (che-kernel-fiber-reconcile ctx))
       fiber)))
 
 (defun che-kernel-fiber-add-effect (fiber label cleanup-fn &optional effect-class)
   "Attach an owned resource cleanup CLEANUP-FN onto FIBER (LIFO order)."
-  (when (memq (che-fiber-state fiber) '(deactivating disposed))
+  (che-kernel-ctx-open (che-fiber-ctx fiber))
+  (when (memq (che-fiber-state fiber) '(deactivating disposed failed))
     (error "Cannot register effect %S on %S fiber %S"
            label (che-fiber-state fiber) (che-fiber-name fiber)))
   (let ((eff (che-effect-create
-              :id (che-host-uuid "eff")
+              :id (che-kernel-ctx-id "eff")
               :owner-uid (che-fiber-uid fiber)
               :label label
               :effect-class (or effect-class 'reversible)
@@ -181,7 +239,9 @@
           (setf (che-fiber-state fiber) (if dispose-p 'disposed 'pending)))))
     (when (and dispose-p (eq (che-fiber-state fiber) 'pending))
       (setf (che-fiber-state fiber) 'disposed))
-    (when dispose-p
+    (when (and dispose-p
+               (eq fiber (gethash (che-fiber-name fiber)
+                                  (che-kernel-context-fibers ctx))))
       (remhash (che-fiber-name fiber) (che-kernel-context-fibers ctx)))
     (che-fiber-state fiber)))
 

@@ -311,24 +311,23 @@ continuations are cleanly fenced."
                                                 "Denied by operator"))
                                   :rule-id (plist-get eval-res :rule-id))))))))))
 
-(defun che-policy-register (ctx)
-  "Register the deterministic policy service on kernel context CTX."
-  (che-kernel-register
-   ctx
-   (list :name 'policy
-         :purpose "Evaluate tool requests against rules and approval mode."
-         :provides '(policy)
-         :requires '()
-         :activate
-         (lambda (_fiber)
-           (list
-            (cons 'policy
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('evaluate (apply #'che-policy-evaluate args))
-                      ('authorize (apply #'che-policy-authorize args))
-                      ('normalize-mode (apply #'che-policy-normalize-mode args))
-                      (_ (error "Unknown policy op: %S" op))))))))))
+(defun che-policy-entry ()
+  "Return the policy service declaration for the assembly loader."
+  (list :name 'policy
+        :purpose "Evaluate tool requests against rules and approval mode."
+        :provides '(policy)
+        :requires '()
+        :activate
+        (lambda (_fiber)
+          (list
+           (cons 'policy
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('evaluate (apply #'che-policy-evaluate args))
+                     ('assess-tool (apply #'che-policy-assess-tool args))
+                     ('authorize (apply #'che-policy-authorize args))
+                     ('normalize-mode (apply #'che-policy-normalize-mode args))
+                     (_ (error "Unknown policy op: %S" op)))))))))
 
 (provide 'che-policy)
 ;;; che-policy.el ends here

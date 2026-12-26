@@ -244,39 +244,40 @@ ON-FIRE may return a run handle with :status and :abort callbacks."
        'reversible))
     tmr))
 
-(defun che-scheduler-register (ctx self-reg profile &optional root)
-  "Register `scheduler' Port and `schedule.*' Self-Model actions."
-  (che-kernel-register
-   ctx
-   (list :name 'scheduler
-         :provides '(scheduler)
-         :requires '(config self-model telemetry)
-         :activate
-         (lambda (f)
-           (let ((running (make-hash-table :test 'equal)))
-             (che-kernel-effect
-              f "scheduler:runs"
-              (lambda ()
-                (maphash (lambda (_id state)
-                           (when-let* ((abort (plist-get state :abort)))
-                             (funcall abort)))
-                         running)
-                (clrhash running)))
-             (list
-              (cons 'scheduler
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('add (che-scheduler-add profile (car args) root))
-                      ('list (che-scheduler-list profile root))
-                      ('remove (che-scheduler-remove profile (car args) root))
-                      ('pause (che-scheduler-set-paused profile (car args) t root))
-                      ('resume (che-scheduler-set-paused profile (car args) nil root))
-                      ('preview (che-scheduler-preview
-                                 profile (nth 0 args) (nth 1 args) (nth 2 args) root (nth 3 args)))
-                      ('tick (che-scheduler-tick profile (nth 0 args) (nth 1 args)
-                                                 root (nth 2 args) running))
-                      ('start-timer (che-scheduler-start-timer f (nth 0 args) (nth 1 args)))
-                      (_ (error "Unknown scheduler op: %S" op))))))))))
+(defun che-scheduler-entry (profile &optional root)
+  "Return the scheduler service declaration for the assembly loader."
+  (list :name 'scheduler
+        :provides '(scheduler)
+        :requires '(config self-model telemetry)
+        :activate
+        (lambda (f)
+          (let ((running (make-hash-table :test 'equal)))
+            (che-kernel-effect
+             f "scheduler:runs"
+             (lambda ()
+               (maphash (lambda (_id state)
+                          (when-let* ((abort (plist-get state :abort)))
+                            (funcall abort)))
+                        running)
+               (clrhash running)))
+            (list
+             (cons 'scheduler
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('add (che-scheduler-add profile (car args) root))
+                     ('list (che-scheduler-list profile root))
+                     ('remove (che-scheduler-remove profile (car args) root))
+                     ('pause (che-scheduler-set-paused profile (car args) t root))
+                     ('resume (che-scheduler-set-paused profile (car args) nil root))
+                     ('preview (che-scheduler-preview
+                                profile (nth 0 args) (nth 1 args) (nth 2 args) root (nth 3 args)))
+                     ('tick (che-scheduler-tick profile (nth 0 args) (nth 1 args)
+                                                root (nth 2 args) running))
+                     ('start-timer (che-scheduler-start-timer f (nth 0 args) (nth 1 args)))
+                     (_ (error "Unknown scheduler op: %S" op))))))))))
+
+(defun che-scheduler-register-actions (self-reg profile &optional root)
+  "Describe scheduler operations in SELF-REG for PROFILE under ROOT."
   (when self-reg
     (che-self-register
      self-reg

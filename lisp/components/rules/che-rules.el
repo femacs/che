@@ -96,23 +96,21 @@ Returns list of alists with `path', `scope', `sha256', and `content'."
      rules
      "\n\n")))
 
-(defun che-rules-register (ctx)
-  "Register the hierarchical rules loader on kernel context CTX."
-  (che-kernel-register
-   ctx
-   (list :name 'rules
-         :purpose "Resolve ordered profile and workspace instructions."
-         :provides '(rules)
-         :requires '()
-         :activate
-         (lambda (_fiber)
-           (list
-            (cons 'rules
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('load (apply #'che-rules-load args))
-                      ('format (apply #'che-rules-format args))
-                      (_ (error "Unknown rules op: %S" op))))))))))
+(defun che-rules-entry ()
+  "Return the rules service declaration for the assembly loader."
+  (list :name 'rules
+        :purpose "Resolve ordered profile and workspace instructions."
+        :provides '(rules)
+        :requires '()
+        :activate
+        (lambda (_fiber)
+          (list
+           (cons 'rules
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('load (apply #'che-rules-load args))
+                     ('format (apply #'che-rules-format args))
+                     (_ (error "Unknown rules op: %S" op)))))))))
 
 (provide 'che-rules)
 ;;; che-rules.el ends here

@@ -14,6 +14,23 @@
 (require 'che-base-acp-server)
 (require 'che-assembly-acp-stdio)
 
+(ert-deftest che-m2-proxy-cancel-ignores-late-response ()
+  (let ((replies nil) (stopped 0) late)
+    (cl-letf (((symbol-function 'che-host-http-stream)
+               (lambda (_spec _headers chunk end _err)
+                 (setq late (lambda () (funcall chunk "{}") (funcall end)))
+                 (list :cancel (lambda () (cl-incf stopped))))))
+      (let* ((proxy (che-base-daemon-make-proxy-binding 'test "unused" "fixture"))
+             (request (funcall (che-port-binding-dispatch-fn proxy)
+                               'ping (lambda (r) (push r replies))))
+             (deadline (+ (float-time) 1)))
+        (funcall (plist-get request :cancel))
+        (funcall (plist-get request :cancel))
+        (funcall late)
+        (while (and (not replies) (< (float-time) deadline)) (che-host-drain-events 0.01))
+        (should (= stopped 1))
+        (should (equal replies '((:outcome unknown :reason "cancelled"))))))))
+
 (ert-deftest che-m2-unit-daemon-stale-cleanup-and-rpc-errors ()
   "Stale daemon.json with bogus PID is deleted; unknown RPC methods return error."
   (let* ((tmp (make-temp-file "che-m2u-d-" t))

@@ -135,24 +135,22 @@ Returns a list of `che-skill-entry' structs with metadata only."
             (cons 'allowed-tools (plist-get meta :allowed-tools))
             (cons 'content (string-trim (cdr parsed)))))))
 
-(defun che-skills-register (ctx)
-  "Register progressive skill discovery/loader on kernel context CTX."
-  (che-kernel-register
-   ctx
-   (list :name 'skills
-         :purpose "Discover workflow metadata and load selected bodies."
-         :provides '(skills)
-         :requires '()
-         :activate
-         (lambda (_fiber)
-           (list
-            (cons 'skills
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('discover (apply #'che-skills-discover args))
-                      ('format-index (apply #'che-skills-format-index args))
-                      ('load (apply #'che-skills-load args))
-                      (_ (error "Unknown skills op: %S" op))))))))))
+(defun che-skills-entry ()
+  "Return the skills service declaration for the assembly loader."
+  (list :name 'skills
+        :purpose "Discover workflow metadata and load selected bodies."
+        :provides '(skills)
+        :requires '()
+        :activate
+        (lambda (_fiber)
+          (list
+           (cons 'skills
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('discover (apply #'che-skills-discover args))
+                     ('format-index (apply #'che-skills-format-index args))
+                     ('load (apply #'che-skills-load args))
+                     (_ (error "Unknown skills op: %S" op)))))))))
 
 (provide 'che-skills)
 ;;; che-skills.el ends here

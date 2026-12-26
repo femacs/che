@@ -257,29 +257,27 @@ OPTS keys: :root :id :tags :importance :decay-lambda :created-at-ms."
             (push (format "- [%s:%s] %s" layer id txt) lines)))))
     (mapconcat #'identity (nreverse lines) "\n")))
 
-(defun che-memory-register (ctx profile &optional root)
-  "Register profile-isolated `memory' service on kernel context CTX."
+(defun che-memory-entry (profile &optional root)
+  "Return the memory service declaration for the assembly loader."
   (let ((prof (che-config-validate-profile profile)))
-    (che-kernel-register
-     ctx
-     (list :name 'memory
-           :purpose "Store and retrieve profile memory."
-           :provides '(memory)
-           :requires '(config)
-           :activate
-           (lambda (_f)
-             (list
-              (cons 'memory
-                    (lambda (op &rest args)
-                      (pcase op
-                        ('save (apply #'che-memory-save prof args))
-                        ('search (apply #'che-memory-search prof args))
-                        ('list (apply #'che-memory-list prof args))
-                        ('delete (apply #'che-memory-delete prof args))
-                        ('decay (apply #'che-memory-decay prof args))
-                        ('rebuild (che-memory-rebuild-index prof root (car args)))
-                        ('snapshot (che-memory-snapshot prof root (car args)))
-                        (_ (error "Unknown memory op: %S" op)))))))))))
+    (list :name 'memory
+          :purpose "Store and retrieve profile memory."
+          :provides '(memory)
+          :requires '(config)
+          :activate
+          (lambda (_f)
+            (list
+             (cons 'memory
+                   (lambda (op &rest args)
+                     (pcase op
+                       ('save (apply #'che-memory-save prof args))
+                       ('search (apply #'che-memory-search prof args))
+                       ('list (apply #'che-memory-list prof args))
+                       ('delete (apply #'che-memory-delete prof args))
+                       ('decay (apply #'che-memory-decay prof args))
+                       ('rebuild (che-memory-rebuild-index prof root (car args)))
+                       ('snapshot (che-memory-snapshot prof root (car args)))
+                       (_ (error "Unknown memory op: %S" op))))))))))
 
 (provide 'che-memory)
 ;;; che-memory.el ends here

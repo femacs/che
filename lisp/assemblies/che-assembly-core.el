@@ -104,10 +104,9 @@
                     (list :ok t :output '((evolved . t))))))))
   reg)
 
-(defun che-assembly-core--register-base-services (ctx self-reg profile root-dir)
-  "Register foundation fibers without side-effecting their sub-modules."
-  (che-kernel-register
-   ctx
+(defun che-assembly-core--entries (ctx self-reg profile root-dir)
+  "Build the core service declarations without activating plugins."
+  (list
    (list :name 'config
          :purpose "Resolve profile and workspace settings."
          :provides '(config)
@@ -117,9 +116,7 @@
                                    (pcase op
                                      ('load (apply #'che-config-load args))
                                      ('profile-dir (che-config-profile-dir profile root-dir))
-                                     (_ (error "Unknown config op: %S" op)))))))))
-  (che-kernel-register
-   ctx
+                                     (_ (error "Unknown config op: %S" op))))))))
    (list :name 'session
          :purpose "Persist and branch conversation events."
          :provides '(session)
@@ -132,9 +129,7 @@
                                      ('open (apply #'che-session-open args))
                                      ('append (apply #'che-session-append args))
                                      ('list (apply #'che-session-list args))
-                                     (_ (error "Unknown session op: %S" op)))))))))
-  (che-kernel-register
-   ctx
+                                     (_ (error "Unknown session op: %S" op))))))))
    (list :name 'telemetry
          :purpose "Record run metrics and local logs."
          :provides '(telemetry)
@@ -145,9 +140,7 @@
                                    (pcase op
                                      ('log (apply #'che-telemetry-log args))
                                      ('query (apply #'che-telemetry-query args))
-                                     (_ (error "Unknown telemetry op: %S" op)))))))))
-  (che-kernel-register
-   ctx
+                                     (_ (error "Unknown telemetry op: %S" op))))))))
    (list :name 'markdown
          :purpose "Render structured text for client views."
          :provides '(markdown)
@@ -157,9 +150,7 @@
                                    (pcase op
                                      ('parse (apply #'che-markdown-parse args))
                                      ('render-ansi (apply #'che-markdown-render-ansi args))
-                                     (_ (error "Unknown markdown op: %S" op)))))))))
-  (che-kernel-register
-   ctx
+                                     (_ (error "Unknown markdown op: %S" op))))))))
    (list :name 'self-model
          :purpose "Inspect live components and mediate controlled actions."
          :provides '(self-model)
@@ -169,7 +160,17 @@
                                    (pcase op
                                      ('inspect (apply #'che-self-inspect ctx self-reg args))
                                      ('operate (apply #'che-self-operate ctx self-reg args))
-                                     (_ (error "Unknown self-model op: %S" op))))))))))
+                                     (_ (error "Unknown self-model op: %S" op))))))))
+   (che-memory-entry profile root-dir)
+   (che-llm-entry)
+   (che-policy-entry)
+   (che-spill-entry)
+   (che-rules-entry)
+   (che-skills-entry)
+   (che-context-entry)
+   (che-tools-entry)
+   (che-loop-entry)
+   (che-scheduler-entry profile root-dir)))
 
 (defun che-assembly-core-create (&optional opts)
   "Instantiate and reconcile a dual-isolated profile runtime from OPTS.
@@ -185,19 +186,18 @@ OPTS keys: :profile :cwd :root-dir :approve-mode :parent-kernel
          (ctx (che-kernel-isolate root-ctx (format "profile-%s" profile)))
          (allow-evolve (and (plist-get opts :allow-self-evolve) t))
          (self-reg (che-self-make-registry)))
-    (che-assembly-core--register-base-services ctx self-reg profile root-dir)
-    (che-memory-register ctx profile root-dir)
-    (che-llm-register ctx)
-    (che-policy-register ctx)
-    (che-spill-register ctx)
-    (che-rules-register ctx)
-    (che-skills-register ctx)
-    (che-context-register ctx)
-    (che-tools-register ctx)
-    (che-loop-register ctx)
-    (che-scheduler-register ctx self-reg profile root-dir)
-    (che-assembly-core-register-self-descriptors self-reg profile root-dir)
-    (che-kernel-reconcile ctx)
+    (condition-case err
+        (let ((fibers (che-kernel-load-assembly
+                       ctx (che-assembly-core--entries ctx self-reg profile root-dir))))
+          (dolist (fiber fibers)
+            (unless (eq (che-fiber-state fiber) 'active)
+              (error "Core service %s is %s: %s" (che-fiber-name fiber)
+                     (che-fiber-state fiber) (che-fiber-error fiber))))
+          (che-scheduler-register-actions self-reg profile root-dir)
+          (che-assembly-core-register-self-descriptors self-reg profile root-dir))
+      (error
+       (che-kernel-dispose-context (if own-root-p root-ctx ctx))
+       (signal (car err) (cdr err))))
     (list :root-kernel root-ctx
           :kernel ctx
           :self-registry self-reg

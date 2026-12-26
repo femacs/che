@@ -65,24 +65,22 @@ Returns plist `(:spilled BOOL :path PATH-OR-NIL :total-chars N :text STRING)'."
          (end (min len (+ start (or limit 8192)))))
     (substring content start end)))
 
-(defun che-spill-register (ctx)
-  "Register the spill manager component on kernel context CTX."
-  (che-kernel-register
-   ctx
-   (list :name 'spill
-         :purpose "Store oversized results outside model context."
-         :provides '(spill)
-         :requires '()
-         :activate
-         (lambda (_fiber)
-           (list
-            (cons 'spill
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('process (apply #'che-spill-process args))
-                      ('read-range (apply #'che-spill-read-range args))
-                      ('threshold che-spill-threshold-chars)
-                      (_ (error "Unknown spill op: %S" op))))))))))
+(defun che-spill-entry ()
+  "Return the spill service declaration for the assembly loader."
+  (list :name 'spill
+        :purpose "Store oversized results outside model context."
+        :provides '(spill)
+        :requires '()
+        :activate
+        (lambda (_fiber)
+          (list
+           (cons 'spill
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('process (apply #'che-spill-process args))
+                     ('read-range (apply #'che-spill-read-range args))
+                     ('threshold che-spill-threshold-chars)
+                     (_ (error "Unknown spill op: %S" op)))))))))
 
 (provide 'che-spill)
 ;;; che-spill.el ends here

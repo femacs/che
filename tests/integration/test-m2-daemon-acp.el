@@ -29,6 +29,18 @@
         (che-host-drain-events 0.01)))
     (list :status st :body (apply #'concat (nreverse chunks)) :err err)))
 
+(defun che-test--proxy-ping (proxy)
+  "Wait at the test boundary only.  Dispatch itself must yield immediately."
+  (let* ((result nil)
+         (deadline (+ (float-time) 6.5))
+         (request (funcall (che-port-binding-dispatch-fn proxy)
+                           'ping (lambda (reply) (setq result reply)))))
+    (should (functionp (plist-get request :cancel)))
+    (should-not result)
+    (while (and (not result) (< (float-time) deadline))
+      (che-host-drain-events 0.01))
+    result))
+
 (ert-deftest che-m2-daemon-auth-413-logs-and-proxy-unknown-on-disconnect ()
   "Daemon cleans stale daemon.json, enforces 0600 token & 401/413, serves logs RPC, and reports unknown on disconnect."
   (let* ((tmp (make-temp-file "che-dmn-" t))
@@ -76,11 +88,11 @@
             ;; Remote loopback-rpc proxy binding succeeds live, then reports `unknown' honestly after stop
             (let ((proxy (che-base-daemon-make-proxy-binding
                           'daemon-health url tok (lambda (_op) "health"))))
-              (let ((live-res (funcall (che-port-binding-dispatch-fn proxy) 'ping)))
+              (let ((live-res (che-test--proxy-ping proxy)))
                 (should (eq (che-types-alist-get live-res 'ok) t)))
               (funcall (plist-get dmn :stop))
               (setq dmn nil)
-              (let ((down-res (funcall (che-port-binding-dispatch-fn proxy) 'ping)))
+              (let ((down-res (che-test--proxy-ping proxy)))
                 (should (eq (plist-get down-res :outcome) 'unknown))))))
       (when dmn (ignore-errors (funcall (plist-get dmn :stop))))
       (when rt (when-let* ((d (plist-get rt :dispose))) (funcall d)))

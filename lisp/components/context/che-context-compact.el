@@ -381,7 +381,7 @@ Return a cancellation handle.  Ignore late results and reject stale commits."
                 (condition-case err
                     (if-let* ((custom (plist-get opts :summarize-fn)))
                         (funcall custom digest #'commit)
-                      (che-llm-stream
+                      (funcall (or (plist-get opts :stream-fn) #'che-llm-stream)
                        (list :provider (or (plist-get opts :provider) "openai")
                              :model (plist-get opts :model)
                              :api-key (plist-get opts :api-key)

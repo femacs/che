@@ -214,25 +214,23 @@ Returns cancel handle plist `(:cancel fn)'."
          (when-let* ((cb (plist-get callbacks :on-error)))
            (funcall cb err)))))))
 
-(defun che-llm-register (ctx)
-  "Register the multi-provider LLM client on kernel context CTX."
-  (che-kernel-register
-   ctx
-   (list :name 'llm
-         :purpose "Stream model requests through provider adapters."
-         :provides '(llm)
-         :requires '()
-         :activate
-         (lambda (_fiber)
-           (list
-            (cons 'llm
-                  (lambda (op &rest args)
-                    (pcase op
-                      ('register-provider (apply #'che-llm-register-provider args))
-                      ('get-provider (apply #'che-llm-get-provider args))
-                      ('list-providers (che-llm-list-providers))
-                      ('stream (apply #'che-llm-stream args))
-                      (_ (error "Unknown llm op: %S" op))))))))))
+(defun che-llm-entry ()
+  "Return the llm service declaration for the assembly loader."
+  (list :name 'llm
+        :purpose "Stream model requests through provider adapters."
+        :provides '(llm)
+        :requires '()
+        :activate
+        (lambda (_fiber)
+          (list
+           (cons 'llm
+                 (lambda (op &rest args)
+                   (pcase op
+                     ('register-provider (apply #'che-llm-register-provider args))
+                     ('get-provider (apply #'che-llm-get-provider args))
+                     ('list-providers (che-llm-list-providers))
+                     ('stream (apply #'che-llm-stream args))
+                     (_ (error "Unknown llm op: %S" op)))))))))
 
 (provide 'che-llm)
 ;;; che-llm.el ends here

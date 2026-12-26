@@ -691,39 +691,47 @@ Returns handle plist (:host :port :token :state-file :url :stop)."
                     (ignore-errors (delete-file state-file)))))))
 
 (defun che-base-daemon-make-proxy-binding (port base-url token &optional rpc-map-fn healthy-fn)
-  "Create `'loopback-rpc' proxy binding to BASE-URL for PORT.
-Reports `unknown' outcome honestly on disconnect/timeout without blind replay."
+  "Create a cancellable proxy binding to BASE-URL for PORT.
+Dispatch takes OP, a completion callback, and optional PARAMS.  Unknown
+outcomes are never retried.  RPC-MAP-FN maps OP and HEALTHY-FN probes health."
   (che-kernel-make-proxy-binding
    port 'daemon-rpc
-   (lambda (op &rest args)
-     (let* ((method (if rpc-map-fn (funcall rpc-map-fn op) (format "%s.%s" port op)))
-            (params (if (and (= (length args) 1) (listp (car args))) (car args) (che-host-empty-object)))
-            (payload (che-host-json-encode `((jsonrpc . "2.0") (id . ,(che-host-uuid "rpc"))
-                                             (method . ,method) (params . ,params))))
-            (done nil)
-            (out nil)
-            (chunks nil)
-            (err-obj nil))
-       (che-host-http-stream
-        (list :url (concat (string-trim-right base-url "/") "/rpc")
-              :method "POST"
-              :headers (list '("Content-Type" . "application/json")
-                             (cons "Authorization" (concat "Bearer " token)))
-              :body payload
-              :first-byte-timeout 5 :idle-timeout 5)
-        nil
-        (lambda (c) (push c chunks))
-        (lambda ()
-          (setq out (ignore-errors (che-host-json-decode (apply #'concat (nreverse chunks))))
-                done t))
-        (lambda (err) (setq err-obj err done t)))
-       (let ((dl (+ (float-time) 6.0)))
-         (while (and (not done) (< (float-time) dl))
-           (che-host-drain-events 0.01)))
-       (cond
-        (err-obj (list :outcome 'unknown :reason (or (plist-get err-obj :message) "disconnect")))
-        ((null out) (list :outcome 'unknown :reason "empty_or_timeout"))
-        (t (or (che-types-alist-get out 'result) out)))))
+   (lambda (op callback &optional params)
+     (let ((pending t) handle deadline chunks)
+       (cl-labels
+           ((finish (value &optional cancel)
+              (when pending
+                (setq pending nil)
+                (when deadline (che-host-timer-cancel deadline))
+                (when (and cancel handle)
+                  (ignore-errors (funcall (plist-get handle :cancel))))
+                (che-host-timer-after 0 callback value)))
+            (unknown (reason)
+              (finish (list :outcome 'unknown :reason reason) t)))
+         (setq deadline (che-host-timer-after 6 #'unknown "timeout"))
+         (condition-case err
+             (let* ((method (if rpc-map-fn (funcall rpc-map-fn op) (format "%s.%s" port op)))
+                    (payload (che-host-json-encode
+                              `((jsonrpc . "2.0") (id . ,(che-host-uuid "rpc"))
+                                (method . ,method) (params . ,(or params (che-host-empty-object)))))))
+               (setq handle
+                     (che-host-http-stream
+                      (list :url (concat (string-trim-right base-url "/") "/rpc")
+                            :method "POST"
+                            :headers (list '("Content-Type" . "application/json")
+                                           (cons "Authorization" (concat "Bearer " token)))
+                            :body payload :first-byte-timeout 5 :idle-timeout 5)
+                      nil
+                      (lambda (chunk) (when pending (push chunk chunks)))
+                      (lambda ()
+                        (when pending
+                          (let ((out (ignore-errors
+                                       (che-host-json-decode (apply #'concat (nreverse chunks))))))
+                            (if out (finish (or (che-types-alist-get out 'result) out))
+                              (unknown "invalid_response")))))
+                      (lambda (e) (unknown (or (plist-get e :message) "disconnect"))))))
+           (error (unknown (error-message-string err))))
+         (list :cancel (lambda () (unknown "cancelled"))))))
    nil healthy-fn))
 
 (defun che-base-daemon--parse-cli-flags (args)

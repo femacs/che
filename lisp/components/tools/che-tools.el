@@ -391,29 +391,28 @@ Spill large results, using shorter previews for shell and search output."
                      (setf (che-tool-result-truncated-p res) t))
                    (funcall done-fn res)))))))
 
-(defun che-tools-register (ctx)
-  "Register the core tools component on kernel context CTX."
+(defun che-tools-entry ()
+  "Return the tools service declaration for the assembly loader."
   (let ((registry (che-tools-default-registry)))
-    (che-kernel-register
-     ctx
-     (list :name 'tools
-           :purpose "Publish and dispatch tools and limit result size."
-           :provides '(tools)
-           :requires '(spill skills session self-model)
-           :activate
-           (lambda (_fiber)
-             (list
-              (cons 'tools
-                    (lambda (op &rest args)
-                      (pcase op
-                        ('list (che-tools-list registry))
-                        ('names (che-tools-names registry))
-                        ('get (apply #'che-tools-get registry args))
-                        ('publisher (apply #'che-tools-publisher registry args))
-                        ('register (apply #'che-tools-register-tool registry args))
-                        ('dispatch (apply #'che-tools-dispatch registry args))
-                        ('registry registry)
-                        (_ (error "Unknown tools op: %S" op)))))))))))
+    (list :name 'tools
+          :purpose "Publish and dispatch tools and limit result size."
+          :provides '(tools)
+          :requires '(spill skills session self-model)
+          :activate
+          (lambda (_fiber)
+            (list
+             (cons 'tools
+                   (lambda (op &rest args)
+                     (pcase op
+                       ('list (che-tools-list registry))
+                       ('names (che-tools-names registry))
+                       ('get (apply #'che-tools-get registry args))
+                       ('publisher (apply #'che-tools-publisher registry args))
+                       ('register (apply #'che-tools-register-tool registry args))
+                       ('dispatch-in (apply #'che-tools-dispatch args))
+                       ('dispatch (apply #'che-tools-dispatch registry args))
+                       ('registry registry)
+                       (_ (error "Unknown tools op: %S" op))))))))))
 
 (provide 'che-tools)
 ;;; che-tools.el ends here
