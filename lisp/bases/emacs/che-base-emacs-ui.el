@@ -290,16 +290,21 @@
               (insert fp))
             (insert "\n")))))))
 
-(defun che-base-emacs-ui--replace-region (beg-m end-m insert-fn &optional ro-p)
-  "Replace buffer text between markers BEG-M and END-M via INSERT-FN."
+(defun che-base-emacs-ui--replace-region (beg-m end-m insert-fn &rest following)
+  "Replace read-only text from BEG-M to END-M via INSERT-FN.
+Move FOLLOWING markers that shared END-M to the new end.  They must
+stay before insertions in their own regions, so their insertion type
+alone cannot distinguish the two sides of an empty region."
   (let* ((beg (marker-position beg-m))
          (end (marker-position end-m)))
     (goto-char beg)
     (delete-region beg end)
     (funcall insert-fn)
     (set-marker end-m (point))
-    (when ro-p
-      (che-base-emacs-ui--ro beg (point)))))
+    (dolist (marker following)
+      (when (= (marker-position marker) beg)
+        (set-marker marker (point))))
+    (che-base-emacs-ui--ro beg (point))))
 
 (defun che-base-emacs-ui--init-layout (buf st &optional preserved-input preserved-offset)
   "Initialize the workbench Marker regions cleanly inside BUF for state ST."
@@ -438,7 +443,7 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                         (new-hdr (che-base-emacs-ui--header-text st)))
                     (unless (string= cur-hdr new-hdr)
                       (che-base-emacs-ui--replace-region
-                       hb he (lambda () (che-base-emacs-ui--insert-header-content st)) t)))
+                       hb he (lambda () (che-base-emacs-ui--insert-header-content st)))))
                   ;; 2. Append ONLY newly committed turns (never erase prior history!)
                   (when (> (length turns-chrono) rendered-n)
                     (let ((new-turns (nthcdr rendered-n turns-chrono))
@@ -450,7 +455,7 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                       (che-base-emacs-ui--ro ins-pos (point))
                       (setq st (plist-put st :rendered-turn-count (length turns-chrono)))
                       ;; Reset streaming region when turn commits
-                      (che-base-emacs-ui--replace-region sb se #'ignore t)
+                      (che-base-emacs-ui--replace-region sb se #'ignore)
                       (set-marker sth (marker-position sb))
                       (set-marker sse (marker-position sb))
                       (setq st (plist-put st :stream-stable-len 0))))
@@ -465,14 +470,14 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                        (lambda ()
                          (che-base-emacs-ui--insert-pending-prompt
                           (plist-get st :pending-prompt)))
-                       t)))
+                       sb sth sse se)))
                   ;; 3. Incremental O(tail) streaming region update (isolated thinking zone)
                   (let ((live-th (or (plist-get st :stream-thinking) ""))
                         (live-txt (or (plist-get st :stream-text) "")))
                     (cond
                      ((and (string-empty-p live-th) (string-empty-p live-txt))
                       (when (< (marker-position sb) (marker-position se))
-                        (che-base-emacs-ui--replace-region sb se #'ignore t)
+                        (che-base-emacs-ui--replace-region sb se #'ignore)
                         (set-marker sth (marker-position sb))
                         (set-marker sse (marker-position sb))
                         (setq st (plist-put st :stream-stable-len 0))))
@@ -482,13 +487,12 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                        (lambda ()
                          (unless (string-empty-p live-th)
                            (insert (propertize (format "[thinking]\n%s\n\n" live-th) 'face 'shadow))))
-                       t)
+                       sse se)
                       (che-base-emacs-ui--replace-region
                        sth se
                        (lambda ()
                          (unless (string-empty-p live-txt)
-                           (insert live-txt "\n")))
-                       t)
+                           (insert live-txt "\n"))))
                       (set-marker sse (marker-position se)))
                      (t
                       ;; Update dedicated thinking zone without touching finalized Markdown blocks
@@ -503,32 +507,25 @@ Preserves bottom input draft, cursor offset, history point, and scroll lock."
                            (lambda ()
                              (unless (string-empty-p want-th)
                                (insert (propertize want-th 'face 'shadow))))
-                           t)))
+                           sse se)))
                       (let* ((prev-st (or (plist-get st :stream-stable-len) 0))
                              (st-len (min (length live-txt) prev-st))
                              (new-st (che-markdown-stable-prefix-length live-txt)))
-                        ;; Advance finalized Markdown prefix without touching prior stable blocks
-                        (when (> new-st st-len)
-                          (let ((ins-p (marker-position sse)))
-                            (goto-char ins-p)
-                            (che-markdown-insert-emacs (substring live-txt st-len new-st))
-                            (set-marker sse (point))
-                            (che-base-emacs-ui--ro ins-p (point))
-                            (setq st-len new-st
-                                  st (plist-put st :stream-stable-len new-st))))
-                        ;; Replace ONLY the unstable tail
-                        (let ((tail (if (< st-len (length live-txt))
-                                        (substring live-txt st-len)
-                                      "")))
-                          (che-base-emacs-ui--replace-region
-                           sse se
-                           (lambda ()
-                             (unless (string-empty-p tail)
-                               (che-markdown-insert-emacs tail)))
-                           t))))))
+                        ;; Remove the old tail before advancing its start, even
+                        ;; when the first chunk already contains a full block.
+                        (che-base-emacs-ui--replace-region
+                         sse se
+                         (lambda ()
+                           (when (> new-st st-len)
+                             (che-markdown-insert-emacs (substring live-txt st-len new-st))
+                             (set-marker sse (point))
+                             (setq st-len new-st
+                                   st (plist-put st :stream-stable-len new-st)))
+                           (when (< st-len (length live-txt))
+                             (che-markdown-insert-emacs (substring live-txt st-len)))))))))
                   ;; 4. Refresh collapsible Work Shelf & inline approvals
                   (che-base-emacs-ui--replace-region
-                   shb she (lambda () (che-base-emacs-ui--insert-shelf-content st)) t)
+                   shb she (lambda () (che-base-emacs-ui--insert-shelf-content st)))
                   (setq che-base-emacs--state st)))
               ;; 5. Restore input cursor offset OR history point, plus window scroll lock
               (if in-input-p

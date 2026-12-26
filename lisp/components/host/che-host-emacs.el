@@ -27,20 +27,25 @@
                ('done "✓ done")
                ('error "✖ error")
                ('cancelled "■ stopped")
-               (_ (format "• %s" status)))))
-    (if (che-host-emacs-svg-available-p)
-        (let* ((colors (pcase status
-                         ('running '("#1d4ed8" . "#ffffff"))
-                         ('done '("#15803d" . "#ffffff"))
-                         ('error '("#b91c1c" . "#ffffff"))
-                         (_ '("#4b5563" . "#ffffff"))))
-               (svg (che-host-emacs-badge-svg txt (car colors) (cdr colors))))
-          (propertize txt 'display (create-image svg 'svg t :ascent 'center)))
+               (_ (format "• %s" status))))
+        (bg (pcase status
+              ('running "#1d4ed8")
+              ('done "#15803d")
+              ('error "#b91c1c")
+              (_ "#4b5563")))
+        (fg "#ffffff"))
+    (cond
+     ((che-host-emacs-svg-available-p)
+      (let ((svg (che-host-emacs-badge-svg txt bg fg)))
+        (propertize txt 'display (create-image svg 'svg t :ascent 'center))))
+     ((and (display-graphic-p) (display-color-p))
+      (propertize txt 'face (list :background bg :foreground fg)))
+     (t
       (propertize txt 'face (pcase status
                               ('done 'success)
                               ('error 'error)
                               ('running 'warning)
-                              (_ 'shadow))))))
+                              (_ 'shadow)))))))
 
 (provide 'che-host-emacs)
 ;;; che-host-emacs.el ends here

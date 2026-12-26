@@ -122,11 +122,31 @@
             (should (string-match-p (regexp-quote "> pending test")
                                     (buffer-string)))
             (should (eq (plist-get che-base-emacs--state :status) 'running)))
+          ;; Separate renders start with coincident, empty region markers.
+          (let ((emit (plist-get captured :on-event)))
+            (with-current-buffer buf
+              (che-base-emacs-ui-set-input-text "draft")
+              (funcall emit '(:type thinking_delta :text "first thought"))
+              (che-base-emacs-ui-render-now buf)
+              (funcall emit '(:type text_delta :text "first paragraph\n\npartial"))
+              (che-base-emacs-ui-render-now buf)
+              (funcall emit '(:type thinking_delta :text " continued"))
+              (funcall emit '(:type text_delta :text " answer"))
+              (che-base-emacs-ui-render-now buf)
+              (save-excursion
+                (goto-char (point-min))
+                (dolist (part '("> pending test" "first thought continued"
+                                "first paragraph" "partial answer" "che> draft"))
+                  (should (search-forward part nil t))))
+              (should (= 1 (how-many "first paragraph" (point-min) (point-max))))
+              (should (equal "draft" (che-base-emacs-ui-input-text)))))
           (let ((on-done (plist-get captured :on-done)))
             (should (functionp on-done))
             (funcall on-done (list :status 'done :answer "OK" :summary nil)))
           (with-current-buffer buf
             (should (eq (plist-get che-base-emacs--state :status) 'done))
+            (should-not (string-match-p "first thought\\|first paragraph\\|partial" (buffer-string)))
+            (should (equal "draft" (che-base-emacs-ui-input-text)))
             (should-not (plist-get che-base-emacs--state :pending-prompt))
             (should (= (length (plist-get che-base-emacs--state :turns)) 1))
             (should (= (how-many (regexp-quote "> pending test")
@@ -149,6 +169,16 @@
       (when-let* ((d (plist-get rt :dispose))) (funcall d))
       (delete-directory tmp t)
       (delete-directory other t))))
+
+(ert-deftest che-m1-emacs-color-badge-without-svg ()
+  "A graphical display without SVG still shows the running palette."
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+            ((symbol-function 'display-color-p) (lambda (&optional _) t))
+            ((symbol-function 'image-type-available-p) (lambda (_) nil)))
+    (let* ((badge (che-base-emacs-ui--status-badge 'running))
+           (face (get-text-property 0 'face badge)))
+      (should (equal (plist-get face :background) "#1d4ed8"))
+      (should (equal (plist-get face :foreground) "#ffffff")))))
 
 (provide 'test-m1-emacs-workbench)
 ;;; test-m1-emacs-workbench.el ends here
