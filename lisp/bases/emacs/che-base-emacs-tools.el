@@ -23,6 +23,18 @@
                  emacs-version load-path)
   "Safe read-only Elisp heads permitted by `emacs_eval_read'.")
 
+(defun che-base-emacs-tool--query (form)
+  "Interpret a query from the read-only editor vocabulary without general eval."
+  (cond
+   ((symbolp form) (symbol-value form))
+   ((or (stringp form) (numberp form)) form)
+   ((and (consp form) (eq (car form) 'quote)
+         (consp (cdr form)) (not (cddr form)) (symbolp (cadr form)))
+    (cadr form))
+   ((and (consp form) (memq (car form) che-base-emacs-safe-eval-heads))
+    (apply (car form) (mapcar #'che-base-emacs-tool--query (cdr form))))
+   (t (error "Unsupported editor query"))))
+
 (defun che-base-emacs-tool--eval-read (call-id args _ctx done-fn)
   "Evaluate a strictly bounded read-only Elisp inquiry expression."
   (condition-case err
@@ -36,7 +48,8 @@
                      (che-tool-result-create
                       :call-id call-id :name "emacs_eval_read" :ok nil
                       :content "emacs_eval_read only permits safe read-only inquiry symbols/calls"))
-          (let ((val (eval form t)))
+          (let ((val (che-base-emacs-tool--query form))
+                (print-level 6) (print-length 60) (print-circle t))
             (funcall done-fn
                      (che-tool-result-create
                       :call-id call-id :name "emacs_eval_read" :ok t
@@ -60,10 +73,11 @@
                   :call-id call-id :name "emacs_buffer_read" :ok nil
                   :content (format "Buffer not found: %s" bname)))
       (with-current-buffer buf
-        (let* ((txt (buffer-substring-no-properties (point-min) (point-max)))
-               (clipped (if (> (length txt) max-chars)
-                            (concat (substring txt 0 max-chars) "\n...[truncated]")
-                          txt)))
+        (let* ((offset (max 1 (or (che-types-alist-get args 'offset) 1)))
+               (beg (save-excursion (goto-char (point-min)) (forward-line (1- offset)) (point)))
+               (end (min (point-max) (+ beg max-chars)))
+               (clipped (concat (buffer-substring-no-properties beg end)
+                                (if (< end (point-max)) "\n...[truncated]" ""))))
           (funcall done-fn
                    (che-tool-result-create
                     :call-id call-id :name "emacs_buffer_read" :ok t
@@ -91,9 +105,10 @@
               :call-id call-id :name "emacs_diagnostics" :ok t
               :content (if rows (string-join (nreverse rows) "\n") "No active diagnostics.")))))
 
-(defun che-base-emacs-tool--jump (call-id args _ctx done-fn)
+(defun che-base-emacs-tool--jump (call-id args ctx done-fn)
   "Open FILE at optional LINE/COL inside Emacs without blocking."
-  (let ((file (che-types-alist-get args 'path))
+  (let ((file (when-let* ((path (che-types-alist-get args 'path)))
+                (expand-file-name path (or (plist-get ctx :cwd) default-directory))))
         (line (or (che-types-alist-get args 'line) 1)))
     (if (not (and (stringp file) (file-exists-p file)))
         (funcall done-fn
@@ -134,24 +149,14 @@ When `auto_apply' is true, applies the replacement immediately."
       (let* ((cwd (or (plist-get ctx-plist :cwd) default-directory))
              (raw-path (or (che-types-alist-get args 'path) ""))
              (path (if (file-name-absolute-p raw-path) raw-path (expand-file-name raw-path cwd)))
-             (old-txt (or (che-types-alist-get args 'old_text) ""))
-             (new-txt (or (che-types-alist-get args 'new_text) ""))
+             (old-txt (che-types-alist-get args 'old_text))
+             (new-txt (che-types-alist-get args 'new_text))
              (auto-p (eq (che-types-alist-get args 'auto_apply) t))
              (buf (get-buffer-create (format "*che-diff-review:%s*" (file-name-nondirectory path))))
-             (apply-fn
-              (lambda ()
-                (if (not (file-regular-p path))
-                    (list :ok nil :msg (format "File not found: %s" path))
-                  (let ((orig (che-host-read-file path)))
-                    (if (not (and (not (string-empty-p old-txt))
-                                  (string-search old-txt orig)))
-                        (list :ok nil :msg (format "`old_text' not found in %s" path))
-                      (let* ((idx (string-search old-txt orig))
-                             (updated (concat (substring orig 0 idx)
-                                              new-txt
-                                              (substring orig (+ idx (length old-txt))))))
-                        (che-host-write-file path updated)
-                        (list :ok t :msg (format "Applied diff review to %s" path)))))))))
+             (apply-fn (lambda (callback)
+                         (che-tools-apply-review call-id path old-txt new-txt ctx-plist callback))))
+        (unless (and (stringp old-txt) (not (string-empty-p old-txt)) (stringp new-txt))
+          (error "Expected non-empty old_text and explicit new_text"))
         (with-current-buffer buf
           (let ((inhibit-read-only t))
             (erase-buffer)
@@ -159,8 +164,11 @@ When `auto_apply' is true, applies the replacement immediately."
             (insert-text-button
              "[Apply]" 'face 'button
              'action (lambda (_b)
-                       (let ((r (funcall apply-fn)))
-                         (message "%s" (plist-get r :msg)))))
+                       (funcall apply-fn
+                                (lambda (r)
+                                  (if (che-tool-result-ok r)
+                                      (progn (message "Applied %s" path) (kill-buffer buf))
+                                    (message "%s" (che-tool-result-content r)))))))
             (insert " ")
             (insert-text-button
              "[Reject]" 'face 'button
@@ -172,12 +180,7 @@ When `auto_apply' is true, applies the replacement immediately."
                             (string-replace "\n" "\n- " old-txt)
                             (string-replace "\n" "\n+ " new-txt)))))
         (if auto-p
-            (let ((r (funcall apply-fn)))
-              (funcall done-fn
-                       (che-tool-result-create
-                        :call-id call-id :name "emacs_apply_diff_review"
-                        :ok (plist-get r :ok)
-                        :content (plist-get r :msg))))
+            (funcall apply-fn done-fn)
           (funcall done-fn
                    (che-tool-result-create
                     :call-id call-id :name "emacs_apply_diff_review" :ok t
@@ -205,9 +208,10 @@ When `auto_apply' is true, applies the replacement immediately."
          :fn #'che-base-emacs-tool--eval-read)
         (che-tool-create
          :name "emacs_buffer_read" :concurrency 'parallel :read-only-p t :risk 'safe
-         :description "Read an open Emacs buffer and line position."
+         :description "Read an open Emacs buffer from 1-based line offset, including unsaved text and cursor position."
          :parameters-schema (che-tools--schema
                              '(("buffer" . ((type . "string")))
+                               ("offset" . ((type . "integer") (minimum . 1)))
                                ("max_chars" . ((type . "integer"))))
                              '())
          :fn #'che-base-emacs-tool--buffer-read)

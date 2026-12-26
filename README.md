@@ -112,6 +112,12 @@ make test
 
 ---
 
+### Coding workflows
+
+Use `grep` with `literal` or `ignore_case` for source searches. For several independent changes to one file, `edit` accepts an `edits` array of `old_string` and `new_string` pairs. All pairs refer to the same original. If another writer changed an observed file, read it again before retrying.
+
+For a multi-file change, ask for an `apply_patch` preview with `dry_run: true`. During approval, **Review** shows the proposed arguments without accepting them. After a run, open the file count in the workbench to inspect changes and command outcomes, or use `/files` and `/steps` in the terminal. See the [file tool contract](specs/04-harness-tools-markdown-and-ui.md) for supported patch forms and recovery limits.
+
 <h2 id="configuration">Configuration</h2>
 
 Settings layer in three scopes (project overrides profile, profile overrides global):

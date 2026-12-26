@@ -33,6 +33,14 @@
           (cons 'properties prop-obj)
           (cons 'required (vconcat required)))))
 
+(defun che-tools-apply-review (call-id path old new ctx done-fn)
+  "Apply an editor review via the same locked edits as the model tools."
+  (che-tools-fs-edit
+   call-id (list (cons 'path path) (cons 'old_string old) (cons 'new_string new)) ctx
+   (lambda (result)
+     (setf (che-tool-result-name result) "emacs_apply_diff_review")
+     (funcall done-fn result))))
+
 (defun che-tools--skill-load-run (call-id args ctx-plist done-fn)
   "Load a discovered SKILL.md on demand via `skill_load'."
   (let* ((name (or (che-types-alist-get args 'name) ""))
@@ -76,19 +84,24 @@
            :fn #'che-tools-fs-write)
           (che-tool-create
            :name "edit" :concurrency 'serial :read-only-p nil :risk 'normal
-           :description "Replace an exact string in an existing file."
-           :parameters-schema (che-tools--schema
-                               '(("path" . ((type . "string")))
-                                 ("old_string" . ((type . "string")))
-                                 ("new_string" . ((type . "string")))
-                                 ("replace_all" . ((type . "boolean"))))
-                               '("path" "old_string" "new_string"))
+           :description "Use old_string and new_string, or edits (array of 1-256 replacements against the original). Include unique context or use replace_all. Overlaps fail. Read again after external changes."
+           :parameters-schema
+           (let ((fields '(("old_string" . ((type . "string") (minLength . 1)))
+                           ("new_string" . ((type . "string")))
+                           ("replace_all" . ((type . "boolean"))))))
+             (che-tools--schema
+              (append '(("path" . ((type . "string")))) fields
+                      (list (cons "edits"
+                                  (list '(type . "array") '(minItems . 1) '(maxItems . 256)
+                                        (cons 'items (che-tools--schema fields '("old_string" "new_string")))))))
+              '("path")))
            :fn #'che-tools-fs-edit)
           (che-tool-create
            :name "apply_patch" :concurrency 'serial :read-only-p nil :risk 'normal
-           :description "Apply a multi-file structured or unified diff patch."
+           :description "Apply a unified diff or *** Begin Patch, *** Update File: path, optional *** Move to: path, @@ with context, -old and +new lines, *** End Patch. Add File uses +lines. Delete File removes a file. Use dry_run=true to preview without writes."
            :parameters-schema (che-tools--schema
                                '(("patch" . ((type . "string")))
+                                 ("dry_run" . ((type . "boolean")))
                                  ("cwd" . ((type . "string"))))
                                '("patch"))
            :fn #'che-tools-fs-apply-patch)
@@ -126,11 +139,13 @@
            :fn #'che-tools-search-glob)
           (che-tool-create
            :name "grep" :concurrency 'parallel :read-only-p t :risk 'safe
-           :description "Search file contents with a regular expression."
+           :description "Search workspace files with a regex, or set literal=true for exact text."
            :parameters-schema (che-tools--schema
                                '(("pattern" . ((type . "string")))
                                  ("path" . ((type . "string")))
-                                 ("glob" . ((type . "string"))))
+                                 ("glob" . ((type . "string")))
+                                 ("literal" . ((type . "boolean")))
+                                 ("ignore_case" . ((type . "boolean"))))
                                '("pattern"))
            :fn #'che-tools-search-grep)
           (che-tool-create
@@ -150,10 +165,8 @@
            :fn #'che-tools-plan-enter)
           (che-tool-create
            :name "plan_exit" :concurrency 'serial :read-only-p nil :risk 'normal
-           :description "Exit read-only planning mode to an execution mode."
-           :parameters-schema (che-tools--schema
-                               '(("mode" . ((type . "string"))))
-                               '())
+           :description "Request approval to resume the permission mode saved by plan_enter."
+           :parameters-schema (che-tools--schema nil nil)
            :fn #'che-tools-plan-exit)
           (che-tool-create
            :name "self_inspect" :concurrency 'parallel :read-only-p t :risk 'safe

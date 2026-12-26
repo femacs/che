@@ -69,25 +69,23 @@
               :call-id call-id :name "plan_enter" :ok t
               :content (format "Entered readonly plan mode (%s)." reason)))))
 
-(defun che-tools-plan-exit (call-id args ctx-plist done-fn)
-  "Exit plan mode back to target or pre-plan execution mode."
+(defun che-tools-plan-exit (call-id _args ctx-plist done-fn)
+  "Restore only the permission mode saved by plan entry for CALL-ID."
   (let* ((session (plist-get ctx-plist :session))
-         (req-mode (che-types-alist-get args 'mode))
-         (prev (and session (plist-get (che-session-runtime-meta session) :pre-plan-mode)))
-         (next-mode (cond
-                     ((and (stringp req-mode) (not (string-empty-p req-mode))) (intern req-mode))
-                     ((and req-mode (symbolp req-mode)) req-mode)
-                     (prev prev)
-                     (t 'default))))
-    (when session
-      (setf (che-session-approve-mode session) next-mode)
+         (prev (and session (eq (che-session-approve-mode session) 'readonly)
+                    (plist-get (che-session-runtime-meta session) :pre-plan-mode))))
+    (when prev
       (che-session-append session 'mode_change
-                          (list (cons 'mode (symbol-name next-mode))
-                                (cons 'reason "Exited plan mode"))))
+                          (list (cons 'mode (symbol-name prev))
+                                (cons 'reason "Exited plan mode")))
+      (setf (che-session-approve-mode session) prev
+            (che-session-runtime-meta session)
+            (plist-put (che-session-runtime-meta session) :pre-plan-mode nil)))
     (funcall done-fn
              (che-tool-result-create
-              :call-id call-id :name "plan_exit" :ok t
-              :content (format "Exited plan mode; active mode is `%s'." next-mode)))))
+              :call-id call-id :name "plan_exit" :ok (and prev t)
+              :content (if prev (format "Exited plan mode; restored %s." prev)
+                         "No previous execution mode to restore.")))))
 
 (provide 'che-tools-todo)
 ;;; che-tools-todo.el ends here

@@ -24,7 +24,7 @@
                    "components/types" "components/config" "components/session"
                    "components/telemetry" "components/markdown" "components/llm"
                    "components/policy" "components/spill" "components/rules"
-                   "components/skills" "components/context" "components/tools"
+                   "components/skills" "components/context" "components/tools" "components/patch"
                    "components/loop" "components/mcp" "components/mailbox"
                    "components/acp-client" "components/memory"
                    "components/scheduler" "components/bot")))

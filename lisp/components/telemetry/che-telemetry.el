@@ -157,10 +157,18 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
     (when sp
       (plist-put collector :spill-paths
                  (append (plist-get collector :spill-paths) (list sp))))
-    (when-let* ((meta (che-tool-result-metadata result))
-                (cmd (che-types-alist-get meta 'command)))
-      (plist-put collector :commands
-                 (append (plist-get collector :commands) (list cmd))))
+    ;; Keep observed outcomes, without copying commands or output into summaries.
+    (when (and (member tool-name '("bash" "bash_status")) (che-tool-result-metadata result))
+      (let* ((meta (che-tool-result-metadata result))
+             (job (che-types-alist-get meta 'job_id))
+             (row `((job_id . ,(or job :null))
+                    (status . ,(or (che-types-alist-get meta 'status)
+                                   (if job "started" (if ok "done" "error"))))
+                    (exit_code . ,(che-types-alist-get meta 'exit_code :null))))
+             (prior (plist-get collector :commands)))
+        (when job
+          (setq prior (cl-remove-if (lambda (r) (equal job (che-types-alist-get r 'job_id))) prior)))
+        (plist-put collector :commands (cons row prior))))
     (when-let* ((ds (che-tool-result-diff-stats result))
                 (ftbl (plist-get collector :files)))
       (dolist (f (or (plist-get ds :files) (list ds)))
@@ -270,9 +278,21 @@ FILTERS: :level :category :session-id :run-id :tool :min-ms :since-ms :limit."
       (usage . ,(che-types-usage-to-alist usage))
       (cache_hit_pct . ,(or cache-pct :null))
       (context_pct . ,(or ctx-pct :null))
+      (command_results . ,(vconcat (reverse (plist-get collector :commands))))
       (files_changed . ,(vconcat files))
       (code_blocks_count . ,code-blocks)
       (spill_paths . ,(vconcat (plist-get collector :spill-paths))))))
+
+(defun che-telemetry-command-report (summary)
+  "Format observed command statuses for SUMMARY, including unfinished jobs."
+  (let ((rows (che-types-alist-get summary 'command_results)) (num 0))
+    (when (and rows (> (length rows) 0))
+      (mapconcat
+       (lambda (row)
+         (let ((code (che-types-alist-get row 'exit_code)))
+           (format "Command %d  %s%s" (cl-incf num) (che-types-alist-get row 'status)
+                   (if (integerp code) (format "  exit %d" code) ""))))
+       rows "\n"))))
 
 (provide 'che-telemetry)
 ;;; che-telemetry.el ends here

@@ -16,6 +16,7 @@
 (require 'che-types)
 (require 'che-markdown)
 (require 'che-session)
+(require 'che-telemetry)
 (require 'che-base-emacs-logs)
 
 (defconst che-base-emacs-render-interval 0.060
@@ -129,6 +130,8 @@
                    (let ((inhibit-read-only t))
                      (erase-buffer)
                      (insert (propertize "CH.E Work Shelf\n\n" 'face 'bold))
+                     (when-let* ((report (che-telemetry-command-report summary)))
+                       (insert report "\n\n"))
                      (dolist (f files)
                        (let ((fp (or (che-types-alist-get f 'path) "")))
                          (insert (format "%-8s +%d -%d  "
@@ -139,7 +142,13 @@
                              (insert-text-button fp 'face 'link
                                                  'action (lambda (_b) (find-file-other-window fp)))
                            (insert fp))
-                         (insert "\n")))))
+                         (when-let* ((diff (che-types-alist-get f 'diff)))
+                           (insert " ")
+                           (insert-text-button
+                            "[Diff]" 'face 'button
+                            'action (lambda (_btn) (che-base-emacs-ui--show-file-diff fp nil 0 0 diff))))
+                         (insert "\n")))
+                     (goto-char (point-min))))
                  (unless noninteractive (display-buffer wbuf))))))
   (insert " ")
   (insert-text-button
@@ -219,6 +228,21 @@
     (unless noninteractive (display-buffer dbuf))
     dbuf))
 
+(defun che-base-emacs-ui--review-proposal (tool args)
+  "Show proposed TOOL arguments without executing them or granting permission."
+  (let ((buf (get-buffer-create "*che-proposal*")))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "Proposed %s\n\n" tool))
+        (if (equal tool "apply_patch")
+            (insert (format "Directory: %s\n\n" (or (che-types-alist-get args 'cwd) "."))
+                    (or (che-types-alist-get args 'patch) (che-types-alist-get args 'input) ""))
+          (insert (che-host-json-encode args)))
+        (goto-char (point-min))
+        (special-mode)))
+    (display-buffer buf)))
+
 (defun che-base-emacs-ui--insert-shelf-content (st)
   "Insert collapsible input-adjacent Work Shelf & inline approvals for ST."
   (let ((pend (plist-get st :pending-approval))
@@ -233,6 +257,10 @@
             (detail (or (plist-get pend :detail) ""))
             (resolve-fn (plist-get pend :resolve-fn)))
         (insert (propertize (format "⚠ Approve %s %s  " tool detail) 'face 'warning))
+        (when-let* ((proposal (plist-get pend :proposal)))
+          (insert-text-button "[Review]" 'face 'button
+                              'action (lambda (_b) (che-base-emacs-ui--review-proposal tool proposal)))
+          (insert " "))
         (insert-text-button "[Allow]" 'face 'button
                             'action (lambda (_b) (when resolve-fn (funcall resolve-fn 'once))))
         (insert " ")

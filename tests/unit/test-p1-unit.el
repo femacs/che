@@ -67,7 +67,7 @@
   (should-not (che-tools-fs--crlf-p "a\nb\n"))
   (should (string= (che-tools-fs--restore-eol "a\nb" t) "a\r\nb"))
   (should (string-match-p "line truncated" (che-tools-fs--truncate-line (make-string 2500 ?z))))
-  (let ((d (che-tools-fs--unified-diff-snippet "f.txt" "a\nb\nc\n" "a\nB\nc\n")))
+  (let ((d (plist-get (che-tools-fs--diff-stats "f.txt" 'update "a\nb\nc\n" "a\nB\nc\n") :diff)))
     (should (string-match-p "-b" d))
     (should (string-match-p "\\+B" d))))
 

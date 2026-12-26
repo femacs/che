@@ -222,33 +222,26 @@ When optional integer MODE is provided (e.g. #o600), sets file modes on the
 temporary file before writing payload bytes to avoid a permission window."
   (let* ((abs (expand-file-name path))
          (dir (file-name-directory abs))
+         (created nil)
          (tmp (expand-file-name
                (format ".%s.tmp.%s"
                        (file-name-nondirectory abs)
                        (che-host-random-hex 4))
                dir)))
     (che-host-ensure-parent-dir abs)
-    (let ((coding-system-for-write 'utf-8-unix))
-      (if (integerp mode)
-          (let ((prev-modes (when (fboundp 'default-file-modes)
-                              (default-file-modes))))
-            (unwind-protect
-                (progn
-                  (when (fboundp 'set-default-file-modes)
-                    (set-default-file-modes mode))
-                  (with-temp-buffer
-                    (write-region (point-min) (point-max) tmp nil 'silent))
-                  (ignore-errors (set-file-modes tmp mode))
-                  (with-temp-buffer
-                    (insert (or content ""))
-                    (write-region (point-min) (point-max) tmp nil 'silent)))
-              (when (and prev-modes (fboundp 'set-default-file-modes))
-                (set-default-file-modes prev-modes))))
-        (with-temp-buffer
-          (insert (or content ""))
-          (write-region (point-min) (point-max) tmp nil 'silent))))
-    (rename-file tmp abs t)
-    t))
+    (unwind-protect
+        (let ((coding-system-for-write 'utf-8-unix))
+          (with-temp-buffer
+            (write-region (point-min) (point-max) tmp nil 'silent nil 'excl)
+            (setq created t)
+            (when (integerp mode) (set-file-modes tmp #o600))
+            (insert (or content ""))
+            (write-region (point-min) (point-max) tmp nil 'silent)
+            (when (integerp mode) (set-file-modes tmp mode)))
+          (rename-file tmp abs t)
+          (setq created nil)
+          t)
+      (when (and created (file-exists-p tmp)) (delete-file tmp)))))
 
 (defun che-host-append-line (path line)
   "Append one UTF-8 LINE (adding trailing newline) to PATH safely."
@@ -1231,6 +1224,12 @@ Calls ON-DONE with (:ok bool :method sym) when finished."
                     (funcall on-done (list :ok (eql code 0) :method 'native)))))))
         (funcall (plist-get h :send) payload)
         (funcall (plist-get h :eof))))))
+
+(defun che-host-unsaved-file-p (path)
+  "Return non-nil if the editor has local changes for PATH."
+  (and (eq (che-host-kind) 'emacs)
+       (let ((buf (find-buffer-visiting path)))
+         (and buf (buffer-modified-p buf)))))
 
 (provide 'che-host-common)
 ;;; che-host-common.el ends here

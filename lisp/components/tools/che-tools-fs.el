@@ -9,6 +9,7 @@
 (require 'cl-lib)
 (require 'che-host)
 (require 'che-types)
+(require 'che-patch)
 
 (defun che-tools-fs--resolve-path (path cwd)
   "Resolve PATH relative to CWD safely."
@@ -29,28 +30,6 @@
 (defun che-tools-fs--count-lines (text)
   "Count logical lines in TEXT."
   (length (che-tools-fs--split-lines text)))
-
-(defun che-tools-fs--diff-stats (path op old-text new-text)
-  "Compute minimal line delta plist for PATH under OP from OLD-TEXT to NEW-TEXT."
-  (let* ((old-lines (che-tools-fs--split-lines old-text))
-         (new-lines (che-tools-fs--split-lines new-text))
-         ;; LCS-lite: trim common prefix and suffix for clean line counts
-         (prefix 0))
-    (while (and (< prefix (length old-lines))
-                (< prefix (length new-lines))
-                (string= (nth prefix old-lines) (nth prefix new-lines)))
-      (setq prefix (1+ prefix)))
-    (let ((o-end (length old-lines))
-          (n-end (length new-lines)))
-      (while (and (> o-end prefix)
-                  (> n-end prefix)
-                  (string= (nth (1- o-end) old-lines) (nth (1- n-end) new-lines)))
-        (setq o-end (1- o-end)
-              n-end (1- n-end)))
-      (let ((removed (max 0 (- o-end prefix)))
-            (added (max 0 (- n-end prefix))))
-        (list :path path :op op :added added :removed removed
-              :files (list (list :path path :op op :added added :removed removed)))))))
 
 (defconst che-tools-fs-max-line-chars 2000
   "Maximum characters emitted for a single line in `read' output.")
@@ -159,35 +138,78 @@ FN receives a single `release-all' callback."
       (concat (substring line 0 che-tools-fs-max-line-chars) " ... [line truncated]")
     line))
 
-(defun che-tools-fs--unified-diff-snippet (path old-text new-text)
-  "Build compact numbered unified diff snippet from OLD-TEXT to NEW-TEXT."
-  (let* ((old-lines (che-tools-fs--split-lines (che-tools-fs--normalize-lf old-text)))
-         (new-lines (che-tools-fs--split-lines (che-tools-fs--normalize-lf new-text)))
-         (prefix 0)
-         (olen (length old-lines))
-         (nlen (length new-lines)))
-    (while (and (< prefix olen) (< prefix nlen)
-                (string= (nth prefix old-lines) (nth prefix new-lines)))
-      (setq prefix (1+ prefix)))
-    (let ((o-end olen) (n-end nlen))
-      (while (and (> o-end prefix) (> n-end prefix)
-                  (string= (nth (1- o-end) old-lines) (nth (1- n-end) new-lines)))
-        (setq o-end (1- o-end) n-end (1- n-end)))
-      (let* ((ctx-start (max 0 (- prefix 2)))
-             (out (list (format "--- %s\n+++ %s\n@@ -%d,%d +%d,%d @@"
-                                path path
-                                (1+ ctx-start) (- (min olen (+ o-end 2)) ctx-start)
-                                (1+ ctx-start) (- (min nlen (+ n-end 2)) ctx-start)))))
-        (cl-loop for i from ctx-start below prefix
-                 do (push (format " %s" (nth i old-lines)) out))
-        (cl-loop for i from prefix below (min o-end (+ prefix 20))
-                 do (push (format "-%s" (nth i old-lines)) out))
-        (cl-loop for i from prefix below (min n-end (+ prefix 20))
-                 do (push (format "+%s" (nth i new-lines)) out))
-        (let ((tail-end (min olen (+ o-end 2))))
-          (cl-loop for i from o-end below tail-end
-                   do (push (format " %s" (nth i old-lines)) out)))
-        (mapconcat #'identity (nreverse out) "\n")))))
+(defun che-tools-fs--diff-stats (path op old-text new-text)
+  "Compute line changes and a bounded review for PATH from OLD-TEXT to NEW-TEXT.
+Resynchronize nearby changes with bounded lookahead, avoiding repeated
+linear list traversal on large files."
+  (let* ((a (vconcat (che-tools-fs--split-lines (che-tools-fs--normalize-lf old-text))))
+         (b (vconcat (che-tools-fs--split-lines (che-tools-fs--normalize-lf new-text))))
+         (n (length a)) (m (length b)) (i 0) (j 0) (added 0) (removed 0)
+         (budget 80) chunks)
+    (while (and (> n 0) (> m 0) (equal (aref a (1- n)) (aref b (1- m))))
+      (cl-decf n) (cl-decf m))
+    (while (or (< i n) (< j m))
+      (if (and (< i n) (< j m) (equal (aref a i) (aref b j)))
+          (progn (cl-incf i) (cl-incf j))
+        (let ((x i) (y j) (d 1) found)
+          (while (and (< i n) (< j m) (<= d 32) (not found))
+            (cond
+             ((and (< (+ i d) n) (equal (aref a (+ i d)) (aref b j)))
+              (cl-incf i d) (setq found t))
+             ((and (< (+ j d) m) (equal (aref a i) (aref b (+ j d))))
+              (cl-incf j d) (setq found t))
+             ((and (< (+ i d) n) (< (+ j d) m)
+                   (equal (aref a (+ i d)) (aref b (+ j d))))
+              (cl-incf i d) (cl-incf j d) (setq found t)))
+            (cl-incf d))
+          (unless found (setq i n j m))
+          (cl-incf removed (- i x))
+          (cl-incf added (- j y))
+          (when (> budget 0)
+            (push (format "@@ -%d,%d +%d,%d @@"
+                          (if (= i x) x (1+ x)) (- i x)
+                          (if (= j y) y (1+ y)) (- j y)) chunks)
+            (cl-loop for k from x below i while (> budget 0) do
+                     (push (concat "-" (che-tools-fs--truncate-line (aref a k))) chunks)
+                     (cl-decf budget))
+            (cl-loop for k from y below j while (> budget 0) do
+                     (push (concat "+" (che-tools-fs--truncate-line (aref b k))) chunks)
+                     (cl-decf budget))))))
+    (when (> (+ added removed) 80) (push "[diff truncated]" chunks))
+    (when (and (null chunks) (not (equal old-text new-text)))
+      (push "[line endings changed]" chunks))
+    (let* ((diff (format "--- %s\n+++ %s\n%s" path path (string-join (nreverse chunks) "\n")))
+           (item (list :path path :op op :added added :removed removed :diff diff)))
+      (append item (list :files (list item))))))
+
+(defun che-tools-fs--snapshots (ctx)
+  "Return the session's in-memory observed file hashes for CTX."
+  (when-let* ((session (plist-get ctx :session)))
+    (or (plist-get (che-session-runtime-meta session) :observed-files)
+        (let ((table (make-hash-table :test 'equal)))
+          (setf (che-session-runtime-meta session)
+                (plist-put (che-session-runtime-meta session) :observed-files table))
+          table))))
+
+(defun che-tools-fs--observe (ctx path text)
+  "Record TEXT or an observed deletion for PATH in CTX."
+  (when-let* ((table (che-tools-fs--snapshots ctx)))
+    (puthash (file-truename path) (if text (che-host-sha256 text) 'absent) table)))
+
+(defun che-tools-fs--original (ctx path)
+  "Read PATH for mutation, rejecting changes since the session observed it."
+  (when (che-host-unsaved-file-p path)
+    (error "Unsaved editor changes in %s; resolve them before editing" path))
+  (when (or (file-symlink-p path)
+            (and (file-exists-p path) (not (file-regular-p path))))
+    (error "Expected a regular file: %s" path))
+  (let* ((text (when (file-exists-p path) (che-host-read-file path)))
+         (table (che-tools-fs--snapshots ctx))
+         (seen (and table (gethash (file-truename path) table))))
+    (when (and seen (not (equal seen (if text (che-host-sha256 text) 'absent))))
+      (error "File changed since last read: %s. Read it again before editing" path))
+    (when (and text (string-search "\0" text)) (error "Binary file: %s" path))
+    text))
 
 (defun che-tools-fs--closest-line-hint (text needle)
   "Find best approximate line number and 3-line surrounding context in TEXT."
@@ -271,6 +293,7 @@ FN receives a single `release-all' callback."
                             (prog1 (format "%5d: %s" idx (che-tools-fs--truncate-line ln))
                               (setq idx (1+ idx))))
                           slice "\n")))
+                   (che-tools-fs--observe ctx-plist path raw)
                    (che-tool-result-create
                     :call-id call-id :name "read" :ok t
                     :content (format "File: %s (lines %d-%d of %d)\n%s"
@@ -281,358 +304,252 @@ FN receives a single `release-all' callback."
              :content (format "read error: %s" (error-message-string err)))))))
     (funcall done-fn res)))
 
-(defun che-tools-fs-write (call-id args ctx-plist done-fn)
-  "Execute `write' tool serially under per-path lock for CALL-ID."
-  (let ((early-res nil)
-        (path nil)
-        (content nil))
-    (condition-case err
-        (let* ((cwd (plist-get ctx-plist :cwd))
-               (raw-path (che-types-alist-get args 'path)))
-          (setq content (or (che-types-alist-get args 'content) "")
-                path (che-tools-fs--resolve-path raw-path cwd)))
-      (error
-       (setq early-res
-             (che-tool-result-create
-              :call-id call-id :name "write" :ok nil
-              :content (format "write error: %s" (error-message-string err))))))
-    (if early-res
-        (funcall done-fn early-res)
-      (che-tools-fs--with-file-lock
-       path
-       (lambda (release)
-         (let ((res nil))
-           (unwind-protect
-               (setq res
-                     (condition-case err
-                         (let* ((existed (file-exists-p path))
-                                (old (if existed (che-host-read-file path) ""))
-                                (diff-txt (che-tools-fs--unified-diff-snippet path old content))
-                                (base-stats (che-tools-fs--diff-stats path (if existed 'update 'create) old content))
-                                (stats (plist-put (copy-sequence base-stats) :diff diff-txt)))
-                           (che-host-write-file path content)
-                           (che-tool-result-create
-                            :call-id call-id :name "write" :ok t
-                            :diff-stats stats
-                            :content (format "%s %s (+%d -%d lines, %d bytes)"
-                                             (if existed "Updated" "Created")
-                                             path
-                                             (plist-get stats :added)
-                                             (plist-get stats :removed)
-                                             (length content))))
-                       (error
-                        (che-tool-result-create
-                         :call-id call-id :name "write" :ok nil
-                         :content (format "write error: %s" (error-message-string err))))))
-             (funcall release))
-           (funcall done-fn res)))))))
+(defun che-tools-fs--edit-text (text args)
+  "Resolve every edit in ARGS against the original TEXT before changing it."
+  (let* ((original (che-tools-fs--normalize-lf text))
+         (batch (che-types-alist-get args 'edits :missing))
+         (single (eq batch :missing))
+         (edits (if single (list args) (and (or (vectorp batch) (listp batch))
+                                            (append batch nil))))
+         (cursor 0) spans parts)
+    (unless (and edits (<= (length edits) 256)) (error "Expected 1 to 256 edits"))
+    (when (and (not single)
+               (cl-some (lambda (k) (not (eq (che-types-alist-get args k :missing) :missing)))
+                        '(old_string new_string replace_all)))
+      (error "Use either edits or a single replacement"))
+    (dolist (edit edits)
+      (let ((old (che-types-alist-get edit 'old_string))
+            (new (che-types-alist-get edit 'new_string))
+            (all (eq (che-types-alist-get edit 'replace_all) t))
+            (count 0) (start 0) pos)
+        (unless (and (stringp old) (not (string-empty-p old)) (stringp new))
+          (error "Expected non-empty old_string and explicit new_string"))
+        (setq old (che-tools-fs--normalize-lf old)
+              new (che-tools-fs--normalize-lf new))
+        (when (equal old new) (error "Identical old_string and new_string"))
+        (while (setq pos (string-search old original start))
+          (when (and (> count 0) (not all))
+            (error "Ambiguous old_string; supply more context or set replace_all=true"))
+          (push (list pos (+ pos (length old)) new) spans)
+          (setq start (+ pos (if all (length old) 1)))
+          (cl-incf count))
+        (when (zerop count)
+          (error "old_string not found\n%s" (or (che-tools-fs--closest-line-hint original old) "")))))
+    (setq spans (sort spans (lambda (a b) (< (car a) (car b)))))
+    (dolist (span spans)
+      (when (< (car span) cursor) (error "Overlapping edits; combine them into one replacement"))
+      (push (substring original cursor (car span)) parts)
+      (push (nth 2 span) parts)
+      (setq cursor (nth 1 span)))
+    (push (substring original cursor) parts)
+    (che-tools-fs--restore-eol (string-join (nreverse parts) "") (che-tools-fs--crlf-p text))))
 
-(defun che-tools-fs-edit (call-id args ctx-plist done-fn)
-  "Execute `edit' tool serially under per-path lock with CRLF preserve & diff."
-  (let ((early-res nil)
-        (path nil)
-        (old-str nil)
-        (new-str nil)
-        (replace-all nil))
-    (condition-case err
-        (let* ((cwd (plist-get ctx-plist :cwd))
-               (raw-path (che-types-alist-get args 'path)))
-          (setq old-str (che-types-alist-get args 'old_string)
-                new-str (or (che-types-alist-get args 'new_string) "")
-                replace-all (eq (che-types-alist-get args 'replace_all) t)
-                path (che-tools-fs--resolve-path raw-path cwd))
-          (cond
-           ((not (file-regular-p path))
-            (setq early-res
-                  (che-tool-result-create
-                   :call-id call-id :name "edit" :ok nil
-                   :content (format "File does not exist: %s" path))))
-           ((or (null old-str) (string-empty-p old-str))
-            (setq early-res
-                  (che-tool-result-create
-                   :call-id call-id :name "edit" :ok nil
-                   :content "edit requires non-empty `old_string'")))))
-      (error
-       (setq early-res
-             (che-tool-result-create
-              :call-id call-id :name "edit" :ok nil
-              :content (format "edit error: %s" (error-message-string err))))))
-    (if early-res
-        (funcall done-fn early-res)
-      (che-tools-fs--with-file-lock
-       path
-       (lambda (release)
-         (let ((res nil))
-           (unwind-protect
-               (setq res
-                     (condition-case err
-                         (let* ((orig (che-host-read-file path))
-                                (crlf-p (che-tools-fs--crlf-p orig))
-                                (norm-orig (che-tools-fs--normalize-lf orig))
-                                (norm-old (che-tools-fs--normalize-lf old-str))
-                                (norm-new (che-tools-fs--normalize-lf new-str))
-                                (count 0)
-                                (pos 0))
-                           (while (setq pos (string-search norm-old norm-orig pos))
-                             (setq count (1+ count)
-                                   pos (+ pos (length norm-old))))
-                           (cond
-                            ((= count 0)
-                             (let ((hint (che-tools-fs--closest-line-hint norm-orig norm-old)))
-                               (che-tool-result-create
-                                :call-id call-id :name "edit" :ok nil
-                                :content (format "`old_string' not found in %s%s"
-                                                 path
-                                                 (if hint (concat "\n" hint) "")))))
-                            ((and (> count 1) (not replace-all))
-                             (che-tool-result-create
-                              :call-id call-id :name "edit" :ok nil
-                              :content (format "`old_string' matched %d times in %s; set replace_all=true"
-                                               count path)))
-                            (t
-                             (let* ((updated-lf (if replace-all
-                                                    (string-replace norm-old norm-new norm-orig)
-                                                  (let ((idx (string-search norm-old norm-orig)))
-                                                    (concat (substring norm-orig 0 idx)
-                                                            norm-new
-                                                            (substring norm-orig (+ idx (length norm-old)))))))
-                                    (updated (che-tools-fs--restore-eol updated-lf crlf-p))
-                                    (diff-txt (che-tools-fs--unified-diff-snippet path norm-orig updated-lf))
-                                    (base-stats (che-tools-fs--diff-stats path 'update orig updated))
-                                    (stats (plist-put (copy-sequence base-stats) :diff diff-txt)))
-                               (che-host-write-file path updated)
-                               (che-tool-result-create
-                                :call-id call-id :name "edit" :ok t
-                                :diff-stats stats
-                                :content (format "Edited %s (%d replacement%s, +%d -%d lines%s)\n%s"
-                                                 path count (if (= count 1) "" "s")
-                                                 (plist-get stats :added)
-                                                 (plist-get stats :removed)
-                                                 (if crlf-p ", CRLF preserved" "")
-                                                 diff-txt))))))
-                       (error
-                        (che-tool-result-create
-                         :call-id call-id :name "edit" :ok nil
-                         :content (format "edit error: %s" (error-message-string err))))))
-             (funcall release))
-           (funcall done-fn res)))))))
+(defun che-tools-fs--locked (name call-id paths fn done-fn)
+  "Run FN under locks on PATHS and finish NAME for CALL-ID via DONE-FN once."
+  (che-tools-fs--with-file-locks
+   paths
+   (lambda (release)
+     (let ((result
+            (unwind-protect
+                (condition-case err (funcall fn)
+                  (error (che-tool-result-create
+                          :call-id call-id :name name :ok nil
+                          :content (format "%s error: %s" name (error-message-string err)))))
+              (funcall release))))
+       (funcall done-fn result)))))
 
-(defun che-tools-fs--hunk-match-at (lines start expected trim-p)
-  "Return non-nil when LINES starting at START matches EXPECTED lines."
-  (let ((j 0)
-        (len (length expected))
-        (ok t))
-    (while (and ok (< j len))
-      (let ((a (nth (+ start j) lines))
-            (b (nth j expected)))
-        (unless (if trim-p
-                    (string= (string-trim a) (string-trim b))
-                  (string= a b))
-          (setq ok nil)))
-      (setq j (1+ j)))
-    ok))
+(defun che-tools-fs--replace (name call-id args ctx done-fn)
+  "Handle NAME on one file for CALL-ID using ARGS, CTX and DONE-FN."
+  (let ((path (condition-case err
+                  (che-tools-fs--resolve-path (che-types-alist-get args 'path) (plist-get ctx :cwd))
+                (error (funcall done-fn (che-tool-result-create
+                                         :call-id call-id :name name :ok nil
+                                         :content (error-message-string err)))
+                       nil))))
+    (when path
+      (che-tools-fs--locked
+       name call-id (list path)
+       (lambda ()
+         (let* ((old (che-tools-fs--original ctx path))
+                (edit (equal name "edit"))
+                (new (if edit
+                         (che-tools-fs--edit-text (or old (error "Missing file: %s" path)) args)
+                       (che-types-alist-get args 'content))))
+           (unless (stringp new) (error "Expected explicit string content"))
+           (let ((stats (che-tools-fs--diff-stats path (if old 'update 'create) (or old "") new)))
+             (unless (equal old new) (che-host-write-file path new (and old (file-modes path))))
+             (che-tools-fs--observe ctx path new)
+             (che-tool-result-create
+              :call-id call-id :name name :ok t :diff-stats stats
+              :content (format "%s %s (+%d -%d lines%s)\n%s"
+                               (cond (edit "Edited") (old "Updated") (t "Created")) path
+                               (plist-get stats :added) (plist-get stats :removed)
+                               (if (che-tools-fs--crlf-p new) ", CRLF preserved" "")
+                               (plist-get stats :diff))))))
+       done-fn))))
+
+(defun che-tools-fs-write (call-id args ctx done-fn)
+  "Write a file for CALL-ID with ARGS, CTX and DONE-FN."
+  (che-tools-fs--replace "write" call-id args ctx done-fn))
+
+(defun che-tools-fs-edit (call-id args ctx done-fn)
+  "Edit a file for CALL-ID with ARGS, CTX and DONE-FN."
+  (che-tools-fs--replace "edit" call-id args ctx done-fn))
+
+(defun che-tools-fs--locate (lines pos expected hunk)
+  "Find EXPECTED in LINES at or after POS, respecting HUNK constraints."
+  (let* ((anchor (plist-get hunk :anchor))
+         (fixed (plist-get hunk :start))
+         (limit (- (length lines) (length expected)))
+         (eof (or (plist-get hunk :eof) (plist-get hunk :no-old-newline)
+                  (plist-get hunk :no-newline)))
+         found)
+    (when anchor
+      (let ((at (cl-position anchor lines :start pos :test #'equal)))
+        (unless at (error "Patch anchor not found: %s" anchor))
+        (setq pos (1+ at))))
+    (when (and fixed (or (< fixed pos) (> fixed limit)))
+      (error "Patch range outside file or out of order"))
+    (when (and (null expected) (not fixed))
+      (setq fixed (if anchor pos (length lines))))
+    (dolist (trim (if fixed '(nil) '(nil t)))
+      (unless found
+        (let ((i (or fixed (and eof limit) pos))
+              (end (or fixed limit)))
+          (while (and (>= i pos) (<= i end))
+            (when (and (or (not eof) (= i limit))
+                       (cl-loop for s in expected for j from i
+                                always (if trim
+                                           (equal (string-trim s) (string-trim (aref lines j)))
+                                         (equal s (aref lines j)))))
+              (when found (error "Ambiguous hunk near %s; add context or an @@ anchor" (car expected)))
+              (setq found i))
+            (cl-incf i)))))
+    (or found (error "Patch context mismatch near: %s" (car expected)))))
 
 (defun che-tools-fs--apply-hunks (orig hunks)
-  "Apply list of context/remove/add line HUNKS to ORIG string.
-Preserves CRLF/LF endings and falls back to trimmed whitespace matching."
-  (let* ((crlf-p (che-tools-fs--crlf-p orig))
-         (norm (che-tools-fs--normalize-lf orig))
-         (lines (if (string-empty-p norm) nil (split-string norm "\n")))
-         (pos 0)
-         (out nil))
+  "Apply ordered HUNKS to ORIG, retaining untouched whitespace and line endings."
+  (let* ((lines (vconcat (che-tools-fs--split-lines (che-tools-fs--normalize-lf orig))))
+         (newline (or (string-empty-p orig) (string-suffix-p "\n" orig)))
+         (pos 0) out)
     (dolist (hunk hunks)
-      (let ((expected-old nil)
-            (replacement-new nil))
-        (dolist (hl hunk)
-          (cond
-           ((string-prefix-p "-" hl)
-            (push (string-trim-right (substring hl 1) "\r") expected-old))
-           ((string-prefix-p "+" hl)
-            (push (string-trim-right (substring hl 1) "\r") replacement-new))
-           ((string-prefix-p " " hl)
-            (let ((s (string-trim-right (substring hl 1) "\r")))
-              (push s expected-old)
-              (push s replacement-new)))))
-        (setq expected-old (nreverse expected-old)
-              replacement-new (nreverse replacement-new))
-        (if (null expected-old)
-            (dolist (nl replacement-new) (push nl out))
-          (let ((found nil)
-                (limit (- (length lines) (length expected-old)))
-                (i pos))
-            (while (and (not found) (<= i limit))
-              (when (che-tools-fs--hunk-match-at lines i expected-old nil)
-                (setq found i))
-              (setq i (1+ i)))
-            ;; Whitespace-trimmed fallback when exact match fails
-            (unless found
-              (setq i pos)
-              (while (and (not found) (<= i limit))
-                (when (che-tools-fs--hunk-match-at lines i expected-old t)
-                  (setq found i))
-                (setq i (1+ i))))
-            (unless found
-              (error "Patch hunk context mismatch near: %s" (car expected-old)))
-            (while (< pos found)
-              (push (nth pos lines) out)
-              (setq pos (1+ pos)))
-            (dolist (nl replacement-new)
-              (push nl out))
-            (setq pos (+ found (length expected-old)))))))
-    (while (< pos (length lines))
-      (push (nth pos lines) out)
-      (setq pos (1+ pos)))
-    (che-tools-fs--restore-eol (mapconcat #'identity (nreverse out) "\n") crlf-p)))
+      (let* ((body (plist-get hunk :lines))
+             (expected (cl-loop for l in body unless (string-prefix-p "+" l)
+                                collect (substring l 1)))
+             (at (che-tools-fs--locate lines pos expected hunk)))
+        (while (< pos at) (push (aref lines pos) out) (cl-incf pos))
+        (dolist (l body)
+          (pcase (aref l 0)
+            (?+ (push (substring l 1) out))
+            (?- (cl-incf pos))
+            (?\s (push (aref lines pos) out) (cl-incf pos))))
+        (when (= pos (length lines))
+          (when (and (plist-get hunk :no-old-newline) (string-suffix-p "\n" orig))
+            (error "Patch expects no final newline"))
+          (when (plist-get hunk :start) (setq newline t))
+          (when (plist-get hunk :no-newline) (setq newline nil)))))
+    (while (< pos (length lines)) (push (aref lines pos) out) (cl-incf pos))
+    (che-tools-fs--restore-eol
+     (concat (string-join (nreverse out) "\n") (if (and out newline) "\n" ""))
+     (che-tools-fs--crlf-p orig))))
 
-(defun che-tools-fs--parse-structured-patch (patch-text)
-  "Parse structured or unified PATCH-TEXT into list of file op plists.
-Each op plist has :op (add|update|delete), :path, and :content or :hunks."
-  (let ((lines (split-string patch-text "\n"))
-        (ops nil)
-        (cur nil)
-        (cur-hunk nil)
-        (add-lines nil))
-    (cl-labels
-        ((flush-hunk ()
-           (when (and cur cur-hunk)
-             (plist-put cur :hunks (append (plist-get cur :hunks)
-                                           (list (nreverse cur-hunk))))
-             (setq cur-hunk nil)))
-         (flush-cur ()
-           (flush-hunk)
-           (when cur
-             (when (eq (plist-get cur :op) 'add)
-               (plist-put cur :content (mapconcat #'identity (nreverse add-lines) "\n"))
-               (setq add-lines nil))
-             (push cur ops)
-             (setq cur nil))))
-      (dolist (ln lines)
-        (cond
-         ((or (string= ln "*** Begin Patch") (string= ln "*** End Patch"))
-          (when (string= ln "*** End Patch") (flush-cur)))
-         ((string-prefix-p "*** Add File: " ln)
-          (flush-cur)
-          (setq cur (list :op 'add :path (string-trim (substring ln 14)))))
-         ((string-prefix-p "*** Delete File: " ln)
-          (flush-cur)
-          (setq cur (list :op 'delete :path (string-trim (substring ln 17)))))
-         ((string-prefix-p "*** Update File: " ln)
-          (flush-cur)
-          (setq cur (list :op 'update :path (string-trim (substring ln 17)) :hunks nil)))
-         ((string-prefix-p "--- " ln)
-          nil)
-         ((string-prefix-p "+++ " ln)
-          (let ((p (string-trim (substring ln 4))))
-            (when (string-prefix-p "b/" p) (setq p (substring p 2)))
-            (unless (and cur (eq (plist-get cur :op) 'update))
-              (flush-cur)
-              (setq cur (list :op 'update :path p :hunks nil)))))
-         ((string-prefix-p "@@" ln)
-          (flush-hunk)
-          (setq cur-hunk nil))
-         ((and cur (eq (plist-get cur :op) 'add))
-          (push (if (string-prefix-p "+" ln) (substring ln 1) ln) add-lines))
-         ((and cur (eq (plist-get cur :op) 'update)
-               (or (string-prefix-p " " ln)
-                   (string-prefix-p "-" ln)
-                   (string-prefix-p "+" ln)))
-          (push ln cur-hunk))))
-      (flush-cur)
-      (nreverse ops))))
+(defun che-tools-fs--stage (op ctx)
+  "Validate OP against CTX and prepare reversible writes, without touching disk."
+  (let* ((path (plist-get op :path))
+         (move (plist-get op :move))
+         (kind (plist-get op :op))
+         (old (che-tools-fs--original ctx path))
+         (mode (and old (file-modes path)))
+         (hunks (plist-get op :hunks)))
+    (if (eq kind 'add)
+        (when old (error "Cannot add existing file: %s" path))
+      (unless old (error "Missing file: %s" path)))
+    (when (and move (che-tools-fs--original ctx move))
+      (error "Move destination already exists: %s" move))
+    (let ((new (cond (hunks (che-tools-fs--apply-hunks (or old "") hunks))
+                     ((eq kind 'delete) nil)
+                     ((eq kind 'add) (plist-get op :content))
+                     (t old))))
+      (when (eq kind 'delete)
+        (when (and new (not (string-empty-p new)))
+          (error "Delete hunk does not remove the entire file: %s" path))
+        (setq new nil))
+      (when (and (not move) (equal old new)) (error "Patch makes no change to %s" path))
+      (if move
+          (list (list :path move :old nil :new new :mode mode :op 'create)
+                (list :path path :old old :new nil :mode mode :op 'delete))
+        (list (list :path path :old old :new new :mode mode
+                    :op (if (eq kind 'add) 'create kind)))))))
 
-(defun che-tools-fs-apply-patch (call-id args ctx-plist done-fn)
-  "Execute `apply_patch' tool for CALL-ID with ARGS and CTX-PLIST."
-  (let ((early-res nil)
-        (cwd nil)
-        (ops nil)
-        (target-paths nil))
+(defun che-tools-fs--install (change reverse-p)
+  "Install CHANGE or restore the original if REVERSE-P, detecting new edits."
+  (let* ((path (plist-get change :path))
+         (before (plist-get change (if reverse-p :new :old)))
+         (after (plist-get change (if reverse-p :old :new))))
+    (unless (equal before (che-tools-fs--original nil path))
+      (error "File changed during patch: %s" path))
+    (if after (che-host-write-file path after (plist-get change :mode))
+      (delete-file path))))
+
+(defun che-tools-fs--commit-changes (changes ctx)
+  "Commit CHANGES for CTX, compensating completed writes on an I/O error."
+  (let (applied failures)
     (condition-case err
-        (let* ((resolved-cwd (or (che-types-alist-get args 'cwd)
-                                 (plist-get ctx-plist :cwd)))
-               (patch (or (che-types-alist-get args 'patch)
-                          (che-types-alist-get args 'input)
-                          ""))
-               (parsed (che-tools-fs--parse-structured-patch patch)))
-          (unless parsed
-            (error "No valid patch operations found"))
-          (setq cwd resolved-cwd
-                ops parsed
-                target-paths (mapcar (lambda (op)
-                                       (che-tools-fs--resolve-path (plist-get op :path) resolved-cwd))
-                                     parsed)))
-      (error
-       (setq early-res
-             (che-tool-result-create
-              :call-id call-id :name "apply_patch" :ok nil
-              :content (format "apply_patch error: %s" (error-message-string err))))))
-    (if early-res
-        (funcall done-fn early-res)
-      ;; Acquire per-path serial write locks across all patch targets in sorted order.
-      (che-tools-fs--with-file-locks
-       target-paths
-       (lambda (release-all)
-         (let ((res nil))
-           (unwind-protect
-               (setq res
-                     (condition-case inner-err
-                         (let ((staged nil)
-                               (file-stats nil)
-                               (total-added 0)
-                               (total-removed 0)
-                               (paths nil))
-                           ;; Stage & validate all operations before committing writes.
-                           (dolist (op ops)
-                             (let* ((kind (plist-get op :op))
-                                    (abs (che-tools-fs--resolve-path (plist-get op :path) cwd)))
-                               (push abs paths)
-                               (pcase kind
-                                 ('add
-                                  (let* ((new-txt (or (plist-get op :content) ""))
-                                         (st (che-tools-fs--diff-stats abs 'create "" new-txt))
-                                         (diff-txt (che-tools-fs--unified-diff-snippet abs "" new-txt)))
-                                    (setq total-added (+ total-added (plist-get st :added)))
-                                    (push (plist-put (copy-sequence (car (plist-get st :files))) :diff diff-txt) file-stats)
-                                    (push (list :op 'write :path abs :content new-txt) staged)))
-                                 ('delete
-                                  (unless (file-regular-p abs)
-                                    (error "Cannot delete missing file: %s" abs))
-                                  (let* ((old-txt (che-host-read-file abs))
-                                         (st (che-tools-fs--diff-stats abs 'delete old-txt ""))
-                                         (diff-txt (che-tools-fs--unified-diff-snippet abs old-txt "")))
-                                    (setq total-removed (+ total-removed (plist-get st :removed)))
-                                    (push (plist-put (copy-sequence (car (plist-get st :files))) :diff diff-txt) file-stats)
-                                    (push (list :op 'delete :path abs) staged)))
-                                 ('update
-                                  (unless (file-regular-p abs)
-                                    (error "Cannot patch missing file: %s" abs))
-                                  (let* ((old-txt (che-host-read-file abs))
-                                         (new-txt (che-tools-fs--apply-hunks old-txt (plist-get op :hunks)))
-                                         (st (che-tools-fs--diff-stats abs 'update old-txt new-txt))
-                                         (diff-txt (che-tools-fs--unified-diff-snippet abs old-txt new-txt)))
-                                    (setq total-added (+ total-added (plist-get st :added))
-                                          total-removed (+ total-removed (plist-get st :removed)))
-                                    (push (plist-put (copy-sequence (car (plist-get st :files))) :diff diff-txt) file-stats)
-                                    (push (list :op 'write :path abs :content new-txt) staged))))))
-                           ;; Commit validated writes/deletes.
-                           (dolist (act (nreverse staged))
-                             (if (eq (plist-get act :op) 'delete)
-                                 (delete-file (plist-get act :path))
-                               (che-host-write-file (plist-get act :path) (plist-get act :content))))
-                           (let* ((uniq-paths (delete-dups (nreverse paths)))
-                                  (stats (list :added total-added :removed total-removed
-                                               :files (nreverse file-stats))))
-                             (che-tool-result-create
-                              :call-id call-id :name "apply_patch" :ok t
-                              :diff-stats stats
-                              :content (format "Applied patch to %d file(s) (+%d -%d lines):\n%s"
-                                               (length uniq-paths) total-added total-removed
-                                               (mapconcat #'identity uniq-paths "\n")))))
-                       (error
-                        (che-tool-result-create
-                         :call-id call-id :name "apply_patch" :ok nil
-                         :content (format "apply_patch error: %s" (error-message-string inner-err))))))
-             (funcall release-all))
-           (funcall done-fn res)))))))
+        (dolist (change changes)
+          (che-tools-fs--install change nil)
+          (push change applied))
+      ((error quit)
+       (dolist (change applied)
+         (condition-case rollback
+             (che-tools-fs--install change t)
+           (error (push (error-message-string rollback) failures))))
+       (if failures
+           (error "%s. Incomplete rollback: %s" (error-message-string err)
+                  (string-join failures ", "))
+         (signal (car err) (cdr err)))))
+    (dolist (change changes)
+      (che-tools-fs--observe ctx (plist-get change :path) (plist-get change :new)))))
+
+(defun che-tools-fs--patch-result (call-id ops ctx preview)
+  "Prepare OPS for CALL-ID in CTX, returning proposed diffs only for PREVIEW."
+  (let* ((changes (apply #'append (mapcar (lambda (op) (che-tools-fs--stage op ctx)) ops)))
+         (added 0) (removed 0) files)
+    (dolist (c changes)
+      (let ((stats (che-tools-fs--diff-stats (plist-get c :path) (plist-get c :op)
+                                             (or (plist-get c :old) "") (or (plist-get c :new) ""))))
+        (cl-incf added (plist-get stats :added))
+        (cl-incf removed (plist-get stats :removed))
+        (push (car (plist-get stats :files)) files)))
+    (setq files (nreverse files))
+    (if preview
+        (dolist (change changes)
+          (che-tools-fs--observe ctx (plist-get change :path) (plist-get change :old)))
+      (che-tools-fs--commit-changes changes ctx))
+    (che-tool-result-create
+     :call-id call-id :name "apply_patch" :ok t
+     :diff-stats (unless preview (list :added added :removed removed :files files))
+     :content (format "%s %d file(s) (+%d -%d lines):\n%s"
+                      (if preview "Preview only, no writes:" "Applied patch to")
+                      (length changes) added removed
+                      (mapconcat (lambda (f) (format "%s %s\n%s" (plist-get f :op)
+                                                     (plist-get f :path) (plist-get f :diff)))
+                                 files "\n")))))
+
+(defun che-tools-fs-apply-patch (call-id args ctx done-fn)
+  "Validate and apply patch ARGS for CALL-ID in CTX, calling DONE-FN once."
+  (let (ops paths (preview (che-types-alist-get args 'dry_run :false)))
+    (condition-case err
+        (progn
+          (unless (memq preview '(t :false nil)) (error "dry_run must be a boolean"))
+          (setq ops (che-patch-from-args args (plist-get ctx :cwd))
+                paths (che-patch-paths ops)))
+      (error (funcall done-fn (che-tool-result-create
+                               :call-id call-id :name "apply_patch" :ok nil
+                               :content (format "apply_patch error: %s" (error-message-string err))))))
+    (when paths
+      (che-tools-fs--locked "apply_patch" call-id paths
+                            (lambda () (che-tools-fs--patch-result call-id ops ctx (eq preview t)))
+                            done-fn))))
 
 (provide 'che-tools-fs)
 ;;; che-tools-fs.el ends here

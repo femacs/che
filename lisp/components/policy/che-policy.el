@@ -12,6 +12,7 @@
 (require 'che-host)
 (require 'che-types)
 (require 'che-kernel)
+(require 'che-patch)
 
 (defconst che-policy-modes '(readonly default auto-workspace full-auto)
   "Supported execution policy modes.")
@@ -121,36 +122,6 @@
                         (t tool-name))))
           (string-match-p r-pat subject))))))
 
-(defun che-policy--extract-patch-paths (patch-text cwd)
-  "Extract all target file paths from PATCH-TEXT resolved against CWD."
-  (let ((base (or cwd default-directory))
-        (paths nil))
-    (when (stringp patch-text)
-      (dolist (ln (split-string patch-text "\n"))
-        (let ((raw nil))
-          (cond
-           ((string-prefix-p "*** Add File: " ln)
-            (setq raw (string-trim (substring ln 14))))
-           ((string-prefix-p "*** Delete File: " ln)
-            (setq raw (string-trim (substring ln 17))))
-           ((string-prefix-p "*** Update File: " ln)
-            (setq raw (string-trim (substring ln 17))))
-           ((string-prefix-p "*** Move to: " ln)
-            (setq raw (string-trim (substring ln 13))))
-           ((string-prefix-p "+++ " ln)
-            (let ((p (string-trim (substring ln 4))))
-              (unless (string= p "/dev/null")
-                (when (string-prefix-p "b/" p) (setq p (substring p 2)))
-                (setq raw p))))
-           ((string-prefix-p "--- " ln)
-            (let ((p (string-trim (substring ln 4))))
-              (unless (string= p "/dev/null")
-                (when (string-prefix-p "a/" p) (setq p (substring p 2)))
-                (setq raw p)))))
-          (when (and raw (not (string-empty-p raw)))
-            (push (expand-file-name raw base) paths)))))
-    (delete-dups (nreverse paths))))
-
 (defun che-policy--extract-path (tool-name args)
   "Extract primary target path from ARGS alist for TOOL-NAME, if any."
   (or (che-types-alist-get args 'path)
@@ -162,12 +133,7 @@
 (defun che-policy--extract-paths (tool-name args workspace)
   "Return list of all target paths touched by TOOL-NAME with ARGS in WORKSPACE."
   (if (string= tool-name "apply_patch")
-      (let* ((cwd (or (che-types-alist-get args 'cwd) workspace default-directory))
-             (patch (or (che-types-alist-get args 'patch)
-                        (che-types-alist-get args 'input)
-                        ""))
-             (parsed (che-policy--extract-patch-paths patch cwd)))
-        (or parsed (when cwd (list cwd))))
+      (che-patch-paths (che-patch-from-args args workspace))
     (when-let* ((p (che-policy--extract-path tool-name args)))
       (list p))))
 
@@ -192,7 +158,9 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
          (rules (plist-get req :rules))
          (session (plist-get req :session))
          (expected-gen (plist-get req :generation))
-         (paths (che-policy--extract-paths tool args workspace))
+         (invalid nil)
+         (paths (condition-case err (che-policy--extract-paths tool args workspace)
+                  (error (setq invalid (error-message-string err)) nil)))
          (path (car paths))
          (cmd (che-types-alist-get args 'command))
          (secret-hit nil)
@@ -205,11 +173,18 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
       (list :decision 'deny
             :reason "Session control taken over (takeover-generation stale)"
             :rule-id "takeover-fence"))
+     (invalid (list :decision 'deny :reason invalid :rule-id "invalid-paths"))
      ;; Explicit user rules evaluated in order (first match wins).
      ((progn
         (setq matched-rule
-              (cl-find-if (lambda (r) (che-policy--match-rule r tool path cmd))
-                          rules))
+              (cl-find-if
+               (lambda (r)
+                 (if (and (equal tool "apply_patch") paths)
+                     (funcall (if (eq (che-permission-rule-decision r) 'allow)
+                                  #'cl-every #'cl-some)
+                              (lambda (p) (che-policy--match-rule r tool p nil)) paths)
+                   (che-policy--match-rule r tool path cmd)))
+               rules))
         matched-rule)
       (list :decision (che-permission-rule-decision matched-rule)
             :reason (or (che-permission-rule-reason matched-rule)
@@ -217,7 +192,7 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
                                 (che-permission-rule-id matched-rule)))
             :rule-id (che-permission-rule-id matched-rule)))
      ;; Secret locations are always blocked from unapproved access or edits.
-     ((and (member tool '("write" "edit" "apply_patch" "read"))
+     ((and (member tool '("write" "edit" "apply_patch" "emacs_apply_diff_review" "read"))
            (setq secret-hit (cl-find-if #'che-policy--secret-path-p paths)))
       (list :decision (if (eq mode 'full-auto) 'ask 'deny)
             :reason (format "Sensitive credential path requires protection: %s" secret-hit)
@@ -227,6 +202,12 @@ Returns plist with :decision (allow|ask|deny), :reason, and :rule-id."
       (list :decision (if (eq mode 'readonly) 'deny 'ask)
             :reason "Destructive shell command pattern requires confirmation"
             :rule-id "dangerous-bash"))
+     ((and (equal tool "apply_patch") (eq t (che-types-alist-get args 'dry_run))
+           (cl-every (lambda (p) (che-policy--inside-workspace-p p workspace)) paths))
+      (list :decision 'allow :reason "Workspace patch preview only"))
+     ((and (eq mode 'readonly) (equal tool "plan_exit") session
+           (plist-get (che-session-runtime-meta session) :pre-plan-mode))
+      (list :decision 'ask :reason "Resume the pre-plan permission mode?"))
      ;; Readonly mode permits only readonly tools.
      ((eq mode 'readonly)
       (if (member tool che-policy-readonly-tools)

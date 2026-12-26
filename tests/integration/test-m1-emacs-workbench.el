@@ -180,5 +180,87 @@
       (should (equal (plist-get face :background) "#1d4ed8"))
       (should (equal (plist-get face :foreground) "#ffffff")))))
 
+(ert-deftest che-workbench-review-without-approval ()
+  "Inspect a pending patch without dispatch, then review a deleted file."
+  (let* ((patch "*** Delete File: removed.txt\n")
+         (summary '((command_results . [((status . "error") (exit_code . 7))])
+                    (files_changed . [((op . "delete") (path . "removed.txt") (diff . "-gone\n"))])))
+         (pending (list :tool "apply_patch" :proposal (list (cons 'patch patch))
+                        :resolve-fn (lambda (_) (ert-fail "Review must not grant approval")))))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (che-base-emacs-ui--insert-shelf-content (list :pending-approval pending))
+            (goto-char (point-min))
+            (search-forward "[Review]")
+            (button-activate (button-at (1- (point))))
+            (with-current-buffer "*che-proposal*"
+              (should buffer-read-only)
+              (should (string-search patch (buffer-string))))
+            (che-base-emacs-ui--insert-action-bar "" summary nil nil nil)
+            (goto-char (point-min))
+            (search-forward "1 files")
+            (button-activate (button-at (1- (point))))
+            (with-current-buffer "*che-work-shelf*"
+              (should (string-search "exit 7" (buffer-string)))
+              (goto-char (point-min))
+              (search-forward "[Diff]")
+              (button-activate (button-at (1- (point)))))
+            (with-current-buffer "*che-diff:removed.txt*"
+              (should (string-search "-gone" (buffer-string))))))
+      (dolist (name '("*che-proposal*" "*che-work-shelf*" "*che-diff:removed.txt*"))
+        (when (get-buffer name) (kill-buffer name))))))
+
+(ert-deftest che-workbench-protect-dirty-buffer ()
+  "An unsaved local edit must survive a competing file tool call."
+  (let* ((path (make-temp-file "che-dirty-" nil ".txt" "original"))
+         (buf (find-file-noselect path)) result)
+    (unwind-protect
+        (progn
+          (with-current-buffer buf (goto-char (point-max)) (insert " draft"))
+          (che-tools-fs-write "w" (list (cons 'path path) '(content . "overwrite"))
+                              nil (lambda (r) (setq result r)))
+          (should-not (che-tool-result-ok result))
+          (should (equal "original" (che-host-read-file path)))
+          (should (equal "original draft" (with-current-buffer buf (buffer-string)))))
+      (with-current-buffer buf (set-buffer-modified-p nil))
+      (kill-buffer buf)
+      (delete-file path))))
+
+(ert-deftest che-workbench-editor-tool-boundaries ()
+  "Editor review shares the edit guard, and buffer offsets return the requested lines."
+  (require 'che-base-emacs-tools)
+  (let* ((tmp (make-temp-file "che-editor-" t))
+         (path (expand-file-name "sample" tmp))
+         (args '((path . "sample") (old_text . "abc") (new_text . "ok") (auto_apply . t)))
+         (ctx (list :cwd tmp))
+         (reg (che-tools-default-registry)))
+    (che-base-emacs-register-tools reg)
+    (unwind-protect
+        (cl-labels ((run (name params)
+                      (let (res)
+                        (che-tools-dispatch reg (che-tool-call-create
+                                                 :id "review" :name name :arguments params)
+                                            ctx (lambda (r) (setq res r)))
+                        res)))
+          (with-temp-buffer
+            (insert "first\nsecond\n")
+            (let ((r (run "emacs_buffer_read" (list (cons 'buffer (buffer-name)) '(offset . 2)))))
+              (should (string-search "second" (che-tool-result-content r)))
+              (should-not (string-search "first" (che-tool-result-content r)))))
+          (should-not (che-tool-result-ok
+                       (run "emacs_eval_read" '((expr . "(boundp (intern \"not-a-query\"))")))))
+          (che-host-write-file path "abc\nabc\n" #o755)
+          (should-not (che-tool-result-ok (run "emacs_apply_diff_review" args)))
+          (should (equal (che-host-read-file path) "abc\nabc\n"))
+          (che-host-write-file path "abc\n" #o755)
+          (let ((r (run "emacs_apply_diff_review" args)))
+            (should (che-tool-result-ok r))
+            (should (che-tool-result-diff-stats r))
+            (should (equal (che-host-read-file path) "ok\n"))
+            (should (= (file-modes path) #o755))))
+      (when (get-buffer "*che-diff-review:sample*") (kill-buffer "*che-diff-review:sample*"))
+      (delete-directory tmp t))))
+
 (provide 'test-m1-emacs-workbench)
 ;;; test-m1-emacs-workbench.el ends here

@@ -55,7 +55,7 @@
         (when (file-directory-p dir)
           (dolist (entry (sort (directory-files dir t "^[^.]\\|^\\.che\\'") #'string<))
             (let ((base (file-name-nondirectory entry)))
-              (unless (member base '("." ".." ".git" "node_modules"))
+              (unless (or (file-symlink-p entry) (member base '("." ".." ".git" "node_modules")))
                 (cond
                  ((file-directory-p entry)
                   (push entry queue))
@@ -73,9 +73,8 @@
          (has-slash (and (string-search "/" norm-pat) t))
          (anchored-slash (and has-slash (not (string-prefix-p "**/" norm-pat))))
          (base (expand-file-name
-                (or (che-types-alist-get args 'path)
-                    (plist-get ctx-plist :cwd)
-                    default-directory)))
+                (or (che-types-alist-get args 'path) ".")
+                (or (plist-get ctx-plist :cwd) default-directory)))
          (fd (che-host-executable-find "fd"))
          (cancelled nil))
     (if (not (file-directory-p base))
@@ -86,7 +85,7 @@
                     :content (format "Directory not found: %s" base)))
           (list :cancel #'ignore))
       (if fd
-          (let ((out-acc nil)
+          (let ((out-acc nil) (errors nil)
                 (finished nil)
                 (proc nil)
                 (rx (and anchored-slash (che-tools-search--glob-to-regexp norm-pat)))
@@ -96,12 +95,12 @@
                                              (concat "**/" norm-pat))))
                                (list fd "--type" "f" "--max-results"
                                      (number-to-string (* 4 che-tools-search-max-matches))
-                                     "--full-path" "--glob" fd-pat "."))
+                                     "--full-path" "--glob" "--" fd-pat "."))
                            (list fd "--type" "f" "--max-results"
                                  (number-to-string che-tools-search-max-matches)
-                                 "--glob" norm-pat "."))))
+                                 "--glob" "--" norm-pat "."))))
             (cl-labels
-                ((finish (_code)
+                ((finish (code)
                    (unless finished
                      (setq finished t)
                      (let* ((raw (apply #'concat (nreverse out-acc)))
@@ -120,17 +119,20 @@
                                       filtered)))
                        (funcall done-fn
                                 (che-tool-result-create
-                                 :call-id call-id :name "glob" :ok t
-                                 :content (if capped
-                                              (mapconcat #'identity capped "\n")
-                                            "No matching files")))))))
+                                 :call-id call-id :name "glob" :ok (eql code 0)
+                                 :content (cond
+                                           ((not (eql code 0))
+                                            (format "glob failed (%s): %s" code
+                                                    (apply #'concat (nreverse errors))))
+                                           (capped (mapconcat #'identity capped "\n"))
+                                           (t "No matching files"))))))))
               (setq proc
                     (che-host-spawn
                      (list :argv fd-argv
                            :cwd base
                            :max-output-bytes che-tools-search-max-bytes)
                      (lambda (c) (push c out-acc))
-                     #'ignore
+                     (lambda (c) (push c errors))
                      (lambda (code _st) (finish code))))
               (list :cancel
                     (lambda ()
@@ -170,13 +172,20 @@
   "Execute `grep' tool for CALL-ID with ARGS and CTX-PLIST."
   (let* ((pattern (or (che-types-alist-get args 'pattern) ""))
          (base (expand-file-name
-                (or (che-types-alist-get args 'path)
-                    (plist-get ctx-plist :cwd)
-                    default-directory)))
+                (or (che-types-alist-get args 'path) ".")
+                (or (plist-get ctx-plist :cwd) default-directory)))
          (glob (che-types-alist-get args 'glob))
+         (literal (eq t (che-types-alist-get args 'literal)))
+         (fold (eq t (che-types-alist-get args 'ignore_case)))
          (rg (che-host-executable-find "rg"))
          (cancelled nil))
     (cond
+     ((and (not rg) (not literal)
+           (condition-case nil (progn (string-match-p pattern "") nil)
+             (invalid-regexp t)))
+      (funcall done-fn (che-tool-result-create :call-id call-id :name "grep" :ok nil
+                                               :content "Invalid regular expression"))
+      (list :cancel #'ignore))
      ((string-empty-p pattern)
       (funcall done-fn
                (che-tool-result-create
@@ -191,7 +200,9 @@
       (list :cancel #'ignore))
      (rg
       (let* ((argv (append (list rg "--line-number" "--no-heading" "--color" "never"
-                                 "--max-count" "50")
+                                 "--max-count" "50" "--with-filename")
+                           (when literal '("--fixed-strings"))
+                           (when fold '("--ignore-case"))
                            (when (and (stringp glob) (not (string-empty-p glob)))
                              (list "--glob" glob))
                            (list "--" pattern ".")))
@@ -200,11 +211,11 @@
                               argv
                             (append (butlast argv)
                                     (list (file-name-nondirectory base)))))
-             (out-acc nil)
+             (out-acc nil) (errors nil)
              (finished nil)
              (proc nil))
         (cl-labels
-            ((finish (_code)
+            ((finish (code)
                (unless finished
                  (setq finished t)
                  (let* ((raw (apply #'concat (nreverse out-acc)))
@@ -214,17 +225,20 @@
                                   lines)))
                    (funcall done-fn
                             (che-tool-result-create
-                             :call-id call-id :name "grep" :ok t
-                             :content (if capped
-                                          (mapconcat #'identity capped "\n")
-                                        "No matches found")))))))
+                             :call-id call-id :name "grep" :ok (and (memq code '(0 1)) t)
+                             :content (cond
+                                       ((not (memq code '(0 1)))
+                                        (format "grep failed (%s): %s" code
+                                                (apply #'concat (nreverse errors))))
+                                       (capped (mapconcat #'identity capped "\n"))
+                                       (t "No matches found"))))))))
           (setq proc
                 (che-host-spawn
                  (list :argv target-argv
                        :cwd cwd
                        :max-output-bytes che-tools-search-max-bytes)
                  (lambda (c) (push c out-acc))
-                 #'ignore
+                 (lambda (c) (push c errors))
                  (lambda (code _st) (finish code))))
           (list :cancel
                 (lambda ()
@@ -239,7 +253,9 @@
                0.001
                (lambda ()
                  (unless cancelled
-                   (let* ((glob-rx (when (and (stringp glob) (not (string-empty-p glob)))
+                   (let* ((case-fold-search fold)
+                          (pattern (if literal (regexp-quote pattern) pattern))
+                          (glob-rx (when (and (stringp glob) (not (string-empty-p glob)))
                                      (che-tools-search--glob-to-regexp glob)))
                           (files (if (file-regular-p base)
                                      (list base)
@@ -247,7 +263,9 @@
                                     base
                                     (lambda (f)
                                       (or (null glob-rx)
-                                          (string-match-p glob-rx (file-name-nondirectory f))))
+                                          (string-match-p glob-rx (if (string-search "/" glob)
+                                                                      (file-relative-name f base)
+                                                                    (file-name-nondirectory f)))))
                                     500)))
                           (matches nil))
                      (cl-block scan

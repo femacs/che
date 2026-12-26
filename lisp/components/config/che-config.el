@@ -146,7 +146,7 @@ Never throws when optional auth backends are absent."
                 (setq env-hit val)))))
         env-hit)
       (when (fboundp 'auth-source-search)
-        (let ((cands (or hosts (list (symbol-name provider)))))
+        (let ((cands (or hosts (list (format "%s" provider)))))
           (cl-loop for h in cands
                    for hit = (car (ignore-errors
                                     (auth-source-search :host h :max 1 :require '(:secret))))
@@ -154,7 +154,7 @@ Never throws when optional auth backends are absent."
                    for val = (if (functionp sec) (funcall sec) sec)
                    when (and (stringp val) (not (string-empty-p val)))
                    return val)))
-      (che-config--parse-authinfo (or hosts (list (symbol-name provider))))))
+      (che-config--parse-authinfo (or hosts (list (format "%s" provider))))))
 
 (provide 'che-config)
 ;;; che-config.el ends here

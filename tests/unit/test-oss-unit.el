@@ -79,8 +79,8 @@
                         "*** Delete File: c/old.el\n"
                         "--- a/d/u.el\n"
                         "+++ b/d/u.el\n"
-                        "+++ /dev/null\n"))
-         (paths (che-policy--extract-patch-paths patch cwd)))
+                        "@@ -1 +1 @@\n-old\n+new\n"))
+         (paths (che-policy--extract-paths "apply_patch" (list (cons 'patch patch)) cwd)))
     (should (= (length paths) 5))
     (should (member (expand-file-name "a/new.el" cwd) paths))
     (should (member (expand-file-name "b/mod.el" cwd) paths))

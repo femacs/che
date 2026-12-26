@@ -78,9 +78,8 @@
 Supports live `tool_output_delta' streaming and `background: true'.
 Returns cancellation handle `(:cancel fn)'."
   (let* ((cmd (or (che-types-alist-get args 'command) ""))
-         (cwd (or (che-types-alist-get args 'cwd)
-                  (plist-get ctx-plist :cwd)
-                  default-directory))
+         (cwd (expand-file-name (or (che-types-alist-get args 'cwd) ".")
+                                (or (plist-get ctx-plist :cwd) default-directory)))
          (bg-p (eq (che-types-alist-get args 'background) t))
          (emit-fn (plist-get ctx-plist :emit-fn))
          (req-timeout (che-types-alist-get args 'timeout))
@@ -164,7 +163,9 @@ Returns cancellation handle `(:cancel fn)'."
                           (che-tool-result-create
                            :call-id call-id :name "bash" :ok ok
                            :truncated-p trunc
-                           :metadata `((command . ,cmd))
+                           :metadata `((command . ,cmd) (exit_code . ,(or code :null))
+                                       (status . ,(cond (timed-out "timeout") (cancelled "cancelled")
+                                                        (ok "done") (t "error"))))
                            :content (format "exit %s\n%s" code body)))))))
         (setq proc-handle
               (che-host-spawn

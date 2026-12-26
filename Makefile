@@ -9,7 +9,7 @@ EMACS_BATCH := LANG=$(UTF8_LANG) $(EMACS) -Q --batch -L . \
 	-L lisp/components/types -L lisp/components/config -L lisp/components/session \
 	-L lisp/components/telemetry -L lisp/components/markdown -L lisp/components/llm \
 	-L lisp/components/policy -L lisp/components/spill -L lisp/components/rules \
-	-L lisp/components/skills -L lisp/components/context -L lisp/components/tools \
+	-L lisp/components/skills -L lisp/components/context -L lisp/components/tools -L lisp/components/patch \
 	-L lisp/components/loop -L lisp/components/mcp -L lisp/components/mailbox \
 	-L lisp/components/acp-client -L lisp/components/memory -L lisp/components/scheduler \
 	-L lisp/components/bot
@@ -33,7 +33,7 @@ check-compile:
 				-L lisp/components/types -L lisp/components/config -L lisp/components/session \
 				-L lisp/components/telemetry -L lisp/components/markdown -L lisp/components/llm \
 				-L lisp/components/policy -L lisp/components/spill -L lisp/components/rules \
-				-L lisp/components/skills -L lisp/components/context -L lisp/components/tools \
+				-L lisp/components/skills -L lisp/components/context -L lisp/components/tools -L lisp/components/patch \
 				-L lisp/components/loop -L lisp/components/mcp -L lisp/components/mailbox \
 				-L lisp/components/acp-client -L lisp/components/memory -L lisp/components/scheduler \
 				-L lisp/components/bot \

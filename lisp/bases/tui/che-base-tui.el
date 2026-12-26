@@ -258,7 +258,12 @@
                      (if files
                          (format "Modified files (+%d -%d):\n- %s"
                                  added removed
-                                 (mapconcat (lambda (f) (che-types-alist-get f 'path))
+                                 (mapconcat (lambda (f)
+                                              (format "%s +%d -%d %s"
+                                                      (or (che-types-alist-get f 'op) "update")
+                                                      (or (che-types-alist-get f 'added) 0)
+                                                      (or (che-types-alist-get f 'removed) 0)
+                                                      (che-types-alist-get f 'path)))
                                             files "\n- "))
                        "No modified files recorded yet."))
                (che-tui-state-messages state))
@@ -266,6 +271,8 @@
        t)
       ("/steps"
        (let ((steps (reverse (che-tui-state-step-history state))))
+         (when-let* ((report (che-telemetry-command-report (che-tui-state-last-summary state))))
+           (push (cons 'system report) (che-tui-state-messages state)))
          (push (cons 'system
                      (if steps
                          (mapconcat
